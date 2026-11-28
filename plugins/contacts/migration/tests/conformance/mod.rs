@@ -404,37 +404,264 @@ pub async fn run(
         vec![BLOCKED_OBJECTS_MISSING]
     );
 
-    // --- Custom fields wait for the next part ----------------------------
-    install(&objects, other_tenant, member).await;
-    let other = contacts(&store, other_tenant, member);
-    other
-        .create_definition(
-            CreateCustomFieldDefinition {
-                applies_to: ContactCustomFieldTarget::Person,
-                api_name: "badge__c".into(),
-                label: "Badge".into(),
-                description: None,
-                field_type: ContactCustomFieldType::Text,
-                required: false,
-                unique_per_tenant: false,
-                indexed: false,
-                options: Vec::new(),
-                validation_schema: json!({}),
-                data_classification: DataClassification::Internal,
-                purpose: Some("Building access".into()),
-                retention_days: None,
-                encrypted: false,
-            },
-            context(),
+    // --- Custom fields, and other plugins' values ---------------------------
+    custom_fields(&store, &objects, other_tenant, member).await;
+}
+
+const LOYALTY: &str = r#"
+manifest_version = 1
+id = "example.loyalty"
+name = "Loyalty"
+version = "0.1.0"
+description = "Loyalty"
+runtime = "native"
+
+[compatibility]
+platform = ">=0.1.0,<0.2.0"
+
+[dependencies."platform.contacts"]
+version = ">=0.1.0,<0.2.0"
+reasons = ["extension"]
+
+[[permissions]]
+id = "loyalty.fields"
+description = "Loyalty fields"
+
+[[extensions.fields]]
+host = "platform.contacts"
+target = "platform.contacts.person"
+key = "tier"
+label = "Tier"
+field_type = "choice"
+options = [{ value = "gold", label = "Gold" }, { value = "silver", label = "Silver" }]
+read_permission = "loyalty.fields"
+write_permission = "loyalty.fields"
+"#;
+
+fn definition(
+    api_name: &str,
+    field_type: ContactCustomFieldType,
+    validation_schema: serde_json::Value,
+) -> CreateCustomFieldDefinition {
+    CreateCustomFieldDefinition {
+        applies_to: ContactCustomFieldTarget::Person,
+        api_name: api_name.into(),
+        label: api_name.trim_end_matches("__c").replace('_', " "),
+        description: None,
+        field_type,
+        required: false,
+        unique_per_tenant: false,
+        indexed: false,
+        options: if field_type == ContactCustomFieldType::Select {
+            vec!["bronze".into(), "gold".into()]
+        } else {
+            Vec::new()
+        },
+        validation_schema,
+        data_classification: DataClassification::Internal,
+        purpose: Some("Membership".into()),
+        retention_days: None,
+        encrypted: false,
+    }
+}
+
+/// A workspace with custom fields of several kinds, one disabled after it
+/// held a value, and a value another plugin keeps on a person: all of it
+/// moves, and the engine enforces what Contacts did.
+async fn custom_fields(
+    store: &Arc<dyn ContactsStore>,
+    objects: &Arc<dyn ObjectStore>,
+    tenant: Uuid,
+    member: Uuid,
+) {
+    install(objects, tenant, member).await;
+    // The extending plugin is installed too: its field joins Person (G6).
+    let loyalty = Manifest::parse_toml(LOYALTY).expect("loyalty");
+    let extender = ObjectService::new(
+        objects.clone(),
+        ObjectCaller::plugin_installer(tenant, member, "example.loyalty"),
+    );
+    extender
+        .install_plugin_objects(&loyalty, MutationContext::new(Uuid::now_v7()))
+        .await
+        .expect("install the extender");
+    extender
+        .resume_plugin_objects("example.loyalty", MutationContext::new(Uuid::now_v7()))
+        .await
+        .expect("enable the extender");
+
+    let service = contacts(store, tenant, member);
+    let mut defined = BTreeMap::new();
+    for (api_name, field_type, schema) in [
+        (
+            "badge__c",
+            ContactCustomFieldType::Text,
+            json!({"min_length": 3, "max_length": 12}),
+        ),
+        (
+            "score__c",
+            ContactCustomFieldType::Number,
+            json!({"minimum": 0, "maximum": 100}),
+        ),
+        ("level__c", ContactCustomFieldType::Select, json!({})),
+        ("profile__c", ContactCustomFieldType::Json, json!({})),
+        ("old_code__c", ContactCustomFieldType::Text, json!({})),
+    ] {
+        let created = service
+            .create_definition(definition(api_name, field_type, schema), context())
+            .await
+            .expect("definition");
+        defined.insert(api_name, created);
+    }
+    let mut ada = person("Ada Lovelace", None);
+    ada.custom_fields = BTreeMap::from([
+        ("badge__c".to_owned(), json!("B-100")),
+        ("score__c".to_owned(), json!(7.25)),
+        ("level__c".to_owned(), json!("gold")),
+        ("profile__c".to_owned(), json!({"since": 2020})),
+        ("old_code__c".to_owned(), json!("X1")),
+    ]);
+    let ada = service.create_person(ada, context()).await.expect("ada");
+    // Disabled after it held a value: Contacts still shows it, frozen.
+    let old = &defined["old_code__c"];
+    service
+        .disable_definition(old.id, old.version, context())
+        .await
+        .expect("disable");
+    let contacts_manifest =
+        Manifest::parse_toml(include_str!("../../../plugin.toml")).expect("Contacts");
+    let catalog =
+        platform_extensions::ExtensionCatalog::from_manifests([&contacts_manifest, &loyalty]);
+    let patch = catalog
+        .validate_patch(
+            contacts_plugin::PERSON_RESOURCE,
+            &BTreeMap::from([("example.loyalty.tier".to_owned(), json!("gold"))]),
+            &|_: &str, _: &str| true,
+        )
+        .expect("patch");
+    let ada = service
+        .update_person_extensions(&ada.public_id, ada.version, &patch, context())
+        .await
+        .expect("a loyalty tier");
+
+    let members = BTreeSet::from([member]);
+    let migration = Migration::new(store.clone(), objects.clone(), tenant, member, members);
+    let report = migration.dry_run().await.expect("dry run");
+    assert!(report.can_start(), "{:?}", report.blockers);
+    let planned: Vec<_> = report
+        .people
+        .fields
+        .iter()
+        .map(|field| {
+            (
+                field.definition.as_str(),
+                field.field.as_str(),
+                field.field_type,
+                field.read_only,
+                field.rules.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        planned,
+        vec![
+            ("badge__c", "custom:badge", "text", false, 1),
+            ("level__c", "custom:level", "picklist", false, 0),
+            ("old_code__c", "custom:old_code", "text", true, 0),
+            ("profile__c", "custom:profile", "long_text", false, 0),
+            ("score__c", "custom:score", "number", false, 2),
+        ]
+    );
+    migration.copy().await.expect("copy");
+
+    // --- On the engine ---------------------------------------------------
+    let installer = ObjectService::new(
+        objects.clone(),
+        ObjectCaller::plugin_installer(tenant, member, "platform.contacts"),
+    );
+    installer
+        .wake_plugin_objects(
+            "platform.contacts",
+            &[PERSON, ORGANISATION],
+            MutationContext::new(Uuid::now_v7()),
         )
         .await
-        .expect("a definition");
-    let blocked = Migration::new(store, objects, other_tenant, member, members)
-        .dry_run()
-        .await
-        .expect("dry run");
+        .expect("wake");
+    let admin = ObjectService::new(
+        objects.clone(),
+        ObjectCaller::new(
+            tenant,
+            member,
+            [
+                OBJECTS_MANAGE_PERMISSION,
+                RECORDS_MODIFY_ALL_PERMISSION,
+                "loyalty.fields",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            Vec::new(),
+        ),
+    );
+    let (person_object, _) = admin.describe(PERSON).await.expect("person");
+    let field = |name: &str| {
+        person_object
+            .field(name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
     assert_eq!(
-        blocked.blockers.iter().map(|b| b.code).collect::<Vec<_>>(),
-        vec![BLOCKED_CUSTOM_FIELDS]
+        field("custom:badge").id,
+        defined["badge__c"].id,
+        "the definition's id"
+    );
+    assert_eq!(field("custom:badge").max_length, Some(12));
+    assert_eq!(field("custom:score").scale, Some(2), "scale from the data");
+    assert!(field("custom:old_code").read_only);
+    assert_eq!(
+        field("custom:badge").governance.purpose.as_deref(),
+        Some("Membership")
+    );
+    let read = admin
+        .get_record(PERSON, &ada.public_id, false)
+        .await
+        .expect("ada");
+    for (name, value) in [
+        ("custom:badge", json!("B-100")),
+        ("custom:score", json!(7.25)),
+        ("custom:level", json!("gold")),
+        ("custom:profile", json!("{\"since\":2020}")),
+        ("custom:old_code", json!("X1")),
+        ("example.loyalty:tier", json!("gold")),
+    ] {
+        assert_eq!(read.values[name], value, "{name}");
+    }
+    // What Contacts enforced, the engine does: the frozen field stays as it
+    // was, and the limits a field cannot hold are rules.
+    let body = |value: serde_json::Value| value.as_object().cloned().expect("body");
+    assert!(matches!(
+        admin
+            .update_record(
+                PERSON,
+                &read.public_id,
+                read.version,
+                &body(json!({"custom:old_code": "X2"})),
+                MutationContext::new(Uuid::now_v7()),
+            )
+            .await,
+        Err(ObjectError::Refused(code, _)) if code == FIELD_NOT_WRITABLE
+    ));
+    let too_short = admin
+        .update_record(
+            PERSON,
+            &read.public_id,
+            read.version,
+            &body(json!({"custom:badge": "AB"})),
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect_err("a badge too short");
+    assert!(
+        format!("{too_short:?}").contains("records.validation_rule"),
+        "{too_short:?}"
     );
 }

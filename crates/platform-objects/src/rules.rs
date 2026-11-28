@@ -426,6 +426,20 @@ impl ObjectService {
             return Err(ObjectError::PermissionDenied);
         }
         let mut tx = self.begin().await?;
+        let rule = self
+            .import_rule_in(tx.as_mut(), api_name, input, context)
+            .await?;
+        tx.commit().await?;
+        Ok(rule)
+    }
+
+    pub(crate) async fn import_rule_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        api_name: &str,
+        input: CreateValidationRule,
+        context: MutationContext,
+    ) -> Result<ValidationRule, ObjectError> {
         tx.lock_metadata().await?;
         let object = tx
             .object_by_api_name(api_name)
@@ -441,11 +455,7 @@ impl ObjectService {
         {
             return Ok(existing);
         }
-        let rule = self
-            .insert_rule_in(tx.as_mut(), &object, input, context)
-            .await?;
-        tx.commit().await?;
-        Ok(rule)
+        self.insert_rule_in(tx, &object, input, context).await
     }
 
     async fn insert_rule_in(

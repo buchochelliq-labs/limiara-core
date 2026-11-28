@@ -1878,6 +1878,9 @@ impl ObjectService {
             apply_values(object, &BTreeMap::new(), body, true).map_err(ObjectError::Validation)?;
         if let Some(access) = access {
             Self::check_writable_input(access, object, body, &change.changed, true)?;
+        } else {
+            // Not even the platform changes a read-only field.
+            Self::check_read_only_input(object, body, &change.changed, true)?;
         }
         let public_id = match public_id {
             Some(public_id) => public_id,
@@ -2221,6 +2224,8 @@ impl ObjectService {
             apply_values(object, &current.values, body, false).map_err(ObjectError::Validation)?;
         if let Some(access) = access {
             Self::check_writable_input(access, object, body, &change.changed, false)?;
+        } else {
+            Self::check_read_only_input(object, body, &change.changed, false)?;
         }
         let mut changed = change.changed;
         let mut record = current.clone();

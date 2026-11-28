@@ -105,6 +105,23 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             )
             .await
     ));
+    // Nor does an automation: none may be defined to set it.
+    let refused = admin
+        .create_automation(
+            DEAL,
+            serde_json::from_value(json!({
+                "name": "stamp_code", "trigger": "create_or_update", "timing": "before_save",
+                "actions": [{"type": "update_record", "values": [
+                    {"field": LEGACY, "formula": "'X'"}]}]}))
+            .expect("automation"),
+            context(),
+        )
+        .await
+        .expect_err("an automation setting a read-only field");
+    assert!(
+        format!("{refused:?}").contains("automations.field_invalid"),
+        "{refused:?}"
+    );
     // Other fields change as ever, and the value stays.
     let renamed = admin
         .update_record(

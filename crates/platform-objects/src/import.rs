@@ -171,6 +171,22 @@ impl ObjectService {
         if !self.caller().is_migrator() {
             return Err(ObjectError::PermissionDenied);
         }
+        let mut tx = self.begin().await?;
+        let field = self
+            .import_field_in(tx.as_mut(), api_name, id, input, context)
+            .await?;
+        tx.commit().await?;
+        Ok(field)
+    }
+
+    pub(crate) async fn import_field_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        api_name: &str,
+        id: Uuid,
+        input: CreateField,
+        context: MutationContext,
+    ) -> Result<FieldDefinition, ObjectError> {
         let mut issues = Vec::new();
         let field_api = match crate::naming::custom_api_name("name", &input.name) {
             Ok(name) => Some(name),
@@ -180,7 +196,6 @@ impl ObjectService {
             }
             Err(other) => return Err(other),
         };
-        let mut tx = self.begin().await?;
         tx.lock_metadata().await?;
         let object = tx
             .object_by_api_name(api_name)
@@ -190,8 +205,8 @@ impl ObjectService {
         if let Some(existing) = object.fields.iter().find(|field| field.id == id) {
             return Ok(existing.clone());
         }
-        let field = Box::pin(self.insert_field_in(
-            tx.as_mut(),
+        Box::pin(self.insert_field_in(
+            tx,
             &object,
             field_api,
             crate::Origin::Workspace,
@@ -200,9 +215,7 @@ impl ObjectService {
             context,
             id,
         ))
-        .await?;
-        tx.commit().await?;
-        Ok(field)
+        .await
     }
 
     /// Starts checking an import without writing it (a migration's dry
@@ -412,6 +425,60 @@ pub struct ImportCheck<'a> {
 }
 
 impl ImportCheck<'_> {
+    /// Adds a field as [`ObjectService::import_field`] would, inside the
+    /// check: later batches are checked against it, and it is rolled back
+    /// with the rest.
+    pub async fn import_field(
+        &mut self,
+        api_name: &str,
+        id: Uuid,
+        input: CreateField,
+    ) -> Result<FieldDefinition, ObjectError> {
+        // A refused field leaves nothing behind, a store error included.
+        self.tx.savepoint().await?;
+        let outcome = self
+            .service
+            .import_field_in(
+                self.tx.as_mut(),
+                api_name,
+                id,
+                input,
+                MutationContext::new(Uuid::now_v7()),
+            )
+            .await;
+        self.settle(outcome.is_ok()).await?;
+        outcome
+    }
+
+    async fn settle(&mut self, kept: bool) -> Result<(), ObjectError> {
+        if kept {
+            self.tx.release_savepoint().await
+        } else {
+            self.tx.rollback_to_savepoint().await
+        }
+    }
+
+    /// Adds a validation rule as
+    /// [`ObjectService::import_validation_rule`] would, inside the check.
+    pub async fn import_validation_rule(
+        &mut self,
+        api_name: &str,
+        input: crate::CreateValidationRule,
+    ) -> Result<crate::ValidationRule, ObjectError> {
+        self.tx.savepoint().await?;
+        let outcome = self
+            .service
+            .import_rule_in(
+                self.tx.as_mut(),
+                api_name,
+                input,
+                MutationContext::new(Uuid::now_v7()),
+            )
+            .await;
+        self.settle(outcome.is_ok()).await?;
+        outcome
+    }
+
     /// Imports `records` into the check's transaction as
     /// [`ObjectService::import_records`] would, and answers the records it
     /// would refuse. Unlike an import, a refused record does not stop the
