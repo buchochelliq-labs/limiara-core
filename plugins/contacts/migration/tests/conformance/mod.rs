@@ -522,6 +522,10 @@ async fn custom_fields(
         ("old_code__c".to_owned(), json!("X1")),
     ]);
     let ada = service.create_person(ada, context()).await.expect("ada");
+    // Contacts keeps text as typed; the engine trims it.
+    let mut bea = person("Bea Spaced", None);
+    bea.custom_fields = BTreeMap::from([("badge__c".to_owned(), json!("  B-200 "))]);
+    let bea = service.create_person(bea, context()).await.expect("bea");
     // Disabled after it held a value: Contacts still shows it, frozen.
     let old = &defined["old_code__c"];
     service
@@ -571,6 +575,24 @@ async fn custom_fields(
             ("profile__c", "custom:profile", "long_text", false, 0),
             ("score__c", "custom:score", "number", false, 2),
         ]
+    );
+    assert_eq!(
+        report
+            .people
+            .normalised
+            .iter()
+            .map(|change| (
+                change.public_id.as_str(),
+                change.field.as_str(),
+                change.change
+            ))
+            .collect::<Vec<_>>(),
+        vec![(
+            bea.public_id.as_str(),
+            "custom:badge",
+            contacts_engine_migration::fields::TRIMMED
+        )],
+        "reported, not blocking"
     );
     migration.copy().await.expect("copy");
 
@@ -635,6 +657,11 @@ async fn custom_fields(
     ] {
         assert_eq!(read.values[name], value, "{name}");
     }
+    let spaced = admin
+        .get_record(PERSON, &bea.public_id, false)
+        .await
+        .expect("bea");
+    assert_eq!(spaced.values["custom:badge"], json!("B-200"));
     // What Contacts enforced, the engine does: the frozen field stays as it
     // was, and the limits a field cannot hold are rules.
     let body = |value: serde_json::Value| value.as_object().cloned().expect("body");

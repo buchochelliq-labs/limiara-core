@@ -177,14 +177,19 @@ Delivered:
   names, and other plugins' values under their G6 extension fields
   (`example.loyalty:tier`). The dry run plans every field inside its
   check, reports what each becomes, and refuses a workspace whose fields
-  or values the engine refuses.
+  or values the engine refuses. Text values move as the engine stores
+  text: trimmed, and left out when blank, where Contacts kept them as
+  typed; checksums are taken of what the engine keeps, and the dry run
+  lists each changed value without blocking.
   - **Disabled and archived definitions become read-only fields**
     (decided 2026-11-28). Contacts shows their values but lets nobody
     change them; the engine had no such field, so fields gain `read_only`:
     shown, never changed by any member, administrators included, never
     set by an automation (one that would is refused when defined), set
     only by an import, carried to device replicas, and switched back by an
-    administrator. Such a field is not required and gets no rules.
+    administrator. Such a field is not required and gets no rules. A
+    field an active automation sets cannot become read-only
+    (`409 objects.field_in_use`) until the automation changes.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked

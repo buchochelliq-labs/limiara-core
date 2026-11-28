@@ -238,7 +238,8 @@ each field and the field's `access.edit` is `false`; a write that sets or
 changes one answers `403 records.field_not_writable`, as a field
 permission would, while a write that sends its stored value unchanged
 passes. Set it with `"read_only": true` when creating or changing a field,
-and make the field editable again with `false`. Device replicas carry it
+and make the field editable again with `false`. A field an active
+automation sets cannot become read-only (`409 objects.field_in_use`). Device replicas carry it
 and refuse the same writes. Only the kernel's migrator sets such values,
 which is how Contacts' disabled and archived custom fields, still shown in
 Contacts but frozen, keep their values on the engine.

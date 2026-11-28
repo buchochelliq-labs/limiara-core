@@ -89,6 +89,17 @@ pub struct ObjectReport {
     pub refused: Vec<Refusal>,
     /// What each custom field becomes.
     pub fields: Vec<PlannedField>,
+    /// Values stored as the engine stores them rather than as typed:
+    /// trimmed, or left out when blank. They do not block.
+    pub normalised: Vec<Normalised>,
+}
+
+/// One value the move changes as the engine would store it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Normalised {
+    pub public_id: String,
+    pub field: String,
+    pub change: &'static str,
 }
 
 /// One Contacts custom field as the engine will hold it.
@@ -357,6 +368,8 @@ struct Page {
     long_names: Vec<String>,
     /// For people: the organisations they point at, internal and public id.
     references: BTreeMap<Uuid, String>,
+    /// Values the move stores as the engine does, not as typed.
+    normalised: Vec<Normalised>,
 }
 
 /// One workspace's migration.
@@ -400,28 +413,32 @@ impl Migration {
             .await?;
         tx.commit().await?;
         let activity = by_record(&activity);
+        let mut records = Vec::with_capacity(rows.len());
+        let mut normalised = Vec::new();
+        for row in &rows {
+            let entries = activity.get(row.public_id.as_str());
+            let mut record =
+                organisation_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members);
+            for change in fields::add_values(
+                &mut record.values,
+                &row.custom_fields,
+                &row.extensions,
+                &custom,
+            ) {
+                normalised.push(Normalised {
+                    public_id: row.public_id.clone(),
+                    field: change.field,
+                    change: change.change,
+                });
+            }
+            records.push(record);
+        }
         Ok(Page {
             last: rows.last().map(|row| row.id),
             long_names: Vec::new(),
             references: BTreeMap::new(),
-            records: rows
-                .iter()
-                .map(|row| {
-                    let entries = activity.get(row.public_id.as_str());
-                    let mut record = organisation_record(
-                        row,
-                        entries.map_or(&[][..], Vec::as_slice),
-                        &self.members,
-                    );
-                    fields::add_values(
-                        &mut record.values,
-                        &row.custom_fields,
-                        &row.extensions,
-                        &custom,
-                    );
-                    record
-                })
-                .collect(),
+            records,
+            normalised,
         })
     }
 
@@ -437,6 +454,26 @@ impl Migration {
         let activity = tx.export_activity(self.tenant, "person", &ids).await?;
         tx.commit().await?;
         let activity = by_record(&activity);
+        let mut records = Vec::with_capacity(rows.len());
+        let mut normalised = Vec::new();
+        for row in &rows {
+            let entries = activity.get(row.public_id.as_str());
+            let mut record =
+                person_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members);
+            for change in fields::add_values(
+                &mut record.values,
+                &row.custom_fields,
+                &row.extensions,
+                &custom,
+            ) {
+                normalised.push(Normalised {
+                    public_id: row.public_id.clone(),
+                    field: change.field,
+                    change: change.change,
+                });
+            }
+            records.push(record);
+        }
         Ok(Page {
             last: rows.last().map(|row| row.id),
             long_names: rows
@@ -448,21 +485,8 @@ impl Migration {
                 .iter()
                 .filter_map(|row| row.organisation_id.zip(row.organisation_public_id.clone()))
                 .collect(),
-            records: rows
-                .iter()
-                .map(|row| {
-                    let entries = activity.get(row.public_id.as_str());
-                    let mut record =
-                        person_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members);
-                    fields::add_values(
-                        &mut record.values,
-                        &row.custom_fields,
-                        &row.extensions,
-                        &custom,
-                    );
-                    record
-                })
-                .collect(),
+            records,
+            normalised,
         })
     }
 
@@ -490,7 +514,7 @@ impl Migration {
                 let entries = activity.get(row.public_id.as_str());
                 let mut record =
                     organisation_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members);
-                fields::add_values(
+                let _changes = fields::add_values(
                     &mut record.values,
                     &row.custom_fields,
                     &row.extensions,
@@ -677,6 +701,7 @@ impl Migration {
                 for record in &page.records {
                     count(target, record);
                 }
+                target.normalised.extend(page.normalised);
                 let refused = match check.check(object, page.records).await {
                     Ok(refused) => refused,
                     Err(ObjectError::NotFound) => {

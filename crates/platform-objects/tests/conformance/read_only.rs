@@ -161,6 +161,45 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("now it changes");
     assert_eq!(edited.values[LEGACY], json!("A-2"));
 
+    // --- A field an automation sets does not become read-only -------------
+    admin
+        .create_field(DEAL, field("stage_code", FieldType::Text), context())
+        .await
+        .expect("an editable field");
+    admin
+        .create_automation(
+            DEAL,
+            serde_json::from_value(json!({
+                "name": "stamp_stage", "trigger": "create_or_update", "timing": "before_save",
+                "actions": [{"type": "update_record", "values": [
+                    {"field": "custom:stage_code", "formula": "'S'"}]}]}))
+            .expect("automation"),
+            context(),
+        )
+        .await
+        .expect("an automation setting it");
+    let (deal, _) = admin.describe(DEAL).await.expect("describe");
+    let stage = deal.field("custom:stage_code").expect("stage");
+    assert!(matches!(
+        admin
+            .update_field(
+                DEAL,
+                "custom:stage_code",
+                serde_json::from_value(
+                    json!({"expected_version": stage.version, "read_only": true})
+                )
+                .expect("update"),
+                context(),
+            )
+            .await,
+        Err(ObjectError::Conflict("objects.field_in_use"))
+    ));
+    // So records still save.
+    admin
+        .create_record(DEAL, &body(json!({"name": "Initech"})), context())
+        .await
+        .expect("saves as before");
+
     // --- The migrator adds fields with their identity -----------------------
     let manifest = plugin_contract::Manifest::parse_toml(
         r#"

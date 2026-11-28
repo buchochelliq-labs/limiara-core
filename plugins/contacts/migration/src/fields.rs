@@ -246,39 +246,85 @@ pub fn object_for(target: ContactCustomFieldTarget) -> &'static str {
     }
 }
 
+/// A value the move changes as the engine would store it: Contacts keeps
+/// text as it was typed, the engine trims it and leaves out blank text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// The engine field.
+    pub field: String,
+    pub change: &'static str,
+}
+
+/// Surrounding white space removed.
+pub const TRIMMED: &str = "surrounding spaces removed";
+/// Only white space, so left out.
+pub const BLANK: &str = "blank, left out";
+
+/// Puts `value` under `field` as the engine stores it, and notes any change.
+fn put(values: &mut Map<String, Value>, changes: &mut Vec<Change>, field: String, value: Value) {
+    match value {
+        Value::Null => {}
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                changes.push(Change {
+                    field,
+                    change: BLANK,
+                });
+            } else {
+                if trimmed.len() != text.len() {
+                    changes.push(Change {
+                        field: field.clone(),
+                        change: TRIMMED,
+                    });
+                }
+                values.insert(field, Value::String(trimmed.to_owned()));
+            }
+        }
+        other => {
+            values.insert(field, other);
+        }
+    }
+}
+
 /// Adds a record's custom field values, under their engine names, and the
 /// values other plugins keep on it, under their extension fields'
-/// (`example.loyalty:tier`, ADR 0035 G6). A key with no definition keeps
-/// its Contacts name, so the engine refuses it rather than losing it.
+/// (`example.loyalty:tier`, ADR 0035 G6), each as the engine stores it, so
+/// a record's checksum is that of what the engine keeps. A key with no
+/// definition keeps its Contacts name, so the engine refuses it rather
+/// than losing it. Answers the values it changed.
 pub fn add_values(
     values: &mut Map<String, Value>,
     custom: &BTreeMap<String, Value>,
     extensions: &BTreeMap<String, BTreeMap<String, Value>>,
     plans: &BTreeMap<String, &FieldPlan>,
-) {
+) -> Vec<Change> {
+    let mut changes = Vec::new();
     for (key, value) in custom {
-        if value.is_null() {
-            continue;
-        }
         match plans.get(key) {
-            Some(plan) if plan.json => {
-                values.insert(plan.field.clone(), Value::String(value.to_string()));
+            Some(plan) if plan.json && !value.is_null() => {
+                put(
+                    values,
+                    &mut changes,
+                    plan.field.clone(),
+                    Value::String(value.to_string()),
+                );
             }
-            Some(plan) => {
-                values.insert(plan.field.clone(), value.clone());
-            }
-            None => {
-                values.insert(key.clone(), value.clone());
-            }
+            Some(plan) => put(values, &mut changes, plan.field.clone(), value.clone()),
+            None => put(values, &mut changes, key.clone(), value.clone()),
         }
     }
     for (plugin, fields) in extensions {
         for (key, value) in fields {
-            if !value.is_null() {
-                values.insert(format!("{plugin}:{key}"), value.clone());
-            }
+            put(
+                values,
+                &mut changes,
+                format!("{plugin}:{key}"),
+                value.clone(),
+            );
         }
     }
+    changes
 }
 
 #[cfg(test)]
@@ -419,12 +465,14 @@ mod tests {
             .map(|plan| (plan.definition.clone(), plan))
             .collect();
         let mut values = Map::new();
-        add_values(
+        let changes = add_values(
             &mut values,
             &BTreeMap::from([
                 ("badge__c".to_owned(), json!("B-1")),
                 ("profile__c".to_owned(), json!({"a": 1})),
                 ("gone__c".to_owned(), Value::Null),
+                ("note__c".to_owned(), json!("  spaced ")),
+                ("blank__c".to_owned(), json!("   ")),
             ]),
             &BTreeMap::from([(
                 "example.loyalty".to_owned(),
@@ -437,8 +485,23 @@ mod tests {
             json!({
                 "custom:badge": "B-1",
                 "custom:profile": "{\"a\":1}",
+                "note__c": "spaced",
                 "example.loyalty:tier": "gold",
             })
+        );
+        assert_eq!(
+            changes,
+            vec![
+                Change {
+                    field: "blank__c".into(),
+                    change: BLANK
+                },
+                Change {
+                    field: "note__c".into(),
+                    change: TRIMMED
+                },
+            ],
+            "trimmed as the engine stores text, and reported"
         );
     }
 

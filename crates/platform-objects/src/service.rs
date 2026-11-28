@@ -1201,6 +1201,9 @@ impl ObjectService {
             issues.extend(values::check_governance(&governance));
             field.governance = values::normalise_governance(governance);
         }
+        // A field becoming read-only must not break an automation that sets
+        // it: checked as formula changes are, below.
+        let becoming_read_only = input.read_only == Some(true) && !field.read_only;
         if let Some(read_only) = input.read_only {
             field.read_only = read_only;
         }
@@ -1262,14 +1265,16 @@ impl ObjectService {
                 "roll-up summary fields cannot be required, tracked or defaulted",
             ));
         }
-        // Formulas that use this one must keep working (ADR 0021).
-        let dependents_before = if input.formula.is_some() {
+        // Formulas that use this one must keep working (ADR 0021), and so
+        // must automations that set it when it becomes read-only.
+        let dependents_before = if input.formula.is_some() || becoming_read_only {
             let mut before = crate::rules::compiling_dependents(tx).await?;
             before.remove(&field.id);
             Some(before)
         } else {
             None
         };
+        let input_formula_changed = input.formula.is_some();
         match (input.formula, field.field_type) {
             (Some(formula), FieldType::Formula) => {
                 let formula = formula.trim().to_owned();
@@ -1303,7 +1308,7 @@ impl ObjectService {
         if !tx.update_field(&field, input.expected_version).await? {
             return Err(ObjectError::VersionConflict);
         }
-        let formula_changed = dependents_before.is_some();
+        let formula_changed = input_formula_changed;
         if let Some(before) = dependents_before {
             if !still_working(&before, tx).await? {
                 return Err(ObjectError::Conflict("objects.field_in_use"));
