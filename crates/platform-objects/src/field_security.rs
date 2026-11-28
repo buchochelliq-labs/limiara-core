@@ -102,7 +102,12 @@ impl FieldSecurity {
     /// Role-based field-level security (#316) adds its grants here.
     pub fn field(&self, field: &FieldDefinition) -> FieldAccess {
         let Some(held) = &self.permissions else {
-            return FieldAccess::FULL;
+            // A read-only field is changed by nobody, the platform included
+            // (ADR 0035 slice 3); only an import sets its values.
+            return FieldAccess {
+                read: true,
+                edit: !field.read_only,
+            };
         };
         let holds = |permission: &Option<String>| {
             permission
@@ -112,7 +117,7 @@ impl FieldSecurity {
         let read = holds(&field.read_permission);
         FieldAccess {
             read,
-            edit: read && holds(&field.write_permission),
+            edit: read && !field.read_only && holds(&field.write_permission),
         }
     }
 }
@@ -492,6 +497,7 @@ mod tests {
             read_permission: None,
             write_permission: None,
             governance: Default::default(),
+            read_only: false,
             position: 0,
             status: crate::DefinitionStatus::Active,
             version: 1,

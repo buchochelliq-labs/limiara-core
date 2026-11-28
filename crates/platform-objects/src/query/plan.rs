@@ -1400,6 +1400,7 @@ mod tests {
             read_permission: None,
             write_permission: None,
             governance: Default::default(),
+            read_only: false,
             position: 0,
             status: DefinitionStatus::Active,
             version: 1,

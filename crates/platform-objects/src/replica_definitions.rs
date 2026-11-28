@@ -141,6 +141,7 @@ impl RemoteObject {
                     lookup_filter: field.lookup_filter.clone(),
                     read_permission: field.read_permission.clone(),
                     write_permission: field.write_permission.clone(),
+                    read_only: field.read_only,
                     formula: field.formula.clone(),
                     formula_type: field.formula_type,
                     rollup: field.rollup.as_ref().map(|rollup| RemoteRollup {
@@ -239,6 +240,9 @@ pub struct RemoteField {
     /// them to the member exactly as the server does.
     pub read_permission: Option<String>,
     pub write_permission: Option<String>,
+    /// Shown but never changed (ADR 0035 slice 3): the replica refuses
+    /// writes to it as the server does. Absent from older servers.
+    pub read_only: bool,
     pub position: i32,
     pub version: i64,
 }
@@ -666,6 +670,7 @@ async fn put_field(
                 write_permission: remote.write_permission.clone(),
                 // Governance stays on the server (G9).
                 governance: FieldGovernance::default(),
+                read_only: remote.read_only,
                 formula: remote.formula.clone(),
                 formula_type: remote.formula_type,
                 rollup,
@@ -698,6 +703,7 @@ async fn put_field(
             field.lookup_filter = remote.lookup_filter.clone();
             field.read_permission = remote.read_permission.clone();
             field.write_permission = remote.write_permission.clone();
+            field.read_only = remote.read_only;
             field.reference_object_ids = reference_object_ids;
             field.reference_objects = reference_objects;
             field.formula = remote.formula.clone();

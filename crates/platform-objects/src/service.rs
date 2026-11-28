@@ -825,6 +825,7 @@ impl ObjectService {
             input,
             issues,
             context,
+            Uuid::now_v7(),
         ))
         .await?;
         tx.commit().await?;
@@ -844,6 +845,7 @@ impl ObjectService {
         input: CreateField,
         mut issues: Vec<ValidationIssue>,
         context: MutationContext,
+        id: Uuid,
     ) -> Result<FieldDefinition, ObjectError> {
         let label = values::label("label", &input.label, LABEL_MAX)
             .map_err(|issue| issues.push(issue))
@@ -930,7 +932,7 @@ impl ObjectService {
         };
         let now = Utc::now();
         let mut field = FieldDefinition {
-            id: Uuid::now_v7(),
+            id,
             object_id: object.id,
             api_name: field_api,
             label,
@@ -956,6 +958,7 @@ impl ObjectService {
             read_permission,
             write_permission,
             governance,
+            read_only: input.read_only,
             formula: shape.formula,
             formula_type: rollup
                 .as_ref()
@@ -1197,6 +1200,9 @@ impl ObjectService {
         if let Some(governance) = input.governance {
             issues.extend(values::check_governance(&governance));
             field.governance = values::normalise_governance(governance);
+        }
+        if let Some(read_only) = input.read_only {
+            field.read_only = read_only;
         }
         if let Some(track) = input.track_history {
             field.track_history = track;
@@ -4060,6 +4066,7 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         read_permission,
         write_permission,
         governance,
+        read_only,
     } = input;
     field.field_type == FieldType::RelatedTo
         && reference_objects.is_some()
@@ -4078,6 +4085,7 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         && read_permission.is_none()
         && write_permission.is_none()
         && governance.is_none()
+        && read_only.is_none()
 }
 
 /// The active objects a related-to field's allowlist names, in its order,

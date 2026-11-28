@@ -19,8 +19,8 @@
 use crate::service::{stored_index, MutationContext, ObjectService};
 use crate::values::apply_values;
 use crate::{
-    ChangeKind, FieldType, HistoryEntry, HistoryKind, ObjectDefinition, ObjectError, ObjectTx,
-    Record, RecordChange, ValidationIssue,
+    ChangeKind, CreateField, FieldDefinition, FieldType, HistoryEntry, HistoryKind,
+    ObjectDefinition, ObjectError, ObjectTx, Record, RecordChange, ValidationIssue,
 };
 use chrono::{DateTime, Utc};
 use platform_audit::AuditEvent;
@@ -152,6 +152,57 @@ impl ObjectService {
         }
         tx.commit().await?;
         Ok(found)
+    }
+
+    /// Adds a workspace field to an object with the id it had elsewhere
+    /// (ADR 0035 §2: a Contacts custom field keeps its definition id), as
+    /// [`ObjectService::create_field`] would, but on any active object,
+    /// suspended and dormant ones included: that is when a plugin's fields
+    /// move in. Asked again with the same id, it answers the field already
+    /// there and changes nothing, so a restarted migration repeats it
+    /// safely. Only the kernel's migrator may call it.
+    pub async fn import_field(
+        &self,
+        api_name: &str,
+        id: Uuid,
+        input: CreateField,
+        context: MutationContext,
+    ) -> Result<FieldDefinition, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut issues = Vec::new();
+        let field_api = match crate::naming::custom_api_name("name", &input.name) {
+            Ok(name) => Some(name),
+            Err(ObjectError::Validation(found)) => {
+                issues.extend(found);
+                None
+            }
+            Err(other) => return Err(other),
+        };
+        let mut tx = self.begin().await?;
+        tx.lock_metadata().await?;
+        let object = tx
+            .object_by_api_name(api_name)
+            .await?
+            .filter(|object| object.status == crate::DefinitionStatus::Active)
+            .ok_or(ObjectError::NotFound)?;
+        if let Some(existing) = object.fields.iter().find(|field| field.id == id) {
+            return Ok(existing.clone());
+        }
+        let field = Box::pin(self.insert_field_in(
+            tx.as_mut(),
+            &object,
+            field_api,
+            crate::Origin::Workspace,
+            input,
+            issues,
+            context,
+            id,
+        ))
+        .await?;
+        tx.commit().await?;
+        Ok(field)
     }
 
     /// Starts checking an import without writing it (a migration's dry

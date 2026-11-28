@@ -162,6 +162,9 @@ struct FieldBody {
     read_permission: Option<String>,
     #[serde(default)]
     write_permission: Option<String>,
+    /// Absent from servers before read-only fields (ADR 0035 slice 3).
+    #[serde(default)]
+    read_only: bool,
     #[serde(default)]
     formula: Option<String>,
     #[serde(default)]
@@ -305,6 +308,7 @@ pub fn remote_object(
                 lookup_filter: field.lookup_filter,
                 read_permission: field.read_permission,
                 write_permission: field.write_permission,
+                read_only: field.read_only,
                 formula: field.formula,
                 formula_type: field.formula_type,
                 rollup: field.rollup.map(|rollup| RemoteRollup {

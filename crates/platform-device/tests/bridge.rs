@@ -196,6 +196,7 @@ impl World {
                     read_permission: None,
                     write_permission: None,
                     governance: Default::default(),
+                    read_only: false,
                 },
                 context(),
             )
@@ -684,6 +685,7 @@ async fn quick_actions_reach_the_device_and_run_offline() {
                 read_permission: None,
                 write_permission: None,
                 governance: Default::default(),
+                read_only: false,
             },
             context(),
         )
@@ -1219,6 +1221,7 @@ async fn lookups_restored_on_the_server_reach_the_replica() {
                 read_permission: None,
                 write_permission: None,
                 governance: Default::default(),
+                read_only: false,
             },
             context(),
         )
