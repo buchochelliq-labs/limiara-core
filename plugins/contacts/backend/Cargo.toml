@@ -24,6 +24,7 @@ platform-jobs.workspace = true
 async-trait.workspace = true
 platform-db.workspace = true
 platform-extensions.workspace = true
+platform-objects.workspace = true
 platform-storage.workspace = true
 platform-id.workspace = true
 platform-permissions.workspace = true

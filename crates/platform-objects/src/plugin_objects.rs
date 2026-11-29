@@ -816,7 +816,9 @@ fn split_optional(manifest: &Manifest, field: &ObjectFieldDecl) -> (Vec<String>,
 /// The engine field an ADR 0012 extension declaration stands for (ADR 0035
 /// G6): text up to 255 characters stays text and longer becomes long text,
 /// numbers, booleans and dates keep their type, and a choice is a picklist.
-/// The read and write permissions are the extending plugin's.
+/// The read and write permissions are the extending plugin's. Values are
+/// indexed, long text aside, because the host's API filters its records by
+/// any extension field (ADR 0012 §3, ADR 0035 §3).
 fn extension_field(declared: &plugin_contract::ExtensionFieldDecl) -> ObjectFieldDecl {
     use plugin_contract::ExtensionFieldType as Kind;
     use plugin_contract::ObjectFieldType as Type;
@@ -840,7 +842,7 @@ fn extension_field(declared: &plugin_contract::ExtensionFieldDecl) -> ObjectFiel
         description: declared.description.clone(),
         required: false,
         unique: false,
-        indexed: false,
+        indexed: field_type != Type::LongText,
         searchable: false,
         track_history: false,
         max_length: matches!(field_type, Type::Text | Type::LongText).then_some(length),

@@ -232,3 +232,13 @@ which runs the same steps without a request's time limit.
 | `500 contacts.migration_state` | The state row holds a checkpoint this tool did not write |
 | `503 contacts.migration_unavailable` | A store failed; running the step again is safe |
 
+### After cutover
+
+Once a workspace is in the `engine` phase, the v1 reads keep their shapes
+and codes but are served by the engine as the caller: object permissions,
+sharing and field permissions apply as on any engine read. Two things
+differ from before cutover: a person's `full_name` is composed from the
+first and last name, with white space collapsed, and list cursors issued
+before cutover answer `400 contacts.cursor_invalid`, so a client starts
+the list again. Writes over the engine follow in a later release.
+

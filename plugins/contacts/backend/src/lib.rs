@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod authorization;
+pub mod engine;
 pub mod events;
 pub mod extension_host;
 mod model;
