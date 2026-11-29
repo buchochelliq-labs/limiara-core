@@ -187,7 +187,7 @@ export type Member = {id: string; name: string; managerId: string | null};
 /** One tracked change (ADR 0017). `field` is `name`, `owner` or a field API name for changes. */
 export type HistoryEntry = {
   id: string;
-  kind: 'created' | 'changed' | 'deleted' | 'undeleted' | 'archived' | 'unarchived';
+  kind: 'created' | 'changed' | 'updated' | 'deleted' | 'undeleted' | 'archived' | 'unarchived';
   field: string | null;
   oldValue: unknown;
   newValue: unknown;

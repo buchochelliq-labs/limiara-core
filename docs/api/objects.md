@@ -1384,7 +1384,8 @@ Objects with `track_history` keep each record's lifecycle, name and owner
 changes; fields with `track_history` also keep their old and new values
 (ADR 0017). `GET /objects/{api_name}/records/{id}/history` returns entries
 newest first with `kind` (`created`, `changed`, `deleted`, `undeleted`,
-`archived`, `unarchived`),
+`archived`, `unarchived`, or `updated` for a change recorded without its
+fields, as history migrated from Contacts' timeline is),
 `field`, `old_value`, `new_value`, `changed_at` and `changed_by`; owner
 changes also carry `old_user` and `new_user`. `related` names lookup values
 the caller can see, and `cursor` and `limit` (1 to 200) page through older

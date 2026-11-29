@@ -1,6 +1,7 @@
 //! The Contacts-to-engine migration on every backend pair (ADR 0035 §2):
 //! the dry run, a blocked start, a copy that resumes after an
-//! interruption, and the copied records as the engine serves them.
+//! interruption, verification, a catch-up with later changes, and the
+//! copied records as the engine serves them.
 
 #![allow(dead_code)]
 
@@ -10,9 +11,9 @@ use contacts_plugin::store::{Actor, ContactsStore};
 use contacts_plugin::{
     ContactCustomFieldTarget, ContactCustomFieldType, ContactsAuthorization,
     ContactsMutationContext, ContactsService, CreateCustomFieldDefinition, CreateOrganisation,
-    CreatePerson, DataClassification, EngineMigration, EngineMigrationPhase, UpdatePerson,
-    ORGANISATIONS_READ_PERMISSION, ORGANISATIONS_WRITE_PERMISSION, PEOPLE_READ_PERMISSION,
-    PEOPLE_WRITE_PERMISSION, SETTINGS_MANAGE_PERMISSION,
+    CreatePerson, DataClassification, EngineMigration, EngineMigrationPhase, UpdateOrganisation,
+    UpdatePerson, ORGANISATIONS_READ_PERMISSION, ORGANISATIONS_WRITE_PERMISSION,
+    PEOPLE_READ_PERMISSION, PEOPLE_WRITE_PERMISSION, SETTINGS_MANAGE_PERMISSION,
 };
 use platform_objects::*;
 use plugin_contract::Manifest;
@@ -87,11 +88,25 @@ async fn install(objects: &Arc<dyn ObjectStore>, tenant: Uuid, member: Uuid) {
         .expect("enable");
 }
 
+/// Writes one activity entry now, as Contacts' projection worker does
+/// after a change: `(tenant, entity type, public id, entity version)`.
+pub type WriteActivity = Arc<
+    dyn Fn(
+            Uuid,
+            &'static str,
+            String,
+            i64,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
 pub async fn run(
     store: Arc<dyn ContactsStore>,
     objects: Arc<dyn ObjectStore>,
     tenant: Uuid,
     other_tenant: Uuid,
+    write_activity: WriteActivity,
 ) {
     let member = Uuid::now_v7();
     let former = Uuid::now_v7();
@@ -284,6 +299,153 @@ pub async fn run(
         Err(MigrationError::Phase(EngineMigrationPhase::Copied))
     ));
 
+    // --- Verified as copied ---------------------------------------------
+    let verified = migration.verify().await.expect("verify");
+    assert!(verified.passed, "the copy matches: {verified:?}");
+    assert_eq!(
+        verified.people.contacts,
+        StateCounts {
+            active: 3,
+            archived: 1,
+            deleted: 1
+        }
+    );
+    assert_eq!(verified.people.contacts_digest, copied.state.people);
+
+    // --- Contacts moves on; verification sees how ------------------------
+    let acme_renamed = service
+        .update_organisation(
+            &acme.public_id,
+            UpdateOrganisation {
+                expected_version: acme.version,
+                name: "Acme Ltd".into(),
+                email: None,
+                telephone: None,
+                custom_fields: BTreeMap::new(),
+            },
+            context(),
+        )
+        .await
+        .expect("rename");
+    let plato_now = service
+        .archive_person(&plato.public_id, plato.version, context())
+        .await
+        .expect("archive plato");
+    let peter_now = service
+        .delete_person(&peter.public_id, peter.version, context())
+        .await
+        .expect("bin peter");
+    let hooli = service
+        .create_organisation(organisation("Hooli"), context())
+        .await
+        .expect("hooli");
+    let grace = service
+        .create_person(person("Grace Hopper", Some(&hooli.public_id)), context())
+        .await
+        .expect("grace");
+    // A record Contacts no longer holds, as after a purge.
+    let ghost = {
+        let mut ghost = person_record(&plato, &[], &members);
+        ghost.id = Uuid::now_v7();
+        let plato_id = platform_id::PublicId::parse(&plato.public_id).expect("id");
+        ghost.public_id = platform_id::PublicId::new(plato_id.prefix(), 90)
+            .expect("id")
+            .as_str()
+            .to_owned();
+        ghost
+    };
+    engine
+        .import_records(
+            PERSON,
+            vec![ghost.clone()],
+            0,
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("ghost");
+    let behind = migration.verify().await.expect("verify");
+    assert!(!behind.passed);
+    assert_eq!(behind.organisations.different, vec![acme.public_id.clone()]);
+    assert_eq!(behind.organisations.missing, vec![hooli.public_id.clone()]);
+    let mut different = behind.people.different.clone();
+    different.sort();
+    let mut expected = vec![plato.public_id.clone(), peter.public_id.clone()];
+    expected.sort();
+    assert_eq!(different, expected);
+    assert_eq!(behind.people.missing, vec![grace.public_id.clone()]);
+    assert_eq!(behind.people.extra, vec![ghost.public_id.clone()]);
+
+    // --- A catch-up brings the engine level ------------------------------
+    let caught = migration.catch_up().await.expect("catch up");
+    assert!(caught.settled);
+    assert_eq!(
+        caught.passes,
+        vec![PassReport {
+            organisations: ObjectChanges {
+                added: 1,
+                replaced: 1,
+                removed: 0
+            },
+            people: ObjectChanges {
+                added: 1,
+                replaced: 2,
+                removed: 1
+            },
+        }],
+        "one pass: fewer than {CATCH_UP_SETTLED} changes"
+    );
+    let verified = migration.verify().await.expect("verify");
+    assert!(verified.passed, "level again: {verified:?}");
+    // A second catch-up finds nothing.
+    let again = migration.catch_up().await.expect("again");
+    assert_eq!(again.passes, vec![PassReport::default()]);
+    let state = migration.state().await.expect("state").expect("written");
+    assert_eq!(state.phase, EngineMigrationPhase::Copied);
+    assert_eq!(state.checkpoint["catch_up_passes"], json!(2));
+    assert_eq!(
+        state.checkpoint["verified"],
+        json!(false),
+        "a catch-up after the verification unsettles it"
+    );
+    // Activity Contacts records after the catch-up compared the record:
+    // the record is unchanged, but the engine lacks the entry.
+    write_activity(
+        tenant,
+        "organisation",
+        acme.public_id.clone(),
+        acme_renamed.version,
+    )
+    .await;
+    let short = migration.verify().await.expect("verify");
+    assert!(!short.passed);
+    assert_eq!(
+        short.organisations.history_short,
+        vec![acme.public_id.clone()]
+    );
+    assert!(short.organisations.different.is_empty());
+    let late = migration.catch_up().await.expect("late activity");
+    assert_eq!(late.passes[0].organisations.replaced, 1);
+    assert_eq!(late.passes[0].total(), 1);
+    assert!(migration.verify().await.expect("verify").passed);
+    let again = migration.catch_up().await.expect("again");
+    assert_eq!(again.passes, vec![PassReport::default()], "sent once");
+    // Only a copied workspace catches up or verifies.
+    let fresh = Migration::new(
+        store.clone(),
+        objects.clone(),
+        Uuid::now_v7(),
+        member,
+        members.clone(),
+    );
+    assert!(matches!(
+        fresh.catch_up().await,
+        Err(MigrationError::Phase(EngineMigrationPhase::Legacy))
+    ));
+    assert!(matches!(
+        fresh.verify().await,
+        Err(MigrationError::Phase(EngineMigrationPhase::Legacy))
+    ));
+
     // --- The engine holds them, as ADR 0035 §1 maps them -----------------
     let installer = ObjectService::new(
         objects.clone(),
@@ -308,6 +470,49 @@ pub async fn run(
                 .collect(),
             Vec::new(),
         ),
+    );
+    let read = admin
+        .get_record(ORGANISATION, &acme.public_id, true)
+        .await
+        .expect("acme");
+    assert_eq!(read.name, "Acme Ltd");
+    assert_eq!(read.version, acme_renamed.version);
+    let (history, _) = admin
+        .record_history(ORGANISATION, &acme.public_id, None, None)
+        .await
+        .expect("history");
+    assert_eq!(
+        history.entries.len(),
+        1,
+        "the late entry; the earlier batch brought none"
+    );
+    let read = admin
+        .get_record(PERSON, &grace.public_id, true)
+        .await
+        .expect("grace");
+    assert_eq!(
+        read.values["platform.contacts:organisation"],
+        json!(hooli.public_id)
+    );
+    assert!(admin
+        .get_record(PERSON, &ghost.public_id, true)
+        .await
+        .is_err());
+    let read = admin
+        .get_record(PERSON, &peter.public_id, true)
+        .await
+        .expect("peter");
+    assert_eq!(
+        read.deleted_at.map(micros),
+        peter_now.deleted_at.map(micros)
+    );
+    let read = admin
+        .get_record(PERSON, &plato.public_id, true)
+        .await
+        .expect("plato");
+    assert_eq!(
+        read.archived_at.map(micros),
+        plato_now.archived_at.map(micros)
     );
     let read = admin
         .get_record(PERSON, &ada.public_id, true)
@@ -384,8 +589,8 @@ pub async fn run(
         platform_id::PublicId::parse(&next.public_id)
             .expect("id")
             .sequence(),
-        Some(6),
-        "five people were numbered in Contacts"
+        Some(91),
+        "past every id Contacts issued, and every id imported, removed or not"
     );
 
     // --- An empty workspace without the engine objects is not ready ------

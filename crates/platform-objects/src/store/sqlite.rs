@@ -1019,6 +1019,39 @@ CREATE TABLE plugin_extensions (
 ALTER TABLE field_definitions ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
 "#,
     },
+    // A history kind for a change recorded without its values (ADR 0035
+    // §2), rebuilt as 0031 rebuilt it.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0046_history_updated",
+        sql: r#"
+CREATE TABLE record_history_next (
+  tenant_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('created', 'changed', 'updated', 'deleted', 'undeleted',
+    'archived', 'unarchived')),
+  field TEXT,
+  old_value TEXT CHECK (old_value IS NULL OR json_valid(old_value)),
+  new_value TEXT CHECK (new_value IS NULL OR json_valid(new_value)),
+  changed_at TEXT NOT NULL,
+  changed_by TEXT,
+  correlation_id TEXT,
+  source_kind TEXT CHECK (source_kind IN ('web', 'api_client', 'device', 'automation',
+    'quick_action', 'assistant', 'import', 'system')),
+  source_detail TEXT CHECK (source_detail IS NULL
+    OR (source_kind IS NOT NULL AND length(source_detail) BETWEEN 1 AND 64)),
+  PRIMARY KEY (tenant_id, id),
+  CHECK ((kind = 'changed') = (field IS NOT NULL))
+);
+INSERT INTO record_history_next SELECT tenant_id, id, record_id, object_id, kind, field, old_value,
+  new_value, changed_at, changed_by, correlation_id, source_kind, source_detail FROM record_history;
+DROP TABLE record_history;
+ALTER TABLE record_history_next RENAME TO record_history;
+CREATE INDEX record_history_record_idx ON record_history (tenant_id, record_id, changed_at DESC, id DESC);
+"#,
+    },
 ];
 
 #[derive(Clone)]

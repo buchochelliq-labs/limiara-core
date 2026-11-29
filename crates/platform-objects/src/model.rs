@@ -1024,6 +1024,10 @@ pub struct RecordPage {
 pub enum HistoryKind {
     Created,
     Changed,
+    /// The record changed, but which fields and how was not recorded:
+    /// history brought in from a source that kept only that it was updated,
+    /// by whom and when (ADR 0035 §2). It names no field.
+    Updated,
     Deleted,
     Undeleted,
     /// The record was archived (ADR 0035 G1): a lifecycle entry.
@@ -1037,6 +1041,7 @@ impl HistoryKind {
         match self {
             Self::Created => "created",
             Self::Changed => "changed",
+            Self::Updated => "updated",
             Self::Deleted => "deleted",
             Self::Undeleted => "undeleted",
             Self::Archived => "archived",
@@ -1048,6 +1053,7 @@ impl HistoryKind {
         match value {
             "created" => Some(Self::Created),
             "changed" => Some(Self::Changed),
+            "updated" => Some(Self::Updated),
             "deleted" => Some(Self::Deleted),
             "undeleted" => Some(Self::Undeleted),
             "archived" => Some(Self::Archived),

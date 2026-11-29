@@ -127,14 +127,25 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     acme.created_by = Some(owner);
     acme.updated_at = earlier + Duration::days(30);
     acme.updated_by = Some(owner);
-    acme.history = vec![ImportedHistory {
-        kind: HistoryKind::Created,
-        field: None,
-        old_value: None,
-        new_value: None,
-        changed_at: earlier,
-        changed_by: Some(owner),
-    }];
+    acme.history = vec![
+        ImportedHistory {
+            kind: HistoryKind::Created,
+            field: None,
+            old_value: None,
+            new_value: None,
+            changed_at: earlier,
+            changed_by: Some(owner),
+        },
+        // A change the source kept without its values.
+        ImportedHistory {
+            kind: HistoryKind::Updated,
+            field: None,
+            old_value: None,
+            new_value: None,
+            changed_at: earlier + Duration::days(30),
+            changed_by: Some(owner),
+        },
+    ];
     let mut shelved = record(&org.key_prefix, 42, json!({"name": "Shelved"}), earlier);
     shelved.archived_at = Some(earlier + Duration::days(1));
     let mut binned = record(&org.key_prefix, 43, json!({"name": "Binned"}), earlier);
@@ -181,13 +192,23 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .record_history(ORG, &acme.public_id, None, None)
         .await
         .expect("history");
-    assert_eq!(history.entries.len(), 1);
-    assert_eq!(history.entries[0].changed_at, earlier);
-    assert_eq!(history.entries[0].changed_by, Some(owner));
     assert_eq!(
-        history.entries[0].source.as_ref().map(|source| source.kind),
-        Some(SourceKind::System)
+        history
+            .entries
+            .iter()
+            .map(|entry| (entry.kind, entry.changed_at))
+            .collect::<Vec<_>>(),
+        vec![
+            (HistoryKind::Updated, earlier + Duration::days(30)),
+            (HistoryKind::Created, earlier)
+        ],
+        "newest first, at the source's times"
     );
+    assert!(history.entries.iter().all(|entry| {
+        entry.changed_by == Some(owner)
+            && entry.field.is_none()
+            && entry.source.as_ref().map(|source| source.kind) == Some(SourceKind::System)
+    }));
     // The change log carries them; the binned one as deleted.
     let changes = admin
         .list_changes(None, Some(200), Some(ORG))

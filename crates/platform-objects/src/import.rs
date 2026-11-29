@@ -32,6 +32,15 @@ use uuid::Uuid;
 pub const IMPORT_BATCH_MAX: usize = 500;
 /// The audit action each import batch leaves.
 pub const RECORDS_IMPORTED_ACTION: &str = "objects.records.imported";
+/// The audit action each catch-up batch leaves.
+pub const RECORDS_REIMPORTED_ACTION: &str = "objects.records.reimported";
+/// The audit action removing records whose source was purged leaves.
+pub const IMPORTED_REMOVED_ACTION: &str = "objects.records.import_removed";
+/// The record to replace or remove is not one of the object's, or has
+/// another public id.
+pub const IMPORT_MISSING: &str = "records.import_missing";
+/// A record outside the removal still points to one being removed.
+pub const IMPORT_REFERENCED: &str = "records.import_referenced";
 /// A record with this internal or public id already exists.
 pub const IMPORT_EXISTS: &str = "records.import_exists";
 /// The object is a detail or summarises details: importing into it would
@@ -90,6 +99,231 @@ impl ObjectService {
         source_sequence: u64,
         context: MutationContext,
     ) -> Result<ImportReport, ObjectError> {
+        self.import_batch(api_name, records, source_sequence, context, Mode::Insert)
+            .await
+    }
+
+    /// Replaces records an earlier import wrote with how they are now at
+    /// the source (a migration's catch-up), all or none: values, owner,
+    /// stamps, version and archive and recycle-bin state are the source's,
+    /// and `history` holds only entries the source added since. Each
+    /// record must already be one of the object's, with the same public
+    /// id; as with an import, no rules or automations run and the batch
+    /// leaves one audit entry. Only the kernel's migrator may call it.
+    pub async fn replace_imported_records(
+        &self,
+        api_name: &str,
+        records: Vec<ImportedRecord>,
+        source_sequence: u64,
+        context: MutationContext,
+    ) -> Result<ImportReport, ObjectError> {
+        self.import_batch(api_name, records, source_sequence, context, Mode::Replace)
+            .await
+    }
+
+    /// Removes for good records an earlier import wrote whose source has
+    /// since purged them (a migration's catch-up), all or none, in any
+    /// state, with what a purge removes alongside a record. A record
+    /// outside the removal that still points to one of them is refused
+    /// (`records.import_referenced`): the catch-up replaces it first with
+    /// the source's cleared value. Replicas learn of it as of a purge. Only
+    /// the kernel's migrator may call it.
+    pub async fn remove_imported_records(
+        &self,
+        api_name: &str,
+        ids: &[Uuid],
+        context: MutationContext,
+    ) -> Result<u64, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        if ids.len() > IMPORT_BATCH_MAX {
+            return Err(ObjectError::invalid(
+                "ids",
+                "records.import_batch_too_large",
+                format!("remove at most {IMPORT_BATCH_MAX} records at a time"),
+            ));
+        }
+        let going: BTreeSet<Uuid> = ids.iter().copied().collect();
+        let mut tx = self.begin().await?;
+        tx.lock_metadata().await?;
+        let object = tx
+            .object_by_api_name(api_name)
+            .await?
+            .filter(|object| object.status == crate::DefinitionStatus::Active)
+            .ok_or(ObjectError::NotFound)?;
+        tx.lock_object(object.id, true).await?;
+        let mut public_ids = Vec::with_capacity(going.len());
+        for id in &going {
+            tx.lock_record(*id, true).await?;
+            let record = tx
+                .record_by_id(*id)
+                .await?
+                .filter(|record| record.object_id == object.id)
+                .ok_or(ObjectError::Conflict(IMPORT_MISSING))?;
+            // A purge takes only records in the recycle bin; one the source
+            // deleted and purged between passes passes through it here, in
+            // the same transaction, so nothing ever sees it there.
+            if record.deleted_at.is_none() {
+                let binned = Record {
+                    deleted_at: Some(Utc::now()),
+                    ..record.clone()
+                };
+                if !tx.update_record(&binned, record.version).await? {
+                    return Err(ObjectError::VersionConflict);
+                }
+            }
+            public_ids.push(record.public_id);
+        }
+        for id in &going {
+            let outside = tx
+                .referencing_all(*id)
+                .await?
+                .into_iter()
+                .any(|(_, referencing)| !going.contains(&referencing));
+            if outside {
+                return Err(ObjectError::Conflict(IMPORT_REFERENCED));
+            }
+        }
+        let ordered: Vec<Uuid> = going.into_iter().collect();
+        let removed = tx.purge_records(&ordered).await?;
+        if removed != ordered.len() as u64 {
+            return Err(ObjectError::Invariant);
+        }
+        if removed > 0 {
+            tx.note_purge().await?;
+        }
+        let evidence = self.evidence(context);
+        let mut audit = AuditEvent::with_context(
+            Some(evidence.tenant_id),
+            evidence.actor_id,
+            evidence.correlation_id,
+            evidence.causation_id,
+            IMPORTED_REMOVED_ACTION,
+            format!("object:{}", object.api_name),
+            json!({
+                "object": object.api_name,
+                "removed": removed,
+                "records": public_ids,
+                "source": crate::MutationSource::system(),
+            }),
+        );
+        audit.occurred_at = Utc::now();
+        tx.append_audit(&audit).await?;
+        tx.commit().await?;
+        Ok(removed)
+    }
+
+    /// Every record id of the object, in any state, in id order, so a
+    /// migration can find what the source no longer holds and verify the
+    /// rest. Only the kernel's migrator may ask.
+    pub async fn imported_record_ids(&self, api_name: &str) -> Result<Vec<Uuid>, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let object = tx
+            .object_by_api_name(api_name)
+            .await?
+            .ok_or(ObjectError::NotFound)?;
+        let mut ids = tx.record_ids(object.id).await?;
+        tx.commit().await?;
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    /// How many history entries each of `ids` has, so a migration can send
+    /// the entries a source added after a record was last copied, however
+    /// late they were written. Ids that are not records are left out. Only
+    /// the kernel's migrator may ask.
+    pub async fn imported_history_counts(
+        &self,
+        ids: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, u64>, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        if ids.len() > IMPORT_BATCH_MAX {
+            return Err(ObjectError::invalid(
+                "ids",
+                "records.import_batch_too_large",
+                format!("ask about at most {IMPORT_BATCH_MAX} records at a time"),
+            ));
+        }
+        const PAGE: u16 = 500;
+        let mut tx = self.begin().await?;
+        let mut counts = BTreeMap::new();
+        for id in ids {
+            if tx.record_by_id(*id).await?.is_none() {
+                continue;
+            }
+            let mut count = 0u64;
+            let mut before = None;
+            loop {
+                let page = tx.record_history(*id, before, PAGE).await?;
+                let more = page.len() > usize::from(PAGE);
+                let taken = page.len().min(usize::from(PAGE));
+                count += taken as u64;
+                match page.get(taken.wrapping_sub(1)) {
+                    Some(last) if more => before = Some((last.changed_at, last.id)),
+                    _ => break,
+                }
+            }
+            counts.insert(*id, count);
+        }
+        tx.commit().await?;
+        Ok(counts)
+    }
+
+    /// The object's definition as stored, fields included, in any status,
+    /// so a migration can compare the fields it imported with the source's
+    /// definitions. Only the kernel's migrator may read it.
+    pub async fn imported_object(&self, api_name: &str) -> Result<ObjectDefinition, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let object = tx
+            .object_by_api_name(api_name)
+            .await?
+            .ok_or(ObjectError::NotFound)?;
+        tx.commit().await?;
+        Ok(object)
+    }
+
+    /// The records among `ids`, in any state and as stored, for a
+    /// migration to compare with the source; ids that are not records are
+    /// left out. Only the kernel's migrator may read them.
+    pub async fn imported_records(&self, ids: &[Uuid]) -> Result<Vec<Record>, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        if ids.len() > IMPORT_BATCH_MAX {
+            return Err(ObjectError::invalid(
+                "ids",
+                "records.import_batch_too_large",
+                format!("read at most {IMPORT_BATCH_MAX} records at a time"),
+            ));
+        }
+        let mut tx = self.begin().await?;
+        let mut records = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(record) = tx.record_by_id(*id).await? {
+                records.push(record);
+            }
+        }
+        tx.commit().await?;
+        Ok(records)
+    }
+
+    async fn import_batch(
+        &self,
+        api_name: &str,
+        records: Vec<ImportedRecord>,
+        source_sequence: u64,
+        context: MutationContext,
+        mode: Mode,
+    ) -> Result<ImportReport, ObjectError> {
         if !self.caller().is_migrator() {
             return Err(ObjectError::PermissionDenied);
         }
@@ -106,7 +340,15 @@ impl ObjectService {
         let mut ids = Vec::with_capacity(records.len());
         for (position, imported) in records.into_iter().enumerate() {
             let sequence = self
-                .import_one(tx.as_mut(), &object, position, imported, context, &mut ids)
+                .import_one(
+                    tx.as_mut(),
+                    &object,
+                    position,
+                    imported,
+                    context,
+                    mode,
+                    &mut ids,
+                )
                 .await?;
             highest = highest.max(sequence);
         }
@@ -117,7 +359,10 @@ impl ObjectService {
             evidence.actor_id,
             evidence.correlation_id,
             evidence.causation_id,
-            RECORDS_IMPORTED_ACTION,
+            match mode {
+                Mode::Insert => RECORDS_IMPORTED_ACTION,
+                Mode::Replace => RECORDS_REIMPORTED_ACTION,
+            },
             format!("object:{}", object.api_name),
             json!({
                 "object": object.api_name,
@@ -234,6 +479,7 @@ impl ObjectService {
     }
 
     /// Writes one record and returns its public id's sequence.
+    #[allow(clippy::too_many_arguments)]
     async fn import_one(
         &self,
         tx: &mut dyn ObjectTx,
@@ -241,6 +487,7 @@ impl ObjectService {
         position: usize,
         imported: ImportedRecord,
         context: MutationContext,
+        mode: Mode,
         ids: &mut Vec<String>,
     ) -> Result<u64, ObjectError> {
         let at = |field: &str| format!("records/{position}/{field}");
@@ -284,11 +531,27 @@ impl ObjectService {
                 "updated no earlier than created",
             ));
         }
-        if tx.record_by_id(imported.id).await?.is_some()
-            || tx.record_by_public_id(&imported.public_id).await?.is_some()
-        {
-            return Err(ObjectError::Conflict(IMPORT_EXISTS));
-        }
+        let replacing = match mode {
+            Mode::Insert => {
+                if tx.record_by_id(imported.id).await?.is_some()
+                    || tx.record_by_public_id(&imported.public_id).await?.is_some()
+                {
+                    return Err(ObjectError::Conflict(IMPORT_EXISTS));
+                }
+                None
+            }
+            Mode::Replace => {
+                tx.lock_record(imported.id, true).await?;
+                let existing = tx
+                    .record_by_id(imported.id)
+                    .await?
+                    .filter(|existing| {
+                        existing.object_id == object.id && existing.public_id == imported.public_id
+                    })
+                    .ok_or(ObjectError::Conflict(IMPORT_MISSING))?;
+                Some(existing)
+            }
+        };
         // Values are checked as a write checks them; rules and automations,
         // which judge new edits, do not run.
         let change =
@@ -323,7 +586,26 @@ impl ObjectService {
             deleted_at: imported.deleted_at,
         };
         let references = imported_references(tx, object, &record, position).await?;
-        tx.insert_record(&record).await?;
+        let kind = match &replacing {
+            None => {
+                tx.insert_record(&record).await?;
+                if record.deleted_at.is_some() {
+                    ChangeKind::Deleted
+                } else {
+                    ChangeKind::Created
+                }
+            }
+            Some(existing) => {
+                if !tx.update_record(&record, existing.version).await? {
+                    return Err(ObjectError::VersionConflict);
+                }
+                match (existing.deleted_at, record.deleted_at) {
+                    (None, Some(_)) => ChangeKind::Deleted,
+                    (Some(_), None) => ChangeKind::Undeleted,
+                    _ => ChangeKind::Updated,
+                }
+            }
+        };
         tx.replace_index(
             record.id,
             &stored_index(
@@ -343,11 +625,7 @@ impl ObjectService {
             record_id: record.id,
             object_id: object.id,
             public_id: record.public_id.clone(),
-            kind: if record.deleted_at.is_some() {
-                ChangeKind::Deleted
-            } else {
-                ChangeKind::Created
-            },
+            kind,
             fields,
             changed_at: record.touched_at,
             changed_by: self.caller().actor(),
@@ -379,9 +657,13 @@ impl ObjectService {
     }
 }
 
-/// The records an imported record's lookups and related-to fields point
-/// at: an existing record of an object the field allows, whatever its
-/// state, as the source had it. Targets are imported first.
+/// Whether a batch writes new records or replaces ones imported earlier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Insert,
+    Replace,
+}
+
 /// The object an import writes to, locked for it: active, which takes in
 /// suspended and dormant objects (that is when a plugin's records move in),
 /// and without master-detail or roll-up fields.
@@ -507,6 +789,7 @@ impl ImportCheck<'_> {
                     position,
                     imported,
                     context,
+                    Mode::Insert,
                     &mut ids,
                 )
                 .await;
@@ -533,6 +816,9 @@ impl ImportCheck<'_> {
     }
 }
 
+/// The records an imported record's lookups and related-to fields point
+/// at: an existing record of an object the field allows, whatever its
+/// state, as the source had it. Targets are imported first.
 async fn imported_references(
     tx: &mut dyn ObjectTx,
     object: &ObjectDefinition,
