@@ -1059,6 +1059,65 @@ async fn custom_fields(
     assert!(rules.contains(&"score_minimum".to_owned()));
     let again = migration.catch_up().await.expect("again");
     assert!(again.fields_updated.is_empty(), "applied once");
+
+    // --- Uniqueness given up, then back once the duplicates are gone -----
+    let badge_now = service.get_definition(badge.id).await.expect("badge");
+    let mut input = change(&badge_now);
+    input.unique_per_tenant = false;
+    service
+        .update_definition(badge.id, input, context())
+        .await
+        .expect("not unique");
+    let badge_value = |value: &str, version: i64| UpdatePerson {
+        expected_version: version,
+        full_name: "Bea Spaced".into(),
+        email: None,
+        telephone: None,
+        organisation_id: None,
+        tags: Vec::new(),
+        custom_fields: BTreeMap::from([
+            ("badge__c".to_owned(), json!(value)),
+            ("level__c".to_owned(), json!("platinum")),
+        ]),
+    };
+    let bea_now = service.get_person(&bea.public_id).await.expect("bea");
+    let bea_now = service
+        .update_person(
+            &bea.public_id,
+            badge_value("B-100", bea_now.version),
+            context(),
+        )
+        .await
+        .expect("Ada's badge");
+    // Loosened before the records move, so the duplicate is copied, and
+    // the index the uniqueness kept goes with it.
+    migration.catch_up().await.expect("loosened");
+    let verified = migration.verify().await.expect("verify");
+    assert!(verified.passed, "{:?}", verified.fields);
+    // Contacts resolves the duplicate and asks for uniqueness again, while
+    // the engine's copy still holds it.
+    service
+        .update_person(
+            &bea.public_id,
+            badge_value("  B-300 ", bea_now.version),
+            context(),
+        )
+        .await
+        .expect("a badge of her own");
+    let badge_now = service.get_definition(badge.id).await.expect("badge");
+    let mut input = change(&badge_now);
+    input.unique_per_tenant = true;
+    service
+        .update_definition(badge.id, input, context())
+        .await
+        .expect("unique again");
+    let tightened = migration
+        .catch_up()
+        .await
+        .expect("tightened once the records caught up");
+    assert!(tightened.fields_updated.contains(&"badge__c".to_owned()));
+    let verified = migration.verify().await.expect("verify");
+    assert!(verified.passed, "{:?}", verified.fields);
     // Frozen writes or a cutover keep the copy.
     {
         let state = migration.state().await.expect("state").expect("kept");
@@ -1155,7 +1214,7 @@ async fn custom_fields(
         .get_record(PERSON, &bea.public_id, false)
         .await
         .expect("bea");
-    assert_eq!(spaced.values["custom:badge"], json!("B-200"));
+    assert_eq!(spaced.values["custom:badge"], json!("B-300"), "trimmed");
     // What Contacts enforced, the engine does: the frozen field stays as it
     // was, and the limits a field cannot hold are rules.
     let body = |value: serde_json::Value| value.as_object().cloned().expect("body");

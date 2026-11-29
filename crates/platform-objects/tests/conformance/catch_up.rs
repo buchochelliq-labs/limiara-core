@@ -470,6 +470,16 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         unique.version,
         "reconciled once"
     );
+    // No longer unique, nor indexed: the index uniqueness kept goes too.
+    let mut loose = desired.clone();
+    loose.unique = false;
+    loose.indexed = false;
+    let loosened = migrator
+        .reconcile_imported_field(PERSON, badge_id, loose.clone(), context())
+        .await
+        .expect("loosened");
+    assert!(!loosened.unique);
+    assert!(!loosened.indexed, "the index uniqueness kept goes too");
     // A plugin's own field is not the migration's to change.
     assert!(matches!(
         migrator

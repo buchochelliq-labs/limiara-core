@@ -566,8 +566,10 @@ impl ObjectService {
                 field.max_length = None;
             }
             if unique_changed {
+                // A unique field is always indexed; one that stops being
+                // unique keeps the index only if its definition asks.
                 field.unique = desired.unique;
-                field.indexed = field.indexed || field.unique;
+                field.indexed = desired.indexed || desired.unique;
             }
             field.version += 1;
             field.updated_at = Utc::now();

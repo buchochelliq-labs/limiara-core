@@ -213,6 +213,7 @@ impl Migration {
         let plans = self.plans().await?;
         let mut report = CatchUpReport::default();
         // Definitions first: a record's values are checked against them.
+        let mut tighten = Vec::new();
         for object in [ORGANISATION, PERSON] {
             let held: BTreeMap<Uuid, FieldDefinition> = self
                 .engine
@@ -242,9 +243,17 @@ impl Migration {
                     report.fields_added.push(plan.definition.clone());
                     continue;
                 };
+                // Uniqueness is loosened now but tightened only after the
+                // records have caught up: the engine's copies may still
+                // hold duplicates Contacts has since resolved.
+                let mut now = plan.input.clone();
+                if now.unique && !before.unique {
+                    now.unique = false;
+                    tighten.push(plan);
+                }
                 let after = self
                     .engine
-                    .reconcile_imported_field(plan.object, plan.id, plan.input.clone(), correlation)
+                    .reconcile_imported_field(plan.object, plan.id, now, correlation)
                     .await?;
                 let mut changed = after.version != before.version;
                 for rule in &plan.rules {
@@ -278,6 +287,14 @@ impl Migration {
             if pass.total() < CATCH_UP_SETTLED {
                 report.settled = true;
                 break;
+            }
+        }
+        for plan in tighten {
+            self.engine
+                .reconcile_imported_field(plan.object, plan.id, plan.input.clone(), correlation)
+                .await?;
+            if !report.fields_updated.contains(&plan.definition) {
+                report.fields_updated.push(plan.definition.clone());
             }
         }
         checkpoint.caught_up_at = Some(Utc::now());

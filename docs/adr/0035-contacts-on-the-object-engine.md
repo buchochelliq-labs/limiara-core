@@ -261,7 +261,11 @@ Delivered:
   any active object, dormant ones included. Uniqueness may change there,
   unlike in a member's edit: its records are indexed again, so values that are
   no longer unique refuse the change (`records.duplicate_value`) and
-  nothing changes; the stores now write a field's uniqueness on update,
+  nothing changes. A catch-up gives uniqueness up before the records
+  move and asks for it again only after them, since the engine's copies
+  may still hold duplicates Contacts has resolved; a field that stops
+  being unique keeps an index only if its definition asks. The stores now
+  write a field's uniqueness on update,
   which no member's edit changes. A field keeps the type and scale it was
   made with, because the records it holds were checked against them:
   when Contacts' data outgrows them (text past 255 characters, more
