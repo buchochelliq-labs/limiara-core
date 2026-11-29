@@ -18,6 +18,7 @@ use uuid::Uuid;
 mod api_clients;
 mod auth;
 mod contacts;
+mod contacts_migration;
 mod devices;
 mod drafts;
 mod extensions;
@@ -115,6 +116,19 @@ fn linked_ui_plugins(
 }
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // The command answers on standard output, so it runs before the
+    // service's logging, which writes there too.
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().map(String::as_str) == Some(contacts_migration::COMMAND) {
+        let settings = platform_config::Settings::load()?;
+        let pool = platform_db::connect_lazy(
+            &settings.platform.database.url,
+            settings.platform.database.max_connections,
+            Duration::from_millis(settings.platform.database.acquire_timeout_ms),
+        )?;
+        let code = contacts_migration::command(&pool, &arguments[1..]).await;
+        std::process::exit(code);
+    }
     platform_observability::init("api");
     let settings = Arc::new(platform_config::Settings::load()?);
     // Refuse storage selections the platform cannot make safe, before any
@@ -271,6 +285,10 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/v1/workspaces/:workspace_id/plugins/:plugin_id/disable",
             post(plugins::disable),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/contacts/migration",
+            get(contacts_migration::get).post(contacts_migration::post),
         )
         .route(
             "/api/v1/workspaces/:workspace_id/contacts/people",

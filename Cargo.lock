@@ -62,6 +62,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "contacts-engine-migration",
  "contacts-plugin",
  "futures-util",
  "openidconnect",

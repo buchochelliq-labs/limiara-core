@@ -695,6 +695,20 @@ pub async fn run(
         empty.blockers.iter().map(|b| b.code).collect::<Vec<_>>(),
         vec![BLOCKED_OBJECTS_MISSING]
     );
+    // Nor is there anything to abandon there.
+    assert_eq!(
+        Migration::new(
+            store.clone(),
+            objects.clone(),
+            Uuid::now_v7(),
+            member,
+            members.clone(),
+        )
+        .abandon()
+        .await
+        .expect("nothing to abandon"),
+        AbandonReport::default()
+    );
 
     // --- Custom fields, and other plugins' values ---------------------------
     custom_fields(&store, &objects, other_tenant, member).await;
@@ -887,6 +901,86 @@ async fn custom_fields(
         "reported, not blocking"
     );
     migration.copy().await.expect("copy");
+
+    // --- Abandoned before cutover, then copied again --------------------
+    assert!(matches!(
+        migration.cutover().await,
+        Err(MigrationError::CutoverUnavailable)
+    ));
+    let engine = ObjectService::new(objects.clone(), ObjectCaller::migrator(tenant, member));
+    let people = engine
+        .imported_record_ids(PERSON)
+        .await
+        .expect("people")
+        .len() as u64;
+    let organisations = engine
+        .imported_record_ids(ORGANISATION)
+        .await
+        .expect("organisations")
+        .len() as u64;
+    assert!(people > 0);
+    let abandoned = migration.abandon().await.expect("abandon");
+    assert_eq!(
+        abandoned,
+        AbandonReport {
+            organisations,
+            people
+        }
+    );
+    for object in [PERSON, ORGANISATION] {
+        assert!(engine
+            .imported_record_ids(object)
+            .await
+            .expect("ids")
+            .is_empty());
+    }
+    let state = migration.state().await.expect("state").expect("kept");
+    assert_eq!(state.phase, EngineMigrationPhase::Legacy);
+    assert_eq!(state.checkpoint, json!({}));
+    assert_eq!(
+        migration.abandon().await.expect("again"),
+        AbandonReport::default(),
+        "nothing left to remove"
+    );
+    // The fields stay, so copying again reuses them.
+    let fields_before = engine.imported_object(PERSON).await.expect("person").fields;
+    migration.copy().await.expect("copy again");
+    assert_eq!(
+        engine
+            .imported_object(PERSON)
+            .await
+            .expect("person")
+            .fields
+            .len(),
+        fields_before.len()
+    );
+    assert!(migration.verify().await.expect("verify").passed);
+    // Frozen writes or a cutover keep the copy.
+    {
+        let state = migration.state().await.expect("state").expect("kept");
+        let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
+        tx.save_engine_migration(
+            tenant,
+            &EngineMigration {
+                phase: EngineMigrationPhase::Frozen,
+                ..state.clone()
+            },
+            Some(state.version),
+        )
+        .await
+        .expect("frozen");
+        tx.commit().await.expect("commit");
+        assert!(matches!(
+            migration.abandon().await,
+            Err(MigrationError::Phase(EngineMigrationPhase::Frozen))
+        ));
+        let frozen = migration.state().await.expect("state").expect("kept");
+        let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
+        tx.save_engine_migration(tenant, &state, Some(frozen.version))
+            .await
+            .expect("back to copied");
+        tx.commit().await.expect("commit");
+    }
 
     // --- On the engine ---------------------------------------------------
     let installer = ObjectService::new(

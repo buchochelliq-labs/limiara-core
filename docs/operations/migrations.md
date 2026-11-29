@@ -62,3 +62,26 @@ application-role tenant-isolation harness:
 ```bash
 bash scripts/test-postgres-migrations.sh
 ```
+
+## Moving Contacts to the object engine
+
+The `api` binary also runs the steps of the Contacts move to the object engine
+([ADR 0035](../adr/0035-contacts-on-the-object-engine.md) §2), with the same
+reports and codes as `POST .../contacts/migration`
+([Contacts API](../api/contacts.md#moving-to-the-object-engine)), but outside a
+request's time limit:
+
+```bash
+api contacts-migration <dry-run|start|catch-up|verify|status|rollback|cutover> \
+  --workspace <workspace id> --actor <administrator's user id>
+```
+
+It reads the API's configuration, connects as the application role, so forced
+row-level security applies as it does for requests, and works on one workspace.
+The actor must be a member of that workspace holding `platform.plugins.manage`,
+and is named in the engine's evidence. The report, or the problem with its
+`code`, is printed to standard output as JSON. The exit status is 0 when the
+step ran, 1 when it was refused or failed (the cause goes to standard error),
+and 2 for a usage or actor error. Run one step at a time per workspace: a copy,
+catch-up and rollback should not overlap.
+

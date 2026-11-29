@@ -23,6 +23,7 @@ validation, identifier parsing, or storage access.
 | List and read organisations | `contacts.organisations.read` |
 | Create, update, and archive organisations | `contacts.organisations.write` |
 | List, read, create, update, disable, and archive custom-field definitions | `contacts.settings.manage` |
+| Read and run the move to the object engine (`/contacts/migration`) | `platform.plugins.manage` |
 
 A request without a valid session returns `401 auth.unauthenticated`. A valid
 session without membership receives the same `404 workspace.not_found` response
@@ -190,3 +191,44 @@ Validation failures use `400 validation.failed` with an `errors` array whose
 entries contain stable `field`, `code`, and `detail` properties. Storage faults
 return a generic `503 contacts.unavailable` response and do not disclose SQL or
 tenant details.
+
+## Moving to the object engine
+
+**Status:** experimental; cutover arrives with slice 5 of
+[ADR 0035](../adr/0035-contacts-on-the-object-engine.md).
+
+A plugin administrator moves a workspace's people and organisations to the
+engine objects `platform.contacts:person` and `platform.contacts:organisation`
+one step at a time. Contacts keeps serving the workspace from its own store
+throughout. Both routes need `platform.plugins.manage`, reading included.
+
+`GET .../contacts/migration` answers the workspace's `phase` (`legacy`,
+`copying`, `copied`, `frozen` or `engine`) with its checkpoint and checksums.
+
+`POST .../contacts/migration` with `{"action": "..."}` runs one step as the
+caller and answers its report in `data`:
+
+| Action | What it does |
+| --- | --- |
+| `dry_run` | Reads everything and writes nothing: records by state, those without an owner, long names, the field plan, every value the engine refuses, and the `blockers` that stop a start |
+| `start` | The first copy, after a dry run with nothing blocking; resumes an interrupted copy |
+| `catch_up` | Brings a copied workspace level with Contacts, pass after pass, until a pass changes fewer than 100 records |
+| `verify` | Compares both sides: counts by state, digests, every record's checksum and history, and each custom field's definition |
+| `status` | The same as `GET` |
+| `rollback` | Before cutover, gives up the copy: the engine's copied records are removed and the phase returns to `legacy`; it can be repeated |
+| `cutover` | Refused with `409 contacts.migration_cutover_unavailable` until slice 5 |
+
+A step runs within the request, so a large workspace is better moved with the
+`api contacts-migration` command ([database migrations](../operations/migrations.md#moving-contacts-to-the-object-engine)),
+which runs the same steps without a request's time limit.
+
+| Status and code | Meaning |
+| --- | --- |
+| `400 validation.failed` | No known `action` |
+| `409 contacts.migration_phase` | The phase (in `phase`) does not allow the step |
+| `409 contacts.migration_blocked` | The dry run found something to fix; `report` holds it |
+| `409 contacts.migration_refused` | The engine refused a record or field the step wrote; `errors` names it. Fix it through this API and run the step again |
+| `409 contacts.migration_cutover_unavailable` | Cutover is not available yet |
+| `500 contacts.migration_state` | The state row holds a checkpoint this tool did not write |
+| `503 contacts.migration_unavailable` | A store failed; running the step again is safe |
+
