@@ -42,6 +42,15 @@ impl ContactsMutationContext {
             causation_id: Some(causation_id),
         }
     }
+    /// The request's correlation, which the engine's evidence carries when
+    /// the engine serves the write (ADR 0035 §3).
+    pub fn correlation_id(&self) -> Uuid {
+        self.correlation_id
+    }
+
+    pub fn causation_id(&self) -> Option<Uuid> {
+        self.causation_id
+    }
 }
 
 impl ContactsService {
@@ -812,7 +821,7 @@ fn require_filter_target(request: &ListRequest, resource: &str) -> Result<(), Co
     }
 }
 
-fn map_extension_error(error: ExtensionError) -> ContactsError {
+pub(crate) fn map_extension_error(error: ExtensionError) -> ContactsError {
     match error {
         ExtensionError::Invalid(issues) => ContactsError::Validation(
             issues

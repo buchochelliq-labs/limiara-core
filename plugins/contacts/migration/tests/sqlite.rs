@@ -8,8 +8,12 @@ use platform_objects::ObjectStore;
 use platform_storage::sqlite::SqliteTenantDatabases;
 use std::sync::Arc;
 
-#[tokio::test]
-async fn a_sqlite_workspace_moves_to_the_engine() {
+#[test]
+fn a_sqlite_workspace_moves_to_the_engine() {
+    conformance::on_large_stack(sqlite_workspace);
+}
+
+async fn sqlite_workspace() {
     let directory = tempfile::tempdir().expect("temp dir");
     let contacts = Arc::new(SqliteTenantDatabases::new(
         directory.path().join("contacts"),

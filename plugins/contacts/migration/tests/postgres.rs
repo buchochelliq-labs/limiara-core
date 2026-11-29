@@ -11,9 +11,13 @@ use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[tokio::test]
+#[test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
-async fn a_postgres_workspace_moves_to_the_engine() {
+fn a_postgres_workspace_moves_to_the_engine() {
+    conformance::on_large_stack(postgres_workspace);
+}
+
+async fn postgres_workspace() {
     let connect = |name: &'static str| async move {
         PgPoolOptions::new()
             .max_connections(4)

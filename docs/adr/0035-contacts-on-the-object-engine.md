@@ -21,7 +21,7 @@ lookup pickers and related lists (see `docs/api/objects.md`, "Archiving").
 Archiving on a synced device offline is not part of it: the bridge answers
 `sync.server_only`. G2 to G11, G17 and G18 are delivered too (below), which completes slice 1's engine gaps,
 and so is slice 2 (below). Slice 3 is delivered, in five parts
-(below). Slice 4 is in progress: its first part is delivered (below);
+(below). Slice 4 is in progress: its first two parts are delivered (below);
 slices 5 to 7 are still to do.
 
 Decided in review (2026-11-10):
@@ -291,8 +291,24 @@ Delivered:
   issued answers `400 contacts.cursor_invalid` and the client starts
   again. To filter by extension fields as v1 does, extension fields on
   engine objects are now indexed, long text aside (a G6 follow-up). Engine
-  errors map onto the v1 codes. Writes, `/activity`, the custom-field
-  routes, the event translator and the deprecation headers follow.
+  errors map onto the v1 codes.
+- Slice 4, second part: the v1 writes over the engine (2026-11-29).
+  Creating, updating, archiving, deleting and undeleting people and
+  organisations, and writing other plugins' values, are served by the
+  engine as the member for a workspace in the `engine` phase. Each write
+  runs v1's checks first, so v1 clients keep v1's codes for what they
+  send, then writes through the engine, where object permissions,
+  sharing, field permissions, validation rules and automations apply; what
+  the engine refuses comes back under v1's field names (`telephone`,
+  `custom_fields.foo__c`, `extensions.<plugin>.<key>`), with a duplicate
+  unique value as `custom_field.not_unique`. A `PUT` is a whole record:
+  the fields it leaves out are cleared, but for custom fields whose
+  definition is disabled or archived, which keep their values, as in v1.
+  The name is split into its parts by §1's rule, `json` values are kept
+  as their text (G13), and the organisation must be one the member can
+  see. Archived records refuse edits and a second archive
+  (`409 contacts.version_conflict`), as v1 did, though the engine itself
+  lets members edit archived records.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked
