@@ -20,7 +20,7 @@ and editable, and are left out of default lists, queries, global search,
 lookup pickers and related lists (see `docs/api/objects.md`, "Archiving").
 Archiving on a synced device offline is not part of it: the bridge answers
 `sync.server_only`. G2 to G11, G17 and G18 are delivered too (below), which completes slice 1's engine gaps,
-and so is slice 2 (below). Slice 3 is in progress: its first two parts
+and so is slice 2 (below). Slice 3 is in progress: its first three parts
 are delivered (below); slices 4 to 7 are still to do.
 
 Decided in review (2026-11-10):
@@ -153,15 +153,15 @@ Delivered:
     object.
   - **History.** `created` and `archived` activity become lifecycle
     entries (`archived` as the G1 entry rather than a change of
-    `archived_at`); `updated` becomes a change with no field values.
+    `archived_at`); `updated` becomes a change with no field values (as
+    the `updated` kind since part three).
   - **Checksums.** A record's checksum covers ids, values, owner,
     version, stamps and states, with times to the microsecond, but not
     history, which is compared by count. The per-object digest is a
     wrapping sum of the checksums, so it does not depend on order and a
     restarted copy carries it on.
-  - Still to come: catch-up, verification, rollback, the administrator
-    route and the CLI, and a cutover step refused until slice 5 (part
-    three).
+  - Catch-up and verification came in part three; the administrator
+    route, the CLI and abandoning a copy follow, and cutover with slice 5.
 - Slice 3, second part: custom fields and other plugins' values
   (2026-11-28). Each Contacts definition becomes a workspace field
   `custom:<name>` on its object with the definition's id, label,
@@ -190,6 +190,48 @@ Delivered:
     administrator. Such a field is not required and gets no rules. A
     field an active automation sets cannot become read-only
     (`409 objects.field_in_use`) until the automation changes.
+- Slice 3, third part: catch-up and verification (2026-11-29). The
+  engine gains, for the migrator only, a replacement of records it
+  imported earlier (`replace_imported_records`: the source's values,
+  owner, stamps, version and states, the history entries added since, the
+  change logged as an update, a deletion or an undeletion, and unique
+  values kept unique), a removal of imported records whose source purged
+  them (`remove_imported_records`: in any state, refused with
+  `records.import_referenced` while a record outside the removal still
+  points to one, and counted as a purge so replicas ask what they hold is
+  gone), and reads of the object's record ids, records, history entry ids
+  and definition, so the tool compares what the engine holds. An imported
+  history entry keeps the id it had at the source.
+  - **Catch-up** compares every Contacts record with the engine's copy by
+    checksum, rather than trusting stamps: Contacts changes some records
+    without one, as when a person loses a purged organisation. A pass
+    imports what is new, replaces what changed and removes what Contacts
+    no longer holds, people before organisations. Passes repeat until one
+    changes fewer than 100 records, at most five at a time; the final
+    pass runs under the freeze (slice 5). Custom fields defined since the
+    copy are added first. History is compared by entry, under each
+    activity event's id, because Contacts records activity after the change
+    it describes and sometimes out of order: the entries the engine lacks
+    go with the record, however late and wherever in time they fall. A
+    catch-up marks the workspace unverified before its first write, so one
+    that fails or stops part way leaves no verification behind.
+  - **Verification** reads both sides afresh and compares counts by
+    state, the per-object digests, each record's checksum and history
+    entries, and each custom field's type, label, options and read-only
+    flag. It lists up to 100 of each difference and keeps the digests in
+    the state row; a catch-up afterwards marks it unverified again.
+  - **History without details.** Contacts' `updated` activity kept who
+    changed a record and when, not what. The engine's history required a
+    field on every change, so it gains an `updated` kind that names none
+    ("Changed; details not recorded"), on both stores. Part one mapped
+    these entries, and `deleted` and `undeleted` ones, to changes without
+    a field, which the engine refuses: a copy of a workspace with any such
+    activity failed. They now map to `updated`, `deleted` and `undeleted`.
+  - Still to come (part four): the administrator route and the CLI, and
+    abandoning a copy before cutover. Re-applying a definition Contacts
+    changed after the copy (a new choice option, a new label) is not done
+    yet: verification reports it, and a value the engine's copy of the
+    field refuses stops the catch-up with the engine's error.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked

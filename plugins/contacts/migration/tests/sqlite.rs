@@ -19,7 +19,36 @@ async fn a_sqlite_workspace_moves_to_the_engine() {
         directory.path().join("engine"),
         platform_objects::store::sqlite::SQLITE_MIGRATIONS,
     ));
-    let store: Arc<dyn ContactsStore> = Arc::new(SqliteContactsStore::new(contacts));
+    let store: Arc<dyn ContactsStore> = Arc::new(SqliteContactsStore::new(contacts.clone()));
     let objects: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(engine));
-    conformance::run(store, objects, uuid::Uuid::now_v7(), uuid::Uuid::now_v7()).await;
+    let write_activity: conformance::WriteActivity = Arc::new(
+        move |tenant, entity_type, public_id, version, occurred_at| {
+            let contacts = contacts.clone();
+            Box::pin(async move {
+                let pool = contacts.pool(tenant).await.expect("pool");
+                sqlx::query(
+                    "INSERT INTO p_contacts_activity (tenant_id, event_id, entity_type, \
+                       entity_public_id, action, entity_version, actor_id, occurred_at) \
+                     VALUES (?1, ?2, ?3, ?4, 'updated', ?5, NULL, ?6)",
+                )
+                .bind(tenant.to_string())
+                .bind(uuid::Uuid::now_v7().to_string())
+                .bind(entity_type)
+                .bind(public_id)
+                .bind(version)
+                .bind(occurred_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+                .execute(&pool)
+                .await
+                .expect("activity");
+            })
+        },
+    );
+    conformance::run(
+        store,
+        objects,
+        uuid::Uuid::now_v7(),
+        uuid::Uuid::now_v7(),
+        write_activity,
+    )
+    .await;
 }

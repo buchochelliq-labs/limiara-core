@@ -10,10 +10,18 @@
 //!
 //! It covers the dry run and the first copy: records with their standard
 //! fields, tags, organisation lookups and activity history, custom fields
-//! ([`fields`]) and other plugins' values. Catching up with later changes,
-//! verification, rollback and cutover follow (slice 3c).
+//! ([`fields`]) and other plugins' values; then catching up with later
+//! changes and verifying both sides ([`catch_up`]). The administrator's
+//! route and command, abandoning a copy, and cutover follow (slice 3d,
+//! slice 5).
 
+pub mod catch_up;
 pub mod fields;
+
+pub use catch_up::{
+    engine_form, CatchUpReport, FieldDifference, ObjectChanges, ObjectVerification, PassReport,
+    StateCounts, Verification, CATCH_UP_MAX_PASSES, CATCH_UP_SETTLED, VERIFY_LISTED,
+};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use contacts_plugin::store::{Actor, ContactsStore};
@@ -204,6 +212,12 @@ struct Checkpoint {
     copied_people: u64,
     already_there: u64,
     checksums: Checksums,
+    /// Catch-up passes run since the copy.
+    catch_up_passes: u64,
+    caught_up_at: Option<DateTime<Utc>>,
+    verified_at: Option<DateTime<Utc>>,
+    /// The last verification passed, and nothing caught up since.
+    verified: bool,
 }
 
 fn time(at: DateTime<Utc>) -> String {
@@ -235,12 +249,18 @@ fn history(activity: &[&ActivityEntry]) -> Vec<ImportedHistory> {
     activity
         .iter()
         .map(|entry| ImportedHistory {
+            // The engine keeps the event's id, so a catch-up sends only
+            // the entries it lacks, whenever they were projected.
+            id: Some(entry.event_id),
             kind: match entry.action.as_str() {
                 "created" => HistoryKind::Created,
                 "archived" => HistoryKind::Archived,
+                "deleted" => HistoryKind::Deleted,
+                "undeleted" => HistoryKind::Undeleted,
                 // An update the timeline kept without its values:
-                // "details not recorded".
-                _ => HistoryKind::Changed,
+                // "details not recorded". So is any action a later
+                // Contacts adds.
+                _ => HistoryKind::Updated,
             },
             field: None,
             old_value: None,
@@ -745,13 +765,7 @@ impl Migration {
     pub async fn copy(&self) -> Result<CopyReport, MigrationError> {
         let correlation = MutationContext::new(Uuid::now_v7());
         let (mut state, mut checkpoint) = self.start().await?;
-        let counters = {
-            let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
-            let organisations = tx.public_id_counter(self.tenant, "organisation").await?;
-            let people = tx.public_id_counter(self.tenant, "person").await?;
-            tx.commit().await?;
-            [organisations, people].map(|counter| u64::try_from(counter).unwrap_or(0))
-        };
+        let counters = self.counters().await?;
         let plans = self.plans().await?;
         if !checkpoint.fields_done {
             // Each is skipped when already there, so a restart repeats them
@@ -971,23 +985,31 @@ mod tests {
                 .with_timezone(&Utc)
         };
         let actor = Uuid::now_v7();
-        let entries: Vec<ActivityEntry> = [("created", 1), ("updated", 2), ("archived", 3)]
-            .into_iter()
-            .map(|(action, minute)| ActivityEntry {
-                event_id: Uuid::now_v7(),
-                action: action.into(),
-                entity_version: 1,
-                actor_id: Some(actor),
-                occurred_at: at(minute),
-            })
-            .collect();
+        let entries: Vec<ActivityEntry> = [
+            ("created", 1),
+            ("updated", 2),
+            ("archived", 3),
+            ("deleted", 4),
+            ("undeleted", 5),
+        ]
+        .into_iter()
+        .map(|(action, minute)| ActivityEntry {
+            event_id: Uuid::now_v7(),
+            action: action.into(),
+            entity_version: 1,
+            actor_id: Some(actor),
+            occurred_at: at(minute),
+        })
+        .collect();
         let mapped = history(&entries.iter().collect::<Vec<_>>());
         assert_eq!(
             mapped.iter().map(|entry| entry.kind).collect::<Vec<_>>(),
             vec![
                 HistoryKind::Created,
-                HistoryKind::Changed,
-                HistoryKind::Archived
+                HistoryKind::Updated,
+                HistoryKind::Archived,
+                HistoryKind::Deleted,
+                HistoryKind::Undeleted,
             ]
         );
         assert!(mapped

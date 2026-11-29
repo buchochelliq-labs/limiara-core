@@ -13,6 +13,7 @@ type Props = {
 
 const lifecycle: Record<Exclude<HistoryEntry['kind'], 'changed'>, string> = {
   created: 'Created.',
+  updated: 'Changed; details not recorded.',
   deleted: 'Moved to the recycle bin.',
   undeleted: 'Restored from the recycle bin.',
   archived: 'Archived.',

@@ -8,6 +8,7 @@ pub mod assistant_policy;
 pub mod assistant_policy_replicas;
 pub mod automations;
 pub mod bulk;
+pub mod catch_up;
 pub mod client_ids;
 pub mod composite;
 pub mod conflicts;
