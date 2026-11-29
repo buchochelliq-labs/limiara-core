@@ -15,6 +15,10 @@ use contacts_plugin::{
     UpdatePerson, ORGANISATIONS_READ_PERMISSION, ORGANISATIONS_WRITE_PERMISSION,
     PEOPLE_READ_PERMISSION, PEOPLE_WRITE_PERMISSION, SETTINGS_MANAGE_PERMISSION,
 };
+use contacts_plugin::{
+    ContactSort, ContactsError, ListRequest, Person, RecordStatus as ContactsStatus,
+    SortDirection as ContactsDirection,
+};
 use platform_objects::*;
 use plugin_contract::Manifest;
 use serde_json::json;
@@ -660,6 +664,256 @@ pub async fn run(
         .await
         .expect("binned");
     assert_eq!(read.deleted_at.map(micros), binned.deleted_at.map(micros));
+
+    // --- The v1 reads, served by the engine (ADR 0035 §3) ----------------
+    assert_eq!(
+        contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
+            .await
+            .expect("phase"),
+        None,
+        "Contacts serves a copied workspace"
+    );
+    {
+        let state = migration.state().await.expect("state").expect("kept");
+        let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
+        tx.save_engine_migration(
+            tenant,
+            &EngineMigration {
+                phase: EngineMigrationPhase::Engine,
+                ..state.clone()
+            },
+            Some(state.version),
+        )
+        .await
+        .expect("as a cutover will");
+        tx.commit().await.expect("commit");
+    }
+    let json_fields = contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
+        .await
+        .expect("phase")
+        .expect("the engine serves it");
+    let engine_reads =
+        contacts_plugin::engine::EngineContacts::new(admin.clone(), tenant, json_fields);
+    // The same person either way, but for the touch, which the copy moved.
+    let v1 = |value: serde_json::Value, extensions: &platform_extensions::ExtensionValues| {
+        let mut value = value;
+        let object = value.as_object_mut().expect("an object");
+        object.remove("touched_at");
+        object.insert("extensions".into(), json!(extensions));
+        value
+    };
+    let person_v1 = |person: &Person| {
+        let mut value = v1(
+            serde_json::to_value(person).expect("json"),
+            &person.extensions,
+        );
+        value["created_by"] = json!(person.created_by);
+        value["updated_by"] = json!(person.updated_by);
+        value
+    };
+    for (public_id, deleted) in [
+        (&ada.public_id, false),
+        (&plato.public_id, false),
+        (&ludwig.public_id, false),
+        (&peter.public_id, true),
+        (&grace.public_id, false),
+        (&binned.public_id, true),
+    ] {
+        let contacts_side = service
+            .read_person(public_id, deleted)
+            .await
+            .expect("from Contacts");
+        let engine_side = engine_reads
+            .read_person(public_id, deleted)
+            .await
+            .expect("from the engine");
+        // The name is composed from its parts, split by §1's rule: white
+        // space collapsed, where Contacts kept it as typed.
+        let mut expected = person_v1(&contacts_side);
+        expected["full_name"] = json!(contacts_side
+            .full_name
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "));
+        assert_eq!(person_v1(&engine_side), expected, "{public_id}");
+    }
+    assert!(matches!(
+        engine_reads.read_person(&binned.public_id, false).await,
+        Err(ContactsError::NotFound)
+    ));
+    // Lists: the same records in the same order, page after page.
+    async fn ids_from<F, Fut>(mut page: F) -> Vec<String>
+    where
+        F: FnMut(Option<String>) -> Fut,
+        Fut: std::future::Future<Output = contacts_plugin::Page<Person>>,
+    {
+        let mut ids = Vec::new();
+        let mut cursor = None;
+        loop {
+            let found = page(cursor).await;
+            ids.extend(found.data.into_iter().map(|person| person.public_id));
+            match found.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => return ids,
+            }
+        }
+    }
+    let requests = [
+        ListRequest::default(),
+        ListRequest {
+            status: ContactsStatus::Archived,
+            ..ListRequest::default()
+        },
+        ListRequest {
+            status: ContactsStatus::All,
+            ..ListRequest::default()
+        },
+        ListRequest {
+            status: ContactsStatus::Deleted,
+            ..ListRequest::default()
+        },
+        ListRequest {
+            search: Some("LO".into()),
+            status: ContactsStatus::All,
+            ..ListRequest::default()
+        },
+        ListRequest {
+            email: Some("ADA@example.org".into()),
+            ..ListRequest::default()
+        },
+        ListRequest {
+            organisation_id: Some(acme.public_id.clone()),
+            ..ListRequest::default()
+        },
+        ListRequest {
+            sort: ContactSort::CreatedAt,
+            direction: ContactsDirection::Desc,
+            status: ContactsStatus::All,
+            limit: 2,
+            ..ListRequest::default()
+        },
+        ListRequest {
+            sort: ContactSort::UpdatedAt,
+            limit: 1,
+            ..ListRequest::default()
+        },
+    ];
+    for request in requests {
+        let from_contacts = ids_from(|cursor| {
+            let request = ListRequest {
+                cursor,
+                ..request.clone()
+            };
+            let service = &service;
+            async move { service.list_people(request).await.expect("Contacts list") }
+        })
+        .await;
+        let from_engine = ids_from(|cursor| {
+            let request = ListRequest {
+                cursor,
+                ..request.clone()
+            };
+            let engine_reads = &engine_reads;
+            async move {
+                engine_reads
+                    .list_people(request)
+                    .await
+                    .expect("engine list")
+            }
+        })
+        .await;
+        assert!(!from_contacts.is_empty() || request.status == ContactsStatus::Active);
+        assert_eq!(from_engine, from_contacts, "{request:?}");
+    }
+    let organisations = engine_reads
+        .list_organisations(ListRequest {
+            status: ContactsStatus::All,
+            ..ListRequest::default()
+        })
+        .await
+        .expect("organisations")
+        .data
+        .into_iter()
+        .map(|organisation| organisation.name)
+        .collect::<Vec<_>>();
+    let from_contacts = service
+        .list_organisations(ListRequest {
+            status: ContactsStatus::All,
+            ..ListRequest::default()
+        })
+        .await
+        .expect("organisations")
+        .data
+        .into_iter()
+        .map(|organisation| organisation.name)
+        .collect::<Vec<_>>();
+    assert_eq!(organisations, from_contacts);
+    // A cursor Contacts issued before cutover is refused: start again.
+    let old = service
+        .list_people(ListRequest {
+            limit: 1,
+            ..ListRequest::default()
+        })
+        .await
+        .expect("a page")
+        .next_cursor
+        .expect("a cursor");
+    assert!(matches!(
+        engine_reads
+            .list_people(ListRequest {
+                limit: 1,
+                cursor: Some(old),
+                ..ListRequest::default()
+            })
+            .await,
+        Err(ContactsError::InvalidCursor)
+    ));
+    // As are an engine cursor taken to another query, and nonsense.
+    let engine_cursor = engine_reads
+        .list_people(ListRequest {
+            limit: 1,
+            ..ListRequest::default()
+        })
+        .await
+        .expect("a page")
+        .next_cursor
+        .expect("a cursor");
+    for cursor in [engine_cursor, "e1.nonsense".to_owned()] {
+        assert!(matches!(
+            engine_reads
+                .list_people(ListRequest {
+                    limit: 1,
+                    cursor: Some(cursor),
+                    sort: ContactSort::CreatedAt,
+                    ..ListRequest::default()
+                })
+                .await,
+            Err(ContactsError::InvalidCursor)
+        ));
+    }
+    assert!(matches!(
+        engine_reads
+            .list_organisations(ListRequest {
+                organisation_id: Some(acme.public_id.clone()),
+                ..ListRequest::default()
+            })
+            .await,
+        Err(ContactsError::Validation(_))
+    ));
+    // The engine reads as the member: one who may not read people sees none.
+    let outsider = contacts_plugin::engine::EngineContacts::new(
+        ObjectService::new(
+            objects.clone(),
+            ObjectCaller::new(tenant, Uuid::now_v7(), BTreeSet::new(), Vec::new()),
+        ),
+        tenant,
+        BTreeSet::new(),
+    );
+    assert!(matches!(
+        outsider.read_person(&ada.public_id, false).await,
+        Err(ContactsError::NotFound)
+    ));
+
     // The engine numbers new records past every id Contacts issued.
     let next = admin
         .create_record(
@@ -1076,5 +1330,103 @@ async fn custom_fields(
     assert!(
         format!("{too_short:?}").contains("records.validation_rule"),
         "{too_short:?}"
+    );
+
+    // --- Custom fields and other plugins' values, read from the engine ----
+    {
+        let state = migration.state().await.expect("state").expect("kept");
+        let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
+        tx.save_engine_migration(
+            tenant,
+            &EngineMigration {
+                phase: EngineMigrationPhase::Engine,
+                ..state.clone()
+            },
+            Some(state.version),
+        )
+        .await
+        .expect("as a cutover will");
+        tx.commit().await.expect("commit");
+    }
+    let json_fields = contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
+        .await
+        .expect("phase")
+        .expect("the engine serves it");
+    assert_eq!(
+        json_fields,
+        BTreeSet::from(["custom:profile".to_owned()]),
+        "from the json definition"
+    );
+    let engine_reads =
+        contacts_plugin::engine::EngineContacts::new(admin.clone(), tenant, json_fields);
+    let from_contacts = service
+        .read_person(&ada.public_id, false)
+        .await
+        .expect("ada");
+    let from_engine = engine_reads
+        .read_person(&ada.public_id, false)
+        .await
+        .expect("ada");
+    assert_eq!(from_engine.custom_fields, from_contacts.custom_fields);
+    assert_eq!(
+        from_engine.custom_fields["profile__c"],
+        json!({"since": 2020}),
+        "JSON again, not its text"
+    );
+    assert_eq!(from_engine.extensions, from_contacts.extensions);
+    assert_eq!(
+        from_engine.extensions["example.loyalty"]["tier"],
+        json!("gold")
+    );
+    // Bea's badge is as the engine stores text: trimmed.
+    let bea_engine = engine_reads
+        .read_person(&bea.public_id, false)
+        .await
+        .expect("bea");
+    assert_eq!(bea_engine.custom_fields["badge__c"], json!("B-200"));
+    // The extension filter works on the engine's index of the field.
+    let filter = catalog
+        .validate_filter(
+            contacts_plugin::PERSON_RESOURCE,
+            "example.loyalty.tier",
+            "gold",
+            &|_: &str, _: &str| true,
+        )
+        .expect("filter");
+    let request = ListRequest {
+        extension_filter: Some(filter),
+        ..ListRequest::default()
+    };
+    let ids = |page: contacts_plugin::Page<Person>| {
+        page.data
+            .into_iter()
+            .map(|person| person.public_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(engine_reads
+            .list_people(request.clone())
+            .await
+            .expect("engine")),
+        ids(service.list_people(request).await.expect("contacts")),
+    );
+    assert_eq!(
+        ids(engine_reads
+            .list_people(ListRequest {
+                extension_filter: Some(
+                    catalog
+                        .validate_filter(
+                            contacts_plugin::PERSON_RESOURCE,
+                            "example.loyalty.tier",
+                            "gold",
+                            &|_: &str, _: &str| true,
+                        )
+                        .expect("filter"),
+                ),
+                ..ListRequest::default()
+            })
+            .await
+            .expect("engine")),
+        vec![ada.public_id.clone()]
     );
 }

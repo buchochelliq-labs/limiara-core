@@ -184,6 +184,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant_a: Uuid, tenant_b: Uuid) {
     let notes = field(&admin, NOTES).await.expect("notes");
     assert_eq!(notes.field_type, FieldType::LongText, "over 255 characters");
     assert_eq!(notes.max_length, Some(1000));
+    // The host's API filters by any extension field, long text aside.
+    assert!(field(&admin, POINTS).await.expect("points").is_indexed());
+    assert!(!notes.is_indexed(), "long text is never indexed");
 
     // --- Values live on the host's record -----------------------------------
     let ticket = admin
@@ -199,6 +202,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant_a: Uuid, tenant_b: Uuid) {
     assert_eq!(ticket.values[POINTS], json!(2.5));
     let gold = "SELECT name FROM example.tracker:ticket WHERE example.loyalty:tier = 'gold'";
     assert_eq!(names(&admin, gold).await, ["Printer jam"]);
+    let pointed = "SELECT name FROM example.tracker:ticket WHERE example.loyalty:points = 2.5";
+    assert_eq!(names(&admin, pointed).await, ["Printer jam"]);
     // Without the extending plugin's permission the field is hidden.
     let plain = service(&store, caller(tenant_a, member, &ADMIN_PERMISSIONS, &[]));
     let seen = plain

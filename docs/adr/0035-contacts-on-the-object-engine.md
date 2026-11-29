@@ -251,6 +251,25 @@ Delivered:
   refused (`409 contacts.migration_cutover_unavailable`) until slice 5.
   Steps answer stable codes (`contacts.migration_phase`, `_blocked`,
   `_refused`, `_state`, `_unavailable`).
+- Slice 4, first part: the v1 reads over the engine (2026-11-29). For a
+  workspace in the `engine` phase, the person and organisation reads and
+  lists, and the OData people projection, are served by the engine as the
+  member, so object permissions, sharing and field permissions apply.
+  Each request reads the phase from the state row; every other workspace
+  is served by Contacts' store as before, so nothing changes until a
+  cutover (slice 5), which is the only way to reach the phase. Records
+  come back as the v1 models: `full_name` is the composed name (white
+  space collapsed by §1's rule, where Contacts kept it as typed),
+  `custom:foo` values are `custom_fields.foo__c` with `json` ones parsed
+  back from their text (G13), other plugins' fields are extension values,
+  and the lookup is `organisation_id`. Lists run as record queries with
+  the v1 search, email, organisation and extension filters, statuses,
+  sorts and limits; their cursors carry a prefix, so a cursor Contacts
+  issued answers `400 contacts.cursor_invalid` and the client starts
+  again. To filter by extension fields as v1 does, extension fields on
+  engine objects are now indexed, long text aside (a G6 follow-up). Engine
+  errors map onto the v1 codes. Writes, `/activity`, the custom-field
+  routes, the event translator and the deprecation headers follow.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked

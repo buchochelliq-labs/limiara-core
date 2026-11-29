@@ -514,6 +514,7 @@ dependencies = [
  "platform-id",
  "platform-inbox",
  "platform-jobs",
+ "platform-objects",
  "platform-outbox",
  "platform-permissions",
  "platform-storage",

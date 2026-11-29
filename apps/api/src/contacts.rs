@@ -7,6 +7,8 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
+use contacts_plugin::engine::{engine_serves, EngineContacts};
+use contacts_plugin::store::PostgresContactsStore;
 use contacts_plugin::{
     ContactCustomFieldTarget, ContactsAuthorization, ContactsError, ContactsMutationContext,
     ContactsService, CreateCustomFieldDefinition, CreateOrganisation, CreatePerson, ListRequest,
@@ -14,6 +16,7 @@ use contacts_plugin::{
     ValidationIssue, ORGANISATION_RESOURCE, PERSON_RESOURCE,
 };
 use platform_extensions::{ExtensionCatalog, ExtensionError, ExtensionValues};
+use platform_objects_http::ObjectsHost;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_json::Value;
@@ -284,11 +287,13 @@ pub(crate) async fn list_people(
     State(state): State<AppState>,
     Path(_workspace_id): Path<Uuid>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     request: Result<Query<ListRequest>, QueryRejection>,
     extension_filter: Result<Query<ExtensionFilterQuery>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let reads = match reads(&state, &principal, &caller).await {
+        Ok(reads) => reads,
+        Err(response) => return response,
     };
     let mut request = match query_value(request) {
         Ok(request) => request,
@@ -302,7 +307,7 @@ pub(crate) async fn list_people(
         &state,
         &principal,
         StatusCode::OK,
-        view.people(service.list_people(request).await),
+        view.people(reads.list_people(request).await),
     )
     .await
 }
@@ -339,10 +344,12 @@ pub(crate) async fn get_person(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     read: Result<Query<ReadQuery>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let reads = match reads(&state, &principal, &caller).await {
+        Ok(reads) => reads,
+        Err(response) => return response,
     };
     let read = match query_value(read) {
         Ok(read) => read,
@@ -353,7 +360,7 @@ pub(crate) async fn get_person(
         &principal,
         StatusCode::OK,
         RecordView::new(&principal)
-            .person(service.read_person(&public_id, read.include_deleted).await),
+            .person(reads.read_person(&public_id, read.include_deleted).await),
     )
     .await
 }
@@ -507,11 +514,13 @@ pub(crate) async fn list_organisations(
     State(state): State<AppState>,
     Path(_workspace_id): Path<Uuid>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     request: Result<Query<ListRequest>, QueryRejection>,
     extension_filter: Result<Query<ExtensionFilterQuery>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let reads = match reads(&state, &principal, &caller).await {
+        Ok(reads) => reads,
+        Err(response) => return response,
     };
     let mut request = match query_value(request) {
         Ok(request) => request,
@@ -525,7 +534,7 @@ pub(crate) async fn list_organisations(
         &state,
         &principal,
         StatusCode::OK,
-        view.organisations(service.list_organisations(request).await),
+        view.organisations(reads.list_organisations(request).await),
     )
     .await
 }
@@ -557,10 +566,12 @@ pub(crate) async fn get_organisation(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     read: Result<Query<ReadQuery>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let reads = match reads(&state, &principal, &caller).await {
+        Ok(reads) => reads,
+        Err(response) => return response,
     };
     let read = match query_value(read) {
         Ok(read) => read,
@@ -571,7 +582,7 @@ pub(crate) async fn get_organisation(
         &principal,
         StatusCode::OK,
         RecordView::new(&principal).organisation(
-            service
+            reads
                 .read_organisation(&public_id, read.include_deleted)
                 .await,
         ),
@@ -893,18 +904,92 @@ pub(crate) async fn odata_people(
     State(state): State<AppState>,
     Path(_workspace_id): Path<Uuid>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let reads = match reads(&state, &principal, &caller).await {
+        Ok(reads) => reads,
+        Err(response) => return response,
     };
     let workspace_id = principal.workspace.tenant_id;
-    match service.list_people(ListRequest::default()).await {
+    match reads.list_people(ListRequest::default()).await {
         Ok(page) => Json(json!({
             "@odata.context": format!("/api/v1/workspaces/{workspace_id}/odata/$metadata#People"),
             "value": page.data,
         }))
         .into_response(),
         Err(error) => error_response(error),
+    }
+}
+
+/// Where a workspace's people and organisations are read from: Contacts'
+/// own store, or the object engine once the workspace has moved to it, read
+/// as the member (ADR 0035 §3).
+enum Reads {
+    Contacts(ContactsService),
+    Engine(EngineContacts),
+}
+
+impl Reads {
+    async fn read_person(&self, public_id: &str, deleted: bool) -> Result<Person, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.read_person(public_id, deleted).await,
+            Self::Engine(engine) => engine.read_person(public_id, deleted).await,
+        }
+    }
+
+    async fn read_organisation(
+        &self,
+        public_id: &str,
+        deleted: bool,
+    ) -> Result<Organisation, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.read_organisation(public_id, deleted).await,
+            Self::Engine(engine) => engine.read_organisation(public_id, deleted).await,
+        }
+    }
+
+    async fn list_people(&self, request: ListRequest) -> Result<Page<Person>, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.list_people(request).await,
+            Self::Engine(engine) => engine.list_people(request).await,
+        }
+    }
+
+    async fn list_organisations(
+        &self,
+        request: ListRequest,
+    ) -> Result<Page<Organisation>, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.list_organisations(request).await,
+            Self::Engine(engine) => engine.list_organisations(request).await,
+        }
+    }
+}
+
+async fn reads(
+    state: &AppState,
+    principal: &WorkspacePrincipal,
+    caller: &platform_objects_http::Caller,
+) -> Result<Reads, Response> {
+    let Some(service) = service(state, principal).await else {
+        return Err(plugin_disabled());
+    };
+    let Some(pool) = state.pool.as_ref() else {
+        return Ok(Reads::Contacts(service));
+    };
+    let tenant_id = principal.workspace.tenant_id;
+    let store = PostgresContactsStore::new(pool.clone());
+    match engine_serves(&store, tenant_id).await {
+        Ok(None) => Ok(Reads::Contacts(service)),
+        Ok(Some(json_fields)) => {
+            let objects = state.engine(caller).await?;
+            Ok(Reads::Engine(EngineContacts::new(
+                objects,
+                tenant_id,
+                json_fields,
+            )))
+        }
+        Err(error) => Err(error_response(error)),
     }
 }
 
