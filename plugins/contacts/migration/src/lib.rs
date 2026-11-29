@@ -249,6 +249,9 @@ fn history(activity: &[&ActivityEntry]) -> Vec<ImportedHistory> {
     activity
         .iter()
         .map(|entry| ImportedHistory {
+            // The engine keeps the event's id, so a catch-up sends only
+            // the entries it lacks, whenever they were projected.
+            id: Some(entry.event_id),
             kind: match entry.action.as_str() {
                 "created" => HistoryKind::Created,
                 "archived" => HistoryKind::Archived,

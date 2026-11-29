@@ -129,6 +129,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     acme.updated_by = Some(owner);
     acme.history = vec![
         ImportedHistory {
+            id: None,
             kind: HistoryKind::Created,
             field: None,
             old_value: None,
@@ -138,6 +139,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         },
         // A change the source kept without its values.
         ImportedHistory {
+            id: None,
             kind: HistoryKind::Updated,
             field: None,
             old_value: None,

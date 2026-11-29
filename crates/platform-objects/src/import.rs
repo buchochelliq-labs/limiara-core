@@ -71,6 +71,9 @@ pub struct ImportedRecord {
 /// One history entry as it was elsewhere; the engine marks it `system`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportedHistory {
+    /// The entry's id at the source, kept as the engine's, so a catch-up
+    /// knows which entries it already holds; a fresh one when `None`.
+    pub id: Option<Uuid>,
     pub kind: HistoryKind,
     pub field: Option<String>,
     pub old_value: Option<Value>,
@@ -232,14 +235,14 @@ impl ObjectService {
         Ok(ids)
     }
 
-    /// How many history entries each of `ids` has, so a migration can send
-    /// the entries a source added after a record was last copied, however
-    /// late they were written. Ids that are not records are left out. Only
-    /// the kernel's migrator may ask.
-    pub async fn imported_history_counts(
+    /// The ids of each record's history entries, so a migration sends
+    /// only the entries a source added that the engine does not hold,
+    /// whenever and in whatever order the source wrote them. Ids that are
+    /// not records are left out. Only the kernel's migrator may ask.
+    pub async fn imported_history_ids(
         &self,
         ids: &[Uuid],
-    ) -> Result<BTreeMap<Uuid, u64>, ObjectError> {
+    ) -> Result<BTreeMap<Uuid, BTreeSet<Uuid>>, ObjectError> {
         if !self.caller().is_migrator() {
             return Err(ObjectError::PermissionDenied);
         }
@@ -252,27 +255,27 @@ impl ObjectService {
         }
         const PAGE: u16 = 500;
         let mut tx = self.begin().await?;
-        let mut counts = BTreeMap::new();
+        let mut found = BTreeMap::new();
         for id in ids {
             if tx.record_by_id(*id).await?.is_none() {
                 continue;
             }
-            let mut count = 0u64;
+            let mut entries = BTreeSet::new();
             let mut before = None;
             loop {
-                let page = tx.record_history(*id, before, PAGE).await?;
+                let mut page = tx.record_history(*id, before, PAGE).await?;
                 let more = page.len() > usize::from(PAGE);
-                let taken = page.len().min(usize::from(PAGE));
-                count += taken as u64;
-                match page.get(taken.wrapping_sub(1)) {
+                page.truncate(usize::from(PAGE));
+                entries.extend(page.iter().map(|entry| entry.id));
+                match page.last() {
                     Some(last) if more => before = Some((last.changed_at, last.id)),
                     _ => break,
                 }
             }
-            counts.insert(*id, count);
+            found.insert(*id, entries);
         }
         tx.commit().await?;
-        Ok(counts)
+        Ok(found)
     }
 
     /// The object's definition as stored, fields included, in any status,
@@ -636,7 +639,7 @@ impl ObjectService {
             .history
             .into_iter()
             .map(|entry| HistoryEntry {
-                id: Uuid::now_v7(),
+                id: entry.id.unwrap_or_else(Uuid::now_v7),
                 record_id: record.id,
                 object_id: object.id,
                 kind: entry.kind,

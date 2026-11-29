@@ -199,8 +199,9 @@ Delivered:
   them (`remove_imported_records`: in any state, refused with
   `records.import_referenced` while a record outside the removal still
   points to one, and counted as a purge so replicas ask what they hold is
-  gone), and reads of the object's record ids, records, history counts and
-  definition, so the tool compares what the engine holds.
+  gone), and reads of the object's record ids, records, history entry ids
+  and definition, so the tool compares what the engine holds. An imported
+  history entry keeps the id it had at the source.
   - **Catch-up** compares every Contacts record with the engine's copy by
     checksum, rather than trusting stamps: Contacts changes some records
     without one, as when a person loses a purged organisation. A pass
@@ -208,12 +209,15 @@ Delivered:
     no longer holds, people before organisations. Passes repeat until one
     changes fewer than 100 records, at most five at a time; the final
     pass runs under the freeze (slice 5). Custom fields defined since the
-    copy are added first. History is compared by count, because Contacts
-    records activity after the change it describes: the entries the
-    engine lacks go with the record, however late they were written.
+    copy are added first. History is compared by entry, under each
+    activity event's id, because Contacts records activity after the change
+    it describes and sometimes out of order: the entries the engine lacks
+    go with the record, however late and wherever in time they fall. A
+    catch-up marks the workspace unverified before its first write, so one
+    that fails or stops part way leaves no verification behind.
   - **Verification** reads both sides afresh and compares counts by
     state, the per-object digests, each record's checksum and history
-    count, and each custom field's type, label, options and read-only
+    entries, and each custom field's type, label, options and read-only
     flag. It lists up to 100 of each difference and keeps the digests in
     the state row; a catch-up afterwards marks it unverified again.
   - **History without details.** Contacts' `updated` activity kept who

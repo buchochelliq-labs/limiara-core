@@ -88,14 +88,16 @@ async fn install(objects: &Arc<dyn ObjectStore>, tenant: Uuid, member: Uuid) {
         .expect("enable");
 }
 
-/// Writes one activity entry now, as Contacts' projection worker does
-/// after a change: `(tenant, entity type, public id, entity version)`.
+/// Writes one activity entry, as Contacts' projection worker does after a
+/// change, at the event's own time: `(tenant, entity type, public id,
+/// entity version, occurred at)`.
 pub type WriteActivity = Arc<
     dyn Fn(
             Uuid,
             &'static str,
             String,
             i64,
+            DateTime<Utc>,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
         + Send
         + Sync,
@@ -409,11 +411,13 @@ pub async fn run(
     );
     // Activity Contacts records after the catch-up compared the record:
     // the record is unchanged, but the engine lacks the entry.
+    let newer = Utc::now();
     write_activity(
         tenant,
         "organisation",
         acme.public_id.clone(),
         acme_renamed.version,
+        newer,
     )
     .await;
     let short = migration.verify().await.expect("verify");
@@ -427,8 +431,86 @@ pub async fn run(
     assert_eq!(late.passes[0].organisations.replaced, 1);
     assert_eq!(late.passes[0].total(), 1);
     assert!(migration.verify().await.expect("verify").passed);
+    // An older event projected later still: it sorts before the entry the
+    // engine holds, which must not be sent again.
+    let older = newer - chrono::Duration::minutes(5);
+    write_activity(
+        tenant,
+        "organisation",
+        acme.public_id.clone(),
+        acme_renamed.version,
+        older,
+    )
+    .await;
+    let short = migration.verify().await.expect("verify");
+    assert_eq!(
+        short.organisations.history_short,
+        vec![acme.public_id.clone()]
+    );
+    let late = migration.catch_up().await.expect("older activity");
+    assert_eq!(late.passes[0].total(), 1);
+    assert!(migration.verify().await.expect("verify").passed);
     let again = migration.catch_up().await.expect("again");
     assert_eq!(again.passes, vec![PassReport::default()], "sent once");
+
+    // --- A catch-up that fails part way leaves the workspace unverified --
+    assert!(migration.verify().await.expect("verify").passed);
+    let globex_now = service
+        .get_organisation(&globex.public_id)
+        .await
+        .expect("globex");
+    service
+        .update_organisation(
+            &globex.public_id,
+            UpdateOrganisation {
+                expected_version: globex_now.version,
+                name: "Globex Corporation".into(),
+                email: None,
+                telephone: None,
+                custom_fields: BTreeMap::new(),
+            },
+            context(),
+        )
+        .await
+        .expect("rename globex");
+    let ada_current = service.get_person(&ada.public_id).await.expect("ada");
+    let edit = |version: i64, telephone: Option<String>| UpdatePerson {
+        expected_version: version,
+        full_name: ada_current.full_name.clone(),
+        email: ada_current.email.clone(),
+        telephone,
+        organisation_id: Some(acme.public_id.clone()),
+        tags: ada_current.tags.clone(),
+        custom_fields: BTreeMap::new(),
+    };
+    let ada_bad = service
+        .update_person(
+            &ada.public_id,
+            edit(ada_current.version, Some("ext twelve".into())),
+            context(),
+        )
+        .await
+        .expect("a telephone Contacts never checked");
+    assert!(
+        migration.catch_up().await.is_err(),
+        "the engine refuses the telephone, after Globex's batch committed"
+    );
+    let state = migration.state().await.expect("state").expect("written");
+    assert_eq!(
+        state.checkpoint["verified"],
+        json!(false),
+        "no verification survives a partial catch-up"
+    );
+    service
+        .update_person(
+            &ada.public_id,
+            edit(ada_bad.version, ada_current.telephone.clone()),
+            context(),
+        )
+        .await
+        .expect("fixed");
+    migration.catch_up().await.expect("caught up");
+    assert!(migration.verify().await.expect("verify").passed);
     // Only a copied workspace catches up or verifies.
     let fresh = Migration::new(
         store.clone(),
@@ -482,9 +564,13 @@ pub async fn run(
         .await
         .expect("history");
     assert_eq!(
-        history.entries.len(),
-        1,
-        "the late entry; the earlier batch brought none"
+        history
+            .entries
+            .iter()
+            .map(|entry| micros(entry.changed_at))
+            .collect::<Vec<_>>(),
+        vec![micros(newer), micros(older)],
+        "both late entries, once each; the earlier batch brought none"
     );
     let read = admin
         .get_record(PERSON, &grace.public_id, true)
@@ -538,9 +624,10 @@ pub async fn run(
         json!("ada@example.org")
     );
     assert_eq!(read.owner_id, Some(member));
-    assert_eq!(read.version, ada.version);
+    let ada_now = service.get_person(&ada.public_id).await.expect("ada");
+    assert_eq!(read.version, ada_now.version);
     assert_eq!(micros(read.created_at), micros(ada.created_at));
-    assert_eq!(micros(read.updated_at), micros(ada.updated_at));
+    assert_eq!(micros(read.updated_at), micros(ada_now.updated_at));
     let read = admin
         .get_record(PERSON, &peter.public_id, true)
         .await

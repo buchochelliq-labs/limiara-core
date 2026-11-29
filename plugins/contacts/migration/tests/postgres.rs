@@ -35,8 +35,8 @@ async fn a_postgres_workspace_moves_to_the_engine() {
     let objects: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
     // Activity goes in as the worker's projection writes it: in the
     // workspace and the Contacts execution context.
-    let write_activity: conformance::WriteActivity =
-        Arc::new(move |tenant, entity_type, public_id, version| {
+    let write_activity: conformance::WriteActivity = Arc::new(
+        move |tenant, entity_type, public_id, version, occurred_at| {
             let app = app.clone();
             Box::pin(async move {
                 let mut tx = app.begin().await.expect("begin");
@@ -53,18 +53,20 @@ async fn a_postgres_workspace_moves_to_the_engine() {
                     "INSERT INTO p_contacts.activity (tenant_id, event_id, entity_type, \
                        entity_public_id, action, entity_version, actor_id, correlation_id, \
                        occurred_at) \
-                     VALUES ($1, $2, $3, $4, 'updated', $5, NULL, $2, now())",
+                     VALUES ($1, $2, $3, $4, 'updated', $5, NULL, $2, $6)",
                 )
                 .bind(tenant)
                 .bind(event)
                 .bind(entity_type)
                 .bind(public_id)
                 .bind(version)
+                .bind(occurred_at)
                 .execute(&mut *tx)
                 .await
                 .expect("activity");
                 tx.commit().await.expect("commit");
             })
-        });
+        },
+    );
     conformance::run(store, objects, tenants[0], tenants[1], write_activity).await;
 }

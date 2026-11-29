@@ -133,7 +133,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             Err(ObjectError::PermissionDenied)
         ));
         assert!(matches!(
-            refused.imported_history_counts(&[acme.id]).await,
+            refused.imported_history_ids(&[acme.id]).await,
             Err(ObjectError::PermissionDenied)
         ));
     }
@@ -148,7 +148,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     renamed.version = 4;
     renamed.updated_at = later;
     renamed.archived_at = Some(later);
+    let entry_id = Uuid::now_v7();
     renamed.history = vec![ImportedHistory {
+        id: Some(entry_id),
         kind: HistoryKind::Changed,
         field: Some("name".into()),
         old_value: Some(json!("Acme")),
@@ -344,14 +346,17 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         vec!["Acme Ltd", "Globex"],
         "ids that are not records left out"
     );
-    let counts = migrator
-        .imported_history_counts(&[acme.id, gone.id, globex.id])
+    let entries = migrator
+        .imported_history_ids(&[acme.id, gone.id, globex.id])
         .await
-        .expect("history counts");
+        .expect("history ids");
     assert_eq!(
-        counts,
-        std::collections::BTreeMap::from([(acme.id, 1), (globex.id, 0)]),
-        "the entry the replacement added; ids that are not records left out"
+        entries,
+        std::collections::BTreeMap::from([
+            (acme.id, std::collections::BTreeSet::from([entry_id])),
+            (globex.id, std::collections::BTreeSet::new())
+        ]),
+        "the entry the replacement added, under the source's id; ids that are not records left out"
     );
     let read = migrator.imported_object(PERSON).await.expect("definition");
     assert!(read

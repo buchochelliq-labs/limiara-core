@@ -21,8 +21,8 @@ async fn a_sqlite_workspace_moves_to_the_engine() {
     ));
     let store: Arc<dyn ContactsStore> = Arc::new(SqliteContactsStore::new(contacts.clone()));
     let objects: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(engine));
-    let write_activity: conformance::WriteActivity =
-        Arc::new(move |tenant, entity_type, public_id, version| {
+    let write_activity: conformance::WriteActivity = Arc::new(
+        move |tenant, entity_type, public_id, version, occurred_at| {
             let contacts = contacts.clone();
             Box::pin(async move {
                 let pool = contacts.pool(tenant).await.expect("pool");
@@ -36,12 +36,13 @@ async fn a_sqlite_workspace_moves_to_the_engine() {
                 .bind(entity_type)
                 .bind(public_id)
                 .bind(version)
-                .bind(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+                .bind(occurred_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
                 .execute(&pool)
                 .await
                 .expect("activity");
             })
-        });
+        },
+    );
     conformance::run(
         store,
         objects,

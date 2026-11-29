@@ -8,14 +8,15 @@
 //! replaced, and ones Contacts has purged removed. Comparing everything,
 //! rather than trusting stamps, also catches changes Contacts makes
 //! without one, such as a person losing a purged organisation. History is
-//! compared by count, since Contacts writes activity after the change it
-//! records: the entries the engine lacks are sent with the record. Passes
+//! compared by entry: the engine keeps each activity entry's event id, and
+//! since Contacts writes activity after the change it records, sometimes
+//! out of order, the entries the engine lacks are sent with the record. Passes
 //! repeat until one finds few enough changes for the final pass under the
 //! freeze (slice 5).
 //!
 //! Verification reads both sides afresh and compares counts by state, an
 //! order-independent digest of the per-record checksums, every record's
-//! checksum and history count, and each custom field's definition. It writes nothing but the
+//! checksum and history entries, and each custom field's definition. It writes nothing but the
 //! state row's checksums.
 
 use crate::{
@@ -92,8 +93,8 @@ pub struct ObjectVerification {
     pub extra: Vec<String>,
     /// On both sides, with different checksums.
     pub different: Vec<String>,
-    /// On both sides, with fewer history entries in the engine than
-    /// Contacts has activity entries.
+    /// On both sides, with Contacts activity entries the engine's history
+    /// does not hold.
     pub history_short: Vec<String>,
     /// How many of each there were; the lists stop at [`VERIFY_LISTED`].
     pub missing_count: u64,
@@ -194,6 +195,13 @@ impl Migration {
         let state = self.copied().await?;
         let mut checkpoint: Checkpoint =
             serde_json::from_value(state.checkpoint.clone()).map_err(|_| MigrationError::State)?;
+        // What was verified no longer holds once the engine moves on: kept
+        // before the first write, so a catch-up that fails or stops part
+        // way leaves the workspace unverified.
+        checkpoint.verified = false;
+        let state = self
+            .save(&state, EngineMigrationPhase::Copied, &checkpoint)
+            .await?;
         let correlation = MutationContext::new(Uuid::now_v7());
         let plans = self.plans().await?;
         let mut report = CatchUpReport::default();
@@ -232,8 +240,6 @@ impl Migration {
             }
         }
         checkpoint.caught_up_at = Some(Utc::now());
-        // What was verified no longer holds once the engine moved on.
-        checkpoint.verified = false;
         self.save(&state, EngineMigrationPhase::Copied, &checkpoint)
             .await?;
         Ok(report)
@@ -286,7 +292,7 @@ impl Migration {
                     .into_iter()
                     .map(|record| (record.id, record))
                     .collect();
-                let histories = self.engine.imported_history_counts(&ids).await?;
+                let histories = self.engine.imported_history_ids(&ids).await?;
                 let mut fresh = Vec::new();
                 let mut changed = Vec::new();
                 for mut record in page.records {
@@ -294,18 +300,28 @@ impl Migration {
                     match held.get(&record.id) {
                         None => fresh.push(record),
                         Some(engine) => {
-                            let had = histories.get(&record.id).copied().unwrap_or(0);
+                            let held_entry = |entry: &platform_objects::import::ImportedHistory| {
+                                entry.id.is_some_and(|id| {
+                                    histories
+                                        .get(&record.id)
+                                        .is_some_and(|ids| ids.contains(&id))
+                                })
+                            };
                             if checksum(&engine_form(object, engine)) == checksum(&record)
-                                && record.history.len() as u64 <= had
+                                && record.history.iter().all(held_entry)
                             {
                                 continue;
                             }
-                            // Only the history the engine lacks: what it
-                            // has came with earlier copies, and Contacts
-                            // records activity after the change itself.
-                            let had = usize::try_from(had).unwrap_or(usize::MAX);
-                            record.history =
-                                record.history.split_off(had.min(record.history.len()));
+                            // Only the history the engine lacks, by the
+                            // source's event ids: Contacts projects activity
+                            // after the change, sometimes out of order.
+                            let missing: Vec<_> = record
+                                .history
+                                .iter()
+                                .filter(|entry| !held_entry(entry))
+                                .cloned()
+                                .collect();
+                            record.history = missing;
                             changed.push(record);
                         }
                     }
@@ -402,7 +418,7 @@ impl Migration {
                     .into_iter()
                     .map(|record| (record.id, record))
                     .collect();
-                let histories = self.engine.imported_history_counts(&ids).await?;
+                let histories = self.engine.imported_history_ids(&ids).await?;
                 for record in &page.records {
                     seen.insert(record.id);
                     let sum = checksum(record);
@@ -426,8 +442,13 @@ impl Migration {
                                     &record.public_id,
                                 );
                             }
-                            let had = histories.get(&record.id).copied().unwrap_or(0);
-                            if (record.history.len() as u64) > had {
+                            let had = histories.get(&record.id);
+                            let lacking = record.history.iter().any(|entry| {
+                                entry
+                                    .id
+                                    .is_none_or(|id| !had.is_some_and(|ids| ids.contains(&id)))
+                            });
+                            if lacking {
                                 note(
                                     &mut target.history_short,
                                     &mut target.history_short_count,
