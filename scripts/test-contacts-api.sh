@@ -597,4 +597,33 @@ request 200 "$contacts/people/$linus_id"
 request 404 "$api_base/api/v1/workspaces/018f0000-0000-7000-8000-000000000002/contacts/people/$person_id"
 json 'document.code === "workspace.not_found"' >/dev/null
 
+# Moving the workspace to the object engine (ADR 0035 §2) is a plugin
+# administrator's operation. The dry run reads and writes nothing, so the
+# workspace stays on Contacts' own store for the steps after this script.
+migration="$contacts/migration"
+"${compose[@]}" exec --no-TTY postgres \
+  psql --username platform_bootstrap --dbname platform --set=ON_ERROR_STOP=1 \
+  --command="DELETE FROM role_permissions WHERE tenant_id = '$workspace_id' AND role_id = '018f0000-0000-7000-8000-000000000201' AND permission_id = 'platform.plugins.manage'" \
+  >/dev/null
+request 403 "$migration"
+json 'document.code === "auth.permission_denied"' >/dev/null
+request 403 --request POST --data '{"action":"dry_run"}' "$migration"
+json 'document.code === "auth.permission_denied"' >/dev/null
+"${compose[@]}" exec --no-TTY postgres \
+  psql --username platform_bootstrap --dbname platform --set=ON_ERROR_STOP=1 \
+  --command="INSERT INTO role_permissions (tenant_id, role_id, permission_id) VALUES ('$workspace_id', '018f0000-0000-7000-8000-000000000201', 'platform.plugins.manage') ON CONFLICT DO NOTHING" \
+  >/dev/null
+request 200 "$migration"
+json 'document.data.phase === "legacy"' >/dev/null
+request 200 --request POST --data '{"action":"dry_run"}' "$migration"
+json 'Array.isArray(document.data.blockers) && Array.isArray(document.data.long_names)' >/dev/null
+request 409 --request POST --data '{"action":"catch_up"}' "$migration"
+json 'document.code === "contacts.migration_phase" && document.phase === "legacy"' >/dev/null
+request 409 --request POST --data '{"action":"cutover"}' "$migration"
+json 'document.code === "contacts.migration_cutover_unavailable"' >/dev/null
+request 400 --request POST --data '{"action":"purge"}' "$migration"
+json 'document.code === "validation.failed"' >/dev/null
+request 200 "$migration"
+json 'document.data.phase === "legacy"' >/dev/null
+
 printf '%s\n' "$person_id"

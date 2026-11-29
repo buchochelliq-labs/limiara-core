@@ -20,7 +20,7 @@ and editable, and are left out of default lists, queries, global search,
 lookup pickers and related lists (see `docs/api/objects.md`, "Archiving").
 Archiving on a synced device offline is not part of it: the bridge answers
 `sync.server_only`. G2 to G11, G17 and G18 are delivered too (below), which completes slice 1's engine gaps,
-and so is slice 2 (below). Slice 3 is in progress: its first three parts
+and so is slice 2 (below). Slice 3 is in progress: its first four parts
 are delivered (below); slices 4 to 7 are still to do.
 
 Decided in review (2026-11-10):
@@ -160,8 +160,9 @@ Delivered:
     history, which is compared by count. The per-object digest is a
     wrapping sum of the checksums, so it does not depend on order and a
     restarted copy carries it on.
-  - Catch-up and verification came in part three; the administrator
-    route, the CLI and abandoning a copy follow, and cutover with slice 5.
+  - Catch-up and verification came in part three, the administrator
+    route, the CLI and abandoning a copy in part four; cutover comes with
+    slice 5.
 - Slice 3, second part: custom fields and other plugins' values
   (2026-11-28). Each Contacts definition becomes a workspace field
   `custom:<name>` on its object with the definition's id, label,
@@ -227,11 +228,29 @@ Delivered:
     these entries, and `deleted` and `undeleted` ones, to changes without
     a field, which the engine refuses: a copy of a workspace with any such
     activity failed. They now map to `updated`, `deleted` and `undeleted`.
-  - Still to come (part four): the administrator route and the CLI, and
-    abandoning a copy before cutover. Re-applying a definition Contacts
-    changed after the copy (a new choice option, a new label) is not done
-    yet: verification reports it, and a value the engine's copy of the
-    field refuses stops the catch-up with the engine's error.
+  - Re-applying a definition Contacts changed after the copy (a new
+    choice option, a new label) is not done yet: verification reports
+    it, and a value the engine's copy of the field refuses stops the
+    catch-up with the engine's error.
+- Slice 3, fourth part: the administrator route, the command and
+  abandoning a copy (2026-11-29). `GET .../contacts/migration` reads the
+  phase and `POST .../contacts/migration` runs `dry_run`, `start`,
+  `catch_up`, `verify`, `status`, `rollback` or `cutover`, each needing
+  `platform.plugins.manage`, reading included; `catch_up` and `verify`
+  join the four actions §2 named. The admin CLI is a `contacts-migration`
+  subcommand of the `api` binary, since the platform has no separate admin
+  tool: it reads the API's configuration, connects as the application role
+  under forced RLS, and runs as a named member who must hold
+  `platform.plugins.manage`; a step runs there without a request's time
+  limit, which large workspaces need. Before cutover `rollback` abandons
+  the copy: the engine's copied records are removed, people first, and
+  the phase returns to `legacy`, while the fields and rules the copy added
+  stay on the dormant objects for a later copy. It can be repeated, so
+  one that stops part way is finished by asking again, and it is refused
+  once writes are frozen or the engine serves the workspace. `cutover` is
+  refused (`409 contacts.migration_cutover_unavailable`) until slice 5.
+  Steps answer stable codes (`contacts.migration_phase`, `_blocked`,
+  `_refused`, `_state`, `_unavailable`).
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked

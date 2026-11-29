@@ -689,6 +689,11 @@ fn required_permission(method: &str, path: &str) -> Option<&'static str> {
     if path.ends_with("/extension-plan") || path.ends_with("/extension-export") {
         return Some("platform.plugins.manage");
     }
+    // Moving a workspace's Contacts records to the engine is a plugin
+    // administrator's operation, reading included (ADR 0035 §2).
+    if path.ends_with("/contacts/migration") {
+        return Some("platform.plugins.manage");
+    }
     // Extension values carry their own write permissions, checked by the
     // kernel extension service; the host route needs only record visibility.
     if path.ends_with("/extensions") && method == "PATCH" {
@@ -997,6 +1002,12 @@ mod tests {
             required_permission("GET", "/api/v1/workspaces/x/plugins/a/extension-export"),
             Some("platform.plugins.manage")
         );
+        for method in ["GET", "POST"] {
+            assert_eq!(
+                required_permission(method, "/api/v1/workspaces/x/contacts/migration"),
+                Some("platform.plugins.manage")
+            );
+        }
         assert_eq!(
             required_permission("POST", "/api/v1/workspaces/x/plugins/a/remove"),
             Some("platform.plugins.manage")

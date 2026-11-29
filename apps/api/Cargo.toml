@@ -43,6 +43,7 @@ platform-extensions.workspace = true
 platform-objects.workspace = true
 platform-objects-http.workspace = true
 contacts-plugin.workspace = true
+contacts-engine-migration.workspace = true
 ui-metadata-delivery.workspace = true
 ui-metadata.workspace = true
 plugin-runtime-native.workspace = true

@@ -11,12 +11,17 @@
 //! It covers the dry run and the first copy: records with their standard
 //! fields, tags, organisation lookups and activity history, custom fields
 //! ([`fields`]) and other plugins' values; then catching up with later
-//! changes and verifying both sides ([`catch_up`]). The administrator's
-//! route and command, abandoning a copy, and cutover follow (slice 3d,
-//! slice 5).
+//! changes and verifying both sides ([`catch_up`]), and abandoning a copy
+//! ([`admin`]). Cutover comes with slice 5.
 
+pub mod admin;
 pub mod catch_up;
 pub mod fields;
+
+pub use admin::{
+    AbandonReport, MIGRATION_BLOCKED, MIGRATION_CUTOVER_UNAVAILABLE, MIGRATION_PHASE,
+    MIGRATION_REFUSED, MIGRATION_STATE, MIGRATION_UNAVAILABLE,
+};
 
 pub use catch_up::{
     engine_form, CatchUpReport, FieldDifference, ObjectChanges, ObjectVerification, PassReport,
@@ -68,6 +73,9 @@ pub enum MigrationError {
     /// The state row holds a checkpoint this tool did not write.
     #[error("the migration state is unreadable")]
     State,
+    /// Cutover comes with slice 5 of ADR 0035.
+    #[error("cutover is not available yet")]
+    CutoverUnavailable,
 }
 
 /// Splits a Contacts `full_name` into first and last name by ADR 0035 §1:
