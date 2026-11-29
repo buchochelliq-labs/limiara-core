@@ -821,7 +821,7 @@ fn require_filter_target(request: &ListRequest, resource: &str) -> Result<(), Co
     }
 }
 
-fn map_extension_error(error: ExtensionError) -> ContactsError {
+pub(crate) fn map_extension_error(error: ExtensionError) -> ContactsError {
     match error {
         ExtensionError::Invalid(issues) => ContactsError::Validation(
             issues

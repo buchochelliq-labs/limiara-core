@@ -822,9 +822,11 @@ fn extension_body(
     body: &mut Map<String, Value>,
 ) -> Result<(), ContactsError> {
     let mut after = current.clone();
+    // Refused as v1 refuses it: values over the stored limit are a
+    // validation error, not a failure.
     patch
         .apply(&mut after)
-        .map_err(|_| ContactsError::Invariant)?;
+        .map_err(crate::service::map_extension_error)?;
     let names = |values: &platform_extensions::ExtensionValues| -> BTreeMap<String, Value> {
         values
             .iter()
@@ -1092,6 +1094,72 @@ mod tests {
         assert_eq!(
             list_query(ORGANISATION_OBJECT, &request, None),
             "SELECT id FROM platform.contacts:organisation ORDER BY name ASC"
+        );
+    }
+
+    #[test]
+    fn extension_values_over_the_stored_limit_are_refused_as_v1_refuses_them() {
+        // Each field takes 2,000 characters, valid by its own schema; together
+        // they pass the stored limit.
+        let fields = (0..17)
+            .map(|index| {
+                format!(
+                    r#"
+[[extensions.fields]]
+host = "platform.contacts"
+target = "platform.contacts.person"
+key = "long{index}"
+label = "Long {index}"
+field_type = "text"
+max_length = 2000
+read_permission = "notes.fields"
+write_permission = "notes.fields"
+"#
+                )
+            })
+            .collect::<String>();
+        let manifest = plugin_contract::Manifest::parse_toml(&format!(
+            r#"
+manifest_version = 1
+id = "example.notes"
+name = "Notes"
+version = "0.1.0"
+description = "Notes"
+runtime = "native"
+
+[compatibility]
+platform = ">=0.1.0,<0.2.0"
+
+[dependencies."platform.contacts"]
+version = ">=0.1.0,<0.2.0"
+reasons = ["extension"]
+
+[[permissions]]
+id = "notes.fields"
+description = "Notes fields"
+{fields}"#
+        ))
+        .expect("manifest");
+        let host = plugin_contract::Manifest::parse_toml(include_str!("../../plugin.toml"))
+            .expect("the Contacts manifest");
+        let catalog = platform_extensions::ExtensionCatalog::from_manifests([&host, &manifest]);
+        let values = (0..17)
+            .map(|index| {
+                (
+                    format!("example.notes.long{index}"),
+                    Value::String("x".repeat(2000)),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let patch = catalog
+            .validate_patch(crate::PERSON_RESOURCE, &values, &|_: &str, _: &str| true)
+            .expect("valid by each field's own schema");
+        let refused = extension_body(&patch, &Default::default(), &mut Map::new())
+            .expect_err("over the stored limit");
+        assert!(
+            matches!(&refused, ContactsError::Validation(issues)
+                if issues.iter().any(|issue| issue.code == "extension.values_too_large")),
+            "{refused:?}"
         );
     }
 
