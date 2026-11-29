@@ -316,11 +316,13 @@ pub(crate) async fn create_person(
     State(state): State<AppState>,
     Path(_workspace_id): Path<Uuid>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(body): Json<Value>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let view = RecordView::new(&principal);
     let (input, patch) = match view.split_body::<CreatePerson>(PERSON_RESOURCE, body) {
@@ -332,7 +334,7 @@ pub(crate) async fn create_person(
         &principal,
         StatusCode::CREATED,
         view.person(
-            service
+            source
                 .create_person_with_extensions(input, patch.as_ref(), mutation_context(&request_id))
                 .await,
         ),
@@ -386,11 +388,13 @@ pub(crate) async fn update_person(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(body): Json<Value>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let view = RecordView::new(&principal);
     let (input, patch) = match view.split_body::<UpdatePerson>(PERSON_RESOURCE, body) {
@@ -402,7 +406,7 @@ pub(crate) async fn update_person(
         &principal,
         StatusCode::OK,
         view.person(
-            service
+            source
                 .update_person_with_extensions(
                     &public_id,
                     input,
@@ -419,11 +423,13 @@ pub(crate) async fn archive_person(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     input: Result<Query<ExpectedVersion>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let input = match query_value(input) {
         Ok(input) => input,
@@ -434,7 +440,7 @@ pub(crate) async fn archive_person(
         &principal,
         StatusCode::OK,
         RecordView::new(&principal).person(
-            service
+            source
                 .archive_person(
                     &public_id,
                     input.expected_version,
@@ -451,11 +457,13 @@ pub(crate) async fn delete_person(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     input: Result<Query<ExpectedVersion>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let input = match query_value(input) {
         Ok(input) => input,
@@ -466,7 +474,7 @@ pub(crate) async fn delete_person(
         &principal,
         StatusCode::OK,
         RecordView::new(&principal).person(
-            service
+            source
                 .delete_person(
                     &public_id,
                     input.expected_version,
@@ -483,11 +491,13 @@ pub(crate) async fn undelete_person(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     input: Result<Query<ExpectedVersion>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let input = match query_value(input) {
         Ok(input) => input,
@@ -498,7 +508,7 @@ pub(crate) async fn undelete_person(
         &principal,
         StatusCode::OK,
         RecordView::new(&principal).person(
-            service
+            source
                 .undelete_person(
                     &public_id,
                     input.expected_version,
@@ -543,18 +553,20 @@ pub(crate) async fn create_organisation(
     State(state): State<AppState>,
     Path(_workspace_id): Path<Uuid>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(input): Json<CreateOrganisation>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     records(
         &state,
         &principal,
         StatusCode::CREATED,
         RecordView::new(&principal).organisation(
-            service
+            source
                 .create_organisation(input, mutation_context(&request_id))
                 .await,
         ),
@@ -611,18 +623,20 @@ pub(crate) async fn update_organisation(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(input): Json<UpdateOrganisation>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     records(
         &state,
         &principal,
         StatusCode::OK,
         RecordView::new(&principal).organisation(
-            service
+            source
                 .update_organisation(&public_id, input, mutation_context(&request_id))
                 .await,
         ),
@@ -634,11 +648,13 @@ pub(crate) async fn archive_organisation(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     input: Result<Query<ExpectedVersion>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let input = match query_value(input) {
         Ok(input) => input,
@@ -649,7 +665,7 @@ pub(crate) async fn archive_organisation(
         &principal,
         StatusCode::OK,
         RecordView::new(&principal).organisation(
-            service
+            source
                 .archive_organisation(
                     &public_id,
                     input.expected_version,
@@ -666,11 +682,13 @@ pub(crate) async fn delete_organisation(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     input: Result<Query<ExpectedVersion>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let input = match query_value(input) {
         Ok(input) => input,
@@ -681,7 +699,7 @@ pub(crate) async fn delete_organisation(
         &principal,
         StatusCode::OK,
         RecordView::new(&principal).organisation(
-            service
+            source
                 .delete_organisation(
                     &public_id,
                     input.expected_version,
@@ -698,11 +716,13 @@ pub(crate) async fn undelete_organisation(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     input: Result<Query<ExpectedVersion>, QueryRejection>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let input = match query_value(input) {
         Ok(input) => input,
@@ -713,7 +733,7 @@ pub(crate) async fn undelete_organisation(
         &principal,
         StatusCode::OK,
         RecordView::new(&principal).organisation(
-            service
+            source
                 .undelete_organisation(
                     &public_id,
                     input.expected_version,
@@ -732,11 +752,13 @@ pub(crate) async fn update_person_extensions(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(input): Json<ExtensionValuesInput>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let view = RecordView::new(&principal);
     let patch = match view
@@ -751,7 +773,7 @@ pub(crate) async fn update_person_extensions(
         &principal,
         StatusCode::OK,
         view.person(
-            service
+            source
                 .update_person_extensions(
                     &public_id,
                     input.expected_version,
@@ -769,11 +791,13 @@ pub(crate) async fn update_organisation_extensions(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(input): Json<ExtensionValuesInput>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let view = RecordView::new(&principal);
     let patch =
@@ -789,7 +813,7 @@ pub(crate) async fn update_organisation_extensions(
         &principal,
         StatusCode::OK,
         view.organisation(
-            service
+            source
                 .update_organisation_extensions(
                     &public_id,
                     input.expected_version,
@@ -921,12 +945,12 @@ pub(crate) async fn odata_people(
     }
 }
 
-/// Where a workspace's people and organisations are read from: Contacts'
-/// own store, or the object engine once the workspace has moved to it, read
-/// as the member (ADR 0035 §3).
+/// Where a workspace's people and organisations are read from and written
+/// to: Contacts' own store, or the object engine once the workspace has
+/// moved to it, as the member (ADR 0035 §3).
 enum Reads {
     Contacts(ContactsService),
-    Engine(EngineContacts),
+    Engine(Box<EngineContacts>),
 }
 
 impl Reads {
@@ -964,6 +988,223 @@ impl Reads {
             Self::Engine(engine) => engine.list_organisations(request).await,
         }
     }
+    async fn create_person_with_extensions(
+        &self,
+        input: CreatePerson,
+        patch: Option<&platform_extensions::ValidatedExtensionPatch>,
+        context: ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .create_person_with_extensions(input, patch, context)
+                    .await
+            }
+            Self::Engine(engine) => engine.create_person(input, patch, context).await,
+        }
+    }
+
+    async fn update_person_with_extensions(
+        &self,
+        public_id: &str,
+        input: UpdatePerson,
+        patch: Option<&platform_extensions::ValidatedExtensionPatch>,
+        context: ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .update_person_with_extensions(public_id, input, patch, context)
+                    .await
+            }
+            Self::Engine(engine) => engine.update_person(public_id, input, patch, context).await,
+        }
+    }
+
+    async fn update_person_extensions(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        patch: &platform_extensions::ValidatedExtensionPatch,
+        context: ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .update_person_extensions(public_id, expected_version, patch, context)
+                    .await
+            }
+            Self::Engine(engine) => {
+                engine
+                    .update_person_extensions(public_id, expected_version, patch, context)
+                    .await
+            }
+        }
+    }
+
+    async fn archive_person(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        context: ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .archive_person(public_id, expected_version, context)
+                    .await
+            }
+            Self::Engine(engine) => {
+                engine
+                    .archive_person(public_id, expected_version, context)
+                    .await
+            }
+        }
+    }
+
+    async fn delete_person(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        context: ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .delete_person(public_id, expected_version, context)
+                    .await
+            }
+            Self::Engine(engine) => {
+                engine
+                    .set_person_deleted(public_id, expected_version, true, context)
+                    .await
+            }
+        }
+    }
+
+    async fn undelete_person(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        context: ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .undelete_person(public_id, expected_version, context)
+                    .await
+            }
+            Self::Engine(engine) => {
+                engine
+                    .set_person_deleted(public_id, expected_version, false, context)
+                    .await
+            }
+        }
+    }
+
+    async fn create_organisation(
+        &self,
+        input: CreateOrganisation,
+        context: ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.create_organisation(input, context).await,
+            Self::Engine(engine) => engine.create_organisation(input, context).await,
+        }
+    }
+
+    async fn update_organisation(
+        &self,
+        public_id: &str,
+        input: UpdateOrganisation,
+        context: ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.update_organisation(public_id, input, context).await,
+            Self::Engine(engine) => engine.update_organisation(public_id, input, context).await,
+        }
+    }
+
+    async fn update_organisation_extensions(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        patch: &platform_extensions::ValidatedExtensionPatch,
+        context: ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .update_organisation_extensions(public_id, expected_version, patch, context)
+                    .await
+            }
+            Self::Engine(engine) => {
+                engine
+                    .update_organisation_extensions(public_id, expected_version, patch, context)
+                    .await
+            }
+        }
+    }
+
+    async fn archive_organisation(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        context: ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .archive_organisation(public_id, expected_version, context)
+                    .await
+            }
+            Self::Engine(engine) => {
+                engine
+                    .archive_organisation(public_id, expected_version, context)
+                    .await
+            }
+        }
+    }
+
+    async fn delete_organisation(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        context: ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .delete_organisation(public_id, expected_version, context)
+                    .await
+            }
+            Self::Engine(engine) => {
+                engine
+                    .set_organisation_deleted(public_id, expected_version, true, context)
+                    .await
+            }
+        }
+    }
+
+    async fn undelete_organisation(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        context: ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        match self {
+            Self::Contacts(service) => {
+                service
+                    .undelete_organisation(public_id, expected_version, context)
+                    .await
+            }
+            Self::Engine(engine) => {
+                engine
+                    .set_organisation_deleted(public_id, expected_version, false, context)
+                    .await
+            }
+        }
+    }
 }
 
 async fn reads(
@@ -981,12 +1222,10 @@ async fn reads(
     let store = PostgresContactsStore::new(pool.clone());
     match engine_serves(&store, tenant_id).await {
         Ok(None) => Ok(Reads::Contacts(service)),
-        Ok(Some(json_fields)) => {
+        Ok(Some(definitions)) => {
             let objects = state.engine(caller).await?;
-            Ok(Reads::Engine(EngineContacts::new(
-                objects,
-                tenant_id,
-                json_fields,
+            Ok(Reads::Engine(Box::new(
+                EngineContacts::new(objects, tenant_id, definitions).with_source(caller.source),
             )))
         }
         Err(error) => Err(error_response(error)),

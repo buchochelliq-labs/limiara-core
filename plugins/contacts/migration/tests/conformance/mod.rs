@@ -108,6 +108,26 @@ pub type WriteActivity = Arc<
         + Sync,
 >;
 
+/// Runs a scenario on a thread with a large stack: the scenarios are long,
+/// and the engine's calls in a debug build go deep.
+pub fn on_large_stack<F>(scenario: impl FnOnce() -> F + Send + 'static)
+where
+    F: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime")
+                .block_on(scenario())
+        })
+        .expect("a thread")
+        .join()
+        .expect("the scenario");
+}
+
 pub async fn run(
     store: Arc<dyn ContactsStore>,
     objects: Arc<dyn ObjectStore>,
@@ -667,11 +687,11 @@ pub async fn run(
     assert_eq!(read.deleted_at.map(micros), binned.deleted_at.map(micros));
 
     // --- The v1 reads, served by the engine (ADR 0035 §3) ----------------
-    assert_eq!(
+    assert!(
         contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
             .await
-            .expect("phase"),
-        None,
+            .expect("phase")
+            .is_none(),
         "Contacts serves a copied workspace"
     );
     {
@@ -908,7 +928,7 @@ pub async fn run(
             ObjectCaller::new(tenant, Uuid::now_v7(), BTreeSet::new(), Vec::new()),
         ),
         tenant,
-        BTreeMap::new(),
+        contacts_plugin::engine::Definitions::default(),
     );
     assert!(matches!(
         outsider.read_person(&ada.public_id, false).await,
@@ -934,6 +954,213 @@ pub async fn run(
         Some(91),
         "past every id Contacts issued, and every id imported, removed or not"
     );
+
+    // --- The v1 writes, served by the engine (ADR 0035 §3) ---------------
+    let write = |name: &str| CreatePerson {
+        full_name: name.into(),
+        email: Some("new@example.org".into()),
+        telephone: Some("+44 20 7946 0999".into()),
+        organisation_id: Some(hooli.public_id.clone()),
+        tags: vec!["Lead".into()],
+        custom_fields: BTreeMap::new(),
+    };
+    let made = engine_reads
+        .create_person(write("  Mary   Somerville "), None, context())
+        .await
+        .expect("a person through the engine");
+    assert_eq!(made.full_name, "Mary Somerville", "composed from the split");
+    assert_eq!(
+        made.organisation_public_id.as_deref(),
+        Some(hooli.public_id.as_str())
+    );
+    assert_eq!(made.tags, vec!["Lead".to_owned()]);
+    assert_eq!(made.version, 1);
+    let read = admin
+        .get_record(PERSON, &made.public_id, false)
+        .await
+        .expect("on the engine");
+    assert_eq!(read.values["platform.contacts:first_name"], json!("Mary"));
+    assert_eq!(
+        read.values["platform.contacts:last_name"],
+        json!("Somerville")
+    );
+    // v1's checks come first, with v1's codes.
+    let refused = |error: ContactsError| match error {
+        ContactsError::Validation(issues) => issues
+            .into_iter()
+            .map(|issue| (issue.field, issue.code))
+            .collect::<Vec<_>>(),
+        other => panic!("expected a validation error, got {other:?}"),
+    };
+    let mut nameless = write("Nameless");
+    nameless.full_name = "   ".into();
+    assert_eq!(
+        refused(
+            engine_reads
+                .create_person(nameless, None, context())
+                .await
+                .expect_err("no name")
+        )[0]
+        .0,
+        "full_name"
+    );
+    // The engine's own checks follow, under v1's field names.
+    let mut ringing = write("Ringing");
+    ringing.telephone = Some("ext twelve".into());
+    assert_eq!(
+        refused(
+            engine_reads
+                .create_person(ringing, None, context())
+                .await
+                .expect_err("a telephone the engine refuses")
+        )
+        .into_iter()
+        .map(|(field, _)| field)
+        .collect::<Vec<_>>(),
+        vec!["telephone".to_owned()]
+    );
+    let mut stray = write("Stray");
+    let hooli_id = platform_id::PublicId::parse(&hooli.public_id).expect("id");
+    stray.organisation_id = Some(
+        platform_id::PublicId::new(hooli_id.prefix(), 999)
+            .expect("id")
+            .as_str()
+            .to_owned(),
+    );
+    assert!(matches!(
+        engine_reads.create_person(stray, None, context()).await,
+        Err(ContactsError::NotFound)
+    ));
+    // A PUT is the whole record: what it leaves out is cleared.
+    let updated = engine_reads
+        .update_person(
+            &made.public_id,
+            UpdatePerson {
+                expected_version: made.version,
+                full_name: "Mary Fairfax Somerville".into(),
+                email: None,
+                telephone: None,
+                organisation_id: None,
+                tags: Vec::new(),
+                custom_fields: BTreeMap::new(),
+            },
+            None,
+            context(),
+        )
+        .await
+        .expect("a whole-record update");
+    assert_eq!(updated.version, 2);
+    assert_eq!(updated.full_name, "Mary Fairfax Somerville");
+    assert_eq!(
+        (
+            updated.email.as_deref(),
+            updated.telephone.as_deref(),
+            updated.organisation_public_id.as_deref()
+        ),
+        (None, None, None)
+    );
+    assert!(updated.tags.is_empty());
+    let stale = UpdatePerson {
+        expected_version: made.version,
+        full_name: "Stale".into(),
+        email: None,
+        telephone: None,
+        organisation_id: None,
+        tags: Vec::new(),
+        custom_fields: BTreeMap::new(),
+    };
+    assert!(matches!(
+        engine_reads
+            .update_person(&made.public_id, stale.clone(), None, context())
+            .await,
+        Err(ContactsError::VersionConflict)
+    ));
+    // Archived records refuse edits, as in v1, and archive once.
+    let archived = engine_reads
+        .archive_person(&made.public_id, updated.version, context())
+        .await
+        .expect("archive");
+    assert!(archived.archived_at.is_some());
+    assert!(matches!(
+        engine_reads
+            .update_person(
+                &made.public_id,
+                UpdatePerson {
+                    expected_version: archived.version,
+                    ..stale.clone()
+                },
+                None,
+                context()
+            )
+            .await,
+        Err(ContactsError::VersionConflict)
+    ));
+    assert!(matches!(
+        engine_reads
+            .archive_person(&made.public_id, archived.version, context())
+            .await,
+        Err(ContactsError::VersionConflict)
+    ));
+    // The recycle bin, and back.
+    let other = engine_reads
+        .create_person(write("Caroline Herschel"), None, context())
+        .await
+        .expect("another");
+    let binned_now = engine_reads
+        .set_person_deleted(&other.public_id, other.version, true, context())
+        .await
+        .expect("delete");
+    assert!(binned_now.deleted_at.is_some());
+    assert!(matches!(
+        engine_reads.read_person(&other.public_id, false).await,
+        Err(ContactsError::NotFound)
+    ));
+    let back = engine_reads
+        .set_person_deleted(&other.public_id, binned_now.version, false, context())
+        .await
+        .expect("undelete");
+    assert!(back.deleted_at.is_none());
+    // Organisations likewise.
+    let initiative = engine_reads
+        .create_organisation(
+            CreateOrganisation {
+                name: "Analytical Engines".into(),
+                email: Some("hello@engines.example".into()),
+                telephone: None,
+                custom_fields: BTreeMap::new(),
+            },
+            context(),
+        )
+        .await
+        .expect("an organisation through the engine");
+    let renamed = engine_reads
+        .update_organisation(
+            &initiative.public_id,
+            UpdateOrganisation {
+                expected_version: initiative.version,
+                name: "Difference Engines".into(),
+                email: None,
+                telephone: None,
+                custom_fields: BTreeMap::new(),
+            },
+            context(),
+        )
+        .await
+        .expect("renamed");
+    assert_eq!(renamed.name, "Difference Engines");
+    assert_eq!(renamed.email, None, "cleared by the whole-record update");
+    let archived = engine_reads
+        .archive_organisation(&renamed.public_id, renamed.version, context())
+        .await
+        .expect("archive");
+    assert!(archived.archived_at.is_some());
+    // The member writes as themselves: one without object access sees none.
+    assert!(matches!(
+        outsider
+            .create_person(write("Nobody"), None, context())
+            .await,
+        Err(ContactsError::NotFound | ContactsError::PermissionDenied)
+    ));
 
     // --- An empty workspace without the engine objects is not ready ------
     let empty = Migration::new(
@@ -1545,15 +1772,13 @@ async fn custom_fields(
         .expect("phase")
         .expect("the engine serves it");
     assert_eq!(
-        json_fields,
-        BTreeMap::from([
-            (
-                PERSON.to_owned(),
-                BTreeSet::from(["custom:profile".to_owned()])
-            ),
-            (ORGANISATION.to_owned(), BTreeSet::new()),
-        ]),
-        "from the json definition, by object"
+        json_fields.json_fields(PERSON),
+        BTreeSet::from(["custom:profile".to_owned()]),
+        "from the json definition"
+    );
+    assert!(
+        json_fields.json_fields(ORGANISATION).is_empty(),
+        "an organisation's field of the same name is text"
     );
     let engine_reads =
         contacts_plugin::engine::EngineContacts::new(admin.clone(), tenant, json_fields);
@@ -1656,4 +1881,113 @@ async fn custom_fields(
         .await
         .expect("truthy");
     assert_eq!(truthy_engine.custom_fields["profile__c"], json!("true"));
+
+    // --- Custom fields and other plugins' values, written to the engine ---
+    let silver = catalog
+        .validate_patch(
+            contacts_plugin::PERSON_RESOURCE,
+            &BTreeMap::from([("example.loyalty.tier".to_owned(), json!("silver"))]),
+            &|_: &str, _: &str| true,
+        )
+        .expect("patch");
+    let mut grace = person("Grace Hopper", None);
+    grace.custom_fields = BTreeMap::from([
+        ("badge__c".to_owned(), json!("G-500")),
+        ("profile__c".to_owned(), json!({"rank": "admiral"})),
+        ("level__c".to_owned(), json!("gold")),
+    ]);
+    let grace = engine_reads
+        .create_person(grace, Some(&silver), context())
+        .await
+        .expect("custom and extension values through the engine");
+    assert_eq!(
+        grace.custom_fields["profile__c"],
+        json!({"rank": "admiral"}),
+        "JSON again, not its text"
+    );
+    assert_eq!(grace.extensions["example.loyalty"]["tier"], json!("silver"));
+    let stored = admin
+        .get_record(PERSON, &grace.public_id, false)
+        .await
+        .expect("on the engine");
+    assert_eq!(
+        stored.values["custom:profile"],
+        json!("{\"rank\":\"admiral\"}"),
+        "the engine keeps the JSON's text (G13)"
+    );
+    assert_eq!(stored.values["example.loyalty:tier"], json!("silver"));
+    // A whole-record update clears an active field it leaves out, while a
+    // disabled one keeps its value, as v1 does.
+    let ada_now = engine_reads
+        .read_person(&ada.public_id, false)
+        .await
+        .expect("ada");
+    assert_eq!(ada_now.custom_fields["old_code__c"], json!("X1"));
+    let put = |version: i64, custom: BTreeMap<String, serde_json::Value>| UpdatePerson {
+        expected_version: version,
+        full_name: ada_now.full_name.clone(),
+        email: None,
+        telephone: None,
+        organisation_id: None,
+        tags: Vec::new(),
+        custom_fields: custom,
+    };
+    let cleared = engine_reads
+        .update_person(
+            &ada.public_id,
+            put(
+                ada_now.version,
+                BTreeMap::from([("level__c".to_owned(), json!("gold"))]),
+            ),
+            None,
+            context(),
+        )
+        .await
+        .expect("a whole-record update");
+    assert!(!cleared.custom_fields.contains_key("badge__c"), "cleared");
+    assert_eq!(cleared.custom_fields["old_code__c"], json!("X1"), "kept");
+    assert_eq!(
+        cleared.extensions["example.loyalty"]["tier"],
+        json!("gold"),
+        "extension values are left as they were"
+    );
+    // A disabled field takes no new value, with v1's code.
+    let inactive = engine_reads
+        .update_person(
+            &ada.public_id,
+            put(
+                cleared.version,
+                BTreeMap::from([("old_code__c".to_owned(), json!("X2"))]),
+            ),
+            None,
+            context(),
+        )
+        .await
+        .expect_err("a disabled field");
+    assert!(
+        matches!(&inactive, ContactsError::Validation(issues)
+            if issues.iter().any(|issue| issue.code == "custom_field.inactive")),
+        "{inactive:?}"
+    );
+    // A unique value another person has: v1's code.
+    let mut twin = person("Twin Badge", None);
+    twin.custom_fields = BTreeMap::from([("badge__c".to_owned(), json!("G-500"))]);
+    let duplicate = engine_reads
+        .create_person(twin, None, context())
+        .await
+        .expect_err("a duplicate badge");
+    assert!(
+        matches!(&duplicate, ContactsError::Validation(issues)
+            if issues.iter().any(|issue| issue.code == "custom_field.not_unique")),
+        "{duplicate:?}"
+    );
+    // Extension values alone, as PATCH .../extensions writes them.
+    let tiered = engine_reads
+        .update_person_extensions(&grace.public_id, grace.version, &silver, context())
+        .await
+        .expect("unchanged values write nothing new");
+    assert_eq!(
+        tiered.extensions["example.loyalty"]["tier"],
+        json!("silver")
+    );
 }

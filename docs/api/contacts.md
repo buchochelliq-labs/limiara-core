@@ -240,5 +240,14 @@ sharing and field permissions apply as on any engine read. Two things
 differ from before cutover: a person's `full_name` is composed from the
 first and last name, with white space collapsed, and list cursors issued
 before cutover answer `400 contacts.cursor_invalid`, so a client starts
-the list again. Writes over the engine follow in a later release.
+the list again.
+
+Writes keep v1's request shapes and checks, and are then made through the
+engine as the caller, so object permissions, sharing, field permissions,
+validation rules and automations apply. What the engine refuses comes back
+under the v1 field names, such as `telephone` or `custom_fields.foo__c`,
+and a duplicate unique value as `custom_field.not_unique`. A `PUT` still
+replaces the whole record, and archived records still refuse edits with
+`409 contacts.version_conflict`. The activity timeline over the engine
+follows in a later release.
 

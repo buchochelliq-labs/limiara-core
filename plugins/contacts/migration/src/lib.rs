@@ -78,17 +78,9 @@ pub enum MigrationError {
     CutoverUnavailable,
 }
 
-/// Splits a Contacts `full_name` into first and last name by ADR 0035 §1:
-/// white space trimmed and collapsed; one word is the last name; otherwise
-/// the last word is the last name and the words before it the first.
-pub fn split_name(full_name: &str) -> (Option<String>, String) {
-    let words: Vec<&str> = full_name.split_whitespace().collect();
-    match words.split_last() {
-        None => (None, String::new()),
-        Some((last, [])) => (None, (*last).to_owned()),
-        Some((last, first)) => (Some(first.join(" ")), (*last).to_owned()),
-    }
-}
+/// Splits a Contacts `full_name` into first and last name by ADR 0035 §1;
+/// the v1 writes over the engine split by the same rule.
+pub use contacts_plugin::engine::split_name;
 
 /// What a dry run found for one object.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

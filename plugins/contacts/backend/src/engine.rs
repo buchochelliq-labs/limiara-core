@@ -17,8 +17,8 @@ use crate::{
     SortDirection, ValidationIssue,
 };
 use platform_objects::query::QueryRequest;
-use platform_objects::{FieldType, ObjectError, ObjectService, Record};
-use serde_json::Value;
+use platform_objects::{FieldType, MutationContext, ObjectError, ObjectService, Record};
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -38,23 +38,54 @@ const CURSOR_MAX: usize = 2048;
 pub struct EngineContacts {
     objects: ObjectService,
     tenant_id: Uuid,
-    /// The `custom:` fields that hold JSON documents as their text, by
-    /// object: a person's and an organisation's field may share a name.
-    json_fields: BTreeMap<String, BTreeSet<String>>,
+    /// Contacts' custom field definitions, by object.
+    definitions: Definitions,
+    /// Where the request's writes come from, as the host verified it.
+    source: Option<platform_objects::MutationSource>,
+}
+
+/// Contacts' custom field definitions for a workspace the engine serves, by
+/// engine object: a person's and an organisation's field may share a name.
+#[derive(Debug, Clone, Default)]
+pub struct Definitions {
+    by_object: BTreeMap<String, Vec<crate::ContactCustomFieldDefinition>>,
+}
+
+impl Definitions {
+    /// The definitions of one engine object.
+    pub fn of(&self, object: &str) -> &[crate::ContactCustomFieldDefinition] {
+        self.by_object.get(object).map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The `custom:` fields of one object that hold JSON documents as
+    /// their text.
+    pub fn json_fields(&self, object: &str) -> BTreeSet<String> {
+        self.of(object)
+            .iter()
+            .filter(|definition| definition.field_type == crate::ContactCustomFieldType::Json)
+            .map(|definition| engine_field(&definition.api_name))
+            .collect()
+    }
+}
+
+/// The engine field a Contacts custom field is: `badge__c` is
+/// `custom:badge`.
+pub fn engine_field(api_name: &str) -> String {
+    format!(
+        "custom:{}",
+        api_name.strip_suffix("__c").unwrap_or(api_name)
+    )
 }
 
 impl EngineContacts {
-    /// `objects` runs as the member; `json_fields` names, by object, the
-    /// `custom:` fields whose Contacts type is `json`.
-    pub fn new(
-        objects: ObjectService,
-        tenant_id: Uuid,
-        json_fields: BTreeMap<String, BTreeSet<String>>,
-    ) -> Self {
+    /// `objects` runs as the member; `definitions` are Contacts' custom
+    /// field definitions, from [`engine_serves`].
+    pub fn new(objects: ObjectService, tenant_id: Uuid, definitions: Definitions) -> Self {
         Self {
             objects,
             tenant_id,
-            json_fields,
+            definitions,
+            source: None,
         }
     }
 
@@ -266,12 +297,12 @@ impl EngineContacts {
     ) {
         let mut custom = BTreeMap::new();
         let mut extensions = platform_extensions::ExtensionValues::new();
-        let json_fields = self.json_fields.get(object);
+        let json_fields = self.definitions.json_fields(object);
         for (name, value) in &record.values {
             if let Some(field) = name.strip_prefix(OWN) {
                 own.insert(field.to_owned(), value.clone());
             } else if let Some(field) = name.strip_prefix("custom:") {
-                let value = if json_fields.is_some_and(|fields| fields.contains(name)) {
+                let value = if json_fields.contains(name) {
                     value
                         .as_str()
                         .and_then(|text| serde_json::from_str(text).ok())
@@ -288,6 +319,590 @@ impl EngineContacts {
             }
         }
         (custom, extensions)
+    }
+}
+
+/// Splits a `full_name` into first and last name by ADR 0035 §1: white
+/// space trimmed and collapsed; one word is the last name; otherwise the
+/// last word is the last name and the words before it the first name.
+pub fn split_name(full_name: &str) -> (Option<String>, String) {
+    let words: Vec<&str> = full_name.split_whitespace().collect();
+    match words.split_last() {
+        None => (None, String::new()),
+        Some((last, [])) => (None, (*last).to_owned()),
+        Some((last, first)) => (Some(first.join(" ")), (*last).to_owned()),
+    }
+}
+
+/// The v1 writes over the engine (ADR 0035 §3). Each validates as v1 does
+/// first, so v1 clients keep v1's codes for what they send, then writes
+/// through the engine as the member, where object permissions, sharing,
+/// field permissions, validation rules and automations apply. A `PUT` is a
+/// whole record: fields it leaves out are cleared, but for custom fields
+/// whose definition is disabled or archived, which keep their values as in
+/// v1. Archived records refuse edits (`409 contacts.version_conflict`), as
+/// v1 did.
+impl EngineContacts {
+    /// Records writes as coming from `source`, as the host verified it.
+    pub fn with_source(mut self, source: platform_objects::MutationSource) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    fn mutation(&self, context: &crate::ContactsMutationContext) -> MutationContext {
+        let mut mutation = MutationContext::new(context.correlation_id());
+        mutation.causation_id = context.causation_id();
+        match self.source {
+            Some(source) => mutation.with_source(source),
+            None => mutation,
+        }
+    }
+
+    pub async fn create_person(
+        &self,
+        input: crate::CreatePerson,
+        extensions: Option<&platform_extensions::ValidatedExtensionPatch>,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        crate::validate_person(&input)?;
+        let custom = crate::validate_custom_fields(
+            &input.custom_fields,
+            self.definitions.of(PERSON_OBJECT),
+            None,
+        )?;
+        self.require_organisation(input.organisation_id.as_deref())
+            .await?;
+        let mut body = person_body(
+            &input.full_name,
+            input.email.as_deref(),
+            input.telephone.as_deref(),
+            input.organisation_id.as_deref(),
+            &input.tags,
+            false,
+        );
+        self.custom_body(PERSON_OBJECT, &custom, None, &mut body);
+        if let Some(patch) = extensions {
+            require_target(patch, crate::PERSON_RESOURCE)?;
+            extension_body(patch, &Default::default(), &mut body)?;
+        }
+        let record = self
+            .objects
+            .create_record(PERSON_OBJECT, &body, self.mutation(&context))
+            .await
+            .map_err(|error| v1_error(PERSON_OBJECT, error))?;
+        Ok(self.person(record))
+    }
+
+    pub async fn update_person(
+        &self,
+        public_id: &str,
+        input: crate::UpdatePerson,
+        extensions: Option<&platform_extensions::ValidatedExtensionPatch>,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        crate::validation::validate_person_update(&input)?;
+        let current = self
+            .editable(PERSON_OBJECT, public_id, input.expected_version)
+            .await?;
+        let held = self.person(current.clone());
+        let custom = crate::validate_custom_fields(
+            &input.custom_fields,
+            self.definitions.of(PERSON_OBJECT),
+            Some(&held.custom_fields),
+        )?;
+        self.require_organisation(input.organisation_id.as_deref())
+            .await?;
+        let mut body = person_body(
+            &input.full_name,
+            input.email.as_deref(),
+            input.telephone.as_deref(),
+            input.organisation_id.as_deref(),
+            &input.tags,
+            true,
+        );
+        self.custom_body(PERSON_OBJECT, &custom, Some(&current), &mut body);
+        if let Some(patch) = extensions {
+            require_target(patch, crate::PERSON_RESOURCE)?;
+            extension_body(patch, &held.extensions, &mut body)?;
+        }
+        let record = self
+            .objects
+            .update_record(
+                PERSON_OBJECT,
+                public_id,
+                input.expected_version,
+                &body,
+                self.mutation(&context),
+            )
+            .await
+            .map_err(|error| v1_error(PERSON_OBJECT, error))?;
+        Ok(self.person(record))
+    }
+
+    /// Writes only extension values, as `PATCH .../extensions` does.
+    pub async fn update_person_extensions(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        patch: &platform_extensions::ValidatedExtensionPatch,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        crate::validation::validate_expected_version(expected_version)?;
+        require_target(patch, crate::PERSON_RESOURCE)?;
+        let current = self
+            .editable(PERSON_OBJECT, public_id, expected_version)
+            .await?;
+        let held = self.person(current);
+        let mut body = Map::new();
+        extension_body(patch, &held.extensions, &mut body)?;
+        let record = self
+            .objects
+            .update_record(
+                PERSON_OBJECT,
+                public_id,
+                expected_version,
+                &body,
+                self.mutation(&context),
+            )
+            .await
+            .map_err(|error| v1_error(PERSON_OBJECT, error))?;
+        Ok(self.person(record))
+    }
+
+    pub async fn create_organisation(
+        &self,
+        input: crate::CreateOrganisation,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        crate::validate_organisation(&input)?;
+        let custom = crate::validate_custom_fields(
+            &input.custom_fields,
+            self.definitions.of(ORGANISATION_OBJECT),
+            None,
+        )?;
+        let mut body = organisation_body(
+            &input.name,
+            input.email.as_deref(),
+            input.telephone.as_deref(),
+            false,
+        );
+        self.custom_body(ORGANISATION_OBJECT, &custom, None, &mut body);
+        let record = self
+            .objects
+            .create_record(ORGANISATION_OBJECT, &body, self.mutation(&context))
+            .await
+            .map_err(|error| v1_error(ORGANISATION_OBJECT, error))?;
+        Ok(self.organisation(record))
+    }
+
+    pub async fn update_organisation(
+        &self,
+        public_id: &str,
+        input: crate::UpdateOrganisation,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        crate::validation::validate_organisation_update(&input)?;
+        let current = self
+            .editable(ORGANISATION_OBJECT, public_id, input.expected_version)
+            .await?;
+        let held = self.organisation(current.clone());
+        let custom = crate::validate_custom_fields(
+            &input.custom_fields,
+            self.definitions.of(ORGANISATION_OBJECT),
+            Some(&held.custom_fields),
+        )?;
+        let mut body = organisation_body(
+            &input.name,
+            input.email.as_deref(),
+            input.telephone.as_deref(),
+            true,
+        );
+        self.custom_body(ORGANISATION_OBJECT, &custom, Some(&current), &mut body);
+        let record = self
+            .objects
+            .update_record(
+                ORGANISATION_OBJECT,
+                public_id,
+                input.expected_version,
+                &body,
+                self.mutation(&context),
+            )
+            .await
+            .map_err(|error| v1_error(ORGANISATION_OBJECT, error))?;
+        Ok(self.organisation(record))
+    }
+
+    /// Writes only extension values on an organisation.
+    pub async fn update_organisation_extensions(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        patch: &platform_extensions::ValidatedExtensionPatch,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        crate::validation::validate_expected_version(expected_version)?;
+        require_target(patch, crate::ORGANISATION_RESOURCE)?;
+        let current = self
+            .editable(ORGANISATION_OBJECT, public_id, expected_version)
+            .await?;
+        let held = self.organisation(current);
+        let mut body = Map::new();
+        extension_body(patch, &held.extensions, &mut body)?;
+        let record = self
+            .objects
+            .update_record(
+                ORGANISATION_OBJECT,
+                public_id,
+                expected_version,
+                &body,
+                self.mutation(&context),
+            )
+            .await
+            .map_err(|error| v1_error(ORGANISATION_OBJECT, error))?;
+        Ok(self.organisation(record))
+    }
+
+    /// Archives a person (`archive` is one-way in v1).
+    pub async fn archive_person(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        let record = self
+            .lifecycle(
+                PERSON_OBJECT,
+                public_id,
+                expected_version,
+                Lifecycle::Archive,
+                &context,
+            )
+            .await?;
+        Ok(self.person(record))
+    }
+
+    pub async fn archive_organisation(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        let record = self
+            .lifecycle(
+                ORGANISATION_OBJECT,
+                public_id,
+                expected_version,
+                Lifecycle::Archive,
+                &context,
+            )
+            .await?;
+        Ok(self.organisation(record))
+    }
+
+    /// Moves a person to the recycle bin, or (`deleted` false) back.
+    pub async fn set_person_deleted(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        deleted: bool,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Person, ContactsError> {
+        let step = if deleted {
+            Lifecycle::Delete
+        } else {
+            Lifecycle::Undelete
+        };
+        let record = self
+            .lifecycle(PERSON_OBJECT, public_id, expected_version, step, &context)
+            .await?;
+        Ok(self.person(record))
+    }
+
+    pub async fn set_organisation_deleted(
+        &self,
+        public_id: &str,
+        expected_version: i64,
+        deleted: bool,
+        context: crate::ContactsMutationContext,
+    ) -> Result<Organisation, ContactsError> {
+        let step = if deleted {
+            Lifecycle::Delete
+        } else {
+            Lifecycle::Undelete
+        };
+        let record = self
+            .lifecycle(
+                ORGANISATION_OBJECT,
+                public_id,
+                expected_version,
+                step,
+                &context,
+            )
+            .await?;
+        Ok(self.organisation(record))
+    }
+
+    async fn lifecycle(
+        &self,
+        object: &str,
+        public_id: &str,
+        expected_version: i64,
+        step: Lifecycle,
+        context: &crate::ContactsMutationContext,
+    ) -> Result<Record, ContactsError> {
+        crate::validation::validate_expected_version(expected_version)?;
+        let mutation = self.mutation(context);
+        let outcome = match step {
+            Lifecycle::Archive => {
+                // v1 archives only live, unarchived records.
+                self.editable(object, public_id, expected_version).await?;
+                self.objects
+                    .archive_record(object, public_id, expected_version, mutation)
+                    .await
+            }
+            Lifecycle::Delete => {
+                self.objects
+                    .delete_record(object, public_id, expected_version, mutation)
+                    .await
+            }
+            Lifecycle::Undelete => {
+                self.objects
+                    .undelete_record(object, public_id, expected_version, mutation)
+                    .await
+            }
+        };
+        outcome.map_err(|error| v1_error(object, error))
+    }
+
+    /// The record a v1 edit may change: live, not archived, at the version
+    /// the client read.
+    async fn editable(
+        &self,
+        object: &str,
+        public_id: &str,
+        expected_version: i64,
+    ) -> Result<Record, ContactsError> {
+        let record = self
+            .objects
+            .get_record(object, public_id, false)
+            .await
+            .map_err(engine_error)?;
+        if record.archived_at.is_some() || record.version != expected_version {
+            return Err(ContactsError::VersionConflict);
+        }
+        Ok(record)
+    }
+
+    /// The organisation a person points at must be one the member can see,
+    /// as v1 resolved it.
+    async fn require_organisation(&self, public_id: Option<&str>) -> Result<(), ContactsError> {
+        let Some(public_id) = public_id else {
+            return Ok(());
+        };
+        if !platform_id::PublicId::parse(public_id).is_ok_and(|id| id.prefix() == "org") {
+            return Err(ContactsError::validation(
+                "organisation_id",
+                "public_id.invalid",
+                "organisation_id must be a valid org public identifier",
+            ));
+        }
+        self.objects
+            .get_record(ORGANISATION_OBJECT, public_id, false)
+            .await
+            .map(|_| ())
+            .map_err(engine_error)
+    }
+
+    /// Custom field values under their engine names: JSON ones as their
+    /// text. A whole-record update clears an active field it leaves out;
+    /// disabled and archived ones keep their values, as in v1.
+    fn custom_body(
+        &self,
+        object: &str,
+        values: &BTreeMap<String, Value>,
+        current: Option<&Record>,
+        body: &mut Map<String, Value>,
+    ) {
+        for definition in self.definitions.of(object) {
+            let field = engine_field(&definition.api_name);
+            if !definition.is_active() {
+                continue;
+            }
+            match values.get(&definition.api_name) {
+                Some(value) if definition.field_type == crate::ContactCustomFieldType::Json => {
+                    body.insert(field, Value::String(value.to_string()));
+                }
+                Some(value) => {
+                    body.insert(field, value.clone());
+                }
+                None if current.is_some_and(|record| record.values.contains_key(&field)) => {
+                    body.insert(field, Value::Null);
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Lifecycle {
+    Archive,
+    Delete,
+    Undelete,
+}
+
+/// A person's standard fields for the engine: the name split into its
+/// parts by §1's rule. An update sets every one, clearing what it leaves
+/// out; a create leaves blanks out.
+fn person_body(
+    full_name: &str,
+    email: Option<&str>,
+    telephone: Option<&str>,
+    organisation: Option<&str>,
+    tags: &[String],
+    update: bool,
+) -> Map<String, Value> {
+    let (first, last) = split_name(full_name);
+    let mut body = Map::new();
+    let mut set = |field: &str, value: Option<Value>| match value {
+        Some(value) => {
+            body.insert(format!("{OWN}{field}"), value);
+        }
+        None if update => {
+            body.insert(format!("{OWN}{field}"), Value::Null);
+        }
+        None => {}
+    };
+    set("first_name", first.map(Value::String));
+    set("last_name", Some(Value::String(last)));
+    set("email", email.map(|text| Value::String(text.to_owned())));
+    set(
+        "telephone",
+        telephone.map(|text| Value::String(text.to_owned())),
+    );
+    set(
+        "organisation",
+        organisation.map(|text| Value::String(text.to_owned())),
+    );
+    set(
+        "tags",
+        (!tags.is_empty()).then(|| Value::Array(tags.iter().cloned().map(Value::String).collect())),
+    );
+    body
+}
+
+/// An organisation's standard fields for the engine.
+fn organisation_body(
+    name: &str,
+    email: Option<&str>,
+    telephone: Option<&str>,
+    update: bool,
+) -> Map<String, Value> {
+    let mut body = Map::new();
+    body.insert("name".into(), Value::String(name.to_owned()));
+    for (field, value) in [("email", email), ("telephone", telephone)] {
+        match value {
+            Some(text) => {
+                body.insert(format!("{OWN}{field}"), Value::String(text.to_owned()));
+            }
+            None if update => {
+                body.insert(format!("{OWN}{field}"), Value::Null);
+            }
+            None => {}
+        }
+    }
+    body
+}
+
+/// Other plugins' values a validated patch leaves, under their engine
+/// names (`example.loyalty:tier`); a value it removes is cleared.
+fn extension_body(
+    patch: &platform_extensions::ValidatedExtensionPatch,
+    current: &platform_extensions::ExtensionValues,
+    body: &mut Map<String, Value>,
+) -> Result<(), ContactsError> {
+    let mut after = current.clone();
+    patch
+        .apply(&mut after)
+        .map_err(|_| ContactsError::Invariant)?;
+    let names = |values: &platform_extensions::ExtensionValues| -> BTreeMap<String, Value> {
+        values
+            .iter()
+            .flat_map(|(namespace, fields)| {
+                fields
+                    .iter()
+                    .map(move |(key, value)| (format!("{namespace}:{key}"), value.clone()))
+            })
+            .collect()
+    };
+    let (before, after) = (names(current), names(&after));
+    for (name, value) in &after {
+        if before.get(name) != Some(value) {
+            body.insert(name.clone(), value.clone());
+        }
+    }
+    for name in before.keys().filter(|name| !after.contains_key(*name)) {
+        body.insert(name.clone(), Value::Null);
+    }
+    Ok(())
+}
+
+fn require_target(
+    patch: &platform_extensions::ValidatedExtensionPatch,
+    target: &str,
+) -> Result<(), ContactsError> {
+    if patch.target() == target {
+        Ok(())
+    } else {
+        Err(ContactsError::Invariant)
+    }
+}
+
+/// The v1 field an engine field is: `platform.contacts:email` is `email`,
+/// either name part is `full_name`, `custom:foo` is `custom_fields.foo__c`,
+/// and another plugin's field is `extensions.<namespace>.<key>`.
+fn v1_field(object: &str, field: &str) -> String {
+    let field = field.rsplit('/').next().unwrap_or(field);
+    if let Some(own) = field.strip_prefix(OWN) {
+        return match own {
+            "first_name" | "last_name" => "full_name".to_owned(),
+            other => other.to_owned(),
+        };
+    }
+    if let Some(custom) = field.strip_prefix("custom:") {
+        return format!("custom_fields.{custom}__c");
+    }
+    if field == "name" && object == PERSON_OBJECT {
+        return "full_name".to_owned();
+    }
+    match field.split_once(':') {
+        Some((namespace, key)) => format!("extensions.{namespace}.{key}"),
+        None => field.to_owned(),
+    }
+}
+
+/// An engine refusal of a v1 write, under v1's field names; a duplicate
+/// unique value is v1's `custom_field.not_unique`.
+fn v1_error(object: &str, error: ObjectError) -> ContactsError {
+    match error {
+        ObjectError::Validation(issues) | ObjectError::Refused(_, issues) => {
+            ContactsError::Validation(
+                issues
+                    .into_iter()
+                    .map(|issue| ValidationIssue {
+                        field: v1_field(object, &issue.field),
+                        code: issue.code.to_owned(),
+                        detail: issue.detail,
+                    })
+                    .collect(),
+            )
+        }
+        ObjectError::Conflict("records.duplicate_value") => ContactsError::validation(
+            "custom_fields",
+            "custom_field.not_unique",
+            "a unique custom field already has this value",
+        ),
+        other => engine_error(other),
     }
 }
 
@@ -389,12 +1004,12 @@ fn json_literal(value: &Value) -> String {
 }
 
 /// Whether the engine serves this workspace's people and organisations
-/// (its migration is in the `engine` phase), and if so the `custom:` fields
-/// that hold JSON documents, by object, from Contacts' definitions.
+/// (its migration is in the `engine` phase), and if so Contacts' custom
+/// field definitions, by object.
 pub async fn engine_serves(
     store: &dyn crate::store::ContactsStore,
     tenant_id: Uuid,
-) -> Result<Option<BTreeMap<String, BTreeSet<String>>>, ContactsError> {
+) -> Result<Option<Definitions>, ContactsError> {
     let mut tx = store.begin(tenant_id, crate::store::Actor::System).await?;
     let engine = tx
         .engine_migration(tenant_id)
@@ -404,7 +1019,7 @@ pub async fn engine_serves(
         tx.commit().await?;
         return Ok(None);
     }
-    let mut json_fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut definitions = Definitions::default();
     for (target, object) in [
         (crate::ContactCustomFieldTarget::Person, PERSON_OBJECT),
         (
@@ -412,19 +1027,12 @@ pub async fn engine_serves(
             ORGANISATION_OBJECT,
         ),
     ] {
-        let fields = json_fields.entry(object.to_owned()).or_default();
-        for definition in tx.definitions(tenant_id, target).await? {
-            if definition.field_type == crate::ContactCustomFieldType::Json {
-                let name = definition
-                    .api_name
-                    .strip_suffix("__c")
-                    .unwrap_or(&definition.api_name);
-                fields.insert(format!("custom:{name}"));
-            }
-        }
+        definitions
+            .by_object
+            .insert(object.to_owned(), tx.definitions(tenant_id, target).await?);
     }
     tx.commit().await?;
-    Ok(Some(json_fields))
+    Ok(Some(definitions))
 }
 
 /// The v1 error for an engine one: the record is missing or out of sight,
