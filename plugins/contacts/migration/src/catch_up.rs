@@ -19,6 +19,7 @@
 //! checksum and history entries, and each custom field's definition. It writes nothing but the
 //! state row's checksums.
 
+use crate::fields::FieldPlan;
 use crate::{
     checksum, Aggregate, Checkpoint, Migration, MigrationError, Plans, ORGANISATION, PERSON,
 };
@@ -26,7 +27,7 @@ use chrono::Utc;
 use contacts_plugin::store::Actor;
 use contacts_plugin::EngineMigrationPhase;
 use platform_objects::import::ImportedRecord;
-use platform_objects::{FieldDefinition, MutationContext, Record};
+use platform_objects::{FieldDefinition, MutationContext, Record, ValidationRule};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,6 +79,9 @@ pub struct CatchUpReport {
     pub settled: bool,
     /// The custom fields added since the copy.
     pub fields_added: Vec<String>,
+    /// The custom fields whose definition or limits changed since the
+    /// copy, brought in line.
+    pub fields_updated: Vec<String>,
 }
 
 /// One object's two sides as a verification found them.
@@ -141,7 +145,9 @@ pub struct FieldDifference {
     pub definition: String,
     /// The engine field, `custom:badge_number`.
     pub field: String,
-    /// What differs: `missing`, `type`, `label`, `options` or `read_only`.
+    /// What differs: `missing`, `type`, `label`, `options`, `read_only`,
+    /// `description`, `required`, `unique`, `indexed`, `max_length`,
+    /// `governance` or `rules`.
     pub differs: Vec<&'static str>,
 }
 
@@ -189,8 +195,9 @@ impl Migration {
     /// Brings the engine level with Contacts (ADR 0035 §2, step 3), pass
     /// after pass until one changes fewer than [`CATCH_UP_SETTLED`]
     /// records, or [`CATCH_UP_MAX_PASSES`] have run. Only a copied
-    /// workspace catches up. Custom fields defined since the copy are added
-    /// first; a definition changed since is reported by verification.
+    /// workspace catches up. Definitions go first: fields defined since the
+    /// copy are added, and those Contacts changed since are brought in line,
+    /// with the rules their limits make.
     pub async fn catch_up(&self) -> Result<CatchUpReport, MigrationError> {
         let state = self.copied().await?;
         let mut checkpoint: Checkpoint =
@@ -205,28 +212,71 @@ impl Migration {
         let correlation = MutationContext::new(Uuid::now_v7());
         let plans = self.plans().await?;
         let mut report = CatchUpReport::default();
+        // Definitions first: a record's values are checked against them.
+        let mut tighten = Vec::new();
         for object in [ORGANISATION, PERSON] {
-            let before: BTreeSet<Uuid> = self
+            let held: BTreeMap<Uuid, FieldDefinition> = self
                 .engine
                 .imported_object(object)
                 .await?
                 .fields
-                .iter()
-                .map(|field| field.id)
+                .into_iter()
+                .map(|field| (field.id, field))
+                .collect();
+            let rules: BTreeMap<String, ValidationRule> = self
+                .engine
+                .imported_validation_rules(object)
+                .await?
+                .into_iter()
+                .map(|rule| (rule.name.clone(), rule))
                 .collect();
             for (_, plan) in plans.of(object) {
-                if before.contains(&plan.id) {
-                    continue;
-                }
-                self.engine
-                    .import_field(plan.object, plan.id, plan.input.clone(), correlation)
-                    .await?;
-                for rule in &plan.rules {
+                let Some(before) = held.get(&plan.id) else {
                     self.engine
-                        .import_validation_rule(plan.object, rule.clone(), correlation)
+                        .import_field(plan.object, plan.id, plan.input.clone(), correlation)
+                        .await?;
+                    for rule in &plan.rules {
+                        self.engine
+                            .import_validation_rule(plan.object, rule.clone(), correlation)
+                            .await?;
+                    }
+                    report.fields_added.push(plan.definition.clone());
+                    continue;
+                };
+                // Uniqueness is loosened now but tightened only after the
+                // records have caught up: the engine's copies may still
+                // hold duplicates Contacts has since resolved.
+                let mut now = plan.input.clone();
+                if now.unique && !before.unique {
+                    now.unique = false;
+                    tighten.push(plan);
+                }
+                let after = self
+                    .engine
+                    .reconcile_imported_field(plan.object, plan.id, now, correlation)
+                    .await?;
+                let mut changed = after.version != before.version;
+                for rule in &plan.rules {
+                    let applied = self
+                        .engine
+                        .reconcile_imported_validation_rule(plan.object, rule.clone(), correlation)
+                        .await?;
+                    changed |= rules
+                        .get(&applied.name)
+                        .is_none_or(|was| was.version != applied.version);
+                }
+                for name in rule_names(plan) {
+                    if plan.rules.iter().any(|rule| rule.name == name) {
+                        continue;
+                    }
+                    changed |= self
+                        .engine
+                        .remove_imported_validation_rule(plan.object, &name, correlation)
                         .await?;
                 }
-                report.fields_added.push(plan.definition.clone());
+                if changed {
+                    report.fields_updated.push(plan.definition.clone());
+                }
             }
         }
         let counters = self.counters().await?;
@@ -237,6 +287,14 @@ impl Migration {
             if pass.total() < CATCH_UP_SETTLED {
                 report.settled = true;
                 break;
+            }
+        }
+        for plan in tighten {
+            self.engine
+                .reconcile_imported_field(plan.object, plan.id, plan.input.clone(), correlation)
+                .await?;
+            if !report.fields_updated.contains(&plan.definition) {
+                report.fields_updated.push(plan.definition.clone());
             }
         }
         checkpoint.caught_up_at = Some(Utc::now());
@@ -479,10 +537,17 @@ impl Migration {
                 }
             }
             let fields = self.engine.imported_object(object).await?.fields;
+            let rules = self.engine.imported_validation_rules(object).await?;
             for (_, plan) in plans.of(object) {
                 let differs = match fields.iter().find(|field| field.id == plan.id) {
                     None => vec!["missing"],
-                    Some(field) => field_differences(field, &plan.input),
+                    Some(field) => {
+                        let mut differs = field_differences(field, &plan.input);
+                        if rule_differences(plan, &rules) {
+                            differs.push("rules");
+                        }
+                        differs
+                    }
                 };
                 if !differs.is_empty() {
                     verification.fields.push(FieldDifference {
@@ -532,5 +597,59 @@ fn field_differences(
     if field.read_only != input.read_only {
         differs.push("read_only");
     }
+    if field.description != input.description {
+        differs.push("description");
+    }
+    if field.required != input.required {
+        differs.push("required");
+    }
+    if field.unique != input.unique {
+        differs.push("unique");
+    }
+    if field.indexed != (input.indexed || input.unique) {
+        differs.push("indexed");
+    }
+    if field.max_length
+        != platform_objects::values::stored_max_length(field.field_type, input.max_length)
+    {
+        differs.push("max_length");
+    }
+    if field.governance != input.governance {
+        differs.push("governance");
+    }
     differs
+}
+
+/// The rules a definition's limits may become, whether or not it has them
+/// now: `<name>_<limit>` for each limit [`fields::plan`] turns into a rule.
+fn rule_names(plan: &FieldPlan) -> Vec<String> {
+    let name = plan.field.strip_prefix("custom:").unwrap_or(&plan.field);
+    ["min_length", "max_length", "minimum", "maximum"]
+        .iter()
+        .map(|limit| format!("{name}_{limit}"))
+        .collect()
+}
+
+/// Whether the engine's rules for a definition's limits differ from the
+/// ones its limits make now.
+fn rule_differences(plan: &FieldPlan, rules: &[ValidationRule]) -> bool {
+    let key = |name: &str, condition: &str, message: &str| {
+        (
+            name.to_owned(),
+            condition.to_owned(),
+            message.trim().to_owned(),
+        )
+    };
+    let wanted: BTreeSet<_> = plan
+        .rules
+        .iter()
+        .map(|rule| key(&rule.name, &rule.condition, &rule.message))
+        .collect();
+    let names = rule_names(plan);
+    let held: BTreeSet<_> = rules
+        .iter()
+        .filter(|rule| names.contains(&rule.name))
+        .map(|rule| key(&rule.name, &rule.condition, &rule.message))
+        .collect();
+    wanted != held
 }

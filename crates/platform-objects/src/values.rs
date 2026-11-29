@@ -24,6 +24,17 @@ pub const LONG_TEXT_DEFAULT_MAX: i32 = 32_768;
 /// declared `max_length`, an email field allows 255, as before.
 pub const EMAIL_LIMIT: i32 = 320;
 pub const LONG_TEXT_LIMIT: i32 = 131_072;
+/// The maximum length a field of `kind` keeps when `declared` is what its
+/// definition asks for: text and long text have a default, other types
+/// keep what was declared.
+pub fn stored_max_length(kind: FieldType, declared: Option<i32>) -> Option<i32> {
+    match kind {
+        FieldType::Text => Some(declared.unwrap_or(TEXT_DEFAULT_MAX)),
+        FieldType::LongText => Some(declared.unwrap_or(LONG_TEXT_DEFAULT_MAX)),
+        _ => declared,
+    }
+}
+
 pub const OPTIONS_MAX: usize = 1000;
 pub const FIELDS_PER_OBJECT_MAX: usize = 500;
 /// Master-detail fields one object may have; two make a junction object.
@@ -226,11 +237,7 @@ pub fn field_shape_for(
 ) -> Result<FieldShape, Vec<ValidationIssue>> {
     let mut issues = Vec::new();
     let kind = input.field_type;
-    let max_length = match kind {
-        FieldType::Text => Some(input.max_length.unwrap_or(TEXT_DEFAULT_MAX)),
-        FieldType::LongText => Some(input.max_length.unwrap_or(LONG_TEXT_DEFAULT_MAX)),
-        _ => input.max_length,
-    };
+    let max_length = stored_max_length(kind, input.max_length);
     let limit = match kind {
         FieldType::Text => Some(TEXT_LIMIT),
         FieldType::LongText => Some(LONG_TEXT_LIMIT),
