@@ -259,7 +259,7 @@ Delivered:
   only, `reconcile_imported_field`, `reconcile_imported_validation_rule`,
   `remove_imported_validation_rule` and a read of an object's rules, on
   any active object, dormant ones included. Uniqueness may change there,
-  unlike in a member's edit: the object is reindexed, so values that are
+  unlike in a member's edit: its records are indexed again, so values that are
   no longer unique refuse the change (`records.duplicate_value`) and
   nothing changes; the stores now write a field's uniqueness on update,
   which no member's edit changes. A field keeps the type and scale it was
