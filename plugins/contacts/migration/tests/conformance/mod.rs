@@ -907,7 +907,7 @@ pub async fn run(
             ObjectCaller::new(tenant, Uuid::now_v7(), BTreeSet::new(), Vec::new()),
         ),
         tenant,
-        BTreeSet::new(),
+        BTreeMap::new(),
     );
     assert!(matches!(
         outsider.read_person(&ada.public_id, false).await,
@@ -996,6 +996,15 @@ field_type = "choice"
 options = [{ value = "gold", label = "Gold" }, { value = "silver", label = "Silver" }]
 read_permission = "loyalty.fields"
 write_permission = "loyalty.fields"
+
+[[extensions.fields]]
+host = "platform.contacts"
+target = "platform.contacts.person"
+key = "joined"
+label = "Joined"
+field_type = "date"
+read_permission = "loyalty.fields"
+write_permission = "loyalty.fields"
 "#;
 
 fn definition(
@@ -1073,6 +1082,19 @@ async fn custom_fields(
             .expect("definition");
         defined.insert(api_name, created);
     }
+    // An organisation's text field may share a person's JSON field's name.
+    let mut org_profile = definition("profile__c", ContactCustomFieldType::Text, json!({}));
+    org_profile.applies_to = ContactCustomFieldTarget::Organisation;
+    service
+        .create_definition(org_profile, context())
+        .await
+        .expect("organisation profile");
+    let mut truthy = organisation("Truthy Ltd");
+    truthy.custom_fields = BTreeMap::from([("profile__c".to_owned(), json!("true"))]);
+    let truthy = service
+        .create_organisation(truthy, context())
+        .await
+        .expect("truthy");
     let mut ada = person("Ada Lovelace", None);
     ada.custom_fields = BTreeMap::from([
         ("badge__c".to_owned(), json!("B-100")),
@@ -1099,7 +1121,10 @@ async fn custom_fields(
     let patch = catalog
         .validate_patch(
             contacts_plugin::PERSON_RESOURCE,
-            &BTreeMap::from([("example.loyalty.tier".to_owned(), json!("gold"))]),
+            &BTreeMap::from([
+                ("example.loyalty.tier".to_owned(), json!("gold")),
+                ("example.loyalty.joined".to_owned(), json!("2021-05-01")),
+            ]),
             &|_: &str, _: &str| true,
         )
         .expect("patch");
@@ -1354,8 +1379,14 @@ async fn custom_fields(
         .expect("the engine serves it");
     assert_eq!(
         json_fields,
-        BTreeSet::from(["custom:profile".to_owned()]),
-        "from the json definition"
+        BTreeMap::from([
+            (
+                PERSON.to_owned(),
+                BTreeSet::from(["custom:profile".to_owned()])
+            ),
+            (ORGANISATION.to_owned(), BTreeSet::new()),
+        ]),
+        "from the json definition, by object"
     );
     let engine_reads =
         contacts_plugin::engine::EngineContacts::new(admin.clone(), tenant, json_fields);
@@ -1429,4 +1460,33 @@ async fn custom_fields(
             .expect("engine")),
         vec![ada.public_id.clone()]
     );
+    // A date extension filters as a date.
+    let joined = ListRequest {
+        extension_filter: Some(
+            catalog
+                .validate_filter(
+                    contacts_plugin::PERSON_RESOURCE,
+                    "example.loyalty.joined",
+                    "2021-05-01",
+                    &|_: &str, _: &str| true,
+                )
+                .expect("filter"),
+        ),
+        ..ListRequest::default()
+    };
+    let by_date = ids(engine_reads
+        .list_people(joined.clone())
+        .await
+        .expect("a date filter"));
+    assert_eq!(by_date, vec![ada.public_id.clone()]);
+    assert_eq!(
+        by_date,
+        ids(service.list_people(joined).await.expect("contacts"))
+    );
+    // The organisation's text stays text: only the person's field is JSON.
+    let truthy_engine = engine_reads
+        .read_organisation(&truthy.public_id, false)
+        .await
+        .expect("truthy");
+    assert_eq!(truthy_engine.custom_fields["profile__c"], json!("true"));
 }

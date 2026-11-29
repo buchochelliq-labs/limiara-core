@@ -17,7 +17,7 @@ use crate::{
     SortDirection, ValidationIssue,
 };
 use platform_objects::query::QueryRequest;
-use platform_objects::{ObjectError, ObjectService, Record};
+use platform_objects::{FieldType, ObjectError, ObjectService, Record};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -38,14 +38,19 @@ const CURSOR_MAX: usize = 2048;
 pub struct EngineContacts {
     objects: ObjectService,
     tenant_id: Uuid,
-    /// The `custom:` fields that hold JSON documents as their text.
-    json_fields: BTreeSet<String>,
+    /// The `custom:` fields that hold JSON documents as their text, by
+    /// object: a person's and an organisation's field may share a name.
+    json_fields: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl EngineContacts {
-    /// `objects` runs as the member; `json_fields` names the `custom:`
-    /// fields whose Contacts type is `json`.
-    pub fn new(objects: ObjectService, tenant_id: Uuid, json_fields: BTreeSet<String>) -> Self {
+    /// `objects` runs as the member; `json_fields` names, by object, the
+    /// `custom:` fields whose Contacts type is `json`.
+    pub fn new(
+        objects: ObjectService,
+        tenant_id: Uuid,
+        json_fields: BTreeMap<String, BTreeSet<String>>,
+    ) -> Self {
         Self {
             objects,
             tenant_id,
@@ -135,6 +140,16 @@ impl EngineContacts {
                     .to_owned(),
             ),
         };
+        // An extension filter compares as its field's type: a date is a
+        // date literal, not text.
+        let filter_type = match &request.extension_filter {
+            None => None,
+            Some(filter) => {
+                let name = format!("{}:{}", filter.namespace(), filter.key());
+                let (definition, _) = self.objects.describe(object).await.map_err(engine_error)?;
+                definition.field(&name).map(|field| field.field_type)
+            }
+        };
         let (include_deleted, include_archived) = match request.status {
             RecordStatus::Active => (false, false),
             RecordStatus::Archived | RecordStatus::All => (false, true),
@@ -143,7 +158,7 @@ impl EngineContacts {
         let result = self
             .objects
             .query(QueryRequest {
-                q: list_query(object, request),
+                q: list_query(object, request, filter_type),
                 cursor,
                 page_size: Some(request.limit),
                 include_deleted,
@@ -177,7 +192,7 @@ impl EngineContacts {
 
     fn person(&self, record: Record) -> Person {
         let mut own = BTreeMap::new();
-        let (custom_fields, extensions) = self.split(&record, &mut own);
+        let (custom_fields, extensions) = self.split(PERSON_OBJECT, &record, &mut own);
         let text = |name: &str| own.get(name).and_then(Value::as_str).map(str::to_owned);
         Person {
             id: record.id,
@@ -215,7 +230,7 @@ impl EngineContacts {
 
     fn organisation(&self, record: Record) -> Organisation {
         let mut own = BTreeMap::new();
-        let (custom_fields, extensions) = self.split(&record, &mut own);
+        let (custom_fields, extensions) = self.split(ORGANISATION_OBJECT, &record, &mut own);
         let text = |name: &str| own.get(name).and_then(Value::as_str).map(str::to_owned);
         Organisation {
             id: record.id,
@@ -242,6 +257,7 @@ impl EngineContacts {
     /// plugins' values by namespace.
     fn split(
         &self,
+        object: &str,
         record: &Record,
         own: &mut BTreeMap<String, Value>,
     ) -> (
@@ -250,11 +266,12 @@ impl EngineContacts {
     ) {
         let mut custom = BTreeMap::new();
         let mut extensions = platform_extensions::ExtensionValues::new();
+        let json_fields = self.json_fields.get(object);
         for (name, value) in &record.values {
             if let Some(field) = name.strip_prefix(OWN) {
                 own.insert(field.to_owned(), value.clone());
             } else if let Some(field) = name.strip_prefix("custom:") {
-                let value = if self.json_fields.contains(name) {
+                let value = if json_fields.is_some_and(|fields| fields.contains(name)) {
                     value
                         .as_str()
                         .and_then(|text| serde_json::from_str(text).ok())
@@ -276,7 +293,7 @@ impl EngineContacts {
 
 /// The query a v1 list runs: the ids of the matching records, in the v1
 /// order, with the record id breaking ties.
-fn list_query(object: &str, request: &ListRequest) -> String {
+fn list_query(object: &str, request: &ListRequest, filter_type: Option<FieldType>) -> String {
     let mut conditions = Vec::new();
     match request.status {
         RecordStatus::Archived => conditions.push("archived_at != null".to_owned()),
@@ -310,7 +327,7 @@ fn list_query(object: &str, request: &ListRequest) -> String {
             "{}:{} = {}",
             filter.namespace(),
             filter.key(),
-            json_literal(filter.value())
+            typed_literal(filter.value(), filter_type)
         ));
     }
     let sort = match request.sort {
@@ -343,7 +360,25 @@ fn like_literal(text: &str) -> String {
         .replace('_', "\\_")
 }
 
-/// A JSON value an extension filter compares with, as a typed literal.
+/// A JSON value an extension filter compares with, as a literal of the
+/// field's type. A date or date-time is written bare, as the query
+/// language takes it, only when it parses as one: anything else stays a
+/// quoted literal, so no text reaches the query unquoted.
+fn typed_literal(value: &Value, field_type: Option<FieldType>) -> String {
+    if let Some(text) = value.as_str() {
+        let bare = match field_type {
+            Some(FieldType::Date) => chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok(),
+            Some(FieldType::DateTime) => chrono::DateTime::parse_from_rfc3339(text).is_ok(),
+            _ => false,
+        };
+        if bare {
+            return text.to_owned();
+        }
+    }
+    json_literal(value)
+}
+
+/// A JSON value as a typed literal.
 fn json_literal(value: &Value) -> String {
     match value {
         Value::String(text) => format!("'{}'", text_literal(text)),
@@ -355,11 +390,11 @@ fn json_literal(value: &Value) -> String {
 
 /// Whether the engine serves this workspace's people and organisations
 /// (its migration is in the `engine` phase), and if so the `custom:` fields
-/// that hold JSON documents, from Contacts' definitions.
+/// that hold JSON documents, by object, from Contacts' definitions.
 pub async fn engine_serves(
     store: &dyn crate::store::ContactsStore,
     tenant_id: Uuid,
-) -> Result<Option<BTreeSet<String>>, ContactsError> {
+) -> Result<Option<BTreeMap<String, BTreeSet<String>>>, ContactsError> {
     let mut tx = store.begin(tenant_id, crate::store::Actor::System).await?;
     let engine = tx
         .engine_migration(tenant_id)
@@ -369,18 +404,22 @@ pub async fn engine_serves(
         tx.commit().await?;
         return Ok(None);
     }
-    let mut json_fields = BTreeSet::new();
-    for target in [
-        crate::ContactCustomFieldTarget::Person,
-        crate::ContactCustomFieldTarget::Organisation,
+    let mut json_fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (target, object) in [
+        (crate::ContactCustomFieldTarget::Person, PERSON_OBJECT),
+        (
+            crate::ContactCustomFieldTarget::Organisation,
+            ORGANISATION_OBJECT,
+        ),
     ] {
+        let fields = json_fields.entry(object.to_owned()).or_default();
         for definition in tx.definitions(tenant_id, target).await? {
             if definition.field_type == crate::ContactCustomFieldType::Json {
                 let name = definition
                     .api_name
                     .strip_suffix("__c")
                     .unwrap_or(&definition.api_name);
-                json_fields.insert(format!("custom:{name}"));
+                fields.insert(format!("custom:{name}"));
             }
         }
     }
@@ -435,7 +474,7 @@ mod tests {
             ..ListRequest::default()
         };
         assert_eq!(
-            list_query(PERSON_OBJECT, &request),
+            list_query(PERSON_OBJECT, &request, None),
             "SELECT id FROM platform.contacts:person WHERE archived_at != null \
              AND name LIKE '%o\\'brien 50\\%\\_%' AND platform.contacts:email = 'ada@example.org' \
              AND platform.contacts:organisation = 'org000000000000001' \
@@ -443,15 +482,36 @@ mod tests {
         );
         request = ListRequest::default();
         assert_eq!(
-            list_query(ORGANISATION_OBJECT, &request),
+            list_query(ORGANISATION_OBJECT, &request, None),
             "SELECT id FROM platform.contacts:organisation ORDER BY name ASC"
         );
     }
 
     #[test]
     fn typed_literals_for_extension_values() {
-        assert_eq!(json_literal(&Value::from("gold")), "'gold'");
-        assert_eq!(json_literal(&Value::from(true)), "true");
-        assert_eq!(json_literal(&Value::from(2.5)), "2.5");
+        assert_eq!(typed_literal(&Value::from("gold"), None), "'gold'");
+        assert_eq!(typed_literal(&Value::from(true), None), "true");
+        assert_eq!(typed_literal(&Value::from(2.5), None), "2.5");
+        // Dates are bare, as the query language takes them, and only
+        // when they parse as one.
+        assert_eq!(
+            typed_literal(&Value::from("2026-11-29"), Some(FieldType::Date)),
+            "2026-11-29"
+        );
+        assert_eq!(
+            typed_literal(
+                &Value::from("2026-11-29T09:30:00Z"),
+                Some(FieldType::DateTime)
+            ),
+            "2026-11-29T09:30:00Z"
+        );
+        assert_eq!(
+            typed_literal(&Value::from("2026-11-29' OR '1"), Some(FieldType::Date)),
+            "'2026-11-29\\' OR \\'1'"
+        );
+        assert_eq!(
+            typed_literal(&Value::from("2026-11-29"), Some(FieldType::Text)),
+            "'2026-11-29'"
+        );
     }
 }
