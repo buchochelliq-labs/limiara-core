@@ -242,6 +242,9 @@ fn assignable(target: &ObjectDefinition, field: &str) -> Result<(Type, Option<i3
             "{field} is a roll-up summary field; its value is computed"
         ));
     }
+    if definition.read_only {
+        return Err(format!("{field} is read-only; its values never change"));
+    }
     Ok((field_type(definition.field_type), definition.scale))
 }
 

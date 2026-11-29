@@ -102,7 +102,12 @@ impl FieldSecurity {
     /// Role-based field-level security (#316) adds its grants here.
     pub fn field(&self, field: &FieldDefinition) -> FieldAccess {
         let Some(held) = &self.permissions else {
-            return FieldAccess::FULL;
+            // A read-only field is changed by nobody, the platform included
+            // (ADR 0035 slice 3); only an import sets its values.
+            return FieldAccess {
+                read: true,
+                edit: !field.read_only,
+            };
         };
         let holds = |permission: &Option<String>| {
             permission
@@ -112,7 +117,7 @@ impl FieldSecurity {
         let read = holds(&field.read_permission);
         FieldAccess {
             read,
-            edit: read && holds(&field.write_permission),
+            edit: read && !field.read_only && holds(&field.write_permission),
         }
     }
 }
@@ -395,6 +400,30 @@ impl ObjectService {
         }
     }
 
+    /// Refuses a write in system context (an automation) that sets or
+    /// changes a read-only field (ADR 0035 slice 3), as
+    /// [`ObjectService::check_writable_input`] refuses a member's.
+    pub(crate) fn check_read_only_input(
+        object: &ObjectDefinition,
+        body: &Map<String, Value>,
+        changed: &[String],
+        creating: bool,
+    ) -> Result<(), ObjectError> {
+        let issues: Vec<ValidationIssue> = body
+            .keys()
+            .filter(|key| creating || changed.contains(key))
+            .filter(|key| object.field(key).is_some_and(|field| field.read_only))
+            .map(|key| {
+                ValidationIssue::new(key.clone(), FIELD_NOT_WRITABLE, "this field is read-only")
+            })
+            .collect();
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(ObjectError::Refused(FIELD_NOT_WRITABLE, issues))
+        }
+    }
+
     /// Refuses a write that sets a field the caller reads but may not
     /// change: on a create, any value given for one (its default still
     /// applies), on an update, a value that differs from the stored one.
@@ -492,6 +521,7 @@ mod tests {
             read_permission: None,
             write_permission: None,
             governance: Default::default(),
+            read_only: false,
             position: 0,
             status: crate::DefinitionStatus::Active,
             version: 1,

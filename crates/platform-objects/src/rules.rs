@@ -403,6 +403,68 @@ impl ObjectService {
         let mut tx = self.begin().await?;
         tx.lock_metadata().await?;
         let object = self.customisable_object(tx.as_mut(), api_name).await?;
+        let rule = self
+            .insert_rule_in(tx.as_mut(), &object, input, context)
+            .await?;
+        tx.commit().await?;
+        Ok(rule)
+    }
+
+    /// Adds a validation rule to an object as
+    /// [`ObjectService::create_validation_rule`] would, but on any active
+    /// object, suspended and dormant ones included, for a migration (ADR
+    /// 0035 §2: Contacts' value limits that a field cannot hold). A rule of
+    /// the same name already there is answered unchanged, so a restarted
+    /// migration repeats it safely. Only the kernel's migrator may call it.
+    pub async fn import_validation_rule(
+        &self,
+        api_name: &str,
+        input: CreateValidationRule,
+        context: MutationContext,
+    ) -> Result<ValidationRule, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let rule = self
+            .import_rule_in(tx.as_mut(), api_name, input, context)
+            .await?;
+        tx.commit().await?;
+        Ok(rule)
+    }
+
+    pub(crate) async fn import_rule_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        api_name: &str,
+        input: CreateValidationRule,
+        context: MutationContext,
+    ) -> Result<ValidationRule, ObjectError> {
+        tx.lock_metadata().await?;
+        let object = tx
+            .object_by_api_name(api_name)
+            .await?
+            .filter(|object| object.status == crate::DefinitionStatus::Active)
+            .ok_or(ObjectError::NotFound)?;
+        let name = input.name.trim();
+        if let Some(existing) = tx
+            .validation_rules(object.id)
+            .await?
+            .into_iter()
+            .find(|rule| rule.name == name)
+        {
+            return Ok(existing);
+        }
+        self.insert_rule_in(tx, &object, input, context).await
+    }
+
+    async fn insert_rule_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        input: CreateValidationRule,
+        context: MutationContext,
+    ) -> Result<ValidationRule, ObjectError> {
         if tx.validation_rules(object.id).await?.len() >= RULES_PER_OBJECT_MAX {
             return Err(ObjectError::invalid(
                 "name",
@@ -430,15 +492,14 @@ impl ObjectService {
             updated_at: now,
             updated_by: actor,
         };
-        let objects = formula_objects(tx.as_mut(), &object).await?;
-        let issues = check_rule(&rule, &object, &objects);
+        let objects = formula_objects(tx, object).await?;
+        let issues = check_rule(&rule, object, &objects);
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
         tx.insert_validation_rule(&rule).await?;
-        self.record_change(tx.as_mut(), context, Change::RuleCreated(&object, &rule))
+        self.record_change(tx, context, Change::RuleCreated(object, &rule))
             .await?;
-        tx.commit().await?;
         Ok(rule)
     }
 

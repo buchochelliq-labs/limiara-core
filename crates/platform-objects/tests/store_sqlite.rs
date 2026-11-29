@@ -956,3 +956,14 @@ async fn sqlite_store_passes_the_recycle_bin_conformance_suite() {
     .expect("audit");
     assert!(deleted_evidence >= report.purged.len() as i64);
 }
+
+#[tokio::test]
+async fn sqlite_store_keeps_read_only_fields_and_imported_fields() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::read_only::run(store, uuid::Uuid::now_v7()).await;
+}

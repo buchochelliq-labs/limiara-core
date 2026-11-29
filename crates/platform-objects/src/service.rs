@@ -825,6 +825,7 @@ impl ObjectService {
             input,
             issues,
             context,
+            Uuid::now_v7(),
         ))
         .await?;
         tx.commit().await?;
@@ -844,6 +845,7 @@ impl ObjectService {
         input: CreateField,
         mut issues: Vec<ValidationIssue>,
         context: MutationContext,
+        id: Uuid,
     ) -> Result<FieldDefinition, ObjectError> {
         let label = values::label("label", &input.label, LABEL_MAX)
             .map_err(|issue| issues.push(issue))
@@ -930,7 +932,7 @@ impl ObjectService {
         };
         let now = Utc::now();
         let mut field = FieldDefinition {
-            id: Uuid::now_v7(),
+            id,
             object_id: object.id,
             api_name: field_api,
             label,
@@ -956,6 +958,7 @@ impl ObjectService {
             read_permission,
             write_permission,
             governance,
+            read_only: input.read_only,
             formula: shape.formula,
             formula_type: rollup
                 .as_ref()
@@ -1198,6 +1201,12 @@ impl ObjectService {
             issues.extend(values::check_governance(&governance));
             field.governance = values::normalise_governance(governance);
         }
+        // A field becoming read-only must not break an automation that sets
+        // it: checked as formula changes are, below.
+        let becoming_read_only = input.read_only == Some(true) && !field.read_only;
+        if let Some(read_only) = input.read_only {
+            field.read_only = read_only;
+        }
         if let Some(track) = input.track_history {
             field.track_history = track;
         }
@@ -1256,14 +1265,16 @@ impl ObjectService {
                 "roll-up summary fields cannot be required, tracked or defaulted",
             ));
         }
-        // Formulas that use this one must keep working (ADR 0021).
-        let dependents_before = if input.formula.is_some() {
+        // Formulas that use this one must keep working (ADR 0021), and so
+        // must automations that set it when it becomes read-only.
+        let dependents_before = if input.formula.is_some() || becoming_read_only {
             let mut before = crate::rules::compiling_dependents(tx).await?;
             before.remove(&field.id);
             Some(before)
         } else {
             None
         };
+        let input_formula_changed = input.formula.is_some();
         match (input.formula, field.field_type) {
             (Some(formula), FieldType::Formula) => {
                 let formula = formula.trim().to_owned();
@@ -1297,7 +1308,7 @@ impl ObjectService {
         if !tx.update_field(&field, input.expected_version).await? {
             return Err(ObjectError::VersionConflict);
         }
-        let formula_changed = dependents_before.is_some();
+        let formula_changed = input_formula_changed;
         if let Some(before) = dependents_before {
             if !still_working(&before, tx).await? {
                 return Err(ObjectError::Conflict("objects.field_in_use"));
@@ -1872,6 +1883,9 @@ impl ObjectService {
             apply_values(object, &BTreeMap::new(), body, true).map_err(ObjectError::Validation)?;
         if let Some(access) = access {
             Self::check_writable_input(access, object, body, &change.changed, true)?;
+        } else {
+            // Not even the platform changes a read-only field.
+            Self::check_read_only_input(object, body, &change.changed, true)?;
         }
         let public_id = match public_id {
             Some(public_id) => public_id,
@@ -2215,6 +2229,8 @@ impl ObjectService {
             apply_values(object, &current.values, body, false).map_err(ObjectError::Validation)?;
         if let Some(access) = access {
             Self::check_writable_input(access, object, body, &change.changed, false)?;
+        } else {
+            Self::check_read_only_input(object, body, &change.changed, false)?;
         }
         let mut changed = change.changed;
         let mut record = current.clone();
@@ -4060,6 +4076,7 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         read_permission,
         write_permission,
         governance,
+        read_only,
     } = input;
     field.field_type == FieldType::RelatedTo
         && reference_objects.is_some()
@@ -4078,6 +4095,7 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         && read_permission.is_none()
         && write_permission.is_none()
         && governance.is_none()
+        && read_only.is_none()
 }
 
 /// The active objects a related-to field's allowlist names, in its order,

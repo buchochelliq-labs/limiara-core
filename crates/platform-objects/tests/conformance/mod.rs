@@ -31,6 +31,7 @@ pub mod push;
 pub mod query;
 pub mod quick_action_replicas;
 pub mod quick_actions;
+pub mod read_only;
 pub mod recycle_bin;
 pub mod related;
 pub mod related_actions;
@@ -153,6 +154,7 @@ fn field(name: &str, kind: FieldType) -> CreateField {
         read_permission: None,
         write_permission: None,
         governance: Default::default(),
+        read_only: false,
     }
 }
 
@@ -552,6 +554,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant_a: Uuid, tenant_b: Uuid) ->
                 read_permission: None,
                 write_permission: None,
                 governance: Default::default(),
+                read_only: None,
                 reference_objects: None,
             },
             context(),

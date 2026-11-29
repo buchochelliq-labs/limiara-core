@@ -20,8 +20,8 @@ and editable, and are left out of default lists, queries, global search,
 lookup pickers and related lists (see `docs/api/objects.md`, "Archiving").
 Archiving on a synced device offline is not part of it: the bridge answers
 `sync.server_only`. G2 to G11, G17 and G18 are delivered too (below), which completes slice 1's engine gaps,
-and so is slice 2 (below). Slice 3 is in progress: its first part is
-delivered (below); slices 4 to 7 are still to do.
+and so is slice 2 (below). Slice 3 is in progress: its first two parts
+are delivered (below); slices 4 to 7 are still to do.
 
 Decided in review (2026-11-10):
 
@@ -159,11 +159,37 @@ Delivered:
     history, which is compared by count. The per-object digest is a
     wrapping sum of the checksums, so it does not depend on order and a
     restarted copy carries it on.
-  - Still to come: custom field definitions and values, and other
-    plugins' values (part two); until then a workspace with any of them
-    is reported as not ready. Catch-up, verification, rollback, the
-    administrator route and the CLI, and a cutover step refused until
-    slice 5, are part three.
+  - Still to come: catch-up, verification, rollback, the administrator
+    route and the CLI, and a cutover step refused until slice 5 (part
+    three).
+- Slice 3, second part: custom fields and other plugins' values
+  (2026-11-28). Each Contacts definition becomes a workspace field
+  `custom:<name>` on its object with the definition's id, label,
+  description, required, unique, indexed, options and governance, added by
+  the migrator to the dormant object (the engine's `import_field`, which a
+  restart repeats safely). Text whose longest value or declared
+  `max_length` exceeds 255 characters becomes long text; a number's scale
+  is the most decimal places its values have, at most 8; `json` values
+  become their JSON text in long text. `max_length` stays on the field
+  where its type has one (text, long text, email); `min_length`, a phone's
+  `max_length`, `minimum` and `maximum` become validation rules named
+  `<name>_<limit>`, added the same way. Values move under the engine
+  names, and other plugins' values under their G6 extension fields
+  (`example.loyalty:tier`). The dry run plans every field inside its
+  check, reports what each becomes, and refuses a workspace whose fields
+  or values the engine refuses. Text values move as the engine stores
+  text: trimmed, and left out when blank, where Contacts kept them as
+  typed; checksums are taken of what the engine keeps, and the dry run
+  lists each changed value without blocking.
+  - **Disabled and archived definitions become read-only fields**
+    (decided 2026-11-28). Contacts shows their values but lets nobody
+    change them; the engine had no such field, so fields gain `read_only`:
+    shown, never changed by any member, administrators included, never
+    set by an automation (one that would is refused when defined), set
+    only by an import, carried to device replicas, and switched back by an
+    administrator. Such a field is not required and gets no rules. A
+    field an active automation sets cannot become read-only
+    (`409 objects.field_in_use`) until the automation changes.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked

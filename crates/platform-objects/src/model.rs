@@ -395,6 +395,10 @@ pub struct FieldDefinition {
     pub write_permission: Option<String>,
     /// What the field holds and why (ADR 0035 G9). Declarations only.
     pub governance: FieldGovernance,
+    /// Values are shown but no member changes them, administrators
+    /// included; only an import sets them (ADR 0035 slice 3).
+    #[serde(default)]
+    pub read_only: bool,
     pub position: i32,
     pub status: DefinitionStatus,
     pub version: i64,
@@ -698,6 +702,9 @@ pub struct CreateField {
     /// What the field holds and why (ADR 0035 G9).
     #[serde(default)]
     pub governance: FieldGovernance,
+    /// Shown but never changed by members (ADR 0035 slice 3).
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 /// A partial change to a field. The type, uniqueness and lookup target are
@@ -746,6 +753,9 @@ pub struct UpdateField {
     /// New governance declarations, replacing the old ones (G9).
     #[serde(default)]
     pub governance: Option<FieldGovernance>,
+    /// Makes the field read-only, or editable again.
+    #[serde(default)]
+    pub read_only: Option<bool>,
 }
 
 /// How sensitive a field's values are (ADR 0035 G9).

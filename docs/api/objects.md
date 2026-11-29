@@ -228,6 +228,22 @@ These are declarations only. Nothing enforces retention or encryption
 yet, they do not hide or protect values (field permissions do that), and
 they stay on the server: device replicas do not carry them.
 
+### Read-only fields
+
+A field may be `read_only` (ADR 0035 slice 3): its values are shown but no
+member changes them, administrators with `records.modify_all` included,
+and no automation may be defined to set one (`400
+automations.field_invalid`). Describing an object returns `read_only` on
+each field and the field's `access.edit` is `false`; a write that sets or
+changes one answers `403 records.field_not_writable`, as a field
+permission would, while a write that sends its stored value unchanged
+passes. Set it with `"read_only": true` when creating or changing a field,
+and make the field editable again with `false`. A field an active
+automation sets cannot become read-only (`409 objects.field_in_use`). Device replicas carry it
+and refuse the same writes. Only the kernel's migrator sets such values,
+which is how Contacts' disabled and archived custom fields, still shown in
+Contacts but frozen, keep their values on the engine.
+
 ### Paths and outcomes
 
 A picklist option may carry an `outcome` (ADR 0037 §1): `open`, the default,

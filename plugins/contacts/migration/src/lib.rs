@@ -8,11 +8,12 @@
 //! beside Contacts because it knows Contacts' records; the engine knows
 //! nothing of them.
 //!
-//! This part covers the dry run and the first copy of records with their
-//! standard fields, tags, organisation lookups and activity history.
-//! Workspaces with custom fields or other plugins' values on their records
-//! are reported as not ready until those are mapped (slice 3b); catching up
-//! with later changes, verification, rollback and cutover follow (slice 3c).
+//! It covers the dry run and the first copy: records with their standard
+//! fields, tags, organisation lookups and activity history, custom fields
+//! ([`fields`]) and other plugins' values. Catching up with later changes,
+//! verification, rollback and cutover follow (slice 3c).
+
+pub mod fields;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use contacts_plugin::store::{Actor, ContactsStore};
@@ -40,11 +41,6 @@ const BATCH: u32 = IMPORT_BATCH_MAX as u32;
 
 /// A dry run found something that must be fixed before the copy.
 pub const BLOCKED_REFUSED: &str = "contacts.migration_values_refused";
-/// The workspace has custom field definitions or values; they are mapped
-/// in a later part of the migration.
-pub const BLOCKED_CUSTOM_FIELDS: &str = "contacts.migration_custom_fields_pending";
-/// Records carry other plugins' values; those are mapped later too.
-pub const BLOCKED_EXTENSION_VALUES: &str = "contacts.migration_extension_values_pending";
 /// The engine objects are not installed: Contacts is not on a version that
 /// declares them.
 pub const BLOCKED_OBJECTS_MISSING: &str = "contacts.migration_objects_missing";
@@ -88,8 +84,36 @@ pub struct ObjectReport {
     /// Records whose creator is no longer a member, or is unknown: they
     /// move without an owner.
     pub without_owner: u64,
-    /// Values the engine would refuse.
+    /// Values the engine would refuse, and custom fields it would refuse
+    /// (named by their Contacts definition).
     pub refused: Vec<Refusal>,
+    /// What each custom field becomes.
+    pub fields: Vec<PlannedField>,
+    /// Values stored as the engine stores them rather than as typed:
+    /// trimmed, or left out when blank. They do not block.
+    pub normalised: Vec<Normalised>,
+}
+
+/// One value the move changes as the engine would store it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Normalised {
+    pub public_id: String,
+    pub field: String,
+    pub change: &'static str,
+}
+
+/// One Contacts custom field as the engine will hold it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlannedField {
+    /// `badge_number__c`.
+    pub definition: String,
+    /// `custom:badge_number`.
+    pub field: String,
+    pub field_type: &'static str,
+    /// Disabled or archived in Contacts: shown, never changed.
+    pub read_only: bool,
+    /// Validation rules carrying limits the field cannot hold.
+    pub rules: Vec<String>,
 }
 
 /// One value the engine would refuse.
@@ -174,6 +198,8 @@ struct Checkpoint {
     organisations_after: Option<Uuid>,
     people_after: Option<Uuid>,
     organisations_done: bool,
+    /// The custom fields and their rules are in place.
+    fields_done: bool,
     copied_organisations: u64,
     copied_people: u64,
     already_there: u64,
@@ -318,16 +344,32 @@ fn count(report: &mut ObjectReport, record: &ImportedRecord) {
     }
 }
 
+/// The workspace's custom fields as the engine will hold them.
+#[derive(Debug, Default)]
+struct Plans {
+    all: Vec<fields::FieldPlan>,
+}
+
+impl Plans {
+    /// The plans of one object, by Contacts definition name.
+    fn of(&self, object: &str) -> BTreeMap<String, &fields::FieldPlan> {
+        self.all
+            .iter()
+            .filter(|plan| plan.object == object)
+            .map(|plan| (plan.definition.clone(), plan))
+            .collect()
+    }
+}
+
 /// One page of records, read in one Contacts transaction.
 struct Page {
     records: Vec<ImportedRecord>,
     last: Option<Uuid>,
-    /// Whether any record carries custom field or other plugins' values.
-    custom_values: bool,
-    extension_values: bool,
     long_names: Vec<String>,
     /// For people: the organisations they point at, internal and public id.
     references: BTreeMap<Uuid, String>,
+    /// Values the move stores as the engine does, not as typed.
+    normalised: Vec<Normalised>,
 }
 
 /// One workspace's migration.
@@ -357,7 +399,12 @@ impl Migration {
         }
     }
 
-    async fn organisations_page(&self, after: Option<Uuid>) -> Result<Page, MigrationError> {
+    async fn organisations_page(
+        &self,
+        after: Option<Uuid>,
+        plans: &Plans,
+    ) -> Result<Page, MigrationError> {
+        let custom = plans.of(ORGANISATION);
         let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
         let rows = tx.export_organisations(self.tenant, after, BATCH).await?;
         let ids: Vec<String> = rows.iter().map(|row| row.public_id.clone()).collect();
@@ -366,33 +413,69 @@ impl Migration {
             .await?;
         tx.commit().await?;
         let activity = by_record(&activity);
+        let mut records = Vec::with_capacity(rows.len());
+        let mut normalised = Vec::new();
+        for row in &rows {
+            let entries = activity.get(row.public_id.as_str());
+            let mut record =
+                organisation_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members);
+            for change in fields::add_values(
+                &mut record.values,
+                &row.custom_fields,
+                &row.extensions,
+                &custom,
+            ) {
+                normalised.push(Normalised {
+                    public_id: row.public_id.clone(),
+                    field: change.field,
+                    change: change.change,
+                });
+            }
+            records.push(record);
+        }
         Ok(Page {
             last: rows.last().map(|row| row.id),
-            custom_values: rows.iter().any(|row| !row.custom_fields.is_empty()),
-            extension_values: rows.iter().any(|row| !row.extensions.is_empty()),
             long_names: Vec::new(),
             references: BTreeMap::new(),
-            records: rows
-                .iter()
-                .map(|row| {
-                    let entries = activity.get(row.public_id.as_str());
-                    organisation_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members)
-                })
-                .collect(),
+            records,
+            normalised,
         })
     }
 
-    async fn people_page(&self, after: Option<Uuid>) -> Result<Page, MigrationError> {
+    async fn people_page(
+        &self,
+        after: Option<Uuid>,
+        plans: &Plans,
+    ) -> Result<Page, MigrationError> {
+        let custom = plans.of(PERSON);
         let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
         let rows = tx.export_people(self.tenant, after, BATCH).await?;
         let ids: Vec<String> = rows.iter().map(|row| row.public_id.clone()).collect();
         let activity = tx.export_activity(self.tenant, "person", &ids).await?;
         tx.commit().await?;
         let activity = by_record(&activity);
+        let mut records = Vec::with_capacity(rows.len());
+        let mut normalised = Vec::new();
+        for row in &rows {
+            let entries = activity.get(row.public_id.as_str());
+            let mut record =
+                person_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members);
+            for change in fields::add_values(
+                &mut record.values,
+                &row.custom_fields,
+                &row.extensions,
+                &custom,
+            ) {
+                normalised.push(Normalised {
+                    public_id: row.public_id.clone(),
+                    field: change.field,
+                    change: change.change,
+                });
+            }
+            records.push(record);
+        }
         Ok(Page {
             last: rows.last().map(|row| row.id),
-            custom_values: rows.iter().any(|row| !row.custom_fields.is_empty()),
-            extension_values: rows.iter().any(|row| !row.extensions.is_empty()),
             long_names: rows
                 .iter()
                 .filter(|row| row.full_name.split_whitespace().count() >= 3)
@@ -402,13 +485,8 @@ impl Migration {
                 .iter()
                 .filter_map(|row| row.organisation_id.zip(row.organisation_public_id.clone()))
                 .collect(),
-            records: rows
-                .iter()
-                .map(|row| {
-                    let entries = activity.get(row.public_id.as_str());
-                    person_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members)
-                })
-                .collect(),
+            records,
+            normalised,
         })
     }
 
@@ -416,7 +494,9 @@ impl Migration {
     async fn organisations_by_id(
         &self,
         public_ids: &[&String],
+        plans: &Plans,
     ) -> Result<Vec<ImportedRecord>, MigrationError> {
+        let custom = plans.of(ORGANISATION);
         let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
         let mut rows = Vec::with_capacity(public_ids.len());
         for public_id in public_ids {
@@ -432,17 +512,94 @@ impl Migration {
             .iter()
             .map(|row| {
                 let entries = activity.get(row.public_id.as_str());
-                organisation_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members)
+                let mut record =
+                    organisation_record(row, entries.map_or(&[][..], Vec::as_slice), &self.members);
+                let _changes = fields::add_values(
+                    &mut record.values,
+                    &row.custom_fields,
+                    &row.extensions,
+                    &custom,
+                );
+                record
             })
             .collect())
     }
 
-    async fn page(&self, object: &str, after: Option<Uuid>) -> Result<Page, MigrationError> {
+    async fn page(
+        &self,
+        object: &str,
+        after: Option<Uuid>,
+        plans: &Plans,
+    ) -> Result<Page, MigrationError> {
         if object == ORGANISATION {
-            self.organisations_page(after).await
+            self.organisations_page(after, plans).await
         } else {
-            self.people_page(after).await
+            self.people_page(after, plans).await
         }
+    }
+
+    /// Every custom field definition, planned for the values it holds: a
+    /// pass over the records measures the longest text and the most
+    /// decimal places of each.
+    async fn plans(&self) -> Result<Plans, MigrationError> {
+        let definitions = {
+            let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
+            let mut definitions = Vec::new();
+            for target in [
+                ContactCustomFieldTarget::Organisation,
+                ContactCustomFieldTarget::Person,
+            ] {
+                for definition in tx.definitions(self.tenant, target).await? {
+                    definitions.push((fields::object_for(target), definition));
+                }
+            }
+            tx.commit().await?;
+            definitions
+        };
+        let mut stats: BTreeMap<(&str, String), fields::ValueStats> = BTreeMap::new();
+        if !definitions.is_empty() {
+            let mut after = None;
+            loop {
+                let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
+                let rows = tx.export_organisations(self.tenant, after, BATCH).await?;
+                tx.commit().await?;
+                let Some(last) = rows.last() else { break };
+                after = Some(last.id);
+                for row in &rows {
+                    for (key, value) in &row.custom_fields {
+                        stats
+                            .entry((ORGANISATION, key.clone()))
+                            .or_default()
+                            .add(value);
+                    }
+                }
+            }
+            let mut after = None;
+            loop {
+                let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
+                let rows = tx.export_people(self.tenant, after, BATCH).await?;
+                tx.commit().await?;
+                let Some(last) = rows.last() else { break };
+                after = Some(last.id);
+                for row in &rows {
+                    for (key, value) in &row.custom_fields {
+                        stats.entry((PERSON, key.clone())).or_default().add(value);
+                    }
+                }
+            }
+        }
+        Ok(Plans {
+            all: definitions
+                .iter()
+                .map(|(object, definition)| {
+                    let measured = stats
+                        .get(&(*object, definition.api_name.clone()))
+                        .copied()
+                        .unwrap_or_default();
+                    fields::plan(object, definition, measured)
+                })
+                .collect(),
+        })
     }
 
     /// Reads everything and writes nothing (ADR 0035 §2, step 1): records
@@ -450,20 +607,7 @@ impl Migration {
     /// engine would refuse, long names, and what blocks the start.
     pub async fn dry_run(&self) -> Result<DryRun, MigrationError> {
         let mut report = DryRun::default();
-        let mut custom_values = false;
-        let mut extension_values = false;
-        {
-            let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
-            for target in [
-                ContactCustomFieldTarget::Organisation,
-                ContactCustomFieldTarget::Person,
-            ] {
-                if !tx.definitions(self.tenant, target).await?.is_empty() {
-                    custom_values = true;
-                }
-            }
-            tx.commit().await?;
-        }
+        let plans = self.plans().await?;
         // Every page is read before the check starts, so no Contacts
         // transaction opens while the check holds the engine's: on SQLite
         // both may share a workspace's file.
@@ -471,7 +615,7 @@ impl Migration {
         for object in [ORGANISATION, PERSON] {
             let mut after = None;
             loop {
-                let page = self.page(object, after).await?;
+                let page = self.page(object, after, &plans).await?;
                 if page.records.is_empty() {
                     break;
                 }
@@ -496,10 +640,58 @@ impl Migration {
                 Err(other) => return Err(other.into()),
             }
         }
+        // The custom fields go in before any record carries their values.
+        for plan in &plans.all {
+            let target = if plan.object == ORGANISATION {
+                &mut report.organisations
+            } else {
+                &mut report.people
+            };
+            let mut refused = |error: ObjectError| -> Result<(), MigrationError> {
+                let issues = match error {
+                    ObjectError::Validation(issues) | ObjectError::Refused(_, issues) => issues,
+                    ObjectError::Conflict(code) => vec![platform_objects::ValidationIssue::new(
+                        "",
+                        code,
+                        "the engine refuses this field",
+                    )],
+                    other => return Err(other.into()),
+                };
+                for issue in issues {
+                    target.refused.push(Refusal {
+                        public_id: plan.definition.clone(),
+                        field: plan.field.clone(),
+                        code: issue.code.to_owned(),
+                        detail: issue.detail,
+                    });
+                }
+                Ok(())
+            };
+            if let Err(error) = check
+                .import_field(plan.object, plan.id, plan.input.clone())
+                .await
+            {
+                refused(error)?;
+                continue;
+            }
+            for rule in &plan.rules {
+                if let Err(error) = check
+                    .import_validation_rule(plan.object, rule.clone())
+                    .await
+                {
+                    refused(error)?;
+                }
+            }
+            target.fields.push(PlannedField {
+                definition: plan.definition.clone(),
+                field: plan.field.clone(),
+                field_type: plan.input.field_type.as_str(),
+                read_only: plan.input.read_only,
+                rules: plan.rules.iter().map(|rule| rule.name.clone()).collect(),
+            });
+        }
         for (object, page) in pages {
             {
-                custom_values |= page.custom_values;
-                extension_values |= page.extension_values;
                 report.long_names.extend(page.long_names);
                 let target = if object == ORGANISATION {
                     &mut report.organisations
@@ -509,6 +701,7 @@ impl Migration {
                 for record in &page.records {
                     count(target, record);
                 }
+                target.normalised.extend(page.normalised);
                 let refused = match check.check(object, page.records).await {
                     Ok(refused) => refused,
                     Err(ObjectError::NotFound) => {
@@ -541,19 +734,6 @@ impl Migration {
                 detail: "fix the listed values through the Contacts API, then run again".into(),
             });
         }
-        if custom_values {
-            report.blockers.push(Blocker {
-                code: BLOCKED_CUSTOM_FIELDS,
-                detail: "custom fields are not moved to the engine yet".into(),
-            });
-        }
-        if extension_values {
-            report.blockers.push(Blocker {
-                code: BLOCKED_EXTENSION_VALUES,
-                detail: "values other plugins keep on records are not moved to the engine yet"
-                    .into(),
-            });
-        }
         Ok(report)
     }
 
@@ -572,6 +752,25 @@ impl Migration {
             tx.commit().await?;
             [organisations, people].map(|counter| u64::try_from(counter).unwrap_or(0))
         };
+        let plans = self.plans().await?;
+        if !checkpoint.fields_done {
+            // Each is skipped when already there, so a restart repeats them
+            // safely.
+            for plan in &plans.all {
+                self.engine
+                    .import_field(plan.object, plan.id, plan.input.clone(), correlation)
+                    .await?;
+                for rule in &plan.rules {
+                    self.engine
+                        .import_validation_rule(plan.object, rule.clone(), correlation)
+                        .await?;
+                }
+            }
+            checkpoint.fields_done = true;
+            state = self
+                .save(&state, EngineMigrationPhase::Copying, &checkpoint)
+                .await?;
+        }
         for (object, counter) in [(ORGANISATION, counters[0]), (PERSON, counters[1])] {
             if object == ORGANISATION && checkpoint.organisations_done {
                 continue;
@@ -583,7 +782,7 @@ impl Migration {
                 } else {
                     checkpoint.people_after
                 };
-                let page = self.page(object, after).await?;
+                let page = self.page(object, after, &plans).await?;
                 if page.records.is_empty() {
                     break;
                 }
@@ -616,7 +815,7 @@ impl Migration {
                         .map(|(_, public_id)| public_id)
                         .collect();
                     if !missing.is_empty() {
-                        let records = self.organisations_by_id(&missing).await?;
+                        let records = self.organisations_by_id(&missing, &plans).await?;
                         for record in &records {
                             checkpoint.checksums.organisations.add(&checksum(record))?;
                         }

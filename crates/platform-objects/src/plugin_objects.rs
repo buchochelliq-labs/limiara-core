@@ -611,6 +611,7 @@ impl ObjectService {
                 input,
                 Vec::new(),
                 context,
+                Uuid::now_v7(),
             ))
             .await
             .map_err(qualify)?;
@@ -927,6 +928,7 @@ fn create_input(declared: &ObjectFieldDecl) -> Result<CreateField, ObjectError> 
         formula: None,
         formula_type: None,
         rollup: None,
+        read_only: false,
     })
 }
 
@@ -965,6 +967,7 @@ fn field_update(
         write_permission: None,
         reference_objects: None,
         governance: None,
+        read_only: None,
     };
     let mut changed = false;
     let label = declared.label.trim();

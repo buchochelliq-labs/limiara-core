@@ -371,6 +371,7 @@ fn text_field(name: &str) -> CreateField {
         read_permission: None,
         write_permission: None,
         governance: Default::default(),
+        read_only: false,
     }
 }
 
