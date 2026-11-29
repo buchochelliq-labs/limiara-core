@@ -11,9 +11,10 @@ use contacts_plugin::store::{Actor, ContactsStore};
 use contacts_plugin::{
     ContactCustomFieldTarget, ContactCustomFieldType, ContactsAuthorization,
     ContactsMutationContext, ContactsService, CreateCustomFieldDefinition, CreateOrganisation,
-    CreatePerson, DataClassification, EngineMigration, EngineMigrationPhase, UpdateOrganisation,
-    UpdatePerson, ORGANISATIONS_READ_PERMISSION, ORGANISATIONS_WRITE_PERMISSION,
-    PEOPLE_READ_PERMISSION, PEOPLE_WRITE_PERMISSION, SETTINGS_MANAGE_PERMISSION,
+    CreatePerson, DataClassification, EngineMigration, EngineMigrationPhase,
+    UpdateCustomFieldDefinition, UpdateOrganisation, UpdatePerson, ORGANISATIONS_READ_PERMISSION,
+    ORGANISATIONS_WRITE_PERMISSION, PEOPLE_READ_PERMISSION, PEOPLE_WRITE_PERMISSION,
+    SETTINGS_MANAGE_PERMISSION,
 };
 use platform_objects::*;
 use plugin_contract::Manifest;
@@ -955,6 +956,109 @@ async fn custom_fields(
         fields_before.len()
     );
     assert!(migration.verify().await.expect("verify").passed);
+
+    // --- Definitions Contacts changes after the copy ---------------------
+    let change =
+        |definition: &contacts_plugin::ContactCustomFieldDefinition| UpdateCustomFieldDefinition {
+            expected_version: definition.version,
+            label: definition.label.clone(),
+            description: definition.description.clone(),
+            required: definition.required,
+            unique_per_tenant: definition.unique_per_tenant,
+            indexed: definition.indexed,
+            options: definition.options.clone(),
+            validation_schema: definition.validation_schema.clone(),
+            data_classification: definition.data_classification,
+            purpose: definition.purpose.clone(),
+            retention_days: definition.retention_days,
+            encrypted: definition.encrypted,
+        };
+    // A new option and label; a longer minimum, no maximum, and unique;
+    // a limit taken away.
+    let level = &defined["level__c"];
+    let mut input = change(level);
+    input.label = "Tier level".into();
+    input.options.push("platinum".into());
+    service
+        .update_definition(level.id, input, context())
+        .await
+        .expect("level");
+    let badge = &defined["badge__c"];
+    let mut input = change(badge);
+    input.validation_schema = json!({"min_length": 4});
+    input.unique_per_tenant = true;
+    input.purpose = Some("Membership cards".into());
+    service
+        .update_definition(badge.id, input, context())
+        .await
+        .expect("badge");
+    let score = &defined["score__c"];
+    let mut input = change(score);
+    input.validation_schema = json!({"minimum": 0});
+    service
+        .update_definition(score.id, input, context())
+        .await
+        .expect("score");
+    // A value only the new option allows.
+    let bea_now = service.get_person(&bea.public_id).await.expect("bea");
+    service
+        .update_person(
+            &bea.public_id,
+            UpdatePerson {
+                expected_version: bea_now.version,
+                full_name: bea_now.full_name.clone(),
+                email: None,
+                telephone: None,
+                organisation_id: None,
+                tags: Vec::new(),
+                custom_fields: BTreeMap::from([
+                    ("badge__c".to_owned(), json!("  B-200 ")),
+                    ("level__c".to_owned(), json!("platinum")),
+                ]),
+            },
+            context(),
+        )
+        .await
+        .expect("platinum");
+    let behind = migration.verify().await.expect("verify");
+    assert!(!behind.passed);
+    let differences: BTreeMap<&str, Vec<&str>> = behind
+        .fields
+        .iter()
+        .map(|difference| (difference.definition.as_str(), difference.differs.clone()))
+        .collect();
+    assert_eq!(
+        differences,
+        BTreeMap::from([
+            (
+                "badge__c",
+                vec!["unique", "indexed", "max_length", "governance", "rules"]
+            ),
+            ("level__c", vec!["label", "options"]),
+            ("score__c", vec!["rules"]),
+        ])
+    );
+    let caught = migration.catch_up().await.expect("catch up");
+    let mut updated = caught.fields_updated.clone();
+    updated.sort();
+    assert_eq!(updated, vec!["badge__c", "level__c", "score__c"]);
+    assert!(caught.fields_added.is_empty());
+    assert_eq!(caught.passes[0].people.replaced, 1, "Bea's platinum");
+    let verified = migration.verify().await.expect("verify");
+    assert!(verified.passed, "{:?}", verified.fields);
+    let rules: Vec<String> = engine
+        .imported_validation_rules(PERSON)
+        .await
+        .expect("rules")
+        .into_iter()
+        .map(|rule| rule.name)
+        .filter(|name| name.starts_with("badge_") || name.starts_with("score_"))
+        .collect();
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    assert!(rules.contains(&"badge_min_length".to_owned()));
+    assert!(rules.contains(&"score_minimum".to_owned()));
+    let again = migration.catch_up().await.expect("again");
+    assert!(again.fields_updated.is_empty(), "applied once");
     // Frozen writes or a cutover keep the copy.
     {
         let state = migration.state().await.expect("state").expect("kept");
@@ -1022,12 +1126,16 @@ async fn custom_fields(
         defined["badge__c"].id,
         "the definition's id"
     );
-    assert_eq!(field("custom:badge").max_length, Some(12));
+    // Its declared maximum was taken away after the copy: the default.
+    assert_eq!(field("custom:badge").max_length, Some(255));
+    assert!(field("custom:badge").unique, "made unique after the copy");
+    assert_eq!(field("custom:level").label, "Tier level");
     assert_eq!(field("custom:score").scale, Some(2), "scale from the data");
     assert!(field("custom:old_code").read_only);
     assert_eq!(
         field("custom:badge").governance.purpose.as_deref(),
-        Some("Membership")
+        Some("Membership cards"),
+        "changed after the copy"
     );
     let read = admin
         .get_record(PERSON, &ada.public_id, false)

@@ -20,7 +20,7 @@ and editable, and are left out of default lists, queries, global search,
 lookup pickers and related lists (see `docs/api/objects.md`, "Archiving").
 Archiving on a synced device offline is not part of it: the bridge answers
 `sync.server_only`. G2 to G11, G17 and G18 are delivered too (below), which completes slice 1's engine gaps,
-and so is slice 2 (below). Slice 3 is in progress: its first four parts
+and so is slice 2 (below). Slice 3 is in progress: its first five parts
 are delivered (below); slices 4 to 7 are still to do.
 
 Decided in review (2026-11-10):
@@ -228,10 +228,8 @@ Delivered:
     these entries, and `deleted` and `undeleted` ones, to changes without
     a field, which the engine refuses: a copy of a workspace with any such
     activity failed. They now map to `updated`, `deleted` and `undeleted`.
-  - Re-applying a definition Contacts changed after the copy (a new
-    choice option, a new label) is not done yet: verification reports
-    it, and a value the engine's copy of the field refuses stops the
-    catch-up with the engine's error.
+  - Re-applying a definition Contacts changed after the copy came in
+    part five.
 - Slice 3, fourth part: the administrator route, the command and
   abandoning a copy (2026-11-29). `GET .../contacts/migration` reads the
   phase and `POST .../contacts/migration` runs `dry_run`, `start`,
@@ -251,6 +249,26 @@ Delivered:
   refused (`409 contacts.migration_cutover_unavailable`) until slice 5.
   Steps answer stable codes (`contacts.migration_phase`, `_blocked`,
   `_refused`, `_state`, `_unavailable`).
+- Slice 3, fifth part: definitions Contacts changes after the copy
+  (2026-11-29). Before it copies any record, each catch-up brings every
+  custom field the copy made in line with its Contacts definition: label,
+  description, required, unique, indexed, maximum length, options,
+  governance and read-only (a definition disabled or archived since), and
+  the validation rules its limits make, added, changed or removed. Fields
+  defined since are added as before. The engine gains, for the migrator
+  only, `reconcile_imported_field`, `reconcile_imported_validation_rule`,
+  `remove_imported_validation_rule` and a read of an object's rules, on
+  any active object, dormant ones included. Uniqueness may change there,
+  unlike in a member's edit: the object is reindexed, so values that are
+  no longer unique refuse the change (`records.duplicate_value`) and
+  nothing changes; the stores now write a field's uniqueness on update,
+  which no member's edit changes. A field keeps the type and scale it was
+  made with, because the records it holds were checked against them:
+  when Contacts' data outgrows them (text past 255 characters, more
+  decimal places), the value is refused with the engine's error for the
+  administrator to fix through the Contacts API. Verification compares
+  every one of these properties and the rules, with an undeclared maximum
+  length read as the engine's default for the type.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked

@@ -942,7 +942,7 @@ impl ObjectTx for PostgresObjectTx {
                status = $13, version = $14, updated_at = $15, updated_by = $16, \
                track_history = $17, formula = $18, lookup_filter = $19, \
                read_permission = $20, write_permission = $21, governance = $22, \
-               read_only = $23, \
+               read_only = $23, unique_value = $24, \
                deleted_at = CASE WHEN $13 = 'deleted' THEN coalesce(deleted_at, $15) END \
              WHERE tenant_id = $1 AND id = $2 AND version = $3",
         )
@@ -969,6 +969,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(&field.write_permission)
         .bind(governance_column(&field.governance)?)
         .bind(field.read_only)
+        .bind(field.unique)
         .execute(&mut *self.tx)
         .await?
         .rows_affected();

@@ -458,6 +458,127 @@ impl ObjectService {
         self.insert_rule_in(tx, &object, input, context).await
     }
 
+    /// Makes a rule an earlier import added match `input` (ADR 0035 §2: a
+    /// Contacts field's limit that changed), adding it when missing, on any
+    /// active object, dormant ones included. Answers the rule unchanged when
+    /// nothing differs. Only the kernel's migrator may call it.
+    pub async fn reconcile_imported_validation_rule(
+        &self,
+        api_name: &str,
+        input: CreateValidationRule,
+        context: MutationContext,
+    ) -> Result<ValidationRule, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        tx.lock_metadata().await?;
+        let object = imported_object(tx.as_mut(), api_name).await?;
+        let name = input.name.trim().to_owned();
+        let Some(mut rule) = tx
+            .validation_rules(object.id)
+            .await?
+            .into_iter()
+            .find(|rule| rule.name == name)
+        else {
+            let rule = self
+                .insert_rule_in(tx.as_mut(), &object, input, context)
+                .await?;
+            tx.commit().await?;
+            return Ok(rule);
+        };
+        let description = input
+            .description
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        let message = input.message.trim().to_owned();
+        let error_field = input.error_field.filter(|field| !field.is_empty());
+        let active = input.active.unwrap_or(true);
+        if rule.description == description
+            && rule.condition == input.condition
+            && rule.message == message
+            && rule.error_field == error_field
+            && rule.active == active
+        {
+            tx.commit().await?;
+            return Ok(rule);
+        }
+        let expected = rule.version;
+        rule.description = description;
+        rule.condition = input.condition;
+        rule.message = message;
+        rule.error_field = error_field;
+        rule.active = active;
+        let objects = formula_objects(tx.as_mut(), &object).await?;
+        let issues = check_rule(&rule, &object, &objects);
+        if !issues.is_empty() {
+            return Err(ObjectError::Validation(issues));
+        }
+        rule.version += 1;
+        rule.updated_at = Utc::now();
+        rule.updated_by = Some(self.caller().user_id());
+        if !tx.update_validation_rule(&rule, expected).await? {
+            return Err(ObjectError::VersionConflict);
+        }
+        self.record_change(tx.as_mut(), context, Change::RuleUpdated(&object, &rule))
+            .await?;
+        tx.commit().await?;
+        Ok(rule)
+    }
+
+    /// Removes a rule an earlier import added whose limit the source no
+    /// longer has, on any active object; false when there is no such rule.
+    /// Only the kernel's migrator may call it.
+    pub async fn remove_imported_validation_rule(
+        &self,
+        api_name: &str,
+        name: &str,
+        context: MutationContext,
+    ) -> Result<bool, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        tx.lock_metadata().await?;
+        let object = imported_object(tx.as_mut(), api_name).await?;
+        let Some(rule) = tx
+            .validation_rules(object.id)
+            .await?
+            .into_iter()
+            .find(|rule| rule.name == name)
+        else {
+            tx.commit().await?;
+            return Ok(false);
+        };
+        if !tx.delete_validation_rule(rule.id, rule.version).await? {
+            return Err(ObjectError::VersionConflict);
+        }
+        self.record_change(tx.as_mut(), context, Change::RuleDeleted(&object, &rule))
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// The object's validation rules, in any status of the object, for a
+    /// migration to compare with the source. Only the kernel's migrator may
+    /// read them.
+    pub async fn imported_validation_rules(
+        &self,
+        api_name: &str,
+    ) -> Result<Vec<ValidationRule>, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let object = tx
+            .object_by_api_name(api_name)
+            .await?
+            .ok_or(ObjectError::NotFound)?;
+        let rules = tx.validation_rules(object.id).await?;
+        tx.commit().await?;
+        Ok(rules)
+    }
+
     async fn insert_rule_in(
         &self,
         tx: &mut dyn ObjectTx,
@@ -585,6 +706,18 @@ impl ObjectService {
         tx.commit().await?;
         Ok(rule)
     }
+}
+
+/// An object an import writes metadata to: active, which takes in
+/// suspended and dormant objects.
+async fn imported_object(
+    tx: &mut dyn ObjectTx,
+    api_name: &str,
+) -> Result<ObjectDefinition, ObjectError> {
+    tx.object_by_api_name(api_name)
+        .await?
+        .filter(|object| object.status == crate::DefinitionStatus::Active)
+        .ok_or(ObjectError::NotFound)
 }
 
 #[cfg(test)]

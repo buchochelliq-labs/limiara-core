@@ -363,4 +363,171 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .fields
         .iter()
         .any(|field| field.api_name == "custom:email"));
+
+    // --- Definitions brought in line with the source ----------------------
+    let badge_id = Uuid::now_v7();
+    let mut badge = field("badge", FieldType::Text);
+    badge.max_length = Some(10);
+    migrator
+        .import_field(PERSON, badge_id, badge.clone(), context())
+        .await
+        .expect("badge");
+    let carrying = |sequence: u64, value: &str| {
+        record(
+            &person.key_prefix,
+            sequence,
+            json!({"name": format!("Holder {sequence}"), "custom:badge": value}),
+            earlier,
+        )
+    };
+    let first = carrying(40, "B1");
+    let second = carrying(41, "B1");
+    migrator
+        .import_records(PERSON, vec![first.clone(), second.clone()], 41, context())
+        .await
+        .expect("badge holders");
+    for refused in [admin.clone(), service(&store, ObjectCaller::system(tenant))] {
+        assert!(matches!(
+            refused
+                .reconcile_imported_field(PERSON, badge_id, badge.clone(), context())
+                .await,
+            Err(ObjectError::PermissionDenied)
+        ));
+        assert!(matches!(
+            refused
+                .remove_imported_validation_rule(PERSON, "badge_min_length", context())
+                .await,
+            Err(ObjectError::PermissionDenied)
+        ));
+        assert!(matches!(
+            refused.imported_validation_rules(PERSON).await,
+            Err(ObjectError::PermissionDenied)
+        ));
+    }
+    // Nothing differs: nothing changes.
+    let same = migrator
+        .reconcile_imported_field(PERSON, badge_id, badge.clone(), context())
+        .await
+        .expect("same");
+    let version = same.version;
+    // A new label, and the declared limit taken away.
+    let mut desired = badge.clone();
+    desired.label = "Badge number".into();
+    desired.max_length = None;
+    let changed = migrator
+        .reconcile_imported_field(PERSON, badge_id, desired.clone(), context())
+        .await
+        .expect("relabelled");
+    assert_eq!(changed.label, "Badge number");
+    assert_eq!(changed.max_length, Some(255), "back to text's default");
+    assert!(changed.version > version);
+    // Unique only once the values are.
+    desired.unique = true;
+    assert!(matches!(
+        migrator
+            .reconcile_imported_field(PERSON, badge_id, desired.clone(), context())
+            .await,
+        Err(ObjectError::Conflict(code)) if code == "records.duplicate_value"
+    ));
+    let read = migrator.imported_object(PERSON).await.expect("person");
+    let held = read
+        .fields
+        .iter()
+        .find(|field| field.id == badge_id)
+        .expect("badge");
+    assert!(!held.unique, "nothing changed");
+    assert_eq!(held.label, "Badge number");
+    let mut renumbered = second.clone();
+    renumbered.version = 2;
+    renumbered.values = json!({"name": "Holder 41", "custom:badge": "B2"})
+        .as_object()
+        .cloned()
+        .expect("values");
+    migrator
+        .replace_imported_records(PERSON, vec![renumbered], 41, context())
+        .await
+        .expect("renumbered");
+    let unique = migrator
+        .reconcile_imported_field(PERSON, badge_id, desired.clone(), context())
+        .await
+        .expect("unique");
+    assert!(unique.unique && unique.indexed);
+    let mut clash = carrying(42, "B1");
+    clash.id = Uuid::now_v7();
+    assert!(
+        migrator
+            .import_records(PERSON, vec![clash], 42, context())
+            .await
+            .is_err(),
+        "the engine now keeps the badge unique"
+    );
+    assert_eq!(
+        migrator
+            .reconcile_imported_field(PERSON, badge_id, desired.clone(), context())
+            .await
+            .expect("again")
+            .version,
+        unique.version,
+        "reconciled once"
+    );
+    // A plugin's own field is not the migration's to change.
+    assert!(matches!(
+        migrator
+            .reconcile_imported_field(PERSON, Uuid::now_v7(), desired, context())
+            .await,
+        Err(ObjectError::NotFound)
+    ));
+
+    // --- Rules brought in line with the source ----------------------------
+    let rule = |condition: &str| {
+        serde_json::from_value::<CreateValidationRule>(json!({
+            "name": "badge_min_length",
+            "condition": condition,
+            "message": "Badge number has at least 2 characters.",
+            "error_field": "custom:badge",
+        }))
+        .expect("rule")
+    };
+    let created = migrator
+        .reconcile_imported_validation_rule(
+            PERSON,
+            rule("AND(NOT(ISBLANK(custom:badge)), LEN(custom:badge) < 2)"),
+            context(),
+        )
+        .await
+        .expect("added");
+    let updated = migrator
+        .reconcile_imported_validation_rule(
+            PERSON,
+            rule("AND(NOT(ISBLANK(custom:badge)), LEN(custom:badge) < 3)"),
+            context(),
+        )
+        .await
+        .expect("updated");
+    assert_eq!(updated.id, created.id);
+    assert_eq!(updated.version, created.version + 1);
+    assert!(updated.condition.contains("< 3"));
+    let again = migrator
+        .reconcile_imported_validation_rule(
+            PERSON,
+            rule("AND(NOT(ISBLANK(custom:badge)), LEN(custom:badge) < 3)"),
+            context(),
+        )
+        .await
+        .expect("same");
+    assert_eq!(again.version, updated.version, "nothing differs");
+    assert!(migrator
+        .imported_validation_rules(PERSON)
+        .await
+        .expect("rules")
+        .iter()
+        .any(|rule| rule.name == "badge_min_length"));
+    assert!(migrator
+        .remove_imported_validation_rule(PERSON, "badge_min_length", context())
+        .await
+        .expect("removed"));
+    assert!(!migrator
+        .remove_imported_validation_rule(PERSON, "badge_min_length", context())
+        .await
+        .expect("already gone"));
 }
