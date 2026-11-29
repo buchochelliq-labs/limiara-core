@@ -616,6 +616,20 @@ impl Migration {
                 }
             }
         }
+        // A field already on the engine keeps the type and scale it was
+        // made with: a value they no longer hold is refused for the
+        // administrator to fix, rather than the field changing under the
+        // records it holds.
+        let mut held: BTreeMap<Uuid, platform_objects::FieldDefinition> = BTreeMap::new();
+        for object in [ORGANISATION, PERSON] {
+            match self.engine.imported_object(object).await {
+                Ok(definition) => {
+                    held.extend(definition.fields.into_iter().map(|field| (field.id, field)))
+                }
+                Err(ObjectError::NotFound) => {}
+                Err(other) => return Err(other.into()),
+            }
+        }
         Ok(Plans {
             all: definitions
                 .iter()
@@ -624,7 +638,12 @@ impl Migration {
                         .get(&(*object, definition.api_name.clone()))
                         .copied()
                         .unwrap_or_default();
-                    fields::plan(object, definition, measured)
+                    let mut plan = fields::plan(object, definition, measured);
+                    if let Some(field) = held.get(&plan.id) {
+                        plan.input.field_type = field.field_type;
+                        plan.input.scale = field.scale;
+                    }
+                    plan
                 })
                 .collect(),
         })

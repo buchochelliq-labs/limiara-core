@@ -466,6 +466,135 @@ impl ObjectService {
         .await
     }
 
+    /// Brings a field an earlier import added (ADR 0035 §2: a Contacts
+    /// custom field) in line with its definition as the source now has it:
+    /// label, description, required, unique, indexed, maximum length,
+    /// options, governance and read-only, on any active object, suspended
+    /// and dormant ones included. The type and scale stay as imported: a
+    /// value they no longer hold is refused when it is imported, for the
+    /// source to fix. Unlike a member's edit, uniqueness may change: the
+    /// object is reindexed, so values that are no longer unique are refused
+    /// (`records.duplicate_value`) and nothing changes. Answers the field
+    /// unchanged when nothing differs. Only the kernel's migrator may call
+    /// it.
+    pub async fn reconcile_imported_field(
+        &self,
+        api_name: &str,
+        id: Uuid,
+        desired: CreateField,
+        context: MutationContext,
+    ) -> Result<FieldDefinition, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        tx.lock_metadata().await?;
+        let object = tx
+            .object_by_api_name(api_name)
+            .await?
+            .filter(|object| object.status == crate::DefinitionStatus::Active)
+            .ok_or(ObjectError::NotFound)?;
+        let field = object
+            .fields
+            .iter()
+            .find(|field| field.id == id && field.origin == crate::Origin::Workspace)
+            .cloned()
+            .ok_or(ObjectError::NotFound)?;
+        let differs = |a: bool, b: bool| (a != b).then_some(b);
+        let max_length = match field.field_type {
+            FieldType::Text | FieldType::LongText | FieldType::Email => {
+                crate::values::stored_max_length(field.field_type, desired.max_length)
+            }
+            _ => None,
+        };
+        let options = matches!(
+            field.field_type,
+            FieldType::Picklist | FieldType::MultiPicklist
+        )
+        .then(|| desired.options.clone())
+        .filter(|options| {
+            let key = |options: &[crate::PicklistOption]| -> Vec<(String, String, bool)> {
+                options
+                    .iter()
+                    .map(|option| (option.value.clone(), option.label.clone(), option.active))
+                    .collect()
+            };
+            key(options) != key(&field.options)
+        });
+        let change = crate::UpdateField {
+            expected_version: field.version,
+            label: (field.label != desired.label).then(|| desired.label.clone()),
+            description: (field.description != desired.description)
+                .then(|| desired.description.clone()),
+            required: differs(field.required, desired.required),
+            indexed: differs(field.indexed, desired.indexed || desired.unique),
+            searchable: None,
+            track_history: None,
+            max_length: max_length.filter(|max| field.max_length != Some(*max)),
+            options,
+            default_value: None,
+            position: None,
+            formula: None,
+            lookup_filter: None,
+            reference_objects: None,
+            read_permission: None,
+            write_permission: None,
+            governance: (field.governance != desired.governance)
+                .then(|| desired.governance.clone()),
+            read_only: differs(field.read_only, desired.read_only),
+        };
+        let unchanged = change.label.is_none()
+            && change.description.is_none()
+            && change.required.is_none()
+            && change.indexed.is_none()
+            && change.max_length.is_none()
+            && change.options.is_none()
+            && change.governance.is_none()
+            && change.read_only.is_none();
+        let mut field = if unchanged {
+            field
+        } else {
+            Box::pin(self.change_field_in(tx.as_mut(), &object, field, change, context)).await?
+        };
+        // What a member's edit cannot change: a limit taken away, and
+        // uniqueness, which reindexes the object's records.
+        let clear_length = max_length.is_none() && field.max_length.is_some();
+        let unique_changed = field.unique != desired.unique;
+        if clear_length || unique_changed {
+            let expected = field.version;
+            if clear_length {
+                field.max_length = None;
+            }
+            if unique_changed {
+                // A unique field is always indexed; one that stops being
+                // unique keeps the index only if its definition asks.
+                field.unique = desired.unique;
+                field.indexed = desired.indexed || desired.unique;
+            }
+            field.version += 1;
+            field.updated_at = Utc::now();
+            field.updated_by = Some(self.caller().user_id());
+            if !tx.update_field(&field, expected).await? {
+                return Err(ObjectError::VersionConflict);
+            }
+            let updated = tx
+                .object_by_id(object.id)
+                .await?
+                .ok_or(ObjectError::Invariant)?;
+            if unique_changed {
+                crate::service::reindex(tx.as_mut(), &updated).await?;
+            }
+            self.record_change(
+                tx.as_mut(),
+                context,
+                crate::events::Change::FieldUpdated(&updated, &field),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(field)
+    }
+
     /// Starts checking an import without writing it (a migration's dry
     /// run): batches given to [`ImportCheck::check`] are imported in one
     /// transaction, so later batches may point at earlier ones, and that
