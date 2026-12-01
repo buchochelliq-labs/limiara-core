@@ -19,8 +19,8 @@
 use crate::service::{stored_index, MutationContext, ObjectService};
 use crate::values::apply_values;
 use crate::{
-    ChangeKind, CreateField, FieldDefinition, FieldType, HistoryEntry, HistoryKind,
-    ObjectDefinition, ObjectError, ObjectTx, Record, RecordChange, ValidationIssue,
+    ActivityKind, ChangeKind, CreateField, FieldDefinition, FieldType, HistoryEntry, HistoryKind,
+    ObjectDefinition, ObjectError, ObjectTx, Record, RecordActivity, RecordChange, ValidationIssue,
 };
 use chrono::{DateTime, Utc};
 use platform_audit::AuditEvent;
@@ -80,6 +80,10 @@ pub struct ImportedHistory {
     pub new_value: Option<Value>,
     pub changed_at: DateTime<Utc>,
     pub changed_by: Option<Uuid>,
+    /// The record's version after the write, when the source kept it. An
+    /// entry that names no field and carries one is also the write's
+    /// activity entry (ADR 0017, "Record activity"), under the same id.
+    pub version: Option<i64>,
 }
 
 /// What one import call wrote.
@@ -659,6 +663,18 @@ impl ObjectService {
                 "a version of 1 or more",
             ));
         }
+        // A history entry's version is one the record has had.
+        if let Some(index) = imported.history.iter().position(|entry| {
+            entry
+                .version
+                .is_some_and(|version| !(1..=imported.version).contains(&version))
+        }) {
+            return Err(invalid(
+                &format!("history/{index}/version"),
+                "records.import_version_invalid",
+                "a version from 1 to the record's",
+            ));
+        }
         if imported.updated_at < imported.created_at {
             return Err(invalid(
                 "updated_at",
@@ -767,8 +783,34 @@ impl ObjectService {
             correlation_id: Some(context.correlation_id),
         })
         .await?;
-        let history: Vec<HistoryEntry> = imported
-            .history
+        // Each entry keeps its source id, or takes one here, so its
+        // activity entry shares it and a catch-up skips both together.
+        let mut imported_history = imported.history;
+        for entry in &mut imported_history {
+            entry.id.get_or_insert_with(Uuid::now_v7);
+        }
+        let activity: Vec<RecordActivity> = imported_history
+            .iter()
+            .filter(|entry| entry.field.is_none())
+            .filter_map(|entry| {
+                let version = entry.version?;
+                Some(RecordActivity {
+                    id: entry.id?,
+                    record_id: record.id,
+                    object_id: object.id,
+                    kind: ActivityKind::of(entry.kind),
+                    version,
+                    changed_at: entry.changed_at,
+                    changed_by: entry.changed_by,
+                    correlation_id: Some(context.correlation_id),
+                    source: Some(crate::MutationSource::system()),
+                })
+            })
+            .collect();
+        if !activity.is_empty() {
+            tx.append_activity(&activity).await?;
+        }
+        let history: Vec<HistoryEntry> = imported_history
             .into_iter()
             .map(|entry| HistoryEntry {
                 id: entry.id.unwrap_or_else(Uuid::now_v7),

@@ -1421,6 +1421,20 @@ never changes what the caller may do. Audit entries carry the same
 `source` in their metadata; outbox events carry only `source` as the kind,
 without the detail.
 
+## Activity
+
+Every record keeps one activity entry per write, whatever its object and
+fields track (ADR 0017, "Record activity").
+`GET /objects/{api_name}/records/{id}/activity` returns them newest version
+first with `kind` (`created`, `updated`, `archived`, `unarchived`,
+`deleted` or `undeleted`), `version` (the record's version after the
+write), `changed_at`, `changed_by` and `source`, as history has them.
+Entries name no field and hold no value, so a caller who can see the
+record sees all of its activity. `cursor` and `limit` (1 to 200) page
+through older entries. Activity follows record visibility and includes
+records in the recycle bin; writes made before activity was recorded have
+none.
+
 ## Sharing and ownership
 
 Record access follows ADR 0016. Object permissions set the ceiling; within

@@ -580,6 +580,7 @@ async fn object_engine_suite() {
         "record_shares",
         "reporting_lines",
         "record_history",
+        "record_activity",
         "record_changes",
         "change_counters",
         "record_search_terms",
@@ -1302,6 +1303,38 @@ async fn postgres_store_passes_the_assistant_policy_conformance_suite() {
 
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_passes_the_activity_conformance_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Activity conformance')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::activity::run(store, tenant).await;
+    // Activity is append-only for the application role.
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let mut tx = app.begin().await.expect("tx");
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("tenant context");
+    let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM record_activity")
+        .fetch_one(&mut *tx)
+        .await
+        .expect("count");
+    assert!(seen > 0, "the workspace reads its own activity");
+    let rewrite = sqlx::query("UPDATE record_activity SET version = version + 1")
+        .execute(&mut *tx)
+        .await;
+    assert!(rewrite.is_err(), "activity is never changed");
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_store_passes_the_plugin_settings_conformance_suite() {
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
     let tenant = Uuid::now_v7();
@@ -1423,6 +1456,7 @@ async fn postgres_store_passes_the_recycle_bin_conformance_suite() {
         ("record_search_terms", "record_id"),
         ("record_shares", "record_id"),
         ("record_history", "record_id"),
+        ("record_activity", "record_id"),
         ("record_changes", "record_id"),
         ("record_cleared_lookups", "record_id"),
         ("record_cleared_lookups", "deleted_record_id"),

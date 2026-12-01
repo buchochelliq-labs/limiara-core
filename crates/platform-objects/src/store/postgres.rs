@@ -7,11 +7,11 @@ use crate::query::plan::{AggregatePlan, Cell, CellKind, Param, RecordPlan};
 use crate::query::sql::{self, Dialect, Rendered};
 use crate::values::name_key;
 use crate::{
-    AccessFlags, ChangeKind, DefinitionStatus, DeleteBehaviour, FieldDefinition, FieldType,
-    GranteeKind, HistoryEntry, HistoryKind, IndexValue, ObjectDefinition, ObjectError, Origin,
-    PicklistOption, Record, RecordChange, RecordIndex, RecordQuery, RecordShare, RecordSort,
-    RolePermission, Rollup, RollupFunction, RollupQuery, ShareAccess, SharingModel, SortDirection,
-    ValidationRule, ENGINE_CONTEXT,
+    AccessFlags, ActivityKind, ChangeKind, DefinitionStatus, DeleteBehaviour, FieldDefinition,
+    FieldType, GranteeKind, HistoryEntry, HistoryKind, IndexValue, ObjectDefinition, ObjectError,
+    Origin, PicklistOption, Record, RecordActivity, RecordChange, RecordIndex, RecordQuery,
+    RecordShare, RecordSort, RolePermission, Rollup, RollupFunction, RollupQuery, ShareAccess,
+    SharingModel, SortDirection, ValidationRule, ENGINE_CONTEXT,
 };
 use crate::{MutationSource, RemoteVersion, ReplicaDirectory, ReplicaLease, SyncPositions};
 use async_trait::async_trait;
@@ -1557,6 +1557,73 @@ impl ObjectTx for PostgresObjectTx {
             .await?;
         }
         Ok(())
+    }
+
+    async fn append_activity(&mut self, entries: &[RecordActivity]) -> Result<(), ObjectError> {
+        for entry in entries {
+            sqlx::query(
+                "INSERT INTO record_activity (tenant_id, id, record_id, object_id, kind, version, \
+                   changed_at, changed_by, correlation_id, source_kind, source_detail) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            )
+            .bind(self.tenant_id)
+            .bind(entry.id)
+            .bind(entry.record_id)
+            .bind(entry.object_id)
+            .bind(entry.kind.as_str())
+            .bind(entry.version)
+            .bind(entry.changed_at)
+            .bind(entry.changed_by)
+            .bind(entry.correlation_id)
+            .bind(entry.source.map(|source| source.kind.as_str()))
+            .bind(entry.source.as_ref().and_then(MutationSource::detail_str))
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn record_activity(
+        &mut self,
+        record_id: Uuid,
+        before: Option<(i64, Uuid)>,
+        limit: u16,
+    ) -> Result<Vec<RecordActivity>, ObjectError> {
+        let mut sql: QueryBuilder<Postgres> = QueryBuilder::new(
+            "SELECT id, record_id, object_id, kind, version, changed_at, changed_by, \
+             correlation_id, source_kind, source_detail FROM record_activity WHERE tenant_id = ",
+        );
+        sql.push_bind(self.tenant_id)
+            .push(" AND record_id = ")
+            .push_bind(record_id);
+        if let Some((version, id)) = before {
+            sql.push(" AND (version, id) < (")
+                .push_bind(version)
+                .push(", ")
+                .push_bind(id)
+                .push(")");
+        }
+        sql.push(" ORDER BY version DESC, id DESC LIMIT ")
+            .push_bind(i64::from(limit) + 1);
+        let rows = sql.build().fetch_all(&mut *self.tx).await?;
+        rows.iter()
+            .map(|row| {
+                Ok(RecordActivity {
+                    id: row.try_get("id")?,
+                    record_id: row.try_get("record_id")?,
+                    object_id: row.try_get("object_id")?,
+                    kind: parse(ActivityKind::parse(row.try_get("kind")?))?,
+                    version: row.try_get("version")?,
+                    changed_at: row.try_get("changed_at")?,
+                    changed_by: row.try_get("changed_by")?,
+                    correlation_id: row.try_get("correlation_id")?,
+                    source: MutationSource::from_parts(
+                        row.try_get::<Option<&str>, _>("source_kind")?,
+                        row.try_get::<Option<&str>, _>("source_detail")?,
+                    ),
+                })
+            })
+            .collect()
     }
 
     async fn record_history(

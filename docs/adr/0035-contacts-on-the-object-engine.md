@@ -309,6 +309,17 @@ Delivered:
   see. Archived records refuse edits and a second archive
   (`409 contacts.version_conflict`), as v1 did, though the engine itself
   lets members edit archived records.
+- Slice 4, record activity in the engine (2026-12-01). v1's `/activity`
+  lists every write with the record's version after it. Field history
+  cannot give that: on the plugin objects `email`, `telephone`, `tags`
+  and every `custom:` field keep no history, so an update of only those
+  leaves no entry, and no entry carries a version. The engine now keeps
+  one activity entry per write on every object, with its version, whatever
+  is tracked (ADR 0017, "Record activity"), and `/activity` will be
+  served from it. The migrator brings each Contacts activity entry's
+  `entity_version` into it, under the event's id. Copies made before this
+  hold no activity for their past, so a workspace copied earlier is copied
+  again (abandon, then migrate) before its cutover.
 - Slice 4, plugin settings on fields (2026-12-01). The v1 custom-field
   routes serve definitions from the engine's `custom:` fields after
   cutover (decided 2026-12-01), but a field does not hold everything a v1
@@ -718,7 +729,8 @@ existing integrations move on their own schedule.
   apply), translate field names (`full_name`, `custom_fields.foo__c`,
   `organisation_id`), turn a whole-record `PUT` into a full update, map
   `status` and sorts onto engine lists and the query language, serve
-  `/activity` from history lifecycle entries, and map engine error codes to
+  `/activity` from the engine's record activity (ADR 0017, "Record
+  activity"; slice 4 below), and map engine error codes to
   the existing Contacts codes. List cursors issued before cutover answer
   `400 contacts.cursor_invalid`, and clients start again. The custom-field
   routes manage `custom:` fields on the plugin objects under the G10

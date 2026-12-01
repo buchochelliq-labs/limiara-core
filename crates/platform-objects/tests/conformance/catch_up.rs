@@ -157,6 +157,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         new_value: Some(json!("Acme Ltd")),
         changed_at: later,
         changed_by: None,
+        version: None,
     }];
     let mut binned = globex.clone();
     binned.version = 2;

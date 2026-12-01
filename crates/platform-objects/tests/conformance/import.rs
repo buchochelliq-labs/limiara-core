@@ -136,6 +136,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
             new_value: None,
             changed_at: earlier,
             changed_by: Some(owner),
+            version: None,
         },
         // A change the source kept without its values.
         ImportedHistory {
@@ -146,6 +147,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
             new_value: None,
             changed_at: earlier + Duration::days(30),
             changed_by: Some(owner),
+            version: None,
         },
     ];
     let mut shelved = record(&org.key_prefix, 42, json!({"name": "Shelved"}), earlier);

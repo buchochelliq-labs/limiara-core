@@ -1103,6 +1103,81 @@ pub struct HistoryPage {
     pub next_cursor: Option<String>,
 }
 
+/// What one write did to a record, in its activity (ADR 0017,
+/// "Record activity").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    Created,
+    Updated,
+    Archived,
+    Unarchived,
+    Deleted,
+    Undeleted,
+}
+
+impl ActivityKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Updated => "updated",
+            Self::Archived => "archived",
+            Self::Unarchived => "unarchived",
+            Self::Deleted => "deleted",
+            Self::Undeleted => "undeleted",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "created" => Some(Self::Created),
+            "updated" => Some(Self::Updated),
+            "archived" => Some(Self::Archived),
+            "unarchived" => Some(Self::Unarchived),
+            "deleted" => Some(Self::Deleted),
+            "undeleted" => Some(Self::Undeleted),
+            _ => None,
+        }
+    }
+
+    /// The activity a history kind records: a field change is an update.
+    pub fn of(kind: HistoryKind) -> Self {
+        match kind {
+            HistoryKind::Created => Self::Created,
+            HistoryKind::Changed | HistoryKind::Updated => Self::Updated,
+            HistoryKind::Archived => Self::Archived,
+            HistoryKind::Unarchived => Self::Unarchived,
+            HistoryKind::Deleted => Self::Deleted,
+            HistoryKind::Undeleted => Self::Undeleted,
+        }
+    }
+}
+
+/// One write to one record: what it did, the version it left the record
+/// at, and who made it, when and through what. It names no field and
+/// holds no value, so whoever reads the record reads all of it. Every
+/// write keeps one, whether or not the object or its fields track history.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RecordActivity {
+    pub id: Uuid,
+    pub record_id: Uuid,
+    pub object_id: Uuid,
+    pub kind: ActivityKind,
+    /// The record's version after the write.
+    pub version: i64,
+    pub changed_at: DateTime<Utc>,
+    pub changed_by: Option<Uuid>,
+    pub correlation_id: Option<Uuid>,
+    pub source: Option<crate::MutationSource>,
+}
+
+/// One page of a record's activity, newest version first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActivityPage {
+    pub entries: Vec<RecordActivity>,
+    pub next_cursor: Option<String>,
+}
+
 /// What happened to a record, in the change log (ADR 0018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -245,9 +245,15 @@ pub fn checksum(record: &ImportedRecord) -> String {
     format!("{:x}", Sha256::digest(canonical.to_string().as_bytes()))
 }
 
-fn history(activity: &[&ActivityEntry]) -> Vec<ImportedHistory> {
+/// The history the engine imports with a record at `version`. Records and
+/// activity are read in separate statements while Contacts stays writable,
+/// so an entry can name a later version than the record read: it waits for
+/// the next pass, which reads the record at that version (the engine
+/// refuses a version the record has not had).
+fn history(activity: &[&ActivityEntry], version: i64) -> Vec<ImportedHistory> {
     activity
         .iter()
+        .filter(|entry| entry.entity_version <= version)
         .map(|entry| ImportedHistory {
             // The engine keeps the event's id, so a catch-up sends only
             // the entries it lacks, whenever they were projected.
@@ -267,6 +273,9 @@ fn history(activity: &[&ActivityEntry]) -> Vec<ImportedHistory> {
             new_value: None,
             changed_at: entry.occurred_at,
             changed_by: entry.actor_id,
+            // The version the event left the record at, so the engine's
+            // activity keeps it (ADR 0017, "Record activity").
+            version: Some(entry.entity_version),
         })
         .collect()
 }
@@ -299,7 +308,7 @@ pub fn organisation_record(
         updated_by: organisation.updated_by,
         archived_at: organisation.archived_at,
         deleted_at: organisation.deleted_at,
-        history: history(activity),
+        history: history(activity, organisation.version),
     }
 }
 
@@ -336,7 +345,7 @@ pub fn person_record(
         updated_by: person.updated_by,
         archived_at: person.archived_at,
         deleted_at: person.deleted_at,
-        history: history(activity),
+        history: history(activity, person.version),
     }
 }
 
@@ -1015,12 +1024,12 @@ mod tests {
         .map(|(action, minute)| ActivityEntry {
             event_id: Uuid::now_v7(),
             action: action.into(),
-            entity_version: 1,
+            entity_version: i64::from(minute),
             actor_id: Some(actor),
             occurred_at: at(minute),
         })
         .collect();
-        let mapped = history(&entries.iter().collect::<Vec<_>>());
+        let mapped = history(&entries.iter().collect::<Vec<_>>(), 5);
         assert_eq!(
             mapped.iter().map(|entry| entry.kind).collect::<Vec<_>>(),
             vec![
@@ -1035,6 +1044,37 @@ mod tests {
             .iter()
             .all(|entry| entry.field.is_none() && entry.changed_by == Some(actor)));
         assert_eq!(mapped[1].changed_at, at(2), "kept at its own time");
+        // Each keeps its event's id and version, so the engine's activity
+        // has them (ADR 0017, "Record activity").
+        assert_eq!(
+            mapped
+                .iter()
+                .map(|entry| (entry.id, entry.version))
+                .collect::<Vec<_>>(),
+            entries
+                .iter()
+                .map(|entry| (Some(entry.event_id), Some(entry.entity_version)))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn activity_newer_than_the_record_read_waits_for_the_next_pass() {
+        let entry = |version: i64| ActivityEntry {
+            event_id: Uuid::now_v7(),
+            action: "updated".into(),
+            entity_version: version,
+            actor_id: None,
+            occurred_at: Utc::now(),
+        };
+        // An update committed between reading the record (version 2) and
+        // reading its activity.
+        let entries = [entry(1), entry(2), entry(3)];
+        let mapped = history(&entries.iter().collect::<Vec<_>>(), 2);
+        assert_eq!(
+            mapped.iter().map(|entry| entry.version).collect::<Vec<_>>(),
+            vec![Some(1), Some(2)]
+        );
     }
 
     #[test]

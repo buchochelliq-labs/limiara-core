@@ -796,6 +796,17 @@ async fn sqlite_store_keeps_the_assistant_policy_in_a_replica() {
 }
 
 #[tokio::test]
+async fn sqlite_store_passes_the_activity_conformance_suite() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::activity::run(store, uuid::Uuid::now_v7()).await;
+}
+
+#[tokio::test]
 async fn sqlite_store_passes_the_plugin_settings_conformance_suite() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(
@@ -912,6 +923,7 @@ async fn sqlite_store_passes_the_recycle_bin_conformance_suite() {
             ("record_search_terms", "record_id"),
             ("record_shares", "record_id"),
             ("record_history", "record_id"),
+            ("record_activity", "record_id"),
             ("record_changes", "record_id"),
             ("record_cleared_lookups", "record_id"),
             ("record_cleared_lookups", "deleted_record_id"),

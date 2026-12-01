@@ -5,7 +5,7 @@
 Accepted (2026-10-11). Builds on ADR 0015 and ADR 0016. Issue #311, part of
 epic #292. Implemented in migration 0017, the engine's `track` and
 `record_history`, `GET .../records/{id}/history` and the record page's
-History section.
+History section. "Record activity" below adds a per-write activity log.
 
 ## Context
 
@@ -91,6 +91,40 @@ adds provenance to existing evidence without moving a platform boundary.
 5. **No backfill.** Entries written before migration 0040 have no source and
    read as `null`, shown as nothing in the History panel; the panel shows
    "via web app", "via device", "via automation …" and so on, as text.
+
+## Record activity
+
+Added for ADR 0035 slice 4 (PostgreSQL migration 0057, SQLite tenant step
+`0047_record_activity`). History keeps what tracked fields held; it does
+not say that a record was written when only untracked fields changed, and
+no entry carries the record's version. A timeline that lists every write,
+such as Contacts' v1 `/activity`, cannot be built from it. This is a
+section here rather than a new ADR because it adds to the evidence history
+already keeps without moving a platform boundary.
+
+1. **One entry per write, on every object.** Each create, update, archive,
+   unarchive, move to the recycle bin and restore writes one
+   `record_activity` row in the same transaction, whatever the object and
+   its fields track: what the write did (`created`, `updated`, `archived`,
+   `unarchived`, `deleted`, `undeleted`), the version it left the record
+   at, who made it, when, its correlation id and its source. A roll-up
+   summary that changes its parent's value is an update of the parent.
+2. **No field, no value.** An entry names no field, so whoever can read
+   the record reads all of its activity, whatever fields they can read;
+   values stay in history alone. Like history, activity has forced
+   row-level security, is append-only for the application role and goes
+   with its record when the record is purged.
+3. **Imported versions.** An imported history entry may carry the version
+   it left the record at. One that names no field and carries a version is
+   also that write's activity entry, under the same id, so a migration's
+   catch-up skips both together. A version outside 1 to the record's
+   version is refused (`records.import_version_invalid`).
+4. **No backfill.** Writes before the migration have no activity. Records
+   a migration copied earlier keep none for their past either; a copy made
+   again brings it.
+5. **Read through the engine.** `GET .../records/{id}/activity` lists
+   entries newest version first, paged like history, for callers who can
+   see the record, including records in the recycle bin.
 
 ## Alternatives considered
 
