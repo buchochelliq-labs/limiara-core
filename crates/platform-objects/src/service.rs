@@ -82,6 +82,8 @@ pub const NOT_ARCHIVED: &str = "records.not_archived";
 /// change events for three days too.
 pub const CHANGE_RETENTION: chrono::TimeDelta = chrono::TimeDelta::hours(72);
 /// The log is expired every this many appends.
+/// The largest plugin settings document a field keeps, serialised.
+const PLUGIN_SETTINGS_MAX: usize = 16 * 1024;
 const CHANGE_EXPIRY_EVERY: i64 = 256;
 
 /// A list request as callers express it, before field names are resolved.
@@ -938,6 +940,9 @@ impl ObjectService {
             _ => None,
         };
         let now = Utc::now();
+        if let Some(settings) = input.plugin_settings.as_ref() {
+            self.check_plugin_settings(object, Some(settings))?;
+        }
         let mut field = FieldDefinition {
             id,
             object_id: object.id,
@@ -983,6 +988,7 @@ impl ObjectService {
             created_by: Some(self.caller.user_id()),
             updated_at: now,
             updated_by: Some(self.caller.user_id()),
+            plugin_settings: input.plugin_settings.clone(),
         };
         field.default_value = default_value(&field, input.default_value.as_ref())?;
         crate::field_security::check_permissions(&field)
@@ -1210,6 +1216,10 @@ impl ObjectService {
         }
         // A field becoming read-only must not break an automation that sets
         // it: checked as formula changes are, below.
+        if let Some(settings) = input.plugin_settings {
+            self.check_plugin_settings(object, settings.as_ref())?;
+            field.plugin_settings = settings;
+        }
         let becoming_read_only = input.read_only == Some(true) && !field.read_only;
         if let Some(read_only) = input.read_only {
             field.read_only = read_only;
@@ -2441,6 +2451,44 @@ impl ObjectService {
             (kind, _) => entries.push(entry(None, None, None, kind)),
         }
         tx.append_history(&entries).await
+    }
+
+    /// Whether the caller may set `settings` as plugin settings on a field
+    /// of `object`, or remove them with `None` ("Plugin settings" in
+    /// docs/api/objects.md): only through the routes of the plugin that
+    /// declared the object, or as the migrator. Settings are a JSON object
+    /// of at most 16 KiB.
+    fn check_plugin_settings(
+        &self,
+        object: &ObjectDefinition,
+        settings: Option<&Value>,
+    ) -> Result<(), ObjectError> {
+        self.may_write_plugin_settings(object)?;
+        let Some(settings) = settings else {
+            return Ok(());
+        };
+        let size = serde_json::to_vec(settings).map_or(usize::MAX, |bytes| bytes.len());
+        if !settings.is_object() || size > PLUGIN_SETTINGS_MAX {
+            return Err(ObjectError::invalid(
+                "plugin_settings",
+                "objects.plugin_settings_invalid",
+                "a JSON object of at most 16 KiB",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the caller may write or remove plugin settings on a field of
+    /// `object`: through the declaring plugin's routes, or as the migrator.
+    fn may_write_plugin_settings(&self, object: &ObjectDefinition) -> Result<(), ObjectError> {
+        let declaring = object.owner_plugin.as_deref();
+        let allowed = self.caller.is_migrator()
+            || (declaring.is_some() && self.caller.plugin_routes() == declaring);
+        if allowed {
+            Ok(())
+        } else {
+            Err(ObjectError::PermissionDenied)
+        }
     }
 
     /// Keeps the write's activity entry (ADR 0017, "Record activity"):
@@ -4180,6 +4228,7 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         write_permission,
         governance,
         read_only,
+        plugin_settings,
     } = input;
     field.field_type == FieldType::RelatedTo
         && reference_objects.is_some()
@@ -4199,6 +4248,7 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         && write_permission.is_none()
         && governance.is_none()
         && read_only.is_none()
+        && plugin_settings.is_none()
 }
 
 /// The active objects a related-to field's allowlist names, in its order,

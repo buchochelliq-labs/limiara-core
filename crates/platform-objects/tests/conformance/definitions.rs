@@ -270,6 +270,7 @@ pub async fn run(store: Arc<dyn ObjectStore>) {
                 governance: Default::default(),
                 read_only: None,
                 reference_objects: None,
+                plugin_settings: None,
             },
             context(),
         )

@@ -675,6 +675,7 @@ fn field(name: &str, kind: FieldType) -> CreateField {
         write_permission: None,
         governance: Default::default(),
         read_only: false,
+        plugin_settings: None,
     }
 }
 

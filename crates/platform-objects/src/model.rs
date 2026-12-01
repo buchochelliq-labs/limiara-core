@@ -399,6 +399,12 @@ pub struct FieldDefinition {
     /// included; only an import sets them (ADR 0035 slice 3).
     #[serde(default)]
     pub read_only: bool,
+    /// Settings the plugin that declared the field's object keeps for the
+    /// field, as a JSON object the engine stores and never reads ("Plugin
+    /// settings" in docs/api/objects.md). Only that plugin's own routes and
+    /// the migrator write it; it never leaves the server.
+    #[serde(skip)]
+    pub plugin_settings: Option<Value>,
     pub position: i32,
     pub status: DefinitionStatus,
     pub version: i64,
@@ -705,6 +711,10 @@ pub struct CreateField {
     /// Shown but never changed by members (ADR 0035 slice 3).
     #[serde(default)]
     pub read_only: bool,
+    /// The declaring plugin's settings for the field. Never from a request
+    /// body: only that plugin's own routes set it.
+    #[serde(skip)]
+    pub plugin_settings: Option<Value>,
 }
 
 /// A partial change to a field. The type, uniqueness and lookup target are
@@ -756,6 +766,10 @@ pub struct UpdateField {
     /// Makes the field read-only, or editable again.
     #[serde(default)]
     pub read_only: Option<bool>,
+    /// Replaces the declaring plugin's settings for the field; `Some(None)`
+    /// removes them. Never from a request body.
+    #[serde(skip)]
+    pub plugin_settings: Option<Option<Value>>,
 }
 
 /// How sensitive a field's values are (ADR 0035 G9).

@@ -473,8 +473,8 @@ impl ObjectService {
     /// Brings a field an earlier import added (ADR 0035 §2: a Contacts
     /// custom field) in line with its definition as the source now has it:
     /// label, description, required, unique, indexed, maximum length,
-    /// options, governance and read-only, on any active object, suspended
-    /// and dormant ones included. The type and scale stay as imported: a
+    /// options, governance, read-only and plugin settings, on any active
+    /// object, suspended and dormant ones included. The type and scale stay as imported: a
     /// value they no longer hold is refused when it is imported, for the
     /// source to fix. Unlike a member's edit, uniqueness may change: the
     /// object is reindexed, so values that are no longer unique are refused
@@ -546,6 +546,8 @@ impl ObjectService {
             governance: (field.governance != desired.governance)
                 .then(|| desired.governance.clone()),
             read_only: differs(field.read_only, desired.read_only),
+            plugin_settings: (field.plugin_settings != desired.plugin_settings)
+                .then(|| desired.plugin_settings.clone()),
         };
         let unchanged = change.label.is_none()
             && change.description.is_none()
@@ -554,7 +556,8 @@ impl ObjectService {
             && change.max_length.is_none()
             && change.options.is_none()
             && change.governance.is_none()
-            && change.read_only.is_none();
+            && change.read_only.is_none()
+            && change.plugin_settings.is_none();
         let mut field = if unchanged {
             field
         } else {

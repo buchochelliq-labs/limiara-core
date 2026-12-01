@@ -529,6 +529,7 @@ mod tests {
             created_by: None,
             updated_at: now,
             updated_by: None,
+            plugin_settings: None,
         };
         field.read_permission = Some("hr.salary.read".into());
         field.write_permission = Some("hr.salary.write".into());

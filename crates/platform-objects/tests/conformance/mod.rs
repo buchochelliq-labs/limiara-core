@@ -29,6 +29,7 @@ pub mod names;
 pub mod optional_dependencies;
 pub mod paths;
 pub mod plugin_objects;
+pub mod plugin_settings;
 pub mod push;
 pub mod query;
 pub mod quick_action_replicas;
@@ -157,6 +158,7 @@ fn field(name: &str, kind: FieldType) -> CreateField {
         write_permission: None,
         governance: Default::default(),
         read_only: false,
+        plugin_settings: None,
     }
 }
 
@@ -558,6 +560,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant_a: Uuid, tenant_b: Uuid) ->
                 governance: Default::default(),
                 read_only: None,
                 reference_objects: None,
+                plugin_settings: None,
             },
             context(),
         )

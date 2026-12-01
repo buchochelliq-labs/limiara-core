@@ -197,6 +197,7 @@ impl World {
                     write_permission: None,
                     governance: Default::default(),
                     read_only: false,
+                    plugin_settings: None,
                 },
                 context(),
             )
@@ -686,6 +687,7 @@ async fn quick_actions_reach_the_device_and_run_offline() {
                 write_permission: None,
                 governance: Default::default(),
                 read_only: false,
+                plugin_settings: None,
             },
             context(),
         )
@@ -1222,6 +1224,7 @@ async fn lookups_restored_on_the_server_reach_the_replica() {
                 write_permission: None,
                 governance: Default::default(),
                 read_only: false,
+                plugin_settings: None,
             },
             context(),
         )

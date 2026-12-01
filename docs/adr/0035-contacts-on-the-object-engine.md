@@ -320,6 +320,17 @@ Delivered:
   `entity_version` into it, under the event's id. Copies made before this
   hold no activity for their past, so a workspace copied earlier is copied
   again (abandon, then migrate) before its cutover.
+- Slice 4, plugin settings on fields (2026-12-01). The v1 custom-field
+  routes serve definitions from the engine's `custom:` fields after
+  cutover (decided 2026-12-01), but a field does not hold everything a v1
+  definition says: `json`, `textarea` and long `text` all become long
+  text, disabled and archived both become read-only, and `validation_schema`
+  limits become rules an administrator may edit. Fields now keep plugin
+  settings, a JSON object the declaring plugin writes through its own
+  routes as the member (or the migrator writes when it copies), which the
+  engine stores and never reads or sends to clients ("Plugin settings" in
+  `docs/api/objects.md`). The custom-field routes keep those v1 details
+  there.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked

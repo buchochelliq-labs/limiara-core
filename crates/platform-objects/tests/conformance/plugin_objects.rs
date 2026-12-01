@@ -848,6 +848,7 @@ fn update_field(version: i64) -> UpdateField {
         governance: Default::default(),
         read_only: None,
         reference_objects: None,
+        plugin_settings: None,
     }
 }
 

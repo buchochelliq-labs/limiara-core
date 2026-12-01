@@ -931,6 +931,7 @@ fn create_input(declared: &ObjectFieldDecl) -> Result<CreateField, ObjectError> 
         formula_type: None,
         rollup: None,
         read_only: false,
+        plugin_settings: None,
     })
 }
 
@@ -970,6 +971,7 @@ fn field_update(
         reference_objects: None,
         governance: None,
         read_only: None,
+        plugin_settings: None,
     };
     let mut changed = false;
     let label = declared.label.trim();
