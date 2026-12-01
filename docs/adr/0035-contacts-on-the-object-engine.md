@@ -320,6 +320,19 @@ Delivered:
   `entity_version` into it, under the event's id. Copies made before this
   hold no activity for their past, so a workspace copied earlier is copied
   again (abandon, then migrate) before its cutover.
+- Slice 4, v1 definitions read from the engine (2026-12-01). For a
+  workspace in the `engine` phase, Contacts' custom field definitions are
+  its `custom:` fields, read as the member: the record reads and writes
+  take their custom fields from them, so fields an administrator adds on
+  the engine reach v1, and fields whose read permission the member lacks
+  do not. The list and get definition routes read them too, asking for
+  `contacts.settings.manage` and, on the engine, `customise` on the
+  object (§4). Each field's plugin settings keep what it cannot hold (the
+  v1 type, the schema as v1 took it, a unique field's index flag, and
+  whether a read-only field was disabled or archived); the migrator writes
+  them with every copied definition, and catch-up brings fields copied
+  earlier in line. The field decides the rest: a field made editable
+  again reads as active.
 - Slice 4, plugin settings on fields (2026-12-01). The v1 custom-field
   routes serve definitions from the engine's `custom:` fields after
   cutover (decided 2026-12-01), but a field does not hold everything a v1
