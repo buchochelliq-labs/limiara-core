@@ -1879,14 +1879,14 @@ async fn custom_fields(
         administrator.get_definition(Uuid::now_v7()).await,
         Err(ContactsError::NotFound)
     ));
-    // A member who customises Person only, through a role (G10).
+    // A member who customises Person only, through a role (G10), and
+    // reads none of its records: customising needs no read access.
     let role = Uuid::now_v7();
     admin
         .set_object_permission(
             PERSON,
             role,
             AccessFlags {
-                read: true,
                 customise: true,
                 ..AccessFlags::default()
             },

@@ -327,7 +327,11 @@ Delivered:
   the engine reach v1, and fields whose read permission the member lacks
   do not. The list and get definition routes read them too, asking for
   `contacts.settings.manage` and, on the engine, `customise` on the
-  object (§4). Each field's plugin settings keep what it cannot hold (the
+  object (§4), read through the engine's `describe_for_customiser`, which
+  needs no read access to records and, for a member without
+  `objects.manage`, leaves out fields whose read permission they lack.
+  v1 checks a custom field name's form only when it names no field, since
+  an engine field's name may run past v1's limit once `__c` is added. Each field's plugin settings keep what it cannot hold (the
   v1 type, the schema as v1 took it, a unique field's index flag, and
   whether a read-only field was disabled or archived); the migrator writes
   them with every copied definition, and catch-up brings fields copied
