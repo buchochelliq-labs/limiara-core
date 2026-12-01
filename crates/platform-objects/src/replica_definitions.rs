@@ -681,6 +681,7 @@ async fn put_field(
                 created_by: Some(actor),
                 updated_at: now,
                 updated_by: Some(actor),
+                plugin_settings: None,
             };
             tx.insert_field(&field).await?;
             Ok(true)

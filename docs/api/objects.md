@@ -244,6 +244,20 @@ and refuse the same writes. Only the kernel's migrator sets such values,
 which is how Contacts' disabled and archived custom fields, still shown in
 Contacts but frozen, keep their values on the engine.
 
+### Plugin settings
+
+A field on an object a plugin declared may keep settings for that plugin:
+a JSON object of at most 16 KiB that the engine stores with the field and
+never reads. Contacts uses them for what its v1 API says about a custom
+field that the engine's field does not, such as a `json` type kept as long
+text (ADR 0035 slice 4). They are not part of this API: no request body
+sets them and no response or device replica carries them. Only the
+declaring plugin's own routes, acting as the member, and the kernel's
+migrator write them, in the same change as the field; any other caller
+is refused (`403`), as is a field on an object no plugin declared.
+Settings that are not an object, or larger than 16 KiB, answer `400
+objects.plugin_settings_invalid`. Other changes to the field keep them.
+
 ### Paths and outcomes
 
 A picklist option may carry an `outcome` (ADR 0037 §1): `open`, the default,

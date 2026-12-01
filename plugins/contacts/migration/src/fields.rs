@@ -182,6 +182,7 @@ pub fn plan(
             encrypted: definition.encrypted,
         },
         read_only: !active,
+        plugin_settings: None,
     };
 
     // Limits the field cannot hold become rules; a read-only field takes no

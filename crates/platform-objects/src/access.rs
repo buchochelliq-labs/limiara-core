@@ -28,6 +28,9 @@ pub struct ObjectCaller {
     system: bool,
     /// The kernel importing records with their identity (ADR 0035 G4).
     migrator: bool,
+    /// The plugin whose own routes the member is using, which may keep that
+    /// plugin's settings on the fields of objects it declared.
+    plugin_routes: Option<String>,
 }
 
 impl ObjectCaller {
@@ -46,6 +49,7 @@ impl ObjectCaller {
             installer: None,
             system: false,
             migrator: false,
+            plugin_routes: None,
         }
     }
 
@@ -65,6 +69,7 @@ impl ObjectCaller {
             installer: None,
             system: true,
             migrator: false,
+            plugin_routes: None,
         }
     }
 
@@ -91,6 +96,7 @@ impl ObjectCaller {
             installer: Some(plugin_id.into()),
             system: false,
             migrator: false,
+            plugin_routes: None,
         }
     }
 
@@ -112,7 +118,25 @@ impl ObjectCaller {
             installer: None,
             system: false,
             migrator: true,
+            plugin_routes: None,
         }
+    }
+
+    /// The member, through the routes `plugin_id` serves in the kernel's
+    /// own process: everything stays the member's (permissions, sharing,
+    /// evidence), and the changes may also keep the plugin's settings on
+    /// the fields of objects it declared ("Plugin settings" in
+    /// docs/api/objects.md). Built by the kernel code that serves those
+    /// routes; never from request input, and never by the engine's own
+    /// routes.
+    pub fn through_plugin(mut self, plugin_id: impl Into<String>) -> Self {
+        self.plugin_routes = Some(plugin_id.into());
+        self
+    }
+
+    /// The plugin whose routes this caller is using, if any.
+    pub fn plugin_routes(&self) -> Option<&str> {
+        self.plugin_routes.as_deref()
     }
 
     /// Whether this caller is the kernel's record importer (ADR 0035 G4).

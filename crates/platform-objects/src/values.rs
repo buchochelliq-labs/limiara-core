@@ -1228,6 +1228,7 @@ mod tests {
             created_by: None,
             updated_at: Utc::now(),
             updated_by: None,
+            plugin_settings: None,
         }
     }
 
