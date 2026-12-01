@@ -597,6 +597,22 @@ pub async fn run(
         vec![micros(newer), micros(older)],
         "both late entries, once each; the earlier batch brought none"
     );
+    // The engine's activity has them too, with their versions, under the
+    // same ids, so the catch-up sent each once (ADR 0017, "Record
+    // activity").
+    let activity = admin
+        .record_activity(ORGANISATION, &acme.public_id, None, None)
+        .await
+        .expect("activity");
+    let mut ids: Vec<_> = activity.entries.iter().map(|entry| entry.id).collect();
+    let mut held: Vec<_> = history.entries.iter().map(|entry| entry.id).collect();
+    ids.sort();
+    held.sort();
+    assert_eq!(ids, held);
+    assert!(activity
+        .entries
+        .iter()
+        .all(|entry| entry.version == acme_renamed.version));
     let read = admin
         .get_record(PERSON, &grace.public_id, true)
         .await

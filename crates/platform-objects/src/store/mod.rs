@@ -7,8 +7,8 @@
 use crate::query::plan::{AggregatePlan, Cell, RecordPlan};
 use crate::{
     AccessFlags, FieldDefinition, GranteeKind, HistoryEntry, ObjectDefinition, ObjectError, Record,
-    RecordChange, RecordIndex, RecordQuery, RecordShare, RolePermission, ShareAccess,
-    ValidationRule,
+    RecordActivity, RecordChange, RecordIndex, RecordQuery, RecordShare, RolePermission,
+    ShareAccess, ValidationRule,
 };
 use crate::{RemoteVersion, ReplicaDirectory, ReplicaLease, SyncPositions};
 use async_trait::async_trait;
@@ -214,6 +214,16 @@ pub trait ObjectTx: Send {
         before: Option<(chrono::DateTime<chrono::Utc>, Uuid)>,
         limit: u16,
     ) -> Result<Vec<HistoryEntry>, ObjectError>;
+    /// Appends activity entries, one per write; activity is never changed.
+    async fn append_activity(&mut self, entries: &[RecordActivity]) -> Result<(), ObjectError>;
+    /// A record's activity, newest version first, strictly before
+    /// `before` (version, id), fetching one more than `limit`.
+    async fn record_activity(
+        &mut self,
+        record_id: Uuid,
+        before: Option<(i64, Uuid)>,
+        limit: u16,
+    ) -> Result<Vec<RecordActivity>, ObjectError>;
     /// Appends to the change log at the workspace's next position, holding
     /// the workspace's counter until commit so positions follow commit order
     /// (ADR 0018). `change.position` is ignored; the assigned one is returned.
