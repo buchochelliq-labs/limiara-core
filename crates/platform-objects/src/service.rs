@@ -933,7 +933,9 @@ impl ObjectService {
             _ => None,
         };
         let now = Utc::now();
-        self.check_plugin_settings(object, input.plugin_settings.as_ref())?;
+        if let Some(settings) = input.plugin_settings.as_ref() {
+            self.check_plugin_settings(object, Some(settings))?;
+        }
         let mut field = FieldDefinition {
             id,
             object_id: object.id,
@@ -2442,24 +2444,20 @@ impl ObjectService {
         tx.append_history(&entries).await
     }
 
-    /// Whether the caller may keep `settings` as plugin settings on a field
-    /// of `object` ("Plugin settings" in docs/api/objects.md): only through
-    /// the routes of the plugin that declared the object, or as the
-    /// migrator. They are a JSON object of at most 16 KiB.
+    /// Whether the caller may set `settings` as plugin settings on a field
+    /// of `object`, or remove them with `None` ("Plugin settings" in
+    /// docs/api/objects.md): only through the routes of the plugin that
+    /// declared the object, or as the migrator. Settings are a JSON object
+    /// of at most 16 KiB.
     fn check_plugin_settings(
         &self,
         object: &ObjectDefinition,
         settings: Option<&Value>,
     ) -> Result<(), ObjectError> {
+        self.may_write_plugin_settings(object)?;
         let Some(settings) = settings else {
             return Ok(());
         };
-        let declaring = object.owner_plugin.as_deref();
-        let allowed = self.caller.is_migrator()
-            || (declaring.is_some() && self.caller.plugin_routes() == declaring);
-        if !allowed {
-            return Err(ObjectError::PermissionDenied);
-        }
         let size = serde_json::to_vec(settings).map_or(usize::MAX, |bytes| bytes.len());
         if !settings.is_object() || size > PLUGIN_SETTINGS_MAX {
             return Err(ObjectError::invalid(
@@ -2469,6 +2467,19 @@ impl ObjectService {
             ));
         }
         Ok(())
+    }
+
+    /// Whether the caller may write or remove plugin settings on a field of
+    /// `object`: through the declaring plugin's routes, or as the migrator.
+    fn may_write_plugin_settings(&self, object: &ObjectDefinition) -> Result<(), ObjectError> {
+        let declaring = object.owner_plugin.as_deref();
+        let allowed = self.caller.is_migrator()
+            || (declaring.is_some() && self.caller.plugin_routes() == declaring);
+        if allowed {
+            Ok(())
+        } else {
+            Err(ObjectError::PermissionDenied)
+        }
     }
 
     /// A member's edit: the next version and every stamp (ADR 0014).

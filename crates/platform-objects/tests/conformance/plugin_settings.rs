@@ -141,6 +141,26 @@ key_prefix = "vlt"
             .await,
         Err(ObjectError::PermissionDenied)
     ));
+    // Nor may anyone else remove them.
+    for refused in [admin.clone(), through("example.other")] {
+        let result = refused
+            .update_field(
+                SAFE,
+                "custom:notes",
+                update(notes.version, Some(None)),
+                context(),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(ObjectError::PermissionDenied)),
+            "{result:?}"
+        );
+    }
+    assert_eq!(
+        stored(&admin, "custom:notes").await.plugin_settings,
+        Some(settings.clone()),
+        "still there"
+    );
     // An administrator's other changes keep them.
     let mut relabel = update(notes.version, None);
     relabel.label = Some("Notes".into());

@@ -17,7 +17,7 @@ pub use devices::*;
 pub use draft_keys::*;
 
 /// Latest core migration required before runtime services can report ready.
-pub const CORE_MIGRATION_SENTINEL: &str = "0056_history_updated.sql";
+pub const CORE_MIGRATION_SENTINEL: &str = "0058_field_plugin_settings.sql";
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error(transparent)]
@@ -2375,6 +2375,21 @@ mod tests {
         assert!(INBOX_CONSUMPTION_MIGRATION.contains("FORCE ROW LEVEL SECURITY"));
         assert!(INBOX_CONSUMPTION_MIGRATION.contains("current_setting('app.tenant_id'"));
         assert!(INBOX_CONSUMPTION_MIGRATION.contains("REVOKE UPDATE, DELETE ON inbox"));
+    }
+
+    #[test]
+    fn the_readiness_sentinel_is_the_newest_core_migration() {
+        // Runtime services report ready only once the sentinel is applied,
+        // so it must name the newest migration the code depends on.
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let newest = std::fs::read_dir(directory)
+            .expect("migrations")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".sql"))
+            .max()
+            .expect("a migration");
+        assert_eq!(super::CORE_MIGRATION_SENTINEL, newest);
     }
 
     #[test]
