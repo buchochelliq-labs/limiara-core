@@ -11,11 +11,12 @@ use crate::values::{
 };
 use crate::SaveEvent;
 use crate::{
-    AccessFlags, ChangePage, CreateField, CreateObject, DefinitionStatus, FieldDefinition,
-    FieldType, HistoryEntry, HistoryKind, HistoryPage, ObjectAccess, ObjectCaller,
-    ObjectDefinition, ObjectError, ObjectStore, ObjectTx, Origin, Record, RecordChange,
-    RecordCursor, RecordFilter, RecordIndex, RecordPage, RecordQuery, RecordSort, RecordStatus,
-    RelatedTarget, RolePermission, SortDirection, UpdateField, UpdateObject, ValidationIssue,
+    AccessFlags, ActivityKind, ActivityPage, ChangePage, CreateField, CreateObject,
+    DefinitionStatus, FieldDefinition, FieldType, HistoryEntry, HistoryKind, HistoryPage,
+    ObjectAccess, ObjectCaller, ObjectDefinition, ObjectError, ObjectStore, ObjectTx, Origin,
+    Record, RecordActivity, RecordChange, RecordCursor, RecordFilter, RecordIndex, RecordPage,
+    RecordQuery, RecordSort, RecordStatus, RelatedTarget, RolePermission, SortDirection,
+    UpdateField, UpdateObject, ValidationIssue,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -104,6 +105,12 @@ pub struct ListRecords {
 #[derive(Serialize, Deserialize)]
 struct HistoryCursor {
     t: chrono::DateTime<Utc>,
+    i: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ActivityCursor {
+    v: i64,
     i: Uuid,
 }
 
@@ -2371,6 +2378,8 @@ impl ObjectService {
         if let Some(before) = before {
             self.remember_bases(tx, before, after).await?;
         }
+        self.log_activity(tx, object, after, ActivityKind::of(kind), context)
+            .await?;
         if !object.track_history {
             return Ok(());
         }
@@ -2432,6 +2441,31 @@ impl ObjectService {
             (kind, _) => entries.push(entry(None, None, None, kind)),
         }
         tx.append_history(&entries).await
+    }
+
+    /// Keeps the write's activity entry (ADR 0017, "Record activity"):
+    /// every write, whatever the object and its fields track, with the
+    /// version it left the record at.
+    pub(crate) async fn log_activity(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        record: &Record,
+        kind: ActivityKind,
+        context: MutationContext,
+    ) -> Result<(), ObjectError> {
+        tx.append_activity(&[RecordActivity {
+            id: Uuid::now_v7(),
+            record_id: record.id,
+            object_id: object.id,
+            kind,
+            version: record.version,
+            changed_at: record.updated_at,
+            changed_by: self.caller.actor(),
+            correlation_id: Some(context.correlation_id),
+            source: self.source(context),
+        }])
+        .await
     }
 
     /// A member's edit: the next version and every stamp (ADR 0014).
@@ -2681,6 +2715,8 @@ impl ObjectService {
         )
         .await?;
         changed.sort();
+        self.log_activity(tx, object, &record, ActivityKind::Updated, context)
+            .await?;
         self.record_change(
             tx,
             context,
@@ -3471,6 +3507,73 @@ impl ObjectService {
         )
         .await?;
         Ok((object, record))
+    }
+
+    /// A record's activity, newest version first (ADR 0017, "Record
+    /// activity"): one entry per write. Whoever reads the record reads all
+    /// of it, since it names no field; a record the caller cannot see has
+    /// none. Records in the recycle bin keep their activity.
+    pub async fn record_activity(
+        &self,
+        api_name: &str,
+        public_id: &str,
+        cursor: Option<&str>,
+        limit: Option<u16>,
+    ) -> Result<ActivityPage, ObjectError> {
+        let limit = limit.unwrap_or(LIST_LIMIT_DEFAULT);
+        if !(1..=LIST_LIMIT_MAX).contains(&limit) {
+            return Err(ObjectError::invalid(
+                "limit",
+                "records.limit_invalid",
+                "ask for between 1 and 200 entries",
+            ));
+        }
+        let before = match cursor {
+            None => None,
+            Some(token) => {
+                let bytes = URL_SAFE_NO_PAD
+                    .decode(token)
+                    .map_err(|_| invalid_cursor())?;
+                let token: ActivityCursor =
+                    serde_json::from_slice(&bytes).map_err(|_| invalid_cursor())?;
+                Some((token.v, token.i))
+            }
+        };
+        let mut tx = self.begin().await?;
+        let access = self.access(tx.as_mut()).await?;
+        let object = self.active_object(tx.as_mut(), api_name).await?;
+        if !access.for_object(object.id).read {
+            return Err(ObjectError::NotFound);
+        }
+        let record = tx
+            .record(object.id, public_id)
+            .await?
+            .ok_or(ObjectError::NotFound)?;
+        if !self
+            .rights_on(tx.as_mut(), &access, &object, &record)
+            .await?
+            .read
+        {
+            return Err(ObjectError::NotFound);
+        }
+        let mut entries = tx.record_activity(record.id, before, limit).await?;
+        tx.commit().await?;
+        let next_cursor = if entries.len() > usize::from(limit) {
+            entries.truncate(usize::from(limit));
+            entries.last().map(|last| {
+                let token = ActivityCursor {
+                    v: last.version,
+                    i: last.id,
+                };
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&token).unwrap_or_default())
+            })
+        } else {
+            None
+        };
+        Ok(ActivityPage {
+            entries,
+            next_cursor,
+        })
     }
 
     /// A record's history, newest first (ADR 0017), with the names of

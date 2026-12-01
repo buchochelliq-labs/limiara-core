@@ -2411,6 +2411,47 @@ pub async fn record_history<H: ObjectsHost>(
     }
 }
 
+fn activity_json(entry: &platform_objects::RecordActivity) -> Value {
+    json!({
+        "id": entry.id,
+        "kind": entry.kind,
+        "version": entry.version,
+        "changed_at": entry.changed_at,
+        "changed_by": crate::user_reference(entry.changed_by),
+        "source": entry.source,
+    })
+}
+
+/// `GET .../records/{id}/activity`: one entry per write, newest version
+/// first (ADR 0017, "Record activity").
+pub async fn record_activity<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, record)): Path<(Uuid, String, String)>,
+    Extension(caller): Extension<Caller>,
+    query: Result<Query<HistoryQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return invalid_query();
+    };
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .record_activity(&object, &record, query.cursor.as_deref(), query.limit)
+        .await
+    {
+        Ok(page) => {
+            let value = json!({
+                "data": page.entries.iter().map(activity_json).collect::<Vec<_>>(),
+                "next_cursor": page.next_cursor,
+            });
+            respond_records(&state, &caller, StatusCode::OK, value).await
+        }
+        Err(error) => error_response(error),
+    }
+}
+
 // --- Related lists and lookup candidates (ADR 0028) -------------------------
 
 #[derive(Debug, Deserialize)]

@@ -7,11 +7,11 @@ use crate::query::plan::{AggregatePlan, Cell, CellKind, Param, RecordPlan};
 use crate::query::sql::{self, Dialect, Rendered};
 use crate::values::name_key;
 use crate::{
-    AccessFlags, ChangeKind, DefinitionStatus, DeleteBehaviour, FieldDefinition, FieldType,
-    GranteeKind, HistoryEntry, HistoryKind, IndexValue, ObjectDefinition, ObjectError, Origin,
-    PicklistOption, Record, RecordChange, RecordIndex, RecordQuery, RecordShare, RecordSort,
-    RolePermission, Rollup, RollupFunction, RollupQuery, ShareAccess, SharingModel, SortDirection,
-    ValidationRule, ENGINE_CONTEXT,
+    AccessFlags, ActivityKind, ChangeKind, DefinitionStatus, DeleteBehaviour, FieldDefinition,
+    FieldType, GranteeKind, HistoryEntry, HistoryKind, IndexValue, ObjectDefinition, ObjectError,
+    Origin, PicklistOption, Record, RecordActivity, RecordChange, RecordIndex, RecordQuery,
+    RecordShare, RecordSort, RolePermission, Rollup, RollupFunction, RollupQuery, ShareAccess,
+    SharingModel, SortDirection, ValidationRule, ENGINE_CONTEXT,
 };
 use crate::{MutationSource, RemoteVersion, ReplicaDirectory, ReplicaLease, SyncPositions};
 use async_trait::async_trait;
@@ -1050,6 +1050,32 @@ INSERT INTO record_history_next SELECT tenant_id, id, record_id, object_id, kind
 DROP TABLE record_history;
 ALTER TABLE record_history_next RENAME TO record_history;
 CREATE INDEX record_history_record_idx ON record_history (tenant_id, record_id, changed_at DESC, id DESC);
+"#,
+    },
+    // Record activity (ADR 0017): one row per write, with the version it
+    // left the record at, whatever the object and its fields track.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0047_record_activity",
+        sql: r#"
+CREATE TABLE record_activity (
+  tenant_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('created', 'updated', 'archived', 'unarchived', 'deleted',
+    'undeleted')),
+  version INTEGER NOT NULL CHECK (version >= 1),
+  changed_at TEXT NOT NULL,
+  changed_by TEXT,
+  correlation_id TEXT,
+  source_kind TEXT CHECK (source_kind IN ('web', 'api_client', 'device', 'automation',
+    'quick_action', 'assistant', 'import', 'system')),
+  source_detail TEXT CHECK (source_detail IS NULL
+    OR (source_kind IS NOT NULL AND length(source_detail) BETWEEN 1 AND 64)),
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE INDEX record_activity_record_idx ON record_activity (tenant_id, record_id, version DESC, id DESC);
 "#,
     },
 ];
@@ -2667,6 +2693,76 @@ impl ObjectTx for SqliteObjectTx {
             .await?;
         }
         Ok(())
+    }
+
+    async fn append_activity(&mut self, entries: &[RecordActivity]) -> Result<(), ObjectError> {
+        for entry in entries {
+            sqlx::query(
+                "INSERT INTO record_activity (tenant_id, id, record_id, object_id, kind, version, \
+                   changed_at, changed_by, correlation_id, source_kind, source_detail) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )
+            .bind(&self.tenant)
+            .bind(entry.id.to_string())
+            .bind(entry.record_id.to_string())
+            .bind(entry.object_id.to_string())
+            .bind(entry.kind.as_str())
+            .bind(entry.version)
+            .bind(timestamp(entry.changed_at))
+            .bind(text(entry.changed_by))
+            .bind(text(entry.correlation_id))
+            .bind(entry.source.map(|source| source.kind.as_str()))
+            .bind(entry.source.as_ref().and_then(MutationSource::detail_str))
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn record_activity(
+        &mut self,
+        record_id: Uuid,
+        before: Option<(i64, Uuid)>,
+        limit: u16,
+    ) -> Result<Vec<RecordActivity>, ObjectError> {
+        let mut sql: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT id, record_id, object_id, kind, version, changed_at, changed_by, \
+             correlation_id, source_kind, source_detail FROM record_activity WHERE tenant_id = ",
+        );
+        sql.push_bind(self.tenant.clone())
+            .push(" AND record_id = ")
+            .push_bind(record_id.to_string());
+        if let Some((version, id)) = before {
+            sql.push(" AND (version < ")
+                .push_bind(version)
+                .push(" OR (version = ")
+                .push_bind(version)
+                .push(" AND id < ")
+                .push_bind(id.to_string())
+                .push("))");
+        }
+        sql.push(" ORDER BY version DESC, id DESC LIMIT ")
+            .push_bind(i64::from(limit) + 1);
+        let rows = sql.build().fetch_all(&mut *self.tx).await?;
+        rows.iter()
+            .map(|row| {
+                Ok(RecordActivity {
+                    id: uuid(row, "id")?,
+                    record_id: uuid(row, "record_id")?,
+                    object_id: uuid(row, "object_id")?,
+                    kind: parse(ActivityKind::parse(&row.try_get::<String, _>("kind")?))?,
+                    version: row.try_get("version")?,
+                    changed_at: time(row, "changed_at")?,
+                    changed_by: optional_uuid(row, "changed_by")?,
+                    correlation_id: optional_uuid(row, "correlation_id")?,
+                    source: MutationSource::from_parts(
+                        row.try_get::<Option<String>, _>("source_kind")?.as_deref(),
+                        row.try_get::<Option<String>, _>("source_detail")?
+                            .as_deref(),
+                    ),
+                })
+            })
+            .collect()
     }
 
     async fn record_history(
@@ -4470,6 +4566,7 @@ impl ObjectTx for SqliteObjectTx {
                 "DELETE FROM record_search_terms WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM record_shares WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM record_history WHERE tenant_id = ?1 AND record_id = ?2",
+                "DELETE FROM record_activity WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM record_changes WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM record_cleared_lookups WHERE tenant_id = ?1 \
                  AND (deleted_record_id = ?2 OR record_id = ?2)",
@@ -4871,6 +4968,7 @@ impl ObjectTx for SqliteObjectTx {
             "DELETE FROM record_search_terms WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM record_shares WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM record_history WHERE tenant_id = ?1 AND record_id = ?2",
+            "DELETE FROM record_activity WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_versions WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_pending_references WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2",

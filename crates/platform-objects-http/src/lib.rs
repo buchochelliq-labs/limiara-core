@@ -334,6 +334,10 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
             get(handlers::record_history::<H>),
         )
         .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/activity",
+            get(handlers::record_activity::<H>),
+        )
+        .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/sharing",
             get(handlers::record_sharing::<H>),
         )

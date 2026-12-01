@@ -267,6 +267,9 @@ fn history(activity: &[&ActivityEntry]) -> Vec<ImportedHistory> {
             new_value: None,
             changed_at: entry.occurred_at,
             changed_by: entry.actor_id,
+            // The version the event left the record at, so the engine's
+            // activity keeps it (ADR 0017, "Record activity").
+            version: Some(entry.entity_version),
         })
         .collect()
 }
@@ -1015,7 +1018,7 @@ mod tests {
         .map(|(action, minute)| ActivityEntry {
             event_id: Uuid::now_v7(),
             action: action.into(),
-            entity_version: 1,
+            entity_version: i64::from(minute),
             actor_id: Some(actor),
             occurred_at: at(minute),
         })
@@ -1035,6 +1038,18 @@ mod tests {
             .iter()
             .all(|entry| entry.field.is_none() && entry.changed_by == Some(actor)));
         assert_eq!(mapped[1].changed_at, at(2), "kept at its own time");
+        // Each keeps its event's id and version, so the engine's activity
+        // has them (ADR 0017, "Record activity").
+        assert_eq!(
+            mapped
+                .iter()
+                .map(|entry| (entry.id, entry.version))
+                .collect::<Vec<_>>(),
+            entries
+                .iter()
+                .map(|entry| (Some(entry.event_id), Some(entry.entity_version)))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
