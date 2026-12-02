@@ -632,6 +632,14 @@ impl ContactsService {
         Ok(definition)
     }
 
+    /// Whether the member may manage custom field definitions in v1
+    /// (`contacts.settings.manage`), which the definition routes ask for
+    /// whichever store serves them.
+    pub fn may_manage_definitions(&self) -> Result<(), ContactsError> {
+        self.authorize(ContactsOperation::ListDefinitions)
+            .map(|_| ())
+    }
+
     pub async fn list_definitions(
         &self,
         target: ContactCustomFieldTarget,

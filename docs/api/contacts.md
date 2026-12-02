@@ -251,3 +251,24 @@ replaces the whole record, and archived records still refuse edits with
 `409 contacts.version_conflict`. The activity timeline over the engine
 follows in a later release.
 
+Custom fields are the engine's `custom:` fields on the two objects, and the
+definition routes `GET .../custom-fields/{target}` and
+`GET .../custom-fields/definitions/{id}` read them as v1 definitions: a
+definition's id is its field's, and its `version` the field's. They ask
+for `contacts.settings.manage` as before, and the caller must also be able
+to customise the object on the engine (`objects.manage`, or a role's
+`customise` grant on it) and read the object's records: customising
+alone is not enough. The routes return definitions only, never record
+values, and a definition whose field's read permission the caller lacks
+is not listed.
+Listing an object's definitions without customising it answers `403`; a
+definition on an object the caller does not customise answers `404` when
+they customise the other object, and `403` when they customise neither. A field an administrator added on the engine
+reads as the nearest v1 type (long text as `textarea`, picklists as
+`select` and `multi_select`); fields of types v1 has no counterpart for,
+such as lookups, are not listed. A field made read-only reads as
+disabled, or archived when it was archived in v1. Record reads and writes
+use the same fields, so a custom field whose read permission the caller
+lacks is not read or written through v1. Changing definitions after
+cutover follows in a later release.
+
