@@ -1054,36 +1054,263 @@ fn json_literal(value: &Value) -> String {
     }
 }
 
-/// Whether the engine serves this workspace's people and organisations
-/// (its migration is in the `engine` phase), and if so Contacts' custom
-/// field definitions, by object.
+impl EngineContacts {
+    /// Whether the member may read `object`'s custom field definitions on
+    /// the engine: with `objects.manage`, or with both a role's `customise`
+    /// grant on it (G10, which is what `contacts.settings.manage` becomes
+    /// after cutover) and read access to its records (decided 2026-12-02:
+    /// customising alone does not show them).
+    async fn customises(&self, object: &str) -> Result<bool, ContactsError> {
+        if self.objects.caller().can_manage() {
+            return Ok(true);
+        }
+        match self.objects.describe(object).await {
+            Ok((_, flags)) => Ok(flags.customise && flags.read),
+            Err(ObjectError::NotFound) => Ok(false),
+            Err(other) => Err(engine_error(other)),
+        }
+    }
+
+    /// The v1 definitions of one object's custom fields, by API name, for a
+    /// member who may customise it.
+    pub async fn list_definitions(
+        &self,
+        target: crate::ContactCustomFieldTarget,
+    ) -> Result<Vec<crate::ContactCustomFieldDefinition>, ContactsError> {
+        let object = object_of(target);
+        if !self.customises(object).await? {
+            return Err(ContactsError::PermissionDenied);
+        }
+        let mut definitions = self.definitions.of(object).to_vec();
+        definitions.sort_by(|a, b| a.api_name.cmp(&b.api_name));
+        Ok(definitions)
+    }
+
+    /// One v1 definition, by its id (its engine field's), on an object the
+    /// member may customise. One on an object they may not is not found.
+    pub async fn get_definition(
+        &self,
+        id: Uuid,
+    ) -> Result<crate::ContactCustomFieldDefinition, ContactsError> {
+        let mut customises_any = false;
+        for object in [PERSON_OBJECT, ORGANISATION_OBJECT] {
+            if !self.customises(object).await? {
+                continue;
+            }
+            customises_any = true;
+            if let Some(found) = self
+                .definitions
+                .of(object)
+                .iter()
+                .find(|definition| definition.id == id)
+            {
+                return Ok(found.clone());
+            }
+        }
+        Err(if customises_any {
+            ContactsError::NotFound
+        } else {
+            ContactsError::PermissionDenied
+        })
+    }
+}
+
+/// The engine object a v1 target is.
+fn object_of(target: crate::ContactCustomFieldTarget) -> &'static str {
+    match target {
+        crate::ContactCustomFieldTarget::Person => PERSON_OBJECT,
+        crate::ContactCustomFieldTarget::Organisation => ORGANISATION_OBJECT,
+    }
+}
+
+/// Whether the engine serves this workspace's people and organisations:
+/// its migration is in the `engine` phase.
 pub async fn engine_serves(
     store: &dyn crate::store::ContactsStore,
     tenant_id: Uuid,
-) -> Result<Option<Definitions>, ContactsError> {
+) -> Result<bool, ContactsError> {
     let mut tx = store.begin(tenant_id, crate::store::Actor::System).await?;
     let engine = tx
         .engine_migration(tenant_id)
         .await?
         .is_some_and(|state| state.phase == crate::EngineMigrationPhase::Engine);
-    if !engine {
-        tx.commit().await?;
-        return Ok(None);
-    }
-    let mut definitions = Definitions::default();
-    for (target, object) in [
-        (crate::ContactCustomFieldTarget::Person, PERSON_OBJECT),
-        (
-            crate::ContactCustomFieldTarget::Organisation,
-            ORGANISATION_OBJECT,
-        ),
-    ] {
-        definitions
-            .by_object
-            .insert(object.to_owned(), tx.definitions(tenant_id, target).await?);
-    }
     tx.commit().await?;
-    Ok(Some(definitions))
+    Ok(engine)
+}
+
+/// What a v1 definition says that its engine field does not hold, kept in
+/// the field's plugin settings ("Plugin settings" in docs/api/objects.md):
+/// the v1 type (`json`, `textarea` and long `text` are all long text on
+/// the engine), the validation schema as v1 took it, whether a unique
+/// field was indexed (the engine indexes every unique field), and whether
+/// a read-only field was disabled or archived, and when.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct V1FieldSettings {
+    pub field_type: crate::ContactCustomFieldType,
+    #[serde(default)]
+    pub validation_schema: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl V1FieldSettings {
+    /// The settings that keep `definition`'s v1 details on its field.
+    pub fn of(definition: &crate::ContactCustomFieldDefinition) -> Self {
+        Self {
+            field_type: definition.field_type,
+            validation_schema: definition.validation_schema.clone(),
+            indexed: Some(definition.indexed),
+            disabled_at: definition.disabled_at,
+            archived_at: definition.archived_at,
+        }
+    }
+
+    /// As the field keeps them: a JSON object.
+    pub fn document(&self) -> Option<Value> {
+        serde_json::to_value(self).ok().filter(Value::is_object)
+    }
+}
+
+/// The v1 type an engine field reads as when its settings name none: a
+/// field an administrator added on the engine after cutover. Types v1 has
+/// no counterpart for (lookups, formulas and the like) are not v1 custom
+/// fields.
+fn v1_type(field: FieldType) -> Option<crate::ContactCustomFieldType> {
+    use crate::ContactCustomFieldType as V1;
+    Some(match field {
+        FieldType::Text => V1::Text,
+        FieldType::LongText => V1::Textarea,
+        FieldType::Email => V1::Email,
+        FieldType::Phone => V1::Phone,
+        FieldType::Number => V1::Number,
+        FieldType::Boolean => V1::Boolean,
+        FieldType::Date => V1::Date,
+        FieldType::DateTime => V1::DateTime,
+        FieldType::Picklist => V1::Select,
+        FieldType::MultiPicklist => V1::MultiSelect,
+        _ => return None,
+    })
+}
+
+/// The v1 definition an engine field is: a workspace `custom:` field the
+/// engine has in service. The field decides what it can hold (name,
+/// label, flags, options, governance, version and stamps, and whether it
+/// is read-only); its settings add the v1 type, the schema as v1 took it
+/// and, for a read-only field, whether it was disabled or archived. A
+/// read-only field without that record reads as disabled when it became
+/// read-only, and a field an administrator made editable again reads as
+/// active, whatever its settings say.
+pub fn definition_from_field(
+    tenant_id: Uuid,
+    target: crate::ContactCustomFieldTarget,
+    field: &platform_objects::FieldDefinition,
+) -> Option<crate::ContactCustomFieldDefinition> {
+    use platform_objects::{DataClassification as Engine, DefinitionStatus, Origin};
+    if field.origin != Origin::Workspace || field.status != DefinitionStatus::Active {
+        return None;
+    }
+    let name = field.api_name.strip_prefix("custom:")?;
+    let settings = field
+        .plugin_settings
+        .clone()
+        .and_then(|settings| serde_json::from_value::<V1FieldSettings>(settings).ok());
+    let field_type = match &settings {
+        Some(settings) => settings.field_type,
+        None => v1_type(field.field_type)?,
+    };
+    let (disabled_at, archived_at) = match (&settings, field.read_only) {
+        (_, false) => (None, None),
+        (
+            Some(V1FieldSettings {
+                archived_at: Some(at),
+                ..
+            }),
+            true,
+        ) => (None, Some(*at)),
+        (
+            Some(V1FieldSettings {
+                disabled_at: Some(at),
+                ..
+            }),
+            true,
+        ) => (Some(*at), None),
+        (_, true) => (Some(field.updated_at), None),
+    };
+    Some(crate::ContactCustomFieldDefinition {
+        id: field.id,
+        tenant_id,
+        applies_to: target,
+        api_name: format!("{name}__c"),
+        label: field.label.clone(),
+        description: field.description.clone(),
+        field_type,
+        required: field.required,
+        unique_per_tenant: field.unique,
+        // The engine indexes every unique field; v1 kept the flag apart.
+        indexed: match settings.as_ref().and_then(|settings| settings.indexed) {
+            Some(indexed) if field.unique => indexed,
+            _ => field.indexed,
+        },
+        options: field
+            .options
+            .iter()
+            .map(|option| option.value.clone())
+            .collect(),
+        validation_schema: settings
+            .map(|settings| settings.validation_schema)
+            .filter(Value::is_object)
+            .unwrap_or_else(|| Value::Object(Map::new())),
+        data_classification: match field.governance.data_classification {
+            Some(Engine::Public) => crate::DataClassification::Public,
+            Some(Engine::Personal) => crate::DataClassification::Personal,
+            Some(Engine::Sensitive) => crate::DataClassification::Sensitive,
+            Some(Engine::Internal) | None => crate::DataClassification::Internal,
+        },
+        purpose: field.governance.purpose.clone(),
+        retention_days: field
+            .governance
+            .retention_days
+            .and_then(|days| u32::try_from(days).ok()),
+        encrypted: field.governance.encrypted,
+        version: field.version,
+        disabled_at,
+        archived_at,
+        created_at: field.created_at,
+        updated_at: field.updated_at,
+    })
+}
+
+impl Definitions {
+    /// The custom fields of both objects as the member's `objects` sees
+    /// them: fields whose read permission the member lacks are not listed,
+    /// so their values are neither read nor written through v1. An object
+    /// the member cannot see has none.
+    pub async fn load(objects: &ObjectService, tenant_id: Uuid) -> Result<Self, ContactsError> {
+        let mut definitions = Self::default();
+        for (target, object) in [
+            (crate::ContactCustomFieldTarget::Person, PERSON_OBJECT),
+            (
+                crate::ContactCustomFieldTarget::Organisation,
+                ORGANISATION_OBJECT,
+            ),
+        ] {
+            let fields = match objects.describe(object).await {
+                Ok((described, _)) => described
+                    .fields
+                    .iter()
+                    .filter_map(|field| definition_from_field(tenant_id, target, field))
+                    .collect(),
+                Err(ObjectError::NotFound) => Vec::new(),
+                Err(other) => return Err(engine_error(other)),
+            };
+            definitions.by_object.insert(object.to_owned(), fields);
+        }
+        Ok(definitions)
+    }
 }
 
 /// The v1 error for an engine one: the record is missing or out of sight,
@@ -1120,6 +1347,138 @@ pub fn engine_error(error: ObjectError) -> ContactsError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn engine_field(api_name: &str, field_type: FieldType) -> platform_objects::FieldDefinition {
+        let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("a time");
+        platform_objects::FieldDefinition {
+            id: Uuid::now_v7(),
+            object_id: Uuid::now_v7(),
+            api_name: api_name.into(),
+            label: "Field".into(),
+            description: None,
+            field_type,
+            origin: platform_objects::Origin::Workspace,
+            required: false,
+            unique: false,
+            indexed: false,
+            searchable: false,
+            track_history: false,
+            max_length: None,
+            scale: None,
+            options: Vec::new(),
+            default_value: None,
+            reference_object_id: None,
+            reference_object: None,
+            reference_object_ids: Vec::new(),
+            reference_objects: Vec::new(),
+            delete_behaviour: None,
+            lookup_filter: None,
+            formula: None,
+            formula_type: None,
+            rollup: None,
+            read_permission: None,
+            write_permission: None,
+            governance: Default::default(),
+            read_only: false,
+            plugin_settings: None,
+            position: 0,
+            status: platform_objects::DefinitionStatus::Active,
+            version: 3,
+            created_at: at,
+            created_by: None,
+            updated_at: at,
+            updated_by: None,
+        }
+    }
+
+    fn settings(
+        field_type: crate::ContactCustomFieldType,
+        disabled: bool,
+        archived: bool,
+    ) -> Option<Value> {
+        let at = chrono::DateTime::from_timestamp(1_600_000_000, 0);
+        V1FieldSettings {
+            field_type,
+            validation_schema: serde_json::json!({"max_length": 40}),
+            indexed: Some(false),
+            disabled_at: if disabled { at } else { None },
+            archived_at: if archived { at } else { None },
+        }
+        .document()
+    }
+
+    #[test]
+    fn engine_fields_read_as_v1_definitions() {
+        use crate::ContactCustomFieldTarget::Person;
+        use crate::ContactCustomFieldType as V1;
+        let tenant = Uuid::now_v7();
+        let read = |field: &platform_objects::FieldDefinition| {
+            definition_from_field(tenant, Person, field).expect("a v1 definition")
+        };
+        let kept = chrono::DateTime::from_timestamp(1_600_000_000, 0);
+
+        // Settings give the v1 type and schema the field cannot hold.
+        let mut profile = engine_field("custom:profile", FieldType::LongText);
+        profile.plugin_settings = settings(V1::Json, false, false);
+        let definition = read(&profile);
+        assert_eq!(definition.api_name, "profile__c");
+        assert_eq!(definition.field_type, V1::Json);
+        assert_eq!(
+            definition.validation_schema,
+            serde_json::json!({"max_length": 40})
+        );
+        assert!(definition.is_active());
+        assert_eq!((definition.id, definition.version), (profile.id, 3));
+
+        // Without settings, the type follows the field's.
+        let notes = engine_field("custom:notes", FieldType::LongText);
+        assert_eq!(read(&notes).field_type, V1::Textarea);
+        assert_eq!(read(&notes).validation_schema, serde_json::json!({}));
+
+        // A read-only field was disabled or archived, as its settings say.
+        let mut frozen = engine_field("custom:code", FieldType::Text);
+        frozen.read_only = true;
+        frozen.plugin_settings = settings(V1::Text, false, true);
+        let archived = read(&frozen);
+        assert_eq!((archived.disabled_at, archived.archived_at), (None, kept));
+        frozen.plugin_settings = settings(V1::Text, true, false);
+        let disabled = read(&frozen);
+        assert_eq!((disabled.disabled_at, disabled.archived_at), (kept, None));
+        // Without a record, it was disabled when it became read-only.
+        frozen.plugin_settings = None;
+        assert_eq!(read(&frozen).disabled_at, Some(frozen.updated_at));
+        // One an administrator made editable again is active, whatever
+        // its settings say.
+        frozen.read_only = false;
+        frozen.plugin_settings = settings(V1::Text, true, false);
+        assert!(read(&frozen).is_active());
+
+        // v1 kept a unique field's index flag apart; the engine indexes it.
+        let mut badge = engine_field("custom:badge", FieldType::Text);
+        badge.unique = true;
+        badge.indexed = true;
+        badge.plugin_settings = settings(V1::Text, false, false);
+        assert!(!read(&badge).indexed);
+        // Settings that are not v1's read as none.
+        badge.plugin_settings = Some(serde_json::json!({"unexpected": true}));
+        assert!(read(&badge).indexed);
+
+        // Not v1 custom fields: the plugin's own, other plugins', retired
+        // ones and types v1 has no counterpart for.
+        let mut own = engine_field("platform.contacts:email", FieldType::Email);
+        own.origin = platform_objects::Origin::Plugin;
+        let extension = engine_field("example.loyalty:tier", FieldType::Text);
+        let mut retired = engine_field("custom:old", FieldType::Text);
+        retired.status = platform_objects::DefinitionStatus::Deleted;
+        let lookup = engine_field("custom:account", FieldType::Lookup);
+        for field in [own, extension, retired, lookup] {
+            assert!(
+                definition_from_field(tenant, Person, &field).is_none(),
+                "{} is not a v1 custom field",
+                field.api_name
+            );
+        }
+    }
 
     #[test]
     fn lists_become_queries_with_the_v1_filters_and_order() {

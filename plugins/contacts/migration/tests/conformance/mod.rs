@@ -704,10 +704,9 @@ pub async fn run(
 
     // --- The v1 reads, served by the engine (ADR 0035 §3) ----------------
     assert!(
-        contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
+        !contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
             .await
-            .expect("phase")
-            .is_none(),
+            .expect("phase"),
         "Contacts serves a copied workspace"
     );
     {
@@ -725,9 +724,13 @@ pub async fn run(
         .expect("as a cutover will");
         tx.commit().await.expect("commit");
     }
-    let json_fields = contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
+    assert!(
+        contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
+            .await
+            .expect("phase")
+    );
+    let json_fields = contacts_plugin::engine::Definitions::load(&admin, tenant)
         .await
-        .expect("phase")
         .expect("the engine serves it");
     let engine_reads =
         contacts_plugin::engine::EngineContacts::new(admin.clone(), tenant, json_fields);
@@ -1839,15 +1842,217 @@ async fn custom_fields(
         .expect("as a cutover will");
         tx.commit().await.expect("commit");
     }
-    let json_fields = contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
+    assert!(
+        contacts_plugin::engine::engine_serves(store.as_ref(), tenant)
+            .await
+            .expect("phase")
+    );
+    let json_fields = contacts_plugin::engine::Definitions::load(&admin, tenant)
         .await
-        .expect("phase")
         .expect("the engine serves it");
     assert_eq!(
         json_fields.json_fields(PERSON),
         BTreeSet::from(["custom:profile".to_owned()]),
         "from the json definition"
     );
+    // Each definition reads back from its engine field as Contacts has it:
+    // the v1 type, schema and disabled state from the field's settings,
+    // the rest from the field itself.
+    let shape = |definition: &contacts_plugin::ContactCustomFieldDefinition| {
+        json!({
+            "id": definition.id,
+            "api_name": definition.api_name,
+            "label": definition.label,
+            "description": definition.description,
+            "field_type": definition.field_type,
+            "required": definition.required,
+            "unique": definition.unique_per_tenant,
+            "indexed": definition.indexed,
+            "options": definition.options,
+            "validation_schema": definition.validation_schema,
+            "classification": definition.data_classification,
+            "purpose": definition.purpose,
+            "retention_days": definition.retention_days,
+            "encrypted": definition.encrypted,
+            "disabled_at": definition.disabled_at.map(micros),
+            "archived_at": definition.archived_at.map(micros),
+        })
+    };
+    for (target, object) in [
+        (ContactCustomFieldTarget::Person, PERSON),
+        (ContactCustomFieldTarget::Organisation, ORGANISATION),
+    ] {
+        let mut kept: Vec<_> = service
+            .list_definitions(target)
+            .await
+            .expect("Contacts' definitions")
+            .iter()
+            .map(shape)
+            .collect();
+        let mut read: Vec<_> = json_fields.of(object).iter().map(shape).collect();
+        kept.sort_by_key(|value| value["api_name"].to_string());
+        read.sort_by_key(|value| value["api_name"].to_string());
+        assert_eq!(read, kept, "{object}'s definitions read from the engine");
+    }
+    // --- The definition routes, served by the engine ------------------------
+    let as_member = |objects_caller: ObjectCaller| {
+        contacts_plugin::engine::EngineContacts::new(
+            ObjectService::new(objects.clone(), objects_caller),
+            tenant,
+            json_fields.clone(),
+        )
+    };
+    let administrator = as_member(ObjectCaller::new(
+        tenant,
+        member,
+        [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        Vec::new(),
+    ));
+    let listed = administrator
+        .list_definitions(ContactCustomFieldTarget::Person)
+        .await
+        .expect("an administrator lists them");
+    let names: Vec<_> = listed.iter().map(|d| d.api_name.as_str()).collect();
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(names, sorted, "by API name, as v1 lists them");
+    let badge = listed
+        .iter()
+        .find(|definition| definition.api_name == "badge__c")
+        .expect("badge");
+    assert_eq!(
+        administrator
+            .get_definition(badge.id)
+            .await
+            .expect("by id")
+            .api_name,
+        "badge__c"
+    );
+    assert!(matches!(
+        administrator.get_definition(Uuid::now_v7()).await,
+        Err(ContactsError::NotFound)
+    ));
+    // A member who customises Person only, through a role (G10), and
+    // reads its records: the definitions need both.
+    let role = Uuid::now_v7();
+    admin
+        .set_object_permission(
+            PERSON,
+            role,
+            AccessFlags {
+                read: true,
+                customise: true,
+                ..AccessFlags::default()
+            },
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("grant customise");
+    let customiser = as_member(ObjectCaller::new(
+        tenant,
+        member,
+        BTreeSet::new(),
+        vec![role],
+    ));
+    assert_eq!(
+        customiser
+            .list_definitions(ContactCustomFieldTarget::Person)
+            .await
+            .expect("Person's")
+            .len(),
+        listed.len()
+    );
+    assert!(matches!(
+        customiser
+            .list_definitions(ContactCustomFieldTarget::Organisation)
+            .await,
+        Err(ContactsError::PermissionDenied)
+    ));
+    let org_profile = json_fields
+        .of(ORGANISATION)
+        .iter()
+        .find(|definition| definition.api_name == "profile__c")
+        .expect("the organisation's profile");
+    assert!(
+        matches!(
+            customiser.get_definition(org_profile.id).await,
+            Err(ContactsError::NotFound)
+        ),
+        "out of sight on an object they do not customise"
+    );
+    assert_eq!(
+        customiser
+            .get_definition(badge.id)
+            .await
+            .expect("Person's")
+            .id,
+        badge.id
+    );
+    // Customising without reading the records shows no definitions.
+    let blind_role = Uuid::now_v7();
+    admin
+        .set_object_permission(
+            PERSON,
+            blind_role,
+            AccessFlags {
+                customise: true,
+                ..AccessFlags::default()
+            },
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("customise alone");
+    let blind = as_member(ObjectCaller::new(
+        tenant,
+        member,
+        BTreeSet::new(),
+        vec![blind_role],
+    ));
+    for result in [
+        blind
+            .list_definitions(ContactCustomFieldTarget::Person)
+            .await
+            .map(|_| ()),
+        blind.get_definition(badge.id).await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(ContactsError::PermissionDenied)),
+            "customise without record read: {result:?}"
+        );
+    }
+    // A member who customises neither, even one who reads records.
+    let reader_role = Uuid::now_v7();
+    admin
+        .set_object_permission(
+            PERSON,
+            reader_role,
+            AccessFlags {
+                read: true,
+                edit: true,
+                ..AccessFlags::default()
+            },
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("grant read");
+    let reader = as_member(ObjectCaller::new(
+        tenant,
+        member,
+        BTreeSet::new(),
+        vec![reader_role],
+    ));
+    for result in [
+        reader
+            .list_definitions(ContactCustomFieldTarget::Person)
+            .await
+            .map(|_| ()),
+        reader.get_definition(badge.id).await.map(|_| ()),
+    ] {
+        assert!(matches!(result, Err(ContactsError::PermissionDenied)));
+    }
     assert!(
         json_fields.json_fields(ORGANISATION).is_empty(),
         "an organisation's field of the same name is text"

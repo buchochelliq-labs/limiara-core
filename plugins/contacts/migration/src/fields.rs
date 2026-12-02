@@ -182,7 +182,9 @@ pub fn plan(
             encrypted: definition.encrypted,
         },
         read_only: !active,
-        plugin_settings: None,
+        // What the field cannot hold: the v1 type, the schema as v1 took
+        // it, and whether a read-only field was disabled or archived.
+        plugin_settings: contacts_plugin::engine::V1FieldSettings::of(definition).document(),
     };
 
     // Limits the field cannot hold become rules; a read-only field takes no
