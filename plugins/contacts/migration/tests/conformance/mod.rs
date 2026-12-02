@@ -1880,13 +1880,14 @@ async fn custom_fields(
         Err(ContactsError::NotFound)
     ));
     // A member who customises Person only, through a role (G10), and
-    // reads none of its records: customising needs no read access.
+    // reads its records: the definitions need both.
     let role = Uuid::now_v7();
     admin
         .set_object_permission(
             PERSON,
             role,
             AccessFlags {
+                read: true,
                 customise: true,
                 ..AccessFlags::default()
             },
@@ -1934,6 +1935,38 @@ async fn custom_fields(
             .id,
         badge.id
     );
+    // Customising without reading the records shows no definitions.
+    let blind_role = Uuid::now_v7();
+    admin
+        .set_object_permission(
+            PERSON,
+            blind_role,
+            AccessFlags {
+                customise: true,
+                ..AccessFlags::default()
+            },
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("customise alone");
+    let blind = as_member(ObjectCaller::new(
+        tenant,
+        member,
+        BTreeSet::new(),
+        vec![blind_role],
+    ));
+    for result in [
+        blind
+            .list_definitions(ContactCustomFieldTarget::Person)
+            .await
+            .map(|_| ()),
+        blind.get_definition(badge.id).await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(ContactsError::PermissionDenied)),
+            "customise without record read: {result:?}"
+        );
+    }
     // A member who customises neither, even one who reads records.
     let reader_role = Uuid::now_v7();
     admin

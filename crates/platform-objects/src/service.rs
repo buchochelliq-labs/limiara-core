@@ -464,29 +464,6 @@ impl ObjectService {
         Ok((object, flags, fields))
     }
 
-    /// The object's definition for a caller who may customise it (G10):
-    /// one with `objects.manage`, or a role's `customise` grant on it,
-    /// which needs no read access to its records. As with [`Self::describe`],
-    /// a caller without `objects.manage` does not see fields whose read
-    /// permission they lack. Any other caller is refused before the object
-    /// is looked up.
-    pub async fn describe_for_customiser(
-        &self,
-        api_name: &str,
-    ) -> Result<ObjectDefinition, ObjectError> {
-        let mut tx = self.begin().await?;
-        let object = self.customisable_object(tx.as_mut(), api_name).await?;
-        let object = if self.caller.can_manage() {
-            object
-        } else {
-            let access = self.access(tx.as_mut()).await?;
-            let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
-            crate::field_security::visible(&object, &hidden)
-        };
-        tx.commit().await?;
-        Ok(object)
-    }
-
     pub async fn create_object(
         &self,
         input: CreateObject,

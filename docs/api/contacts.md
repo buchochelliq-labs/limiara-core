@@ -257,8 +257,13 @@ definition routes `GET .../custom-fields/{target}` and
 definition's id is its field's, and its `version` the field's. They ask
 for `contacts.settings.manage` as before, and the caller must also be able
 to customise the object on the engine (`objects.manage`, or a role's
-`customise` grant on it); a definition on an object the caller does not
-customise answers `404`. A field an administrator added on the engine
+`customise` grant on it) and read the object's records: customising
+alone is not enough. The routes return definitions only, never record
+values, and a definition whose field's read permission the caller lacks
+is not listed.
+Listing an object's definitions without customising it answers `403`; a
+definition on an object the caller does not customise answers `404` when
+they customise the other object, and `403` when they customise neither. A field an administrator added on the engine
 reads as the nearest v1 type (long text as `textarea`, picklists as
 `select` and `multi_select`); fields of types v1 has no counterpart for,
 such as lookups, are not listed. A field made read-only reads as

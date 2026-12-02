@@ -1006,28 +1006,18 @@ fn json_literal(value: &Value) -> String {
 }
 
 impl EngineContacts {
-    /// The v1 definitions of one object's custom fields, for a member who
-    /// may customise it on the engine: with `objects.manage`, or a role's
-    /// `customise` grant on it (G10), which is what
-    /// `contacts.settings.manage` becomes after cutover and needs no read
-    /// access to records. `None` for any other member.
-    async fn customised(
-        &self,
-        target: crate::ContactCustomFieldTarget,
-    ) -> Result<Option<Vec<crate::ContactCustomFieldDefinition>>, ContactsError> {
-        match self
-            .objects
-            .describe_for_customiser(object_of(target))
-            .await
-        {
-            Ok(object) => Ok(Some(
-                object
-                    .fields
-                    .iter()
-                    .filter_map(|field| definition_from_field(self.tenant_id, target, field))
-                    .collect(),
-            )),
-            Err(ObjectError::PermissionDenied | ObjectError::NotFound) => Ok(None),
+    /// Whether the member may read `object`'s custom field definitions on
+    /// the engine: with `objects.manage`, or with both a role's `customise`
+    /// grant on it (G10, which is what `contacts.settings.manage` becomes
+    /// after cutover) and read access to its records (decided 2026-12-02:
+    /// customising alone does not show them).
+    async fn customises(&self, object: &str) -> Result<bool, ContactsError> {
+        if self.objects.caller().can_manage() {
+            return Ok(true);
+        }
+        match self.objects.describe(object).await {
+            Ok((_, flags)) => Ok(flags.customise && flags.read),
+            Err(ObjectError::NotFound) => Ok(false),
             Err(other) => Err(engine_error(other)),
         }
     }
@@ -1038,10 +1028,11 @@ impl EngineContacts {
         &self,
         target: crate::ContactCustomFieldTarget,
     ) -> Result<Vec<crate::ContactCustomFieldDefinition>, ContactsError> {
-        let mut definitions = self
-            .customised(target)
-            .await?
-            .ok_or(ContactsError::PermissionDenied)?;
+        let object = object_of(target);
+        if !self.customises(object).await? {
+            return Err(ContactsError::PermissionDenied);
+        }
+        let mut definitions = self.definitions.of(object).to_vec();
         definitions.sort_by(|a, b| a.api_name.cmp(&b.api_name));
         Ok(definitions)
     }
@@ -1053,19 +1044,18 @@ impl EngineContacts {
         id: Uuid,
     ) -> Result<crate::ContactCustomFieldDefinition, ContactsError> {
         let mut customises_any = false;
-        for target in [
-            crate::ContactCustomFieldTarget::Person,
-            crate::ContactCustomFieldTarget::Organisation,
-        ] {
-            let Some(definitions) = self.customised(target).await? else {
+        for object in [PERSON_OBJECT, ORGANISATION_OBJECT] {
+            if !self.customises(object).await? {
                 continue;
-            };
+            }
             customises_any = true;
-            if let Some(found) = definitions
-                .into_iter()
+            if let Some(found) = self
+                .definitions
+                .of(object)
+                .iter()
                 .find(|definition| definition.id == id)
             {
-                return Ok(found);
+                return Ok(found.clone());
             }
         }
         Err(if customises_any {

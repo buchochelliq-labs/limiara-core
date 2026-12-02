@@ -327,9 +327,8 @@ Delivered:
   the engine reach v1, and fields whose read permission the member lacks
   do not. The list and get definition routes read them too, asking for
   `contacts.settings.manage` and, on the engine, `customise` on the
-  object (§4), read through the engine's `describe_for_customiser`, which
-  needs no read access to records and, for a member without
-  `objects.manage`, leaves out fields whose read permission they lack.
+  object (§4), together with read access to the object's records:
+  customising alone does not show them (decided 2026-12-02).
   v1 checks a custom field name's form only when it names no field, since
   an engine field's name may run past v1's limit once `__c` is added. Each field's plugin settings keep what it cannot hold (the
   v1 type, the schema as v1 took it, a unique field's index flag, and
@@ -793,7 +792,7 @@ the two objects, so nobody loses or gains record access:
 | `contacts.people.write` | Person: read, create, edit, delete, view all, modify all |
 | `contacts.organisations.read` | Organisation: read |
 | `contacts.organisations.write` | Organisation: read, create, edit, delete, view all, modify all |
-| `contacts.settings.manage` | both: `customise` (G10) |
+| `contacts.settings.manage` | both: `customise` (G10); the v1 definition routes also need read access to the object's records |
 | `contacts.people.custom-fields.read` | read permission of Person's `custom:` fields (G5) |
 | `contacts.organisations.custom-fields.read` | read permission of Organisation's `custom:` fields (G5) |
 

@@ -101,61 +101,6 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .await,
     );
 
-    // --- The definition, for those who customise it ---------------------------
-    // A field only administrators may read, which a customiser does not see.
-    let mut secret = field("secret", FieldType::Text);
-    secret.read_permission = Some("projects.secret.read".into());
-    admin
-        .create_field(PROJECT, secret, context())
-        .await
-        .expect("an administrator's protected field");
-    // `customise` needs no read access to the records.
-    let only = Uuid::now_v7();
-    admin
-        .set_object_permission(
-            PROJECT,
-            only,
-            AccessFlags {
-                customise: true,
-                ..AccessFlags::default()
-            },
-            context(),
-        )
-        .await
-        .expect("customise alone");
-    let designer = service(&store, caller(tenant, Uuid::now_v7(), &[], &[only]));
-    assert!(matches!(
-        designer.describe(PROJECT).await,
-        Err(ObjectError::NotFound)
-    ));
-    let names = |object: ObjectDefinition| -> Vec<String> {
-        object
-            .fields
-            .into_iter()
-            .map(|field| field.api_name)
-            .collect()
-    };
-    let seen = names(
-        designer
-            .describe_for_customiser(PROJECT)
-            .await
-            .expect("the object they customise"),
-    );
-    assert!(seen.contains(&"custom:code".to_owned()));
-    assert!(
-        !seen.contains(&"custom:secret".to_owned()),
-        "not a field whose read permission they lack"
-    );
-    assert!(names(
-        admin
-            .describe_for_customiser(PROJECT)
-            .await
-            .expect("an administrator")
-    )
-    .contains(&"custom:secret".to_owned()));
-    denied(designer.describe_for_customiser(INVOICE).await);
-    denied(stranger.describe_for_customiser(PROJECT).await);
-
     // --- Rules, quick actions and automations --------------------------------
     let rule = customiser
         .create_validation_rule(
