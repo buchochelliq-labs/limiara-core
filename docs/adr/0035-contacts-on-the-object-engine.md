@@ -347,6 +347,12 @@ Delivered:
   engine stores and never reads or sends to clients ("Plugin settings" in
   `docs/api/objects.md`). The custom-field routes keep those v1 details
   there.
+- Slice 4, deprecation headers (2026-12-02). Responses of the v1 Contacts
+  routes and the OData endpoint carry `Deprecation` (RFC 9745) at the
+  workspace's cutover and `Sunset` (RFC 8594) six months later, only for
+  workspaces in the `engine` phase (decided 2026-12-02), on successful
+  responses only, so a refusal says nothing of the migration; workspaces on
+  Contacts' own store get neither. A failed lookup never fails a request.
 - Slice 4, the event translator (2026-12-02). The Contacts worker
   consumer `platform.contacts.engine-events-v1` takes the engine's record
   events (created, updated, archived, unarchived, deleted, undeleted) and,

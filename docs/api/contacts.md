@@ -234,6 +234,14 @@ which runs the same steps without a request's time limit.
 
 ### After cutover
 
+For a workspace in the `engine` phase, the v1 Contacts routes and the
+OData endpoint are deprecated, and every successful response says so: `Deprecation:
+@<cutover time>` (RFC 9745, the moment the workspace was cut over) and
+`Sunset: <date>` (RFC 8594, six months later, the earliest the v1 API may
+be removed for that workspace). Clients should move to the objects API
+(`/objects/platform.contacts:person/...`) before the sunset. Workspaces
+still served by Contacts' own store get neither header.
+
 Once a workspace is in the `engine` phase, the v1 reads keep their shapes
 and codes but are served by the engine as the caller: object permissions,
 sharing and field permissions apply as on any engine read. Two things

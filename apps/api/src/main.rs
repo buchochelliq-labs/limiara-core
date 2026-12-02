@@ -18,6 +18,7 @@ use uuid::Uuid;
 mod api_clients;
 mod auth;
 mod contacts;
+mod contacts_deprecation;
 mod contacts_migration;
 mod devices;
 mod drafts;
@@ -371,6 +372,11 @@ async fn main() -> anyhow::Result<()> {
             get(contacts::odata_people),
         )
         .merge(platform_objects_http::routes::<AppState>())
+        // Inside the workspace boundary, which identifies the workspace.
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            contacts_deprecation::deprecation,
+        ))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::workspace_boundary,
