@@ -207,7 +207,7 @@ impl EventHandler for ActivityTimelineConsumer {
 /// the v1 `platform.contacts.*.v1` events (ADR 0035 §3), for workspaces
 /// whose records the engine serves. The v1 event carries the same payload
 /// as before (public id and version), the engine event as its causation,
-/// and the engine event's correlation and actor. It is appended to the
+/// and the engine event's correlation, actor and time. It is appended to the
 /// outbox in the inbox's transaction, so it is published exactly once per
 /// engine event, in the record's order.
 ///
@@ -297,7 +297,7 @@ impl EventHandler for EngineEventsTranslator {
             version: payload.version,
         })
         .map_err(|_| poison("contacts.translator_invalid_payload"))?;
-        let envelope = EventEnvelope::with_context(
+        let mut envelope = EventEnvelope::with_context(
             v1_type,
             CONTACTS_PLUGIN_ID,
             event.tenant_id,
@@ -306,6 +306,9 @@ impl EventHandler for EngineEventsTranslator {
             Some(event.id),
             translated,
         );
+        // When the change happened, not when it was translated: a backlog
+        // or a retry must not move it on the timeline.
+        envelope.occurred_at = event.occurred_at;
         platform_outbox::append_in_transaction(transaction, &envelope)
             .await
             .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_outbox")))

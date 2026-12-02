@@ -337,7 +337,8 @@ Delivered:
   for People and Organisations in a workspace in the `engine` phase,
   appends the v1 event to the outbox in the inbox's transaction: the same
   type and payload (public id and version), the engine event as
-  causation, its correlation and actor. An unarchive becomes `-updated`.
+  causation, its correlation, actor and time. An unarchive becomes
+  `-updated`.
   It takes only events whose source is the engine and drops other
   objects' and other phases' events, so nothing is published twice while a
   copy runs or after a rollback; the existing activity consumer projects

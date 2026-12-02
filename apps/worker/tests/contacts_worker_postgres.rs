@@ -727,12 +727,14 @@ async fn engine_record_events_become_v1_events_once_the_engine_serves_contacts()
         .await;
     let person = platform_id::PublicId::new("per", 9_001).expect("id");
     let person = person.as_str();
-    let created = engine_event(
+    let mut created = engine_event(
         TENANT_B,
         "platform.objects.record-created.v1",
         "platform.contacts:person",
         person,
     );
+    // A change made an hour ago, translated only now (a worker backlog).
+    created.occurred_at -= chrono::Duration::hours(1);
 
     // Not on the engine yet (no migration, then a copy under way): Contacts
     // publishes its own events, so nothing is translated.
@@ -767,6 +769,11 @@ async fn engine_record_events_become_v1_events_once_the_engine_serves_contacts()
     assert_eq!(v1.causation_id, Some(created.id));
     assert_eq!(v1.correlation_id, created.correlation_id);
     assert_eq!(v1.actor_id, Some(OPERATOR));
+    assert_eq!(
+        v1.occurred_at.timestamp_micros(),
+        created.occurred_at.timestamp_micros(),
+        "when the change happened, not when it was translated"
+    );
     // Redelivered, it is translated once.
     assert_eq!(
         harness.translate(&created).await,

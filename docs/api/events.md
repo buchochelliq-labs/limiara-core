@@ -99,7 +99,7 @@ above are published by the Contacts worker consumer
 `platform.objects.record-*.v1` events for `platform.contacts:person` and
 `platform.contacts:organisation`. The types and payloads stay the same.
 Each translated event names the engine event as its `causation_id` and
-keeps its correlation id and actor. An engine unarchive, which v1 has no
+keeps its correlation id, actor and `occurred_at`, the time of the change. An engine unarchive, which v1 has no
 event for, is published as `-updated`. Only events whose source is the
 engine are translated, and only for workspaces in the `engine` phase, so
 nothing is published twice while a copy is under way or after a rollback.
