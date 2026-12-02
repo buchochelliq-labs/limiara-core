@@ -254,8 +254,11 @@ pub fn validate_custom_fields(
         .collect();
     let mut merged = values.clone();
     for (key, value) in values {
-        validate_custom_field_api_name(key)?;
+        // A defined field's name is valid by definition: on the engine,
+        // names are the engine's, which may run past v1's 63 characters
+        // once `__c` is added. Only an unknown name is checked for form.
         let Some(definition) = definitions_by_name.get(key.as_str()) else {
+            validate_custom_field_api_name(key)?;
             return Err(ContactsError::validation(
                 key,
                 "custom_field.undefined",
@@ -503,6 +506,23 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn a_defined_field_is_written_whatever_the_length_of_its_name() {
+        // An engine field's name may take all 63 characters the engine
+        // allows, so with `__c` it runs past v1's own limit.
+        let mut long = definition(ContactCustomFieldType::Text);
+        long.api_name = format!("{}__c", "a".repeat(63));
+        let values = BTreeMap::from([(long.api_name.clone(), json!("kept"))]);
+        let written = validate_custom_fields(&values, std::slice::from_ref(&long), None)
+            .expect("a defined field is written");
+        assert_eq!(written.get(&long.api_name), Some(&json!("kept")));
+        // An unknown name is still checked for form first.
+        let unknown = BTreeMap::from([(format!("{}__c", "b".repeat(63)), json!("x"))]);
+        let refused = validate_custom_fields(&unknown, &[long], None).expect_err("unknown");
+        assert!(matches!(refused, ContactsError::Validation(issues)
+            if issues.iter().any(|issue| issue.code == "custom_field.api_name_invalid")));
     }
 
     #[test]
