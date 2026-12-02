@@ -778,6 +778,45 @@ pub async fn run(
         engine_reads.read_person(&binned.public_id, false).await,
         Err(ContactsError::NotFound)
     ));
+    // The activity timeline: the same entries as Contacts kept, under
+    // their event ids, with their versions, actors and times.
+    let timeline = |entries: Vec<contacts_plugin::ActivityEntry>| {
+        let mut entries: Vec<_> = entries
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.event_id,
+                    entry.action,
+                    entry.entity_version,
+                    entry.actor_id,
+                    micros(entry.occurred_at),
+                )
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let kept = timeline(
+        service
+            .organisation_activity(&acme.public_id)
+            .await
+            .expect("from Contacts"),
+    );
+    assert!(!kept.is_empty(), "acme has activity to compare");
+    assert_eq!(
+        timeline(
+            engine_reads
+                .organisation_activity(&acme.public_id)
+                .await
+                .expect("from the engine")
+        ),
+        kept
+    );
+    // As in v1, a record in the recycle bin shows none.
+    assert!(matches!(
+        engine_reads.person_activity(&binned.public_id).await,
+        Err(ContactsError::NotFound)
+    ));
     // Lists: the same records in the same order, page after page.
     async fn ids_from<F, Fut>(mut page: F) -> Vec<String>
     where
@@ -1067,6 +1106,23 @@ pub async fn run(
         .expect("a whole-record update");
     assert_eq!(updated.version, 2);
     assert_eq!(updated.full_name, "Mary Fairfax Somerville");
+    // Each engine write is on the v1 timeline, newest first, with the
+    // version it left the record at.
+    let steps = |entries: Vec<contacts_plugin::ActivityEntry>| -> Vec<(String, i64)> {
+        entries
+            .into_iter()
+            .map(|entry| (entry.action, entry.entity_version))
+            .collect()
+    };
+    assert_eq!(
+        steps(
+            engine_reads
+                .person_activity(&made.public_id)
+                .await
+                .expect("activity")
+        ),
+        vec![("updated".to_owned(), 2), ("created".to_owned(), 1)]
+    );
     assert_eq!(
         (
             updated.email.as_deref(),

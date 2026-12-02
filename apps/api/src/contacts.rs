@@ -10,10 +10,10 @@ use axum::{
 use contacts_plugin::engine::{engine_serves, EngineContacts};
 use contacts_plugin::store::PostgresContactsStore;
 use contacts_plugin::{
-    ContactCustomFieldTarget, ContactsAuthorization, ContactsError, ContactsMutationContext,
-    ContactsService, CreateCustomFieldDefinition, CreateOrganisation, CreatePerson, ListRequest,
-    Organisation, Page, Person, UpdateCustomFieldDefinition, UpdateOrganisation, UpdatePerson,
-    ValidationIssue, ORGANISATION_RESOURCE, PERSON_RESOURCE,
+    ActivityEntry, ContactCustomFieldTarget, ContactsAuthorization, ContactsError,
+    ContactsMutationContext, ContactsService, CreateCustomFieldDefinition, CreateOrganisation,
+    CreatePerson, ListRequest, Organisation, Page, Person, UpdateCustomFieldDefinition,
+    UpdateOrganisation, UpdatePerson, ValidationIssue, ORGANISATION_RESOURCE, PERSON_RESOURCE,
 };
 use platform_extensions::{ExtensionCatalog, ExtensionError, ExtensionValues};
 use platform_objects_http::ObjectsHost;
@@ -371,13 +371,15 @@ pub(crate) async fn person_activity(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     result(
         StatusCode::OK,
-        service
+        source
             .person_activity(&public_id)
             .await
             .map(|data| serde_json::json!({ "data": data })),
@@ -606,13 +608,15 @@ pub(crate) async fn organisation_activity(
     State(state): State<AppState>,
     Path((_workspace_id, public_id)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match reads(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     result(
         StatusCode::OK,
-        service
+        source
             .organisation_activity(&public_id)
             .await
             .map(|data| serde_json::json!({ "data": data })),
@@ -954,6 +958,23 @@ enum Reads {
 }
 
 impl Reads {
+    async fn person_activity(&self, public_id: &str) -> Result<Vec<ActivityEntry>, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.person_activity(public_id).await,
+            Self::Engine(engine) => engine.person_activity(public_id).await,
+        }
+    }
+
+    async fn organisation_activity(
+        &self,
+        public_id: &str,
+    ) -> Result<Vec<ActivityEntry>, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.organisation_activity(public_id).await,
+            Self::Engine(engine) => engine.organisation_activity(public_id).await,
+        }
+    }
+
     async fn read_person(&self, public_id: &str, deleted: bool) -> Result<Person, ContactsError> {
         match self {
             Self::Contacts(service) => service.read_person(public_id, deleted).await,

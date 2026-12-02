@@ -248,6 +248,14 @@ validation rules and automations apply. What the engine refuses comes back
 under the v1 field names, such as `telephone` or `custom_fields.foo__c`,
 and a duplicate unique value as `custom_field.not_unique`. A `PUT` still
 replaces the whole record, and archived records still refuse edits with
-`409 contacts.version_conflict`. The activity timeline over the engine
-follows in a later release.
+`409 contacts.version_conflict`.
+
+The activity timeline (`GET .../people/{id}/activity` and
+`.../organisations/{id}/activity`) comes from the engine's record activity
+(ADR 0017, "Record activity"): one entry per write, newest first, at most
+50, with the write's id, its action (`created`, `updated`, `archived`,
+`unarchived`, `deleted` or `undeleted`), the version it left the record
+at, who made it and when. Entries copied from Contacts keep their event
+ids and versions. It answers `404` for a record the caller cannot see or
+one in the recycle bin, as before.
 
