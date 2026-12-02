@@ -331,6 +331,19 @@ Delivered:
   engine stores and never reads or sends to clients ("Plugin settings" in
   `docs/api/objects.md`). The custom-field routes keep those v1 details
   there.
+- Slice 4, the event translator (2026-12-02). The Contacts worker
+  consumer `platform.contacts.engine-events-v1` takes the engine's record
+  events (created, updated, archived, unarchived, deleted, undeleted) and,
+  for People and Organisations in a workspace in the `engine` phase,
+  appends the v1 event to the outbox in the inbox's transaction: the same
+  type and payload (public id and version), the engine event as
+  causation, its correlation and actor. An unarchive becomes `-updated`.
+  It takes only events whose source is the engine and drops other
+  objects' and other phases' events, so nothing is published twice while a
+  copy runs or after a rollback; the existing activity consumer projects
+  the translated events as before, keeping a rolled-back workspace's
+  timeline complete. The custom-field definition events follow with the
+  definition writes.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked

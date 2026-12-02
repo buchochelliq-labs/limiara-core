@@ -25,6 +25,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub const ACTIVITY_TIMELINE_CONSUMER_ID: &str = "platform.contacts.activity-timeline-v1";
+pub const ENGINE_EVENTS_CONSUMER_ID: &str = "platform.contacts.engine-events-v1";
 pub const LIST_CURSOR_CLEANUP_JOB_ID: &str = "platform.contacts.list-cursor-cleanup-v1";
 
 /// Upper bound on cursors removed per tenant run, so one run's transaction
@@ -61,12 +62,20 @@ impl NativeWorkerPlugin for ContactsWorkerPlugin {
     }
 
     fn consumers(&self) -> Vec<NativeConsumer> {
-        ConsumerId::parse(ACTIVITY_TIMELINE_CONSUMER_ID)
-            .map(|id| NativeConsumer {
-                id,
-                handler: Arc::new(ActivityTimelineConsumer),
-            })
+        let handlers: [(&str, Arc<dyn EventHandler>); 2] = [
+            (
+                ACTIVITY_TIMELINE_CONSUMER_ID,
+                Arc::new(ActivityTimelineConsumer),
+            ),
+            (ENGINE_EVENTS_CONSUMER_ID, Arc::new(EngineEventsTranslator)),
+        ];
+        handlers
             .into_iter()
+            .filter_map(|(id, handler)| {
+                ConsumerId::parse(id)
+                    .ok()
+                    .map(|id| NativeConsumer { id, handler })
+            })
             .collect()
     }
 
@@ -191,6 +200,115 @@ impl EventHandler for ActivityTimelineConsumer {
         .await
         .map_err(|_| failure(HandlerFailure::retryable("contacts.activity_database")))?;
         Ok(())
+    }
+}
+
+/// Translates the engine's record events for People and Organisations into
+/// the v1 `platform.contacts.*.v1` events (ADR 0035 §3), for workspaces
+/// whose records the engine serves. The v1 event carries the same payload
+/// as before (public id and version), the engine event as its causation,
+/// and the engine event's correlation and actor. It is appended to the
+/// outbox in the inbox's transaction, so it is published exactly once per
+/// engine event, in the record's order.
+///
+/// Only events from the engine itself are taken. Events for other objects
+/// are acknowledged and dropped, as are events of a workspace that is not
+/// in the `engine` phase: while a copy runs, or after a rollback, Contacts
+/// still publishes its own events and a translation would repeat them.
+pub struct EngineEventsTranslator;
+
+/// What the engine's record events carry that the translation needs.
+#[derive(serde::Deserialize)]
+struct EngineRecordPayload {
+    object: String,
+    entity_id: String,
+    version: i64,
+}
+
+/// The v1 event an engine record event becomes, for one of Contacts'
+/// objects. v1 has no unarchive event: an unarchive moves the version, so
+/// it is an update.
+fn translate(event_type: &str, entity: EntityType) -> Option<&'static str> {
+    use platform_objects::events::{
+        RECORD_ARCHIVED_V1, RECORD_CREATED_V1, RECORD_DELETED_V1, RECORD_UNARCHIVED_V1,
+        RECORD_UNDELETED_V1, RECORD_UPDATED_V1,
+    };
+    Some(match (event_type, entity) {
+        (RECORD_CREATED_V1, EntityType::Person) => PERSON_CREATED_V1,
+        (RECORD_UPDATED_V1 | RECORD_UNARCHIVED_V1, EntityType::Person) => PERSON_UPDATED_V1,
+        (RECORD_ARCHIVED_V1, EntityType::Person) => PERSON_ARCHIVED_V1,
+        (RECORD_DELETED_V1, EntityType::Person) => PERSON_DELETED_V1,
+        (RECORD_UNDELETED_V1, EntityType::Person) => PERSON_UNDELETED_V1,
+        (RECORD_CREATED_V1, EntityType::Organisation) => ORGANISATION_CREATED_V1,
+        (RECORD_UPDATED_V1 | RECORD_UNARCHIVED_V1, EntityType::Organisation) => {
+            ORGANISATION_UPDATED_V1
+        }
+        (RECORD_ARCHIVED_V1, EntityType::Organisation) => ORGANISATION_ARCHIVED_V1,
+        (RECORD_DELETED_V1, EntityType::Organisation) => ORGANISATION_DELETED_V1,
+        (RECORD_UNDELETED_V1, EntityType::Organisation) => ORGANISATION_UNDELETED_V1,
+        _ => return None,
+    })
+}
+
+/// Contacts' entity an engine object is, if it is one of Contacts' two.
+fn contacts_entity(object: &str) -> Option<EntityType> {
+    match object {
+        crate::engine::PERSON_OBJECT => Some(EntityType::Person),
+        crate::engine::ORGANISATION_OBJECT => Some(EntityType::Organisation),
+        _ => None,
+    }
+}
+
+#[async_trait]
+impl EventHandler for EngineEventsTranslator {
+    async fn handle(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        event: &EventEnvelope,
+    ) -> Result<(), HandlerFailure> {
+        if event.source_plugin != platform_objects::ENGINE_CONTEXT {
+            return Err(poison("contacts.translator_foreign_source"));
+        }
+        let payload: EngineRecordPayload = serde_json::from_value(event.payload.clone())
+            .map_err(|_| poison("contacts.translator_invalid_payload"))?;
+        let Some(entity) = contacts_entity(&payload.object) else {
+            // Another object's record: not Contacts' to translate.
+            return Ok(());
+        };
+        let valid_id = PublicId::parse(&payload.entity_id)
+            .is_ok_and(|parsed| parsed.prefix() == entity.prefix());
+        if !valid_id || payload.version < 1 {
+            return Err(poison("contacts.translator_invalid_payload"));
+        }
+        let v1_type = translate(&event.event_type, entity)
+            .ok_or_else(|| poison("contacts.translator_unknown_event"))?;
+        let phase: Option<String> = sqlx::query_scalar(
+            "SELECT phase FROM p_contacts.engine_migration WHERE tenant_id = $1",
+        )
+        .bind(event.tenant_id)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_database")))?;
+        if phase.as_deref() != Some("engine") {
+            return Ok(());
+        }
+        let translated = serde_json::to_value(PersonEventPayload {
+            entity_id: payload.entity_id,
+            version: payload.version,
+        })
+        .map_err(|_| poison("contacts.translator_invalid_payload"))?;
+        let envelope = EventEnvelope::with_context(
+            v1_type,
+            CONTACTS_PLUGIN_ID,
+            event.tenant_id,
+            event.actor_id,
+            event.correlation_id,
+            Some(event.id),
+            translated,
+        );
+        platform_outbox::append_in_transaction(transaction, &envelope)
+            .await
+            .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_outbox")))
     }
 }
 
@@ -351,6 +469,74 @@ mod tests {
     }
 
     #[test]
+    fn engine_record_events_become_the_v1_events() {
+        use platform_objects::events::*;
+        let cases = [
+            (RECORD_CREATED_V1, EntityType::Person, PERSON_CREATED_V1),
+            (RECORD_UPDATED_V1, EntityType::Person, PERSON_UPDATED_V1),
+            (RECORD_UNARCHIVED_V1, EntityType::Person, PERSON_UPDATED_V1),
+            (RECORD_ARCHIVED_V1, EntityType::Person, PERSON_ARCHIVED_V1),
+            (RECORD_DELETED_V1, EntityType::Person, PERSON_DELETED_V1),
+            (RECORD_UNDELETED_V1, EntityType::Person, PERSON_UNDELETED_V1),
+            (
+                RECORD_CREATED_V1,
+                EntityType::Organisation,
+                ORGANISATION_CREATED_V1,
+            ),
+            (
+                RECORD_UPDATED_V1,
+                EntityType::Organisation,
+                ORGANISATION_UPDATED_V1,
+            ),
+            (
+                RECORD_UNARCHIVED_V1,
+                EntityType::Organisation,
+                ORGANISATION_UPDATED_V1,
+            ),
+            (
+                RECORD_ARCHIVED_V1,
+                EntityType::Organisation,
+                ORGANISATION_ARCHIVED_V1,
+            ),
+            (
+                RECORD_DELETED_V1,
+                EntityType::Organisation,
+                ORGANISATION_DELETED_V1,
+            ),
+            (
+                RECORD_UNDELETED_V1,
+                EntityType::Organisation,
+                ORGANISATION_UNDELETED_V1,
+            ),
+        ];
+        for (engine, entity, v1) in cases {
+            assert_eq!(translate(engine, entity), Some(v1), "{engine}");
+        }
+        assert_eq!(translate(RECORD_PURGED_V1, EntityType::Person), None);
+        assert_eq!(
+            contacts_entity(crate::engine::PERSON_OBJECT),
+            Some(EntityType::Person)
+        );
+        assert_eq!(
+            contacts_entity(crate::engine::ORGANISATION_OBJECT),
+            Some(EntityType::Organisation)
+        );
+        assert_eq!(contacts_entity("custom:invoice"), None);
+        // Every engine event the translator is declared for has a mapping.
+        let plugin = ContactsWorkerPlugin::new().expect("Contacts manifest parses");
+        let declared = plugin
+            .manifest()
+            .worker
+            .consumers
+            .iter()
+            .find(|consumer| consumer.id == ENGINE_EVENTS_CONSUMER_ID)
+            .expect("the translator is declared");
+        for event in &declared.events {
+            assert!(translate(event, EntityType::Person).is_some(), "{event}");
+        }
+    }
+
+    #[test]
     fn payloads_must_reference_a_valid_public_id_of_the_right_kind() {
         let person = PublicId::new("per", 7).unwrap();
         let organisation = PublicId::new("org", 7).unwrap();
@@ -392,6 +578,11 @@ mod tests {
             "contacts.activity_invalid_payload",
             "contacts.activity_foreign_source",
             "contacts.activity_unknown_event",
+            "contacts.translator_foreign_source",
+            "contacts.translator_invalid_payload",
+            "contacts.translator_unknown_event",
+            "contacts.translator_database",
+            "contacts.translator_outbox",
         ] {
             assert_eq!(poison(control).control(), control);
         }
