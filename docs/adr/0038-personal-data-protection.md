@@ -21,6 +21,14 @@ Decided by the product owner before design (2026-12-02):
   workspace administrator roles are granted the new permissions so
   nothing breaks for them.
 
+Decided by the product owner on review (2026-12-02):
+
+- A record name composed from classified fields takes their highest
+  classification and is masked wherever names appear (§3).
+- Contacts classifies people's names `internal` by default and email and
+  telephone `personal`; administrators may raise a plugin field's
+  classification in their workspace, never lower it (§2).
+
 ## Context
 
 Every engine field can already declare a `data_classification`
@@ -73,8 +81,15 @@ anything. Limiara makes the classification the control.
   `encrypted` flag needs `objects.manage`. A role's `customise` grant
   (G10) does not cover it, as it does not cover G5 permissions.
 - A plugin declares its own fields' classification in its manifest; it is
-  fixed like the rest of the plugin's field. Contacts' manifest classifies
-  `first_name`, `last_name`, `email`, `telephone` as `personal`.
+  fixed like the rest of the plugin's field, except that administrators
+  may raise it in their workspace (never lower it below the manifest's),
+  which is audited like any classification change.
+- Contacts' manifest classifies `email` and `telephone` as `personal`, and
+  `first_name` and `last_name` as `internal` (decided 2026-12-02), so
+  members who can see a person can work with them by name (lists,
+  lookups, search) without `data.personal.read`. A workspace that wants
+  names protected raises `first_name` and `last_name` to `personal`, and
+  the composed name follows them (§3).
 - Every change of classification or of `encrypted` is audited, moves the
   workspace metadata version (devices refetch definitions) and is
   refused while it would leave values in the wrong form: a field becomes
@@ -101,6 +116,20 @@ every place G5 would otherwise hide it, with the field present:
   classified fields for a member who cannot read them (§7).
 - Formulas and roll-ups that depend on a field the member cannot read are
   masked as `••••` too, computed with full access as today.
+- **Record names.** A record's name may be classified like any field, and
+  a name composed from fields (`name_from`, ADR 0035 G17) takes the
+  highest classification among them: a person's name built from a
+  `personal` first and last name is `personal`. A member who cannot read
+  a record's name gets it masked (`••••`, never initials) wherever names
+  appear: the record itself, lists, lookup values and the names in
+  `related`, related lists, timeline entries, search results, history,
+  quick action and assistant answers, and device replicas. The record
+  stays reachable by its public id, which is never personal data. Search
+  never matches a name a member cannot read (§7). Classifying the fields
+  a name is composed from therefore re-classifies the name, and the
+  change is audited and moves the metadata version like any other.
+- Events, the outbox and audit carry public ids, never names, so they are
+  unaffected.
 - History entries of the field show masked old and new values. Change log
   entries keep naming the field, since they hold no values.
 - Writes compare with the stored value: a masked value sent back where
