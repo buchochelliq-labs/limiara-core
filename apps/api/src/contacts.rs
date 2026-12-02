@@ -7,13 +7,13 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
-use contacts_plugin::engine::{engine_serves, EngineContacts};
+use contacts_plugin::engine::{engine_serves, Definitions, EngineContacts};
 use contacts_plugin::store::PostgresContactsStore;
 use contacts_plugin::{
-    ContactCustomFieldTarget, ContactsAuthorization, ContactsError, ContactsMutationContext,
-    ContactsService, CreateCustomFieldDefinition, CreateOrganisation, CreatePerson, ListRequest,
-    Organisation, Page, Person, UpdateCustomFieldDefinition, UpdateOrganisation, UpdatePerson,
-    ValidationIssue, ORGANISATION_RESOURCE, PERSON_RESOURCE,
+    ContactCustomFieldDefinition, ContactCustomFieldTarget, ContactsAuthorization, ContactsError,
+    ContactsMutationContext, ContactsService, CreateCustomFieldDefinition, CreateOrganisation,
+    CreatePerson, ListRequest, Organisation, Page, Person, UpdateCustomFieldDefinition,
+    UpdateOrganisation, UpdatePerson, ValidationIssue, ORGANISATION_RESOURCE, PERSON_RESOURCE,
 };
 use platform_extensions::{ExtensionCatalog, ExtensionError, ExtensionValues};
 use platform_objects_http::ObjectsHost;
@@ -830,15 +830,17 @@ pub(crate) async fn list_definitions(
     State(state): State<AppState>,
     Path((_workspace_id, target)): Path<(Uuid, String)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match definition_source(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     let target = match parse_target(&target) {
         Ok(target) => target,
         Err(error) => return error_response(error),
     };
-    result(StatusCode::OK, service.list_definitions(target).await)
+    result(StatusCode::OK, source.list_definitions(target).await)
 }
 
 pub(crate) async fn create_definition(
@@ -863,11 +865,13 @@ pub(crate) async fn get_definition(
     State(state): State<AppState>,
     Path((_workspace_id, id)): Path<(Uuid, Uuid)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match definition_source(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
-    result(StatusCode::OK, service.get_definition(id).await)
+    result(StatusCode::OK, source.get_definition(id).await)
 }
 
 pub(crate) async fn update_definition(
@@ -954,6 +958,26 @@ enum Reads {
 }
 
 impl Reads {
+    async fn list_definitions(
+        &self,
+        target: ContactCustomFieldTarget,
+    ) -> Result<Vec<ContactCustomFieldDefinition>, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.list_definitions(target).await,
+            Self::Engine(engine) => engine.list_definitions(target).await,
+        }
+    }
+
+    async fn get_definition(
+        &self,
+        id: Uuid,
+    ) -> Result<ContactCustomFieldDefinition, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.get_definition(id).await,
+            Self::Engine(engine) => engine.get_definition(id).await,
+        }
+    }
+
     async fn read_person(&self, public_id: &str, deleted: bool) -> Result<Person, ContactsError> {
         match self {
             Self::Contacts(service) => service.read_person(public_id, deleted).await,
@@ -1207,6 +1231,21 @@ impl Reads {
     }
 }
 
+/// Where the definition routes read from. v1's own permission
+/// (`contacts.settings.manage`) is asked first, whichever store serves the
+/// workspace; on the engine, the member must also customise the object.
+async fn definition_source(
+    state: &AppState,
+    principal: &WorkspacePrincipal,
+    caller: &platform_objects_http::Caller,
+) -> Result<Reads, Response> {
+    let Some(service) = service(state, principal).await else {
+        return Err(plugin_disabled());
+    };
+    service.may_manage_definitions().map_err(error_response)?;
+    reads(state, principal, caller).await
+}
+
 async fn reads(
     state: &AppState,
     principal: &WorkspacePrincipal,
@@ -1221,9 +1260,12 @@ async fn reads(
     let tenant_id = principal.workspace.tenant_id;
     let store = PostgresContactsStore::new(pool.clone());
     match engine_serves(&store, tenant_id).await {
-        Ok(None) => Ok(Reads::Contacts(service)),
-        Ok(Some(definitions)) => {
+        Ok(false) => Ok(Reads::Contacts(service)),
+        Ok(true) => {
             let objects = state.engine(caller).await?;
+            let definitions = Definitions::load(&objects, tenant_id)
+                .await
+                .map_err(error_response)?;
             Ok(Reads::Engine(Box::new(
                 EngineContacts::new(objects, tenant_id, definitions).with_source(caller.source),
             )))
