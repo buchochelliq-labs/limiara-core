@@ -90,6 +90,29 @@ Inbox markers currently have indefinite retention. A future cleanup policy must 
 | `platform.contacts.custom-field-definition-disabled.v1` | A custom-field definition is disabled. | Custom-field definition lifecycle payload |
 | `platform.contacts.custom-field-definition-archived.v1` | A custom-field definition is archived. | Custom-field definition lifecycle payload |
 
+### After a workspace moves to the object engine
+
+Once a workspace's people and organisations are served by the object
+engine (ADR 0035, the `engine` phase), the person and organisation events
+above are published by the Contacts worker consumer
+`platform.contacts.engine-events-v1`, which translates the engine's
+`platform.objects.record-*.v1` events for `platform.contacts:person` and
+`platform.contacts:organisation`. The types and payloads stay the same.
+Each translated event names the engine event as its `causation_id` and
+keeps its correlation id, actor and `occurred_at`, the time of the change. An engine unarchive, which v1 has no
+event for, is published as `-updated`. Only events whose source is the
+engine are translated, and only for workspaces in the `engine` phase, so
+nothing is published twice while a copy is under way or after a rollback.
+The same consumer publishes the custom-field definition events from the
+engine's `platform.objects.field-created.v1` and `-updated.v1` events on
+the `custom:` fields of the two objects, with the same payloads, for
+changes made after the workspace's cutover. A field update is announced as
+`-disabled` or `-archived` when it was that change, and as `-updated`
+otherwise. The field events wait in each workspace until its administrator
+grants them to Contacts (ADR 0040).
+New consumers should prefer the `platform.objects.*` events, filtered by
+object; the v1 events are deprecated with the rest of the v1 Contacts API.
+
 ### Person lifecycle payload
 
 | Field | Type | Meaning |

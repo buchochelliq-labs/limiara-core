@@ -680,6 +680,14 @@ fn workspace_id_from_path(path: &str) -> Option<Uuid> {
 }
 
 fn required_permission(method: &str, path: &str) -> Option<&'static str> {
+    // `.../workspaces/{id}/plugins/{plugin}/...` is decided by its segments,
+    // not by substrings a plugin id could contain (such as
+    // `customisation.example`): every route on one plugin is a plugin
+    // administrator's, reading included (ADR 0040).
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if segments.get(4) == Some(&"plugins") && segments.len() > 5 {
+        return Some("platform.plugins.manage");
+    }
     if path.contains("/customisation") {
         return Some(ui_metadata::publication::MANAGE_PERMISSION);
     }
@@ -998,6 +1006,27 @@ mod tests {
             required_permission("GET", "/api/v1/workspaces/x/plugins/a/extension-plan"),
             Some("platform.plugins.manage")
         );
+        for method in ["GET", "POST"] {
+            assert_eq!(
+                required_permission(method, "/api/v1/workspaces/x/plugins/a/capabilities"),
+                Some("platform.plugins.manage")
+            );
+            assert_eq!(
+                lifecycle_target(method, "/api/v1/workspaces/x/plugins/a/capabilities"),
+                None
+            );
+            // A plugin id that contains another route's word is still a
+            // plugin route.
+            for route in ["capabilities", "enable", "extension-plan"] {
+                assert_eq!(
+                    required_permission(
+                        method,
+                        &format!("/api/v1/workspaces/x/plugins/customisation.example/{route}")
+                    ),
+                    Some("platform.plugins.manage")
+                );
+            }
+        }
         assert_eq!(
             required_permission("GET", "/api/v1/workspaces/x/plugins/a/extension-export"),
             Some("platform.plugins.manage")

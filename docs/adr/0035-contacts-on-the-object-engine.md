@@ -335,8 +335,8 @@ Delivered:
   scale or uniqueness on a member's edit, so v1 updates that would are
   refused. The definition events follow.
 - Slice 4, v1 definition events from the engine (2026-12-03). The worker
-  consumer `platform.contacts.engine-events-v1` is the first part of the
-  event translator of §4: it turns the engine's `field-created` and
+  consumer `platform.contacts.engine-events-v1`, the event translator of
+  §4, also turns the engine's `field-created` and
   `field-updated` events on a workspace's `custom:` fields of Person and
   Organisation into the four `custom-field-definition-*` events, with the
   same payloads, the engine event as causation and the same actor and
@@ -348,9 +348,10 @@ Delivered:
   last 16 disables, and `archived_version`); every other update is an
   update, so a change made outside the v1 routes is announced as one. An
   event newer than the field it names, whose name was taken again since,
-  is not announced. A consumer of these events is linked into the worker
-  and runs for every workspace with Contacts enabled once deployed, like
-  the plugin's other contributions. The record events follow.
+  is not announced. The field events are new to what the consumer
+  receives, so they wait in each workspace until its administrator grants
+  them (ADR 0040): until then they are held, and once granted they are
+  announced, the held ones included.
 - Slice 4, v1 definitions read from the engine (2026-12-01). For a
   workspace in the `engine` phase, Contacts' custom field definitions are
   its `custom:` fields, read as the member: the record reads and writes
@@ -384,6 +385,20 @@ Delivered:
   workspaces in the `engine` phase (decided 2026-12-02), on successful
   responses only, so a refusal says nothing of the migration; workspaces on
   Contacts' own store get neither. A failed lookup never fails a request.
+- Slice 4, the event translator (2026-12-02). The Contacts worker
+  consumer `platform.contacts.engine-events-v1` takes the engine's record
+  events (created, updated, archived, unarchived, deleted, undeleted) and,
+  for People and Organisations in a workspace in the `engine` phase,
+  appends the v1 event to the outbox in the inbox's transaction: the same
+  type and payload (public id and version), the engine event as
+  causation, its correlation, actor and time. An unarchive becomes
+  `-updated`.
+  It takes only events whose source is the engine and drops other
+  objects' and other phases' events, so nothing is published twice while a
+  copy runs or after a rollback; the existing activity consumer projects
+  the translated events as before, keeping a rolled-back workspace's
+  timeline complete. The custom-field definition events follow with the
+  definition writes.
 - Slice 4, `/activity` over the engine (2026-12-02). For a workspace in
   the `engine` phase, a person's or organisation's v1 timeline is the
   engine's record activity, read as the member: at most 50 entries,

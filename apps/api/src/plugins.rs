@@ -1,6 +1,6 @@
 use crate::{problem, AppState};
 use axum::{
-    extract::{Path, State},
+    extract::{rejection::JsonRejection, Path, State},
     http::StatusCode,
     response::IntoResponse,
     Extension, Json,
@@ -17,7 +17,7 @@ fn system_context(correlation_id: Uuid) -> MutationContext {
 use platform_objects::store::PostgresObjectStore;
 use platform_objects::{ObjectCaller, ObjectError, ObjectService};
 use plugin_registry::{activation::ActivationInputs, DiscoveryFailure, RegistryPolicy};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -245,6 +245,11 @@ pub(crate) async fn initialise(
     settings: &platform_config::PluginSettings,
     storage_backend: plugin_contract::StorageBackend,
 ) -> anyhow::Result<()> {
+    // Registering replaces a version's stored manifest, which migrations
+    // may still read (ADR 0040's grants), so it waits for them.
+    if !platform_db::core_migrations_current(pool).await? {
+        anyhow::bail!("core migrations have not run yet");
+    }
     let policy = RegistryPolicy {
         reserved_namespaces: settings.reserved_namespaces.clone(),
         trusted_core_repositories: settings.trusted_core_repositories.clone(),
@@ -371,6 +376,163 @@ pub(crate) async fn remove(
         crate::correlation_id(&request_id),
     )
     .await
+}
+
+/// `GET .../plugins/{plugin}/capabilities`: what this workspace granted the
+/// plugin, what its installed version declares, and the event types it
+/// declares but has not been granted, whose consumers wait (ADR 0040).
+pub(crate) async fn capabilities(
+    State(state): State<AppState>,
+    Extension(principal): Extension<crate::auth::WorkspacePrincipal>,
+    Path((workspace_id, plugin_id)): Path<(Uuid, String)>,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let Some(pool) = state.pool.as_ref() else {
+        return unavailable();
+    };
+    match platform_db::tenant_plugin_capabilities(pool, workspace_id, &plugin_id).await {
+        Ok((granted, declared)) => (
+            StatusCode::OK,
+            Json(capability_view(&plugin_id, granted, declared)),
+        )
+            .into_response(),
+        Err(error) => capability_error(error),
+    }
+}
+
+/// A grant of event types: those named, which the installed version must
+/// declare, and why.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CapabilityGrant {
+    event_consume: Vec<String>,
+    reason: String,
+}
+
+/// The shortest and longest reason a grant takes, as for every change an
+/// administrator makes that widens what runs (ADR 0039 §10).
+const REASON_CHARS: std::ops::RangeInclusive<usize> = 10..=500;
+
+/// `POST .../plugins/{plugin}/capabilities` with `{"event_consume": [...],
+/// "reason": "..."}`: grants the plugin event types its installed version
+/// declares, so its consumers of them run, and audits the grant (ADR 0040).
+pub(crate) async fn grant_capabilities(
+    State(state): State<AppState>,
+    Extension(principal): Extension<crate::auth::WorkspacePrincipal>,
+    Extension(request_id): Extension<RequestId>,
+    Path((workspace_id, plugin_id)): Path<(Uuid, String)>,
+    input: Result<Json<CapabilityGrant>, JsonRejection>,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let invalid = |detail: &str| {
+        problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation.failed",
+            detail,
+        )
+        .into_response()
+    };
+    let Ok(Json(input)) = input else {
+        return invalid("name the event types to grant and the reason");
+    };
+    let reason = match checked_grant(&input) {
+        Ok(reason) => reason,
+        Err(detail) => return invalid(detail),
+    };
+    let Some(pool) = state.pool.as_ref() else {
+        return unavailable();
+    };
+    match platform_db::grant_plugin_event_consumption(
+        pool,
+        workspace_id,
+        principal.session.user.id,
+        &plugin_id,
+        &input.event_consume,
+        reason,
+        Some(crate::correlation_id(&request_id)),
+    )
+    .await
+    {
+        Ok(granted) => {
+            match platform_db::tenant_plugin_capabilities(pool, workspace_id, &plugin_id).await {
+                Ok((granted, declared)) => (
+                    StatusCode::OK,
+                    Json(capability_view(&plugin_id, granted, declared)),
+                )
+                    .into_response(),
+                Err(_) => (
+                    StatusCode::OK,
+                    Json(serde_json::json!({"plugin_id": plugin_id, "granted": granted})),
+                )
+                    .into_response(),
+            }
+        }
+        Err(error) => capability_error(error),
+    }
+}
+
+/// The grant's trimmed reason, or why the grant is refused before it
+/// reaches the registry.
+fn checked_grant(input: &CapabilityGrant) -> Result<&str, &'static str> {
+    let reason = input.reason.trim();
+    if !REASON_CHARS.contains(&reason.chars().count()) {
+        return Err("give a reason of 10 to 500 characters");
+    }
+    if reason.chars().any(char::is_control) {
+        return Err("write the reason on one line, without control characters");
+    }
+    if input.event_consume.is_empty() {
+        return Err("name at least one event type");
+    }
+    Ok(reason)
+}
+
+/// The capabilities answer: granted, declared, and what waits.
+fn capability_view(
+    plugin_id: &str,
+    granted: serde_json::Value,
+    declared: serde_json::Value,
+) -> serde_json::Value {
+    let events = |capabilities: &serde_json::Value| -> BTreeSet<String> {
+        capabilities
+            .get("event_consume")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|event| event.as_str().map(str::to_owned))
+            .collect()
+    };
+    let pending: Vec<String> = events(&declared)
+        .difference(&events(&granted))
+        .cloned()
+        .collect();
+    serde_json::json!({
+        "plugin_id": plugin_id,
+        "granted": granted,
+        "declared": declared,
+        "pending": {"event_consume": pending},
+    })
+}
+
+fn capability_error(error: PluginLifecycleError) -> axum::response::Response {
+    match error {
+        PluginLifecycleError::NotInstalled => problem(
+            StatusCode::NOT_FOUND,
+            "plugin.not_installed",
+            "the plugin is not installed in this workspace",
+        )
+        .into_response(),
+        PluginLifecycleError::UndeclaredCapability => problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "plugin.capability_undeclared",
+            "the plugin's installed version does not declare every event type named",
+        )
+        .into_response(),
+        error => {
+            tracing::error!(error_type = %std::any::type_name_of_val(&error), "plugin capabilities unavailable");
+            unavailable()
+        }
+    }
 }
 
 async fn transition(
@@ -537,6 +699,10 @@ async fn transition_serialised(
         }
         Err(PluginLifecycleError::InvalidRecoveryCount) => {
             tracing::error!("plugin transition returned an invalid recovery result");
+            unavailable()
+        }
+        Err(PluginLifecycleError::NotInstalled | PluginLifecycleError::UndeclaredCapability) => {
+            tracing::error!("plugin transition returned a capability grant error");
             unavailable()
         }
     }
@@ -760,6 +926,7 @@ pub(crate) fn contacts_test_projection(
             manifest: Some(serde_json::to_value(manifest).expect("fixture serializes")),
             lifecycle_state: Some("health_checked".into()),
             verified_digest: Some(digest),
+            granted_capabilities: serde_json::json!({}),
             revision: chrono::Utc::now(),
         }],
         &permissions
@@ -794,8 +961,60 @@ mod tests {
             manifest: Some(serde_json::to_value(manifest).expect("fixture serializes")),
             lifecycle_state: Some("health_checked".into()),
             verified_digest: Some(digest),
+            granted_capabilities: serde_json::json!({}),
             revision: chrono::Utc::now(),
         }
+    }
+
+    #[test]
+    fn grants_need_a_reason_and_an_event_type() {
+        let grant = |events: &[&str], reason: &str| CapabilityGrant {
+            event_consume: events.iter().map(|event| (*event).to_owned()).collect(),
+            reason: reason.to_owned(),
+        };
+        let event = "platform.contacts.person-created.v1";
+        assert_eq!(
+            checked_grant(&grant(&[event], "  approved by the owner  ")),
+            Ok("approved by the owner")
+        );
+        for reason in ["", "  too short ", &"x".repeat(501)] {
+            assert_eq!(
+                checked_grant(&grant(&[event], reason)),
+                Err("give a reason of 10 to 500 characters")
+            );
+        }
+        assert_eq!(
+            checked_grant(&grant(&[event], "approved by\nthe owner")),
+            Err("write the reason on one line, without control characters")
+        );
+        assert_eq!(
+            checked_grant(&grant(&[], "approved by the owner")),
+            Err("name at least one event type")
+        );
+        assert!(
+            serde_json::from_value::<CapabilityGrant>(serde_json::json!({
+                "event_consume": [event],
+                "reason": "approved by the owner",
+                "event_publish": [event],
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_capabilities_answer_lists_what_waits() {
+        let view = capability_view(
+            "platform.contacts",
+            serde_json::json!({"event_consume": ["a.one.v1"]}),
+            serde_json::json!({"event_consume": ["a.one.v1", "a.two.v1"], "audit": true}),
+        );
+        assert_eq!(
+            view["pending"],
+            serde_json::json!({"event_consume": ["a.two.v1"]})
+        );
+        assert_eq!(view["plugin_id"], "platform.contacts");
+        let none = capability_view("p", serde_json::json!({}), serde_json::json!({}));
+        assert_eq!(none["pending"], serde_json::json!({"event_consume": []}));
     }
 
     fn permissions(values: &[&str]) -> BTreeSet<String> {
