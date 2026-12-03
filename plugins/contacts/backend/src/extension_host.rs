@@ -105,29 +105,19 @@ impl NativeExtensionHost for ContactsExtensionHost {
             return Err(ExtensionHostError::InvalidNamespace);
         }
         let mut tx = self.begin(tenant_id).await?;
-        // The old store takes no writes while the workspace's writes are
-        // frozen, so the purge is retried later; once the engine serves the
-        // workspace, the old store's values are no longer anyone's, and the
-        // engine retires the removed plugin's fields itself (ADR 0035 G6).
-        match crate::repository::locked_phase(&mut tx, tenant_id)
+        // While the workspace's writes are frozen for the final pass the
+        // old store takes no writes, so the purge fails and is retried.
+        // Otherwise it runs, on the engine too: the values were hidden
+        // already, and a rollback inside the window must not bring back a
+        // removed plugin's values past their retention (ADR 0012).
+        if crate::repository::locked_phase(&mut tx, tenant_id)
             .await
             .map_err(|error| ExtensionHostError::Storage(Box::new(error)))?
+            == Some(EngineMigrationPhase::Frozen)
         {
-            Some(EngineMigrationPhase::Engine) => {
-                tx.commit().await.map_err(storage)?;
-                return Ok(0);
-            }
-            Some(EngineMigrationPhase::Frozen) => {
-                return Err(ExtensionHostError::Storage(Box::new(
-                    crate::ContactsError::Migrating,
-                )));
-            }
-            Some(
-                EngineMigrationPhase::Legacy
-                | EngineMigrationPhase::Copying
-                | EngineMigrationPhase::Copied,
-            )
-            | None => {}
+            return Err(ExtensionHostError::Storage(Box::new(
+                crate::ContactsError::Migrating,
+            )));
         }
         let mut purged = 0;
         for (_, table) in HOSTED {

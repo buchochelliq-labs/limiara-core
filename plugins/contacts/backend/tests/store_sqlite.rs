@@ -92,7 +92,8 @@ async fn sqlite_writes_pause_while_a_workspace_migrates() {
         SQLITE_MIGRATIONS,
     ));
     let store: Arc<dyn ContactsStore> = Arc::new(SqliteContactsStore::new(databases));
-    conformance::writes_pause_while_migrating(store, uuid::Uuid::now_v7()).await;
+    conformance::writes_pause_while_migrating(store, uuid::Uuid::now_v7(), uuid::Uuid::now_v7())
+        .await;
 }
 
 #[tokio::test]

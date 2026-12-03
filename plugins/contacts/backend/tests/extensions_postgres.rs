@@ -452,7 +452,8 @@ async fn postgres_writes_pause_while_a_workspace_migrates() {
     let store: std::sync::Arc<dyn ContactsStore> =
         std::sync::Arc::new(PostgresContactsStore::new(pool));
     let tenant = new_tenant("Contacts write freeze").await;
-    conformance::writes_pause_while_migrating(store, tenant).await;
+    let other = new_tenant("Contacts not frozen").await;
+    conformance::writes_pause_while_migrating(store, tenant, other).await;
 }
 
 /// The freeze and the writes it pauses are ordered by the state row's

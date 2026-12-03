@@ -958,11 +958,18 @@ pub async fn export_activity(store: Arc<dyn ContactsStore>, report: &ExportRepor
 
 /// Writes pause while a workspace moves to the object engine (ADR 0035 §2,
 /// step 4): every Contacts write answers `Migrating` while the phase is
-/// `frozen` or `engine`, changes nothing, and reads go on; the earlier
-/// phases, and a freeze lifted after a failed verification, take writes.
-pub async fn writes_pause_while_migrating(store: Arc<dyn ContactsStore>, tenant: Uuid) {
+/// `frozen` or `engine`, changes nothing, and reads go on; another
+/// workspace keeps writing; the earlier phases, and a freeze lifted after
+/// a failed verification, take writes.
+pub async fn writes_pause_while_migrating(
+    store: Arc<dyn ContactsStore>,
+    tenant: Uuid,
+    other: Uuid,
+) {
     use contacts_plugin::store::Actor;
-    use contacts_plugin::{EngineMigration, EngineMigrationPhase, UpdatePerson};
+    use contacts_plugin::{
+        EngineMigration, EngineMigrationPhase, UpdateOrganisation, UpdatePerson,
+    };
 
     let a = service(&store, tenant);
     let set_phase = |phase: EngineMigrationPhase| {
@@ -994,6 +1001,19 @@ pub async fn writes_pause_while_migrating(store: Arc<dyn ContactsStore>, tenant:
         tags: Vec::new(),
         custom_fields: BTreeMap::new(),
     };
+    let contacts = Manifest::parse_toml(include_str!("../../../plugin.toml")).expect("Contacts");
+    let loyalty = Manifest::parse_toml(LOYALTY).expect("Loyalty");
+    let catalog = ExtensionCatalog::from_manifests([&contacts, &loyalty]);
+    let patch = |resource: &str, key: &str, value: Value| {
+        catalog
+            .validate_patch(
+                resource,
+                &BTreeMap::from([(key.to_owned(), value)]),
+                &|_: &str, _: &str| true,
+            )
+            .expect("patch")
+    };
+    let person_patch = patch(PERSON_RESOURCE, "example.loyalty.tier", json!("gold"));
 
     // No state row yet, then copying and copied: writes go on.
     let ada = a
@@ -1014,39 +1034,141 @@ pub async fn writes_pause_while_migrating(store: Arc<dyn ContactsStore>, tenant:
         )
         .await
         .expect("once copied");
+    let binned = a
+        .create_person(person("Binned Person", None), context())
+        .await
+        .expect("binned");
+    let binned = a
+        .delete_person(&binned.public_id, binned.version, context())
+        .await
+        .expect("delete");
+    let acme = a
+        .create_organisation(
+            CreateOrganisation {
+                name: "Acme".into(),
+                email: None,
+                telephone: None,
+                custom_fields: BTreeMap::new(),
+            },
+            context(),
+        )
+        .await
+        .expect("organisation");
+    let badge = a
+        .create_definition(definition_input(), context())
+        .await
+        .expect("definition");
 
     for phase in [EngineMigrationPhase::Frozen, EngineMigrationPhase::Engine] {
         set_phase(phase).await;
-        assert!(
-            matches!(
-                a.create_person(person("Grace Hopper", None), context())
-                    .await,
-                Err(ContactsError::Migrating)
-            ),
-            "create in {phase:?}"
+        let refused = |result: Result<(), ContactsError>, what: &str| {
+            assert!(
+                matches!(result, Err(ContactsError::Migrating)),
+                "{what} in {phase:?}: {result:?}"
+            );
+        };
+        refused(
+            a.create_person(person("Grace Hopper", None), context())
+                .await
+                .map(drop),
+            "create person",
         );
-        assert!(
-            matches!(
-                a.update_person(&ada.public_id, update(ada.version, "Changed"), context())
-                    .await,
-                Err(ContactsError::Migrating)
-            ),
-            "update in {phase:?}"
+        refused(
+            a.update_person(&ada.public_id, update(ada.version, "Changed"), context())
+                .await
+                .map(drop),
+            "update person",
         );
-        assert!(
-            matches!(
-                a.archive_person(&ada.public_id, ada.version, context())
-                    .await,
-                Err(ContactsError::Migrating)
-            ),
-            "archive in {phase:?}"
+        // Admitted before anything else: a stale version is not even read.
+        refused(
+            a.update_person(&ada.public_id, update(ada.version - 1, "Stale"), context())
+                .await
+                .map(drop),
+            "stale update",
         );
-        assert!(
-            matches!(
-                a.create_definition(definition_input(), context()).await,
-                Err(ContactsError::Migrating)
-            ),
-            "definition in {phase:?}"
+        refused(
+            a.archive_person(&ada.public_id, ada.version, context())
+                .await
+                .map(drop),
+            "archive person",
+        );
+        refused(
+            a.delete_person(&ada.public_id, ada.version, context())
+                .await
+                .map(drop),
+            "delete person",
+        );
+        refused(
+            a.undelete_person(&binned.public_id, binned.version, context())
+                .await
+                .map(drop),
+            "undelete person",
+        );
+        refused(
+            a.update_person_extensions(&ada.public_id, ada.version, &person_patch, context())
+                .await
+                .map(drop),
+            "person extensions",
+        );
+        refused(
+            a.create_organisation(
+                CreateOrganisation {
+                    name: "Globex".into(),
+                    email: None,
+                    telephone: None,
+                    custom_fields: BTreeMap::new(),
+                },
+                context(),
+            )
+            .await
+            .map(drop),
+            "create organisation",
+        );
+        refused(
+            a.update_organisation(
+                &acme.public_id,
+                UpdateOrganisation {
+                    expected_version: acme.version,
+                    name: "Acme Renamed".into(),
+                    email: None,
+                    telephone: None,
+                    custom_fields: BTreeMap::new(),
+                },
+                context(),
+            )
+            .await
+            .map(drop),
+            "update organisation",
+        );
+        refused(
+            a.delete_organisation(&acme.public_id, acme.version, context())
+                .await
+                .map(drop),
+            "delete organisation",
+        );
+        refused(
+            a.create_definition(
+                CreateCustomFieldDefinition {
+                    api_name: "second_badge__c".into(),
+                    ..definition_input()
+                },
+                context(),
+            )
+            .await
+            .map(drop),
+            "create definition",
+        );
+        refused(
+            a.disable_definition(badge.id, badge.version, context())
+                .await
+                .map(drop),
+            "disable definition",
+        );
+        refused(
+            a.archive_definition(badge.id, badge.version, context())
+                .await
+                .map(drop),
+            "archive definition",
         );
         // Reads go on, and nothing moved.
         let read = a.get_person(&ada.public_id).await.expect("read");
@@ -1054,11 +1176,24 @@ pub async fn writes_pause_while_migrating(store: Arc<dyn ContactsStore>, tenant:
             (read.version, read.full_name.as_str()),
             (ada.version, "Ada Lovelace")
         );
-        assert!(a
+        let read = a.get_organisation(&acme.public_id).await.expect("read");
+        assert_eq!((read.version, read.name.as_str()), (acme.version, "Acme"));
+        let definitions = a
             .list_definitions(ContactCustomFieldTarget::Person)
             .await
-            .expect("definitions")
-            .is_empty());
+            .expect("definitions");
+        assert_eq!(
+            definitions
+                .iter()
+                .map(|definition| (definition.id, definition.version))
+                .collect::<Vec<_>>(),
+            vec![(badge.id, badge.version)]
+        );
+        // Another workspace is not paused.
+        service(&store, other)
+            .create_person(person("Elsewhere", None), context())
+            .await
+            .unwrap_or_else(|error| panic!("other workspace in {phase:?}: {error:?}"));
     }
 
     // A failed verification lifts the freeze: writes go on again.
@@ -1066,7 +1201,7 @@ pub async fn writes_pause_while_migrating(store: Arc<dyn ContactsStore>, tenant:
     a.update_person(&ada.public_id, update(ada.version, "Ada King"), context())
         .await
         .expect("after the freeze");
-    a.create_definition(definition_input(), context())
+    a.disable_definition(badge.id, badge.version, context())
         .await
         .expect("definition after the freeze");
 }

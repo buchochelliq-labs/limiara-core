@@ -729,7 +729,6 @@ async fn contacts_recycle_bin_purge_skips_a_migrating_workspace() {
         .delete_person(&expired.public_id, expired.version, context())
         .await
         .expect("delete");
-    age_deletion(&harness.app, TENANT_A, "people", &expired.public_id, 16).await;
     let jobs = std::slice::from_ref(&harness.purge_job);
     assert!(reconcile_jobs(&harness.worker, jobs, &harness.metrics).await);
     let run = || async {
@@ -745,9 +744,35 @@ async fn contacts_recycle_bin_purge_skips_a_migrating_workspace() {
         .expect("run purge");
     };
 
+    let purged_total = || async {
+        let mut tx = platform_db::begin_plugin_tx(&harness.app, TENANT_A, CONTACTS)
+            .await
+            .expect("tenant tx");
+        let checkpoint: Option<Value> = sqlx::query_scalar(
+            "SELECT checkpoint FROM plugin_job_schedules WHERE plugin_id = $1 AND job_id = $2",
+        )
+        .bind(CONTACTS)
+        .bind(RECYCLE_BIN_PURGE_JOB_ID)
+        .fetch_optional(&mut *tx)
+        .await
+        .expect("checkpoint");
+        tx.commit().await.expect("commit");
+        checkpoint
+            .and_then(|checkpoint| checkpoint["purged_total"].as_u64())
+            .unwrap_or(0)
+    };
+    // A first run in an earlier phase records the total so far; the
+    // person is not yet past the window.
+    harness.set_phase(TENANT_A, None).await;
+    run().await;
+    let before = purged_total().await;
+    age_deletion(&harness.app, TENANT_A, "people", &expired.public_id, 16).await;
+
     for phase in ["frozen", "engine"] {
         harness.set_phase(TENANT_A, Some(phase)).await;
         run().await;
+        // A skipped run keeps the running total.
+        assert_eq!(purged_total().await, before, "total while {phase}");
         let kept = service
             .read_person(&expired.public_id, true)
             .await

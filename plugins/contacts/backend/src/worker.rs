@@ -474,7 +474,14 @@ impl ScheduledJob for RecycleBinPurgeJob {
         // recycle bin (ADR 0035 G2).
         match crate::repository::admit_write(transaction, claim.tenant_id).await {
             Ok(()) => {}
-            Err(crate::ContactsError::Migrating) => return Ok(json!({ "skipped": "migrating" })),
+            Err(crate::ContactsError::Migrating) => {
+                return Ok(json!({
+                    "purged_total": claim.checkpoint.get("purged_total").and_then(Value::as_u64).unwrap_or(0),
+                    "last_people": 0,
+                    "last_organisations": 0,
+                    "skipped": "migrating",
+                }))
+            }
             Err(_) => return Err(database()),
         }
         let organisations: Vec<Uuid> = sqlx::query_scalar(

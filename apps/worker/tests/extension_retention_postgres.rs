@@ -396,13 +396,13 @@ async fn set_phase(app: &PgPool, tenant_id: Uuid, phase: &str) {
     tx.commit().await.expect("commit");
 }
 
-/// The old store takes no writes while a workspace's writes are frozen or
-/// once the engine serves it (ADR 0035 §2): a frozen workspace's purge
-/// fails, to be retried; one on the engine purges nothing from the old
-/// store; back in an earlier phase, the purge removes the values again.
+/// The old store takes no writes while a workspace's writes are frozen for
+/// the final pass (ADR 0035 §2), so a frozen workspace's purge fails, to be
+/// retried; on the engine the purge still clears the old store, so a
+/// rollback cannot bring the values back past their retention.
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
-async fn the_contacts_purge_leaves_a_migrating_workspace_alone() {
+async fn the_contacts_purge_waits_for_a_frozen_workspace() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
     let tenant = Uuid::now_v7();
@@ -419,21 +419,14 @@ async fn the_contacts_purge_leaves_a_migrating_workspace_alone() {
         .purge_extension_namespace(tenant, LOYALTY)
         .await
         .is_err());
+    let stored = stored_extensions(&migrator, tenant, &person).await;
+    assert!(stored.get(LOYALTY).is_some(), "{stored}");
+
     set_phase(&app, tenant, "engine").await;
     assert_eq!(
         host.purge_extension_namespace(tenant, LOYALTY)
             .await
             .expect("engine"),
-        0
-    );
-    let stored = stored_extensions(&migrator, tenant, &person).await;
-    assert!(stored.get(LOYALTY).is_some(), "{stored}");
-
-    set_phase(&app, tenant, "copied").await;
-    assert_eq!(
-        host.purge_extension_namespace(tenant, LOYALTY)
-            .await
-            .expect("copied"),
         1
     );
     let stored = stored_extensions(&migrator, tenant, &person).await;
