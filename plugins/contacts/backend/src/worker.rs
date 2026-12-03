@@ -17,7 +17,6 @@ use platform_events::EventEnvelope;
 use platform_id::PublicId;
 use platform_inbox::{ConsumerId, EventHandler, HandlerFailure};
 use platform_jobs::{ClaimedJob, JobFailure, ScheduledJob};
-use platform_objects::store::FieldReader;
 use plugin_contract::{Manifest, ManifestError};
 use plugin_runtime_native::{NativeConsumer, NativeJob, NativeWorkerPlugin};
 use serde::Deserialize;
@@ -51,16 +50,12 @@ const MANIFEST: &str = include_str!("../../plugin.toml");
 /// The Contacts worker plugin: its manifest plus linked implementations.
 pub struct ContactsWorkerPlugin {
     manifest: Manifest,
-    fields: Arc<dyn FieldReader>,
 }
 
 impl ContactsWorkerPlugin {
-    /// `fields` reads, and only reads, the engine fields the engine-events
-    /// consumer's events name.
-    pub fn new(fields: Arc<dyn FieldReader>) -> Result<Self, ManifestError> {
+    pub fn new() -> Result<Self, ManifestError> {
         Ok(Self {
             manifest: Manifest::parse_toml(MANIFEST)?,
-            fields,
         })
     }
 }
@@ -76,10 +71,7 @@ impl NativeWorkerPlugin for ContactsWorkerPlugin {
                 ACTIVITY_TIMELINE_CONSUMER_ID,
                 Arc::new(ActivityTimelineConsumer),
             ),
-            (
-                ENGINE_EVENTS_CONSUMER_ID,
-                Arc::new(EngineEventsConsumer::new(self.fields.clone())),
-            ),
+            (ENGINE_EVENTS_CONSUMER_ID, Arc::new(EngineEventsConsumer)),
         ];
         handlers
             .into_iter()
@@ -232,9 +224,7 @@ impl EventHandler for ActivityTimelineConsumer {
 ///
 /// Only events from the engine itself are taken. Events for other objects
 /// are acknowledged and dropped.
-pub struct EngineEventsConsumer {
-    fields: Arc<dyn FieldReader>,
-}
+pub struct EngineEventsConsumer;
 
 /// The engine field event payload: the object, the field, its id (absent
 /// from events published before the engine named it) and its version.
@@ -309,11 +299,6 @@ impl EventHandler for EngineEventsConsumer {
 }
 
 impl EngineEventsConsumer {
-    /// The consumer, reading the fields events name through `fields`.
-    pub fn new(fields: Arc<dyn FieldReader>) -> Self {
-        Self { fields }
-    }
-
     /// Publishes the v1 definition event for an engine field event.
     async fn definition_event(
         &self,
@@ -340,11 +325,16 @@ impl EngineEventsConsumer {
         if !served {
             return Ok(());
         }
-        let field = self
-            .fields
-            .field(event.tenant_id, &payload.object, &payload.field)
-            .await
-            .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
+        // Read in the inbox's own transaction: no second connection, and
+        // the read stays in Contacts' execution context.
+        let field = platform_objects::store::postgres::field_in_transaction(
+            transaction,
+            event.tenant_id,
+            &payload.object,
+            &payload.field,
+        )
+        .await
+        .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
         let Some(field) = field else {
             // Deleted since: nothing a v1 client could still read.
             return Ok(());
@@ -570,22 +560,6 @@ mod tests {
     use platform_inbox::HandlerFailureKind;
     use plugin_runtime_native::verify_worker_plugin;
 
-    /// A field reader the contribution checks never reach.
-    struct NoStore;
-
-    #[async_trait]
-    impl FieldReader for NoStore {
-        async fn field(
-            &self,
-            _tenant_id: Uuid,
-            _object: &str,
-            _field: &str,
-        ) -> Result<Option<platform_objects::FieldDefinition>, platform_objects::ObjectError>
-        {
-            Err(platform_objects::ObjectError::Invariant)
-        }
-    }
-
     #[test]
     fn published_events_keep_the_engine_event_s_context_and_time() {
         let mut engine = EventEnvelope::with_context(
@@ -615,8 +589,7 @@ mod tests {
 
     #[test]
     fn linked_contributions_match_the_contacts_manifest() {
-        let plugin =
-            ContactsWorkerPlugin::new(Arc::new(NoStore)).expect("Contacts manifest parses");
+        let plugin = ContactsWorkerPlugin::new().expect("Contacts manifest parses");
         verify_worker_plugin(&plugin).expect("implementations match declarations");
         let declared = &plugin.manifest().worker.consumers[0];
         for event in &declared.events {
@@ -696,8 +669,7 @@ mod tests {
         assert_eq!(contacts_entity("custom:invoice"), None);
         // Every engine record event the consumer is declared for has a
         // mapping; the field events go to the definition events instead.
-        let plugin =
-            ContactsWorkerPlugin::new(Arc::new(NoStore)).expect("Contacts manifest parses");
+        let plugin = ContactsWorkerPlugin::new().expect("Contacts manifest parses");
         let declared = plugin
             .manifest()
             .worker

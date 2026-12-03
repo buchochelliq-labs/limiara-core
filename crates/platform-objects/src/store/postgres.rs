@@ -46,6 +46,31 @@ impl ObjectStore for PostgresObjectStore {
     }
 }
 
+/// One active field of a workspace's object, read through the caller's own
+/// transaction, which must already be in the workspace (`app.tenant_id`).
+/// It only reads, so a plugin's consumer can call it in its own transaction
+/// and execution context: it needs no connection of its own and never acts
+/// as the engine.
+pub async fn field_in_transaction(
+    connection: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    object: &str,
+    field: &str,
+) -> Result<Option<FieldDefinition>, ObjectError> {
+    let row = sqlx::query(&format!(
+        "SELECT {FIELD_COLUMNS} {FIELD_FROM} \
+         JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
+         WHERE f.tenant_id = $1 AND o.api_name = $2 AND f.api_name = $3 \
+           AND f.status = 'active' AND NOT f.suspended"
+    ))
+    .bind(tenant_id)
+    .bind(object)
+    .bind(field)
+    .fetch_optional(connection)
+    .await?;
+    row.as_ref().map(field_from_row).transpose()
+}
+
 struct PostgresObjectTx {
     tx: Transaction<'static, Postgres>,
     tenant_id: Uuid,

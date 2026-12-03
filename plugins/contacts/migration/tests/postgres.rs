@@ -35,7 +35,15 @@ async fn postgres_workspace() {
             .await
             .expect("tenant");
     }
-    let app_for_events = app.clone();
+    // The engine-events consumer runs on a pool of one connection: it must
+    // need nothing but the inbox's own transaction, as the worker's
+    // smallest supported pool (`max_connections: 1`) allows.
+    let app_for_events = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect(&std::env::var("PLATFORM_TEST_DATABASE_URL").expect("database url"))
+        .await
+        .expect("connect");
     let store: Arc<dyn ContactsStore> = Arc::new(PostgresContactsStore::new(app.clone()));
     let objects: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
     // Activity goes in as the worker's projection writes it: in the
@@ -74,10 +82,10 @@ async fn postgres_workspace() {
         },
     );
     let translate: conformance::Translate = Some(Arc::new({
-        let (app, migrator, objects) = (app_for_events, migrator.clone(), objects.clone());
+        let (app, migrator) = (app_for_events, migrator.clone());
         move |tenant| {
-            let (app, migrator, objects) = (app.clone(), migrator.clone(), objects.clone());
-            Box::pin(async move { translate(&app, &migrator, objects, tenant).await })
+            let (app, migrator) = (app.clone(), migrator.clone());
+            Box::pin(async move { translate(&app, &migrator, tenant).await })
         }
     }));
     conformance::run(
@@ -98,7 +106,6 @@ async fn postgres_workspace() {
 async fn translate(
     app: &sqlx::PgPool,
     migrator: &sqlx::PgPool,
-    objects: Arc<dyn ObjectStore>,
     tenant: Uuid,
 ) -> Vec<(String, serde_json::Value, Uuid)> {
     use platform_inbox::EventHandler;
@@ -112,9 +119,7 @@ async fn translate(
     .fetch_all(migrator)
     .await
     .expect("engine events");
-    let consumer = contacts_plugin::worker::EngineEventsConsumer::new(Arc::new(
-        platform_objects::store::StoreFieldReader::new(objects),
-    ));
+    let consumer = contacts_plugin::worker::EngineEventsConsumer;
     let mut handled = Vec::new();
     for envelope in engine {
         let event: platform_events::EventEnvelope =
