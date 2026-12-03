@@ -40,7 +40,7 @@ Primary sources:
 - [Attio: Attio on mobile](https://attio.com/help/reference/tools-and-extensions/attio-on-mobile)
 - [Twenty: Layout overview](https://docs.twenty.com/user-guide/layout/overview)
 - [Twenty: Record pages](https://docs.twenty.com/user-guide/layout/capabilities/record-pages)
-- [folk: Search and organise contacts](https://help.folk.app/en/articles/6819356-search-organize-contacts)
+- [folk: FAQ Database (search and adding contacts to groups)](https://help.folk.app/en/articles/8174482-faq-database)
 - [folk: Contacts list and search on mobile](https://help.folk.app/en/articles/15178813-contacts-list-search-on-mobile)
 - [folk: People and company profiles on mobile](https://help.folk.app/en/articles/15179426-people-company-profiles-on-mobile)
 - [Pipedrive: Contacts — people and organisations](https://support.pipedrive.com/en/article/contacts-people-and-organizations)
