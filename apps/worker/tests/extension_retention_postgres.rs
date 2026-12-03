@@ -377,3 +377,59 @@ async fn removed_extensions_are_retained_then_purged_per_tenant_and_namespace() 
         ("removed".into(), true, false)
     );
 }
+
+/// Sets a workspace's Contacts migration phase as the migration tool does.
+async fn set_phase(app: &PgPool, tenant_id: Uuid, phase: &str) {
+    let mut tx = platform_db::begin_plugin_tx(app, tenant_id, "platform.contacts")
+        .await
+        .expect("Contacts tx");
+    sqlx::query(
+        "INSERT INTO p_contacts.engine_migration (tenant_id, phase) VALUES ($1, $2) \
+         ON CONFLICT (tenant_id) DO UPDATE SET phase = EXCLUDED.phase, \
+           version = p_contacts.engine_migration.version + 1, updated_at = now()",
+    )
+    .bind(tenant_id)
+    .bind(phase)
+    .execute(&mut *tx)
+    .await
+    .expect("phase");
+    tx.commit().await.expect("commit");
+}
+
+/// The old store takes no writes while a workspace's writes are frozen for
+/// the final pass (ADR 0035 §2), so a frozen workspace's purge fails, to be
+/// retried; on the engine the purge still clears the old store, so a
+/// rollback cannot bring the values back past their retention.
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn the_contacts_purge_waits_for_a_frozen_workspace() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Migrating extensions')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let person = person_with_values(&app, tenant).await;
+    let host = ContactsExtensionHost::new(app.clone());
+
+    set_phase(&app, tenant, "frozen").await;
+    assert!(host
+        .purge_extension_namespace(tenant, LOYALTY)
+        .await
+        .is_err());
+    let stored = stored_extensions(&migrator, tenant, &person).await;
+    assert!(stored.get(LOYALTY).is_some(), "{stored}");
+
+    set_phase(&app, tenant, "engine").await;
+    assert_eq!(
+        host.purge_extension_namespace(tenant, LOYALTY)
+            .await
+            .expect("engine"),
+        1
+    );
+    let stored = stored_extensions(&migrator, tenant, &person).await;
+    assert!(stored.get(LOYALTY).is_none(), "{stored}");
+    assert!(stored.get("example.other").is_some(), "{stored}");
+}

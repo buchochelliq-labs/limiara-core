@@ -1484,7 +1484,26 @@ fn error_response(error: ContactsError) -> Response {
             tracing::error!("contacts data invariant failed");
             unavailable()
         }
+        ContactsError::Migrating => migrating(),
     }
+}
+
+/// Seconds a client waits before retrying a write the migration paused;
+/// the pause normally lasts seconds (ADR 0035 §2, step 4).
+const MIGRATING_RETRY_AFTER_SECONDS: u64 = 5;
+
+fn migrating() -> Response {
+    let mut response = problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "contacts.migrating",
+        "contacts are moving to a new store; retry shortly",
+        Vec::new(),
+    );
+    response.headers_mut().insert(
+        axum::http::header::RETRY_AFTER,
+        axum::http::HeaderValue::from(MIGRATING_RETRY_AFTER_SECONDS),
+    );
+    response
 }
 
 fn unavailable() -> Response {
@@ -1647,5 +1666,25 @@ mod tests {
                 Err(ContactsError::Validation(_))
             ));
         }
+    }
+
+    #[test]
+    fn writes_paused_by_a_migration_answer_retry_after() {
+        let response = error_response(ContactsError::Migrating);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("5")
+        );
+        let body = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(axum::body::to_bytes(response.into_body(), 4096))
+            .expect("body");
+        let body: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(body["code"], json!("contacts.migrating"));
     }
 }

@@ -192,6 +192,12 @@ entries contain stable `field`, `code`, and `detail` properties. Storage faults
 return a generic `503 contacts.unavailable` response and do not disclose SQL or
 tenant details.
 
+While a workspace's records move to the object engine, Contacts writes pause:
+creates, updates, archives, deletions, restores from the recycle bin,
+extension-value writes and custom-field definition writes answer `503
+contacts.migrating` with a `Retry-After` header, normally for seconds, while
+reads go on. A retried write is served by the engine once the move is done.
+
 ## Moving to the object engine
 
 **Status:** experimental; cutover arrives with slice 5 of

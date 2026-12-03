@@ -94,7 +94,7 @@ impl ContactsService {
                 .apply(&mut extension_values)
                 .map_err(map_extension_error)?;
         }
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let definitions = tx
             .definitions(tenant_id, ContactCustomFieldTarget::Person)
             .await?;
@@ -192,7 +192,7 @@ impl ContactsService {
         let tenant_id = authorized.tenant_id;
         require_public_id(public_id, "per")?;
         validate_person_update(&input)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let current = tx.get_person(tenant_id, public_id, false).await?;
         let definitions = tx
             .definitions(tenant_id, ContactCustomFieldTarget::Person)
@@ -251,7 +251,7 @@ impl ContactsService {
         let tenant_id = authorized.tenant_id;
         require_public_id(public_id, "per")?;
         validate_expected_version(expected_version)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let person = tx
             .archive_person(tenant_id, public_id, expected_version)
             .await?;
@@ -300,7 +300,7 @@ impl ContactsService {
         let tenant_id = authorized.tenant_id;
         require_public_id(public_id, "per")?;
         validate_expected_version(expected_version)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let person = tx
             .set_person_deleted(tenant_id, public_id, expected_version, deleted)
             .await?;
@@ -336,7 +336,7 @@ impl ContactsService {
         let authorized = self.authorize(ContactsOperation::CreateOrganisation)?;
         let tenant_id = authorized.tenant_id;
         validate_organisation(&input)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let definitions = tx
             .definitions(tenant_id, ContactCustomFieldTarget::Organisation)
             .await?;
@@ -414,7 +414,7 @@ impl ContactsService {
         let tenant_id = authorized.tenant_id;
         require_public_id(public_id, "org")?;
         validate_organisation_update(&input)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let current = tx.get_organisation(tenant_id, public_id, false).await?;
         let definitions = tx
             .definitions(tenant_id, ContactCustomFieldTarget::Organisation)
@@ -457,7 +457,7 @@ impl ContactsService {
         let tenant_id = authorized.tenant_id;
         require_public_id(public_id, "org")?;
         validate_expected_version(expected_version)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let organisation = tx
             .archive_organisation(tenant_id, public_id, expected_version)
             .await?;
@@ -506,7 +506,7 @@ impl ContactsService {
         let tenant_id = authorized.tenant_id;
         require_public_id(public_id, "org")?;
         validate_expected_version(expected_version)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let organisation = tx
             .set_organisation_deleted(tenant_id, public_id, expected_version, deleted)
             .await?;
@@ -553,7 +553,7 @@ impl ContactsService {
         require_public_id(public_id, "per")?;
         validate_expected_version(expected_version)?;
         require_patch_target(patch, PERSON_RESOURCE)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let current = tx.get_person(tenant_id, public_id, false).await?;
         if current.archived_at.is_some() || current.version != expected_version {
             return Err(ContactsError::VersionConflict);
@@ -587,7 +587,7 @@ impl ContactsService {
         require_public_id(public_id, "org")?;
         validate_expected_version(expected_version)?;
         require_patch_target(patch, ORGANISATION_RESOURCE)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let current = tx.get_organisation(tenant_id, public_id, false).await?;
         if current.archived_at.is_some() || current.version != expected_version {
             return Err(ContactsError::VersionConflict);
@@ -616,7 +616,7 @@ impl ContactsService {
         let authorized = self.authorize(ContactsOperation::CreateDefinition)?;
         let tenant_id = authorized.tenant_id;
         validate_custom_field_definition(&input)?;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let definition = tx
             .insert_definition(tenant_id, &input)
             .await
@@ -672,7 +672,7 @@ impl ContactsService {
     ) -> Result<ContactCustomFieldDefinition, ContactsError> {
         let authorized = self.authorize(ContactsOperation::UpdateDefinition)?;
         let tenant_id = authorized.tenant_id;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let existing = tx.get_definition(tenant_id, id).await?;
         validate_custom_field_definition_update(&existing, &input)?;
         let definition = tx.update_definition(tenant_id, id, &input).await?;
@@ -719,7 +719,7 @@ impl ContactsService {
     ) -> Result<ContactCustomFieldDefinition, ContactsError> {
         validate_expected_version(expected_version)?;
         let tenant_id = authorized.tenant_id;
-        let mut tx = self.begin(tenant_id).await?;
+        let mut tx = self.begin_write(tenant_id).await?;
         let definition = tx
             .set_definition_status(tenant_id, id, expected_version, archive)
             .await?;
@@ -741,6 +741,10 @@ impl ContactsService {
         context: ContactsMutationContext,
         mutation: ContactsMutation<'_>,
     ) -> Result<(), ContactsError> {
+        // Every write leaves its evidence here, so this also catches a write
+        // that did not begin with `begin_write`; within one transaction the
+        // admission is already held and this is a no-op.
+        tx.admit_write(authorized.tenant_id).await?;
         let records = mutation
             .records(EvidenceContext::new(
                 authorized.actor_id,
@@ -749,6 +753,15 @@ impl ContactsService {
             ))
             .map_err(|_| ContactsError::Invariant)?;
         tx.append_evidence(&records.audit, &records.event).await
+    }
+
+    /// Begins a write to the old store, admitted before anything else so a
+    /// paused workspace answers `Migrating` first and a write never holds
+    /// record locks while it waits for a freeze.
+    async fn begin_write(&self, tenant_id: Uuid) -> Result<Box<dyn ContactsTx>, ContactsError> {
+        let mut tx = self.begin(tenant_id).await?;
+        tx.admit_write(tenant_id).await?;
+        Ok(tx)
     }
 
     async fn begin(&self, tenant_id: Uuid) -> Result<Box<dyn ContactsTx>, ContactsError> {

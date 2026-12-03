@@ -1430,6 +1430,15 @@ impl ContactsTx for SqliteContactsTx {
         row.as_ref().map(engine_migration_from_row).transpose()
     }
 
+    async fn admit_write(&mut self, tenant_id: Uuid) -> Result<(), ContactsError> {
+        // BEGIN IMMEDIATE holds the workspace file's write lock, so the
+        // phase cannot change before this transaction ends.
+        match self.engine_migration(tenant_id).await? {
+            None => Ok(()),
+            Some(state) => crate::repository::admit_phase(state.phase),
+        }
+    }
+
     async fn save_engine_migration(
         &mut self,
         tenant_id: Uuid,

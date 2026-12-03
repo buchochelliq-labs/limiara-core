@@ -270,5 +270,12 @@ pub trait ContactsTx: Send {
         expected_version: Option<i64>,
     ) -> Result<EngineMigration, ContactsError>;
 
+    /// Admits a write to the old store in this transaction, or answers
+    /// `Migrating` when the workspace's writes are frozen or the engine
+    /// serves it. On PostgreSQL the state row stays share-locked until the
+    /// transaction ends, so a freeze waits for writes already admitted; on
+    /// SQLite the transaction already holds the workspace's write lock.
+    async fn admit_write(&mut self, tenant_id: Uuid) -> Result<(), ContactsError>;
+
     async fn commit(self: Box<Self>) -> Result<(), ContactsError>;
 }

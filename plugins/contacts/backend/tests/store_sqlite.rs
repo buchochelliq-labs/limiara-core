@@ -85,6 +85,18 @@ async fn record_stamps_upgrade_existing_workspace_files() {
 }
 
 #[tokio::test]
+async fn sqlite_writes_pause_while_a_workspace_migrates() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ContactsStore> = Arc::new(SqliteContactsStore::new(databases));
+    conformance::writes_pause_while_migrating(store, uuid::Uuid::now_v7(), uuid::Uuid::now_v7())
+        .await;
+}
+
+#[tokio::test]
 async fn sqlite_store_exports_a_workspace_for_the_engine() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(
