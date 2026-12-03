@@ -237,13 +237,15 @@ an area) apply at once.
   holder for the last 30 days: a member who held the duty at any time in
   that window counts as a holder, and elevated and break-glass holders
   never count. Until 30 days after the last other holder was removed, a
-  request waits for an approver. In such a workspace the requester may instead
-  **force** the change through at once: they re-authenticate (a fresh
+  request waits for an approver. In a workspace the 24-hour path is open
+  to, and only there, the requester may instead **force** the change
+  through at once: they re-authenticate (a fresh
   sign-in with the identity provider, not the session they already
   have), confirm the effective-access change shown to them, and give a
   reason. A forced change is marked as forced in the security log, and
   every owner and security administrator is notified. Forcing is never
-  available where another holder could approve.
+  available where another holder could approve, nor within 30 days of
+  the last other holder's removal.
 - Automations, validation rules, lookup filters and formulas run with
   full access (G5), so one written by a member with the schema duty or
   `customise` could copy a protected value into an unprotected field. So
