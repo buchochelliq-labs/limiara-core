@@ -782,6 +782,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         admin.clone(),
         keeper.clone(),
         service(&store, ObjectCaller::system(tenant)),
+        service(&store, caller(tenant, Uuid::now_v7(), &[], &[])),
     ] {
         assert!(matches!(
             refused
@@ -796,10 +797,20 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("granted while dormant");
     assert_eq!(granted.access, reader);
+    let metadata_version = || async {
+        admin
+            .list_changes(None, Some(1), None)
+            .await
+            .expect("changes")
+            .metadata_version
+    };
+    let before = metadata_version().await;
     let widened = migrator
         .grant_imported_object_permission("example.vault:safe", role, writer, context())
         .await
         .expect("widened");
+    let after = metadata_version().await;
+    assert!(after > before, "a grant is a metadata change");
     assert_eq!(
         widened.access,
         AccessFlags {
@@ -818,6 +829,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
             .access,
         widened.access,
         "asking again takes nothing away"
+    );
+    assert_eq!(
+        metadata_version().await,
+        after,
+        "a grant that changes nothing writes nothing"
     );
     assert!(matches!(
         migrator

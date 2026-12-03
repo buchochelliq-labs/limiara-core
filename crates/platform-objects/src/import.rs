@@ -613,8 +613,8 @@ impl ObjectService {
     /// the object stays, so asking again, or after an administrator's own
     /// grant, takes nothing away. Answers the role's access as it now is;
     /// when nothing changes it writes nothing. The kernel verifies the role
-    /// belongs to the workspace before calling. Only the kernel's migrator
-    /// may call it.
+    /// belongs to the workspace, and decides which grants a role gets,
+    /// before calling. Only the kernel's migrator may call it.
     pub async fn grant_imported_object_permission(
         &self,
         api_name: &str,
@@ -626,6 +626,10 @@ impl ObjectService {
             return Err(ObjectError::PermissionDenied);
         }
         let mut tx = self.begin().await?;
+        // Held until commit, as an administrator's change takes it, so a
+        // revoke cannot land between reading the role's access and adding
+        // to it.
+        tx.lock_metadata().await?;
         let object = tx
             .object_by_api_name(api_name)
             .await?

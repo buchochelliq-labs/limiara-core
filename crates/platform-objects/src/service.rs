@@ -1581,6 +1581,8 @@ impl ObjectService {
     ) -> Result<RolePermission, ObjectError> {
         self.caller.require_manage()?;
         let mut tx = self.begin().await?;
+        // Serialises with the migrator's grants, which read before writing.
+        tx.lock_metadata().await?;
         let object = self.active_object(tx.as_mut(), api_name).await?;
         let permission = RolePermission {
             role_id,
