@@ -230,9 +230,12 @@ an area) apply at once.
   approval, and nor can a request no other holder may approve (every
   other holder holds a role it widens). The request then applies after 24
   hours unless cancelled, with every owner and security administrator
-  notified when it is made; the count of holders leaves out elevated and
-  break-glass holders and any holder removed in the last 30 days, so it
-  cannot be arranged. In such a workspace the requester may instead
+  notified when it is made. So that this cannot be arranged by removing
+  the other holders, it is open only to a workspace that has had no other
+  holder for the last 30 days: a member who held the duty at any time in
+  that window counts as a holder, and elevated and break-glass holders
+  never count. Until 30 days after the last other holder was removed, a
+  request waits for an approver. In such a workspace the requester may instead
   **force** the change through at once: they re-authenticate (a fresh
   sign-in with the identity provider, not the session they already
   have), confirm the effective-access change shown to them, and give a
