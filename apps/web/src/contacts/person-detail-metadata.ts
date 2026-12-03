@@ -105,6 +105,7 @@ function activityTitle(action: string) {
   if (action === 'created') return 'Person created';
   if (action === 'updated') return 'Person updated';
   if (action === 'archived') return 'Person archived';
+  if (action === 'unarchived') return 'Person restored from the archive';
   if (action === 'deleted') return 'Person moved to the recycle bin';
   if (action === 'undeleted') return 'Person restored from the recycle bin';
   return action.replace(/[-_]/g, ' ').replace(/^./, first => first.toUpperCase());

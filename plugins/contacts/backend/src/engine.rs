@@ -115,6 +115,55 @@ impl EngineContacts {
         Ok(self.organisation(record))
     }
 
+    /// A person's v1 activity timeline: the engine's activity for the
+    /// record (ADR 0017, "Record activity"), newest first, at most v1's
+    /// page. As in v1, a person in the recycle bin has none to show.
+    pub async fn person_activity(
+        &self,
+        public_id: &str,
+    ) -> Result<Vec<crate::ActivityEntry>, ContactsError> {
+        self.read_person(public_id, false).await?;
+        self.activity(PERSON_OBJECT, public_id).await
+    }
+
+    /// An organisation's v1 activity timeline, as for people.
+    pub async fn organisation_activity(
+        &self,
+        public_id: &str,
+    ) -> Result<Vec<crate::ActivityEntry>, ContactsError> {
+        self.read_organisation(public_id, false).await?;
+        self.activity(ORGANISATION_OBJECT, public_id).await
+    }
+
+    /// The record's activity as v1 entries: each write's id (a migrated
+    /// entry keeps its Contacts event id), what it did, the version it left
+    /// the record at, who made it and when. Read as the member, so a record
+    /// they cannot see has none.
+    async fn activity(
+        &self,
+        object: &str,
+        public_id: &str,
+    ) -> Result<Vec<crate::ActivityEntry>, ContactsError> {
+        let limit =
+            u16::try_from(crate::ACTIVITY_PAGE_LIMIT).map_err(|_| ContactsError::Invariant)?;
+        let page = self
+            .objects
+            .record_activity(object, public_id, None, Some(limit))
+            .await
+            .map_err(engine_error)?;
+        Ok(page
+            .entries
+            .into_iter()
+            .map(|entry| crate::ActivityEntry {
+                event_id: entry.id,
+                action: entry.kind.as_str().to_owned(),
+                entity_version: entry.version,
+                actor_id: entry.changed_by,
+                occurred_at: entry.changed_at,
+            })
+            .collect())
+    }
+
     pub async fn list_people(&self, request: ListRequest) -> Result<Page<Person>, ContactsError> {
         let (records, next_cursor) = self.list(PERSON_OBJECT, &request).await?;
         Ok(Page {
