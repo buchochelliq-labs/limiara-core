@@ -1249,9 +1249,14 @@ impl EngineContacts {
         change.required = (field.required != wanted.required).then_some(wanted.required);
         let indexed = wanted.indexed || wanted.unique;
         change.indexed = (field.indexed != indexed).then_some(indexed);
-        change.max_length = wanted
-            .max_length
-            .filter(|max| field.max_length != Some(*max));
+        // The engine keeps a limit until it is replaced, so a limit taken
+        // away becomes the type's own.
+        let max_length = wanted.max_length.or_else(|| {
+            field
+                .max_length
+                .and_then(|_| type_length_limit(field.field_type))
+        });
+        change.max_length = max_length.filter(|max| field.max_length != Some(*max));
         let option_values = |options: &[platform_objects::PicklistOption]| -> Vec<String> {
             options.iter().map(|option| option.value.clone()).collect()
         };
@@ -1437,6 +1442,18 @@ fn definition_error(error: ObjectError) -> ContactsError {
             "a custom field with this API name already exists for the target",
         ),
         other => engine_error(other),
+    }
+}
+
+/// The longest value a field of this engine type holds, for the types that
+/// take a maximum length.
+fn type_length_limit(field_type: FieldType) -> Option<i32> {
+    use platform_objects::values;
+    match field_type {
+        FieldType::Text => Some(values::TEXT_LIMIT),
+        FieldType::LongText => Some(values::LONG_TEXT_LIMIT),
+        FieldType::Email => Some(values::EMAIL_LIMIT),
+        _ => None,
     }
 }
 
