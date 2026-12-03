@@ -1336,9 +1336,13 @@ impl EngineContacts {
         if archive {
             settings.archived_at = Some(now);
             settings.archived_version = Some(next);
-            settings.disabled_version = settings.disabled_version.or(Some(next));
         } else {
-            settings.disabled_version = Some(next);
+            settings.disabled_versions.push(next);
+            let excess = settings
+                .disabled_versions
+                .len()
+                .saturating_sub(LIFECYCLE_VERSIONS_KEPT);
+            settings.disabled_versions.drain(..excess);
         }
         let mut change = update(field.version);
         change.read_only = (!field.read_only).then_some(true);
@@ -1486,27 +1490,26 @@ pub fn definition_change(
         ORGANISATION_OBJECT => crate::ContactCustomFieldTarget::Organisation,
         _ => return None,
     };
+    // A field older than the event is not the one that changed: its name
+    // was taken again since.
     if field.origin != platform_objects::Origin::Workspace
         || !field.api_name.starts_with("custom:")
         || version < 1
+        || field.version < version
     {
         return None;
     }
     let event_type = match engine_event {
         platform_objects::events::FIELD_CREATED_V1 => CUSTOM_FIELD_DEFINITION_CREATED_V1,
-        platform_objects::events::FIELD_UPDATED_V1 => {
-            let settings = V1FieldSettings::on(field);
-            let at = |kept: Option<i64>| kept == Some(version);
-            match settings {
-                Some(settings) if at(settings.archived_version) => {
-                    CUSTOM_FIELD_DEFINITION_ARCHIVED_V1
-                }
-                Some(settings) if at(settings.disabled_version) => {
-                    CUSTOM_FIELD_DEFINITION_DISABLED_V1
-                }
-                _ => CUSTOM_FIELD_DEFINITION_UPDATED_V1,
+        platform_objects::events::FIELD_UPDATED_V1 => match V1FieldSettings::on(field) {
+            Some(settings) if settings.archived_version == Some(version) => {
+                CUSTOM_FIELD_DEFINITION_ARCHIVED_V1
             }
-        }
+            Some(settings) if settings.disabled_versions.contains(&version) => {
+                CUSTOM_FIELD_DEFINITION_DISABLED_V1
+            }
+            _ => CUSTOM_FIELD_DEFINITION_UPDATED_V1,
+        },
         _ => return None,
     };
     Some((
@@ -1518,6 +1521,11 @@ pub fn definition_change(
         },
     ))
 }
+
+/// How many disable versions a field's v1 settings keep: the event
+/// translator labels a disable correctly while it is fewer than this many
+/// disables of the same field behind.
+pub const LIFECYCLE_VERSIONS_KEPT: usize = 16;
 
 /// What a v1 definition says that its engine field does not hold, kept in
 /// the field's plugin settings ("Plugin settings" in docs/api/objects.md):
@@ -1536,10 +1544,12 @@ pub struct V1FieldSettings {
     pub disabled_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// The field version a v1 disable produced, so the event translator
-    /// can tell that change from an update ([`definition_change`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disabled_version: Option<i64>,
+    /// The field versions v1 disables produced, newest last and at most
+    /// [`LIFECYCLE_VERSIONS_KEPT`], so the event translator can tell those
+    /// changes from updates ([`definition_change`]) even when it reads the
+    /// field after later ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_versions: Vec<i64>,
     /// The field version a v1 archive produced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_version: Option<i64>,
@@ -1554,7 +1564,7 @@ impl V1FieldSettings {
             indexed: Some(definition.indexed),
             disabled_at: definition.disabled_at,
             archived_at: definition.archived_at,
-            disabled_version: None,
+            disabled_versions: Vec::new(),
             archived_version: None,
         }
     }
@@ -1570,7 +1580,7 @@ impl V1FieldSettings {
     /// These settings, keeping the lifecycle versions `field` recorded.
     fn carrying(mut self, field: &platform_objects::FieldDefinition) -> Self {
         if let Some(kept) = Self::on(field) {
-            self.disabled_version = kept.disabled_version;
+            self.disabled_versions = kept.disabled_versions;
             self.archived_version = kept.archived_version;
         }
         self
@@ -1810,7 +1820,7 @@ mod tests {
             indexed: Some(false),
             disabled_at: if disabled { at } else { None },
             archived_at: if archived { at } else { None },
-            disabled_version: None,
+            disabled_versions: Vec::new(),
             archived_version: None,
         }
         .document()
@@ -1842,20 +1852,28 @@ mod tests {
             indexed: None,
             disabled_at: None,
             archived_at: None,
-            disabled_version: Some(4),
-            archived_version: Some(6),
+            disabled_versions: vec![4, 5],
+            archived_version: Some(7),
         };
+        field.version = 7;
         field.plugin_settings = kept.document();
-        let kind = |version| change(FIELD_UPDATED_V1, PERSON_OBJECT, &field, version).map(|c| c.0);
+        let kind_of = |field: &platform_objects::FieldDefinition, version| {
+            change(FIELD_UPDATED_V1, PERSON_OBJECT, field, version).map(|c| c.0)
+        };
+        let kind = |version| kind_of(&field, version);
         assert_eq!(kind(3), Some(CUSTOM_FIELD_DEFINITION_UPDATED_V1));
+        // Disabled twice: each is a disable, however late it is read.
         assert_eq!(kind(4), Some(CUSTOM_FIELD_DEFINITION_DISABLED_V1));
-        assert_eq!(kind(5), Some(CUSTOM_FIELD_DEFINITION_UPDATED_V1));
-        assert_eq!(kind(6), Some(CUSTOM_FIELD_DEFINITION_ARCHIVED_V1));
-        // Archived straight away: both versions are the archive's.
-        kept.disabled_version = Some(6);
+        assert_eq!(kind(5), Some(CUSTOM_FIELD_DEFINITION_DISABLED_V1));
+        assert_eq!(kind(6), Some(CUSTOM_FIELD_DEFINITION_UPDATED_V1));
+        assert_eq!(kind(7), Some(CUSTOM_FIELD_DEFINITION_ARCHIVED_V1));
+        // A field older than the event is another field of the same name.
+        assert_eq!(kind(8), None);
+        // Archived straight away.
+        kept.disabled_versions.clear();
         field.plugin_settings = kept.document();
         assert_eq!(
-            change(FIELD_UPDATED_V1, PERSON_OBJECT, &field, 6).map(|c| c.0),
+            kind_of(&field, 7),
             Some(CUSTOM_FIELD_DEFINITION_ARCHIVED_V1)
         );
 

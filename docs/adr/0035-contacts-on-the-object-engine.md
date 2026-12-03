@@ -344,9 +344,13 @@ Delivered:
   announces only changes made after the workspace's `cutover_at` while it
   is in the `engine` phase, since the typed store announced the rest. A
   field update is a disable or an archive when the field's v1 settings
-  name its version as the one that change produced (`disabled_version`,
-  `archived_version`); every other update is an update, so a change made
-  outside the v1 routes is announced as one. The record events follow.
+  name its version as one that change produced (`disabled_versions`, the
+  last 16 disables, and `archived_version`); every other update is an
+  update, so a change made outside the v1 routes is announced as one. An
+  event newer than the field it names, whose name was taken again since,
+  is not announced. A consumer of these events is linked into the worker
+  and runs for every workspace with Contacts enabled once deployed, like
+  the plugin's other contributions. The record events follow.
 - Slice 4, v1 definitions read from the engine (2026-12-01). For a
   workspace in the `engine` phase, Contacts' custom field definitions are
   its `custom:` fields, read as the member: the record reads and writes
