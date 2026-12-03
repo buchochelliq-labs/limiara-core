@@ -5,7 +5,10 @@
 //! `bash scripts/test-plugin-runtime.sh`.
 
 use contacts_plugin::{
-    worker::{ACTIVITY_TIMELINE_CONSUMER_ID, LIST_CURSOR_CLEANUP_JOB_ID, RECYCLE_BIN_PURGE_JOB_ID},
+    worker::{
+        ACTIVITY_TIMELINE_CONSUMER_ID, ENGINE_EVENTS_CONSUMER_ID, LIST_CURSOR_CLEANUP_JOB_ID,
+        RECYCLE_BIN_PURGE_JOB_ID,
+    },
     ContactsAuthorization, ContactsError, ContactsMutationContext, ContactsService,
     CreateOrganisation, CreatePerson, UpdatePerson, ORGANISATIONS_READ_PERMISSION,
     ORGANISATIONS_WRITE_PERMISSION, PEOPLE_READ_PERMISSION, PEOPLE_WRITE_PERMISSION,
@@ -40,6 +43,7 @@ struct Harness {
     worker: PgPool,
     migrator: PgPool,
     consumer: Arc<RegisteredConsumer>,
+    translator: Arc<RegisteredConsumer>,
     job: Arc<RegisteredJob>,
     purge_job: Arc<RegisteredJob>,
     settings: PluginRuntimeSettings,
@@ -84,6 +88,12 @@ impl Harness {
             .find(|consumer| consumer.id.as_str() == ACTIVITY_TIMELINE_CONSUMER_ID)
             .expect("timeline consumer")
             .clone();
+        let translator = contributions
+            .consumers
+            .iter()
+            .find(|consumer| consumer.id.as_str() == ENGINE_EVENTS_CONSUMER_ID)
+            .expect("engine events translator")
+            .clone();
         let job = contributions
             .jobs
             .iter()
@@ -101,6 +111,7 @@ impl Harness {
             worker,
             migrator,
             consumer,
+            translator,
             job,
             purge_job,
             settings: PluginRuntimeSettings {
@@ -172,6 +183,68 @@ impl Harness {
             &self.metrics,
         )
         .await
+    }
+
+    async fn translate(&self, event: &EventEnvelope) -> BrokerDisposition {
+        self.translate_on(&event.jetstream_subject().expect("subject"), event)
+            .await
+    }
+
+    /// Delivers `event` on `subject`, as a broker would whatever the
+    /// envelope says.
+    async fn translate_on(&self, subject: &str, event: &EventEnvelope) -> BrokerDisposition {
+        process_delivery(
+            &self.app,
+            &self.translator,
+            subject,
+            &serde_json::to_vec(event).expect("payload"),
+            1,
+            self.settings.consumer_max_deliver,
+            &self.metrics,
+        )
+        .await
+    }
+
+    /// The v1 events the translator appended for one engine event.
+    async fn translated(&self, tenant_id: Uuid, engine_event: Uuid) -> Vec<EventEnvelope> {
+        let mut tx = self.migrator.begin().await.expect("migrator tx");
+        let envelopes: Vec<Value> = sqlx::query_scalar(
+            "SELECT envelope FROM outbox WHERE tenant_id = $1 AND envelope->>'causation_id' = $2 ORDER BY created_at, id",
+        )
+        .bind(tenant_id)
+        .bind(engine_event.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .expect("translated events");
+        tx.commit().await.expect("commit");
+        envelopes
+            .into_iter()
+            .map(|envelope| serde_json::from_value(envelope).expect("valid envelope"))
+            .collect()
+    }
+
+    /// Sets the workspace's Contacts migration phase, or removes the row,
+    /// in Contacts' execution context as the migration tool does.
+    async fn set_phase(&self, tenant_id: Uuid, phase: Option<&str>) {
+        let mut tx = platform_db::begin_plugin_tx(&self.app, tenant_id, CONTACTS)
+            .await
+            .expect("Contacts tx");
+        sqlx::query("DELETE FROM p_contacts.engine_migration WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await
+            .expect("clear phase");
+        if let Some(phase) = phase {
+            sqlx::query(
+                "INSERT INTO p_contacts.engine_migration (tenant_id, phase) VALUES ($1, $2)",
+            )
+            .bind(tenant_id)
+            .bind(phase)
+            .execute(&mut *tx)
+            .await
+            .expect("set phase");
+        }
+        tx.commit().await.expect("commit");
     }
 
     async fn insert_cursor(&self, tenant_id: Uuid, expired: bool) -> String {
@@ -624,4 +697,159 @@ async fn contacts_recycle_bin_purge_removes_only_expired_deletions() {
         evidence,
         json!({"people": 1, "organisations": 1, "people_unlinked": 1, "retention_days": 15})
     );
+}
+
+/// An engine record event as the object engine writes it to the outbox.
+fn engine_event(tenant_id: Uuid, event_type: &str, object: &str, entity_id: &str) -> EventEnvelope {
+    EventEnvelope::with_context(
+        event_type,
+        "platform.objects",
+        tenant_id,
+        Some(OPERATOR),
+        Uuid::now_v7(),
+        None,
+        json!({
+            "object": object,
+            "entity_id": entity_id,
+            "version": 4,
+            "changed_fields": ["platform.contacts:email"],
+            "source": "web",
+        }),
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn engine_record_events_become_v1_events_once_the_engine_serves_contacts() {
+    let harness = Harness::new().await;
+    harness
+        .transition(TENANT_B, platform_db::PluginDesiredState::Enabled)
+        .await;
+    let person = platform_id::PublicId::new("per", 9_001).expect("id");
+    let person = person.as_str();
+    let mut created = engine_event(
+        TENANT_B,
+        "platform.objects.record-created.v1",
+        "platform.contacts:person",
+        person,
+    );
+    // A change made an hour ago, translated only now (a worker backlog).
+    created.occurred_at -= chrono::Duration::hours(1);
+
+    // Not on the engine yet (no migration, then a copy under way): Contacts
+    // publishes its own events, so nothing is translated.
+    for phase in [None, Some("copied")] {
+        harness.set_phase(TENANT_B, phase).await;
+        let event = engine_event(
+            TENANT_B,
+            "platform.objects.record-created.v1",
+            "platform.contacts:person",
+            person,
+        );
+        assert_eq!(
+            harness.translate(&event).await,
+            BrokerDisposition::Acknowledge
+        );
+        assert!(harness.translated(TENANT_B, event.id).await.is_empty());
+    }
+
+    // On the engine: the same v1 event Contacts published, caused by the
+    // engine's, with its correlation and actor.
+    harness.set_phase(TENANT_B, Some("engine")).await;
+    assert_eq!(
+        harness.translate(&created).await,
+        BrokerDisposition::Acknowledge
+    );
+    let translated = harness.translated(TENANT_B, created.id).await;
+    assert_eq!(translated.len(), 1);
+    let v1 = &translated[0];
+    assert_eq!(v1.event_type, "platform.contacts.person-created.v1");
+    assert_eq!(v1.source_plugin, "platform.contacts");
+    assert_eq!(v1.payload, json!({"entity_id": person, "version": 4}));
+    assert_eq!(v1.causation_id, Some(created.id));
+    assert_eq!(v1.correlation_id, created.correlation_id);
+    assert_eq!(v1.actor_id, Some(OPERATOR));
+    assert_eq!(
+        v1.occurred_at.timestamp_micros(),
+        created.occurred_at.timestamp_micros(),
+        "when the change happened, not when it was translated"
+    );
+    // Redelivered, it is translated once.
+    assert_eq!(
+        harness.translate(&created).await,
+        BrokerDisposition::Acknowledge
+    );
+    assert_eq!(harness.translated(TENANT_B, created.id).await.len(), 1);
+
+    // An unarchive is a v1 update; organisations translate too.
+    let organisation = platform_id::PublicId::new("org", 9_002).expect("id");
+    for (engine_type, object, entity_id, v1_type) in [
+        (
+            "platform.objects.record-unarchived.v1",
+            "platform.contacts:person",
+            person,
+            "platform.contacts.person-updated.v1",
+        ),
+        (
+            "platform.objects.record-deleted.v1",
+            "platform.contacts:organisation",
+            organisation.as_str(),
+            "platform.contacts.organisation-deleted.v1",
+        ),
+    ] {
+        let event = engine_event(TENANT_B, engine_type, object, entity_id);
+        assert_eq!(
+            harness.translate(&event).await,
+            BrokerDisposition::Acknowledge
+        );
+        let translated = harness.translated(TENANT_B, event.id).await;
+        assert_eq!(
+            translated
+                .iter()
+                .map(|event| event.event_type.as_str())
+                .collect::<Vec<_>>(),
+            vec![v1_type]
+        );
+    }
+
+    // Another object's record is not Contacts' to translate.
+    let invoice = platform_id::PublicId::new("a01", 1).expect("id");
+    let other = engine_event(
+        TENANT_B,
+        "platform.objects.record-created.v1",
+        "custom:invoice",
+        invoice.as_str(),
+    );
+    assert_eq!(
+        harness.translate(&other).await,
+        BrokerDisposition::Acknowledge
+    );
+    assert!(harness.translated(TENANT_B, other.id).await.is_empty());
+
+    // Only the engine's own events are taken: a look-alike from another
+    // source (which the platform would not even give a subject, so it is
+    // delivered on a genuine one here), or one whose id is of the wrong
+    // kind, is refused.
+    let subject = created.jetstream_subject().expect("subject");
+    let mut forged = engine_event(
+        TENANT_B,
+        "platform.objects.record-created.v1",
+        "platform.contacts:person",
+        person,
+    );
+    forged.source_plugin = "example.mimic".into();
+    let mismatched = engine_event(
+        TENANT_B,
+        "platform.objects.record-created.v1",
+        "platform.contacts:person",
+        organisation.as_str(),
+    );
+    for event in [forged, mismatched] {
+        assert_eq!(
+            harness.translate_on(&subject, &event).await,
+            BrokerDisposition::Terminate
+        );
+        assert!(harness.translated(TENANT_B, event.id).await.is_empty());
+    }
+    harness.set_phase(TENANT_B, None).await;
 }

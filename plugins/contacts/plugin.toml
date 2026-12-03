@@ -100,6 +100,18 @@ type = "platform.contacts.person-undeleted.v1"
 type = "platform.contacts.organisation-deleted.v1"
 [[events.consume]]
 type = "platform.contacts.organisation-undeleted.v1"
+[[events.consume]]
+type = "platform.objects.record-created.v1"
+[[events.consume]]
+type = "platform.objects.record-updated.v1"
+[[events.consume]]
+type = "platform.objects.record-archived.v1"
+[[events.consume]]
+type = "platform.objects.record-unarchived.v1"
+[[events.consume]]
+type = "platform.objects.record-deleted.v1"
+[[events.consume]]
+type = "platform.objects.record-undeleted.v1"
 
 [[worker.consumers]]
 id = "platform.contacts.activity-timeline-v1"
@@ -114,6 +126,21 @@ events = [
   "platform.contacts.person-undeleted.v1",
   "platform.contacts.organisation-deleted.v1",
   "platform.contacts.organisation-undeleted.v1",
+]
+
+# Engine record events for People and Organisations, translated into the
+# v1 events above for workspaces whose records the engine serves (ADR 0035
+# §3). Events for other objects, and for workspaces not on the engine, are
+# acknowledged and dropped.
+[[worker.consumers]]
+id = "platform.contacts.engine-events-v1"
+events = [
+  "platform.objects.record-created.v1",
+  "platform.objects.record-updated.v1",
+  "platform.objects.record-archived.v1",
+  "platform.objects.record-unarchived.v1",
+  "platform.objects.record-deleted.v1",
+  "platform.objects.record-undeleted.v1",
 ]
 
 [[worker.jobs]]
@@ -198,6 +225,12 @@ event_consume = [
   "platform.contacts.person-undeleted.v1",
   "platform.contacts.organisation-deleted.v1",
   "platform.contacts.organisation-undeleted.v1",
+  "platform.objects.record-created.v1",
+  "platform.objects.record-updated.v1",
+  "platform.objects.record-archived.v1",
+  "platform.objects.record-unarchived.v1",
+  "platform.objects.record-deleted.v1",
+  "platform.objects.record-undeleted.v1",
 ]
 outbound_http = []
 secrets = []
