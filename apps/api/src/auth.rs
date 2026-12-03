@@ -686,7 +686,12 @@ fn required_permission(method: &str, path: &str) -> Option<&'static str> {
     if path.ends_with("/extensions/layout") {
         return Some(ui_metadata::publication::MANAGE_PERMISSION);
     }
-    if path.ends_with("/extension-plan") || path.ends_with("/extension-export") {
+    // What a plugin may do here, read or granted, is a plugin
+    // administrator's (ADR 0040).
+    if path.ends_with("/extension-plan")
+        || path.ends_with("/extension-export")
+        || (path.contains("/plugins/") && path.ends_with("/capabilities"))
+    {
         return Some("platform.plugins.manage");
     }
     // Moving a workspace's Contacts records to the engine is a plugin
@@ -998,6 +1003,16 @@ mod tests {
             required_permission("GET", "/api/v1/workspaces/x/plugins/a/extension-plan"),
             Some("platform.plugins.manage")
         );
+        for method in ["GET", "POST"] {
+            assert_eq!(
+                required_permission(method, "/api/v1/workspaces/x/plugins/a/capabilities"),
+                Some("platform.plugins.manage")
+            );
+            assert_eq!(
+                lifecycle_target(method, "/api/v1/workspaces/x/plugins/a/capabilities"),
+                None
+            );
+        }
         assert_eq!(
             required_permission("GET", "/api/v1/workspaces/x/plugins/a/extension-export"),
             Some("platform.plugins.manage")

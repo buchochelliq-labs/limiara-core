@@ -86,6 +86,9 @@ pub struct ActivationGate {
     plugin_id: String,
     linked_version: String,
     linked_digest: Option<String>,
+    /// The event types a consumer behind this gate receives: each must be
+    /// granted by the workspace (ADR 0040). Empty for jobs.
+    consumes: BTreeSet<String>,
 }
 
 impl ActivationGate {
@@ -94,7 +97,30 @@ impl ActivationGate {
             plugin_id: manifest.id.clone(),
             linked_version: manifest.version.to_string(),
             linked_digest: manifest.supply_chain.artifact_digest.clone(),
+            consumes: BTreeSet::new(),
         }
+    }
+
+    /// This gate for a consumer of `events`, which also waits for the
+    /// workspace to grant them.
+    pub fn consuming(mut self, events: &BTreeSet<String>) -> Self {
+        self.consumes = events.clone();
+        self
+    }
+
+    /// Whether the workspace granted every event this gate's consumer
+    /// receives.
+    fn granted(&self, granted: &serde_json::Value) -> bool {
+        let granted: BTreeSet<&str> = granted
+            .get("event_consume")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        self.consumes
+            .iter()
+            .all(|event| granted.contains(event.as_str()))
     }
 
     async fn evaluate(
@@ -121,7 +147,11 @@ impl ActivationGate {
         let linked = active.version.to_string() == self.linked_version
             && active.supply_chain.artifact_digest.is_some()
             && active.supply_chain.artifact_digest == self.linked_digest;
-        Ok(if linked {
+        Ok(if linked && !self.granted(&record.granted_capabilities) {
+            // A consumer of events the workspace has not granted waits for
+            // an administrator to grant them; its events are held, not lost.
+            Activation::Ungranted
+        } else if linked {
             Activation::Active
         } else {
             // The tenant is active on a version this binary does not link
@@ -138,6 +168,8 @@ enum Activation {
     Active,
     Inactive,
     VersionSkew,
+    /// Active, but this consumer's events are not all granted (ADR 0040).
+    Ungranted,
 }
 
 #[async_trait]
@@ -150,7 +182,7 @@ impl ConsumptionGate for ActivationGate {
         Ok(match self.evaluate(transaction, event.tenant_id).await? {
             Activation::Active => GateDecision::Permit,
             Activation::Inactive => GateDecision::Skip,
-            Activation::VersionSkew => GateDecision::Defer,
+            Activation::VersionSkew | Activation::Ungranted => GateDecision::Defer,
         })
     }
 }
@@ -271,12 +303,13 @@ impl WorkerContributions {
                         id: declared.id.clone(),
                     });
                 };
+                let events: BTreeSet<String> = declared.events.iter().cloned().collect();
                 contributions.consumers.push(Arc::new(RegisteredConsumer {
                     plugin_id: manifest.id.clone(),
                     id,
-                    events: declared.events.iter().cloned().collect(),
+                    gate: gate.clone().consuming(&events),
+                    events,
                     handler,
-                    gate: gate.clone(),
                 }));
             }
             let mut jobs = plugin

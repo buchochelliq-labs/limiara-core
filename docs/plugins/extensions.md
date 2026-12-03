@@ -119,6 +119,8 @@ All routes are workspace-scoped under `/api/v1/workspaces/{workspace_id}`.
 | `GET /extensions/fields?resource={id}` | Field descriptors the caller may read, with `writable` per field, the host's zones, and where each field is placed. |
 | `GET`, `PUT /extensions/layout?resource={id}` | Every field, the host's zones and the stored arrangement; saving needs `expected_revision`. Requires `ui.metadata.manage`. |
 | `GET /plugins/{plugin}/extension-plan` | What enabling a plugin would add, where values are stored, the permissions it introduces, and fields that would pause. Requires `platform.plugins.manage`. |
+| `GET /plugins/{plugin}/capabilities` | What the workspace granted the plugin, what its installed version declares, and the event types waiting for a grant. Requires `platform.plugins.manage`. |
+| `POST /plugins/{plugin}/capabilities` | Grants declared event types, with `{"event_consume": [...], "reason": "..."}` (10 to 500 characters); audited. Requires `platform.plugins.manage`. See [ADR 0040](../adr/0040-plugin-capability-grants.md). |
 | `POST /plugins/{plugin}/remove` | Removes a disabled plugin and starts the retention window. Requires `platform.plugins.manage`. |
 | `GET /plugins/{plugin}/extension-export` | Every value the plugin stored, up to 10,000 records per call. Requires `platform.plugins.manage` and every field's read permission; audited. |
 

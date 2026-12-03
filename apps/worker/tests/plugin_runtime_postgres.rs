@@ -592,6 +592,141 @@ async fn consumers_follow_tenant_lifecycle_without_losing_or_duplicating_effects
 
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn consumers_wait_for_their_events_to_be_granted() {
+    let harness = Harness::new().await;
+    harness.reset().await;
+    // Start from a workspace that never installed the plugin.
+    sqlx::query("DELETE FROM tenant_plugin_installations WHERE tenant_id = $1 AND plugin_id = $2")
+        .bind(TENANT_A)
+        .bind(PLUGIN_ID)
+        .execute(&harness.migrator)
+        .await
+        .expect("forget the installation");
+    harness
+        .transition(TENANT_A, platform_db::PluginDesiredState::Enabled)
+        .await;
+    let grants = |harness: &Harness| {
+        let app = harness.app.clone();
+        async move {
+            platform_db::tenant_plugin_capabilities(&app, TENANT_A, PLUGIN_ID)
+                .await
+                .expect("installed plugin capabilities")
+        }
+    };
+    // A first installation grants what the manifest declares.
+    let (granted, declared) = grants(&harness).await;
+    assert_eq!(granted["event_consume"], json!([EVENT_TYPE]));
+    assert_eq!(granted, declared);
+
+    // A version that declares an event the workspace never approved: its
+    // installation's grants no longer cover the consumer.
+    sqlx::query(
+        "UPDATE tenant_plugin_installations SET granted_capabilities = '{}' \
+         WHERE tenant_id = $1 AND plugin_id = $2",
+    )
+    .bind(TENANT_A)
+    .bind(PLUGIN_ID)
+    .execute(&harness.migrator)
+    .await
+    .expect("withdraw grants");
+    // Re-enabling keeps the installation's grants rather than taking the
+    // manifest's again.
+    harness
+        .transition(TENANT_A, platform_db::PluginDesiredState::Disabled)
+        .await;
+    harness
+        .transition(TENANT_A, platform_db::PluginDesiredState::Enabled)
+        .await;
+    assert_eq!(grants(&harness).await.0, json!({}));
+
+    // Held, not dropped: retried without limit, with no effect or marker.
+    let held = event(TENANT_A);
+    for delivered in [1, 50] {
+        assert_eq!(
+            harness.deliver(&held, delivered).await,
+            BrokerDisposition::Retry
+        );
+    }
+    assert_eq!(harness.event_effects(&held).await, 0);
+    assert_eq!(harness.markers(&held).await, 0);
+
+    // Only declared events can be granted, and only to an installed plugin.
+    let reason = "approved by the workspace owner";
+    for (plugin, events) in [
+        (
+            PLUGIN_ID,
+            vec!["platform.contacts.person-deleted.v1".to_owned()],
+        ),
+        (PLUGIN_ID, Vec::new()),
+    ] {
+        assert!(matches!(
+            platform_db::grant_plugin_event_consumption(
+                &harness.app,
+                TENANT_A,
+                OPERATOR,
+                plugin,
+                &events,
+                reason,
+                None,
+            )
+            .await,
+            Err(platform_db::PluginLifecycleError::UndeclaredCapability)
+        ));
+    }
+    assert!(matches!(
+        platform_db::grant_plugin_event_consumption(
+            &harness.app,
+            TENANT_A,
+            OPERATOR,
+            "platform.absent",
+            &[EVENT_TYPE.to_owned()],
+            reason,
+            None,
+        )
+        .await,
+        Err(platform_db::PluginLifecycleError::NotInstalled)
+    ));
+    assert_eq!(grants(&harness).await.0, json!({}));
+
+    let correlation = Uuid::now_v7();
+    let granted = platform_db::grant_plugin_event_consumption(
+        &harness.app,
+        TENANT_A,
+        OPERATOR,
+        PLUGIN_ID,
+        &[EVENT_TYPE.to_owned()],
+        reason,
+        Some(correlation),
+    )
+    .await
+    .expect("grant");
+    assert_eq!(granted["event_consume"], json!([EVENT_TYPE]));
+    let audited: (Uuid, Value) = sqlx::query_as(
+        "SELECT actor_id, metadata FROM audit_log \
+         WHERE tenant_id = $1 AND correlation_id = $2 AND action = 'plugin.capabilities.granted'",
+    )
+    .bind(TENANT_A)
+    .bind(correlation)
+    .fetch_one(&harness.migrator)
+    .await
+    .expect("grant is audited");
+    assert_eq!(audited.0, OPERATOR);
+    assert_eq!(
+        audited.1,
+        json!({"event_consume": [EVENT_TYPE], "reason": reason})
+    );
+
+    // The held event now applies once.
+    assert_eq!(
+        harness.deliver(&held, 51).await,
+        BrokerDisposition::Acknowledge
+    );
+    assert_eq!(harness.event_effects(&held).await, 1);
+    assert_eq!(harness.markers(&held).await, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn jobs_pause_on_disable_and_resume_once_with_their_checkpoint() {
     let harness = Harness::new().await;
     harness.reset().await;
