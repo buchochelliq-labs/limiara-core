@@ -320,6 +320,20 @@ Delivered:
   `entity_version` into it, under the event's id. Copies made before this
   hold no activity for their past, so a workspace copied earlier is copied
   again (abandon, then migrate) before its cutover.
+- Slice 4, v1 definition writes over the engine (2026-12-03). For a
+  workspace in the `engine` phase, the create, update, disable and archive
+  definition routes change the `custom:` field and the validation rules
+  guarding it together, through the engine's `create_field_guarded` and
+  `update_field_guarded`, as the member and under the engine's rules alone
+  (ADR 0039 §11, decided 2026-12-03): `customise` on the object with read
+  access to its records, or `objects.manage`; `contacts.settings.manage`
+  is no longer asked on the engine, by these routes or by the reads. A new
+  field gets no read permission (decided 2026-12-03: classification, ADR
+  0038, is how such fields are protected). The mapping from a v1
+  definition to an engine field (`contacts_plugin::field_plan`) is the
+  migration's, so both agree. The engine does not change a field's type,
+  scale or uniqueness on a member's edit, so v1 updates that would are
+  refused. The definition events follow.
 - Slice 4, v1 definitions read from the engine (2026-12-01). For a
   workspace in the `engine` phase, Contacts' custom field definitions are
   its `custom:` fields, read as the member: the record reads and writes

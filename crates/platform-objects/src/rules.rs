@@ -474,6 +474,23 @@ impl ObjectService {
         let mut tx = self.begin().await?;
         tx.lock_metadata().await?;
         let object = imported_object(tx.as_mut(), api_name).await?;
+        let rule = self
+            .set_rule_in(tx.as_mut(), &object, input, context)
+            .await?;
+        tx.commit().await?;
+        Ok(rule)
+    }
+
+    /// Makes `object`'s rule named as `input` match it in the caller's
+    /// transaction, adding it when missing, with its evidence. Answers the
+    /// rule unchanged when nothing differs.
+    pub(crate) async fn set_rule_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        input: CreateValidationRule,
+        context: MutationContext,
+    ) -> Result<ValidationRule, ObjectError> {
         let name = input.name.trim().to_owned();
         let Some(mut rule) = tx
             .validation_rules(object.id)
@@ -481,11 +498,7 @@ impl ObjectService {
             .into_iter()
             .find(|rule| rule.name == name)
         else {
-            let rule = self
-                .insert_rule_in(tx.as_mut(), &object, input, context)
-                .await?;
-            tx.commit().await?;
-            return Ok(rule);
+            return self.insert_rule_in(tx, object, input, context).await;
         };
         let description = input
             .description
@@ -500,7 +513,6 @@ impl ObjectService {
             && rule.error_field == error_field
             && rule.active == active
         {
-            tx.commit().await?;
             return Ok(rule);
         }
         let expected = rule.version;
@@ -509,8 +521,8 @@ impl ObjectService {
         rule.message = message;
         rule.error_field = error_field;
         rule.active = active;
-        let objects = formula_objects(tx.as_mut(), &object).await?;
-        let issues = check_rule(&rule, &object, &objects);
+        let objects = formula_objects(tx, object).await?;
+        let issues = check_rule(&rule, object, &objects);
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
@@ -520,10 +532,34 @@ impl ObjectService {
         if !tx.update_validation_rule(&rule, expected).await? {
             return Err(ObjectError::VersionConflict);
         }
-        self.record_change(tx.as_mut(), context, Change::RuleUpdated(&object, &rule))
+        self.record_change(tx, context, Change::RuleUpdated(object, &rule))
             .await?;
-        tx.commit().await?;
         Ok(rule)
+    }
+
+    /// Removes `object`'s rule `name` in the caller's transaction, with its
+    /// evidence; false when there is no such rule.
+    pub(crate) async fn drop_rule_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        name: &str,
+        context: MutationContext,
+    ) -> Result<bool, ObjectError> {
+        let Some(rule) = tx
+            .validation_rules(object.id)
+            .await?
+            .into_iter()
+            .find(|rule| rule.name == name)
+        else {
+            return Ok(false);
+        };
+        if !tx.delete_validation_rule(rule.id, rule.version).await? {
+            return Err(ObjectError::VersionConflict);
+        }
+        self.record_change(tx, context, Change::RuleDeleted(object, &rule))
+            .await?;
+        Ok(true)
     }
 
     /// Removes a rule an earlier import added whose limit the source no
@@ -541,22 +577,11 @@ impl ObjectService {
         let mut tx = self.begin().await?;
         tx.lock_metadata().await?;
         let object = imported_object(tx.as_mut(), api_name).await?;
-        let Some(rule) = tx
-            .validation_rules(object.id)
-            .await?
-            .into_iter()
-            .find(|rule| rule.name == name)
-        else {
-            tx.commit().await?;
-            return Ok(false);
-        };
-        if !tx.delete_validation_rule(rule.id, rule.version).await? {
-            return Err(ObjectError::VersionConflict);
-        }
-        self.record_change(tx.as_mut(), context, Change::RuleDeleted(&object, &rule))
+        let removed = self
+            .drop_rule_in(tx.as_mut(), &object, name, context)
             .await?;
         tx.commit().await?;
-        Ok(true)
+        Ok(removed)
     }
 
     /// The object's validation rules, in any status of the object, for a

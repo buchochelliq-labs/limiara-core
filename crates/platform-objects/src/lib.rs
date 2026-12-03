@@ -89,7 +89,7 @@ pub use replica_observer::{
 };
 pub use reports::{CreateReport, Report, ReportChart, ReportVisibility, UpdateReport};
 pub use search::{SearchGroup, SearchHit, SearchRequest};
-pub use service::{MutationContext, ObjectService};
+pub use service::{FieldRules, MutationContext, ObjectService};
 pub use sharing::{GranteeKind, RecordRights, RecordShare, ShareAccess, Visibility};
 pub use source::{Assistant, MutationSource, SourceDetail, SourceKind};
 pub use store::{ObjectStore, ObjectTx, RollupQuery};

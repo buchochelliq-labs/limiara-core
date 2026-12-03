@@ -22,7 +22,7 @@ validation, identifier parsing, or storage access.
 | Create, update, and archive people | `contacts.people.write` |
 | List and read organisations | `contacts.organisations.read` |
 | Create, update, and archive organisations | `contacts.organisations.write` |
-| List, read, create, update, disable, and archive custom-field definitions | `contacts.settings.manage` |
+| List, read, create, update, disable, and archive custom-field definitions | `contacts.settings.manage`; on the object engine, `customise` on the object with read access to its records (see below) |
 | Read and run the move to the object engine (`/contacts/migration`) | `platform.plugins.manage` |
 
 A request without a valid session returns `401 auth.unauthenticated`. A valid
@@ -270,11 +270,12 @@ one in the recycle bin, as before.
 Custom fields are the engine's `custom:` fields on the two objects, and the
 definition routes `GET .../custom-fields/{target}` and
 `GET .../custom-fields/definitions/{id}` read them as v1 definitions: a
-definition's id is its field's, and its `version` the field's. They ask
-for `contacts.settings.manage` as before, and the caller must also be able
-to customise the object on the engine (`objects.manage`, or a role's
-`customise` grant on it) and read the object's records: customising
-alone is not enough. The routes return definitions only, never record
+definition's id is its field's, and its `version` the field's. On the
+engine, the engine's rules alone decide who may use the definition routes
+(ADR 0039, §11):
+customising the object (`objects.manage`, or a role's `customise` grant
+on it) together with reading the object's records; customising alone is
+not enough. `contacts.settings.manage` is not asked there. The routes return definitions only, never record
 values, and a definition whose field's read permission the caller lacks
 is not listed.
 Listing an object's definitions without customising it answers `403`; a
@@ -285,6 +286,30 @@ reads as the nearest v1 type (long text as `textarea`, picklists as
 such as lookups, are not listed. A field made read-only reads as
 disabled, or archived when it was archived in v1. Record reads and writes
 use the same fields, so a custom field whose read permission the caller
-lacks is not read or written through v1. Changing definitions after
-cutover follows in a later release.
+lacks is not read or written through v1.
+
+The definition writes (`POST /custom-fields`, `PUT
+/custom-fields/definitions/{id}`, `/disable` and `/archive`) change the
+engine field and the validation rules guarding it in one transaction,
+with the same checks:
+
+- A new definition becomes a `custom:` field with no read permission, as
+  any field a customiser adds; administrators restrict it with a field
+  read permission or, once data classification is enforced (ADR 0038),
+  its classification. Text without a declared `max_length` is engine text,
+  at most 255 characters; a declared limit above that makes it long text.
+  Numbers keep up to eight decimal places.
+- An update cannot change `unique_per_tenant`
+  (`422 custom_field.unique_unchangeable`), nor raise a text field's
+  `max_length` above 255 (`422 custom_field.max_length_invalid`); other
+  limits become or leave the field's rules. Only text, email, telephone and
+  number fields can be unique on the engine; others are refused when
+  created unique (`422 objects.unique_not_allowed`).
+- Disabling makes the field read-only, keeping its values, and removes its
+  rules; archiving does the same and records when, and an archived
+  definition answers `409` to any further change, as in v1.
+- A name already taken, by an active or retired field, answers
+  `422 custom_field.api_name_conflict`.
+- The definition events (`custom-field-definition-*`) are not yet
+  published for these writes; they follow in a later release.
 
