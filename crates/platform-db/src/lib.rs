@@ -17,7 +17,7 @@ pub use devices::*;
 pub use draft_keys::*;
 
 /// Latest core migration required before runtime services can report ready.
-pub const CORE_MIGRATION_SENTINEL: &str = "0058_field_plugin_settings.sql";
+pub const CORE_MIGRATION_SENTINEL: &str = "0059_plugin_capability_grants.sql";
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error(transparent)]
@@ -101,6 +101,8 @@ pub struct TenantPluginActivationRecord {
     pub manifest: Option<serde_json::Value>,
     pub lifecycle_state: Option<String>,
     pub verified_digest: Option<String>,
+    /// The capabilities this workspace granted the plugin (ADR 0040).
+    pub granted_capabilities: serde_json::Value,
     pub revision: DateTime<Utc>,
 }
 
@@ -148,6 +150,10 @@ pub enum PluginLifecycleError {
     TransitionInProgress,
     #[error("plugin recovery returned an invalid row count")]
     InvalidRecoveryCount,
+    #[error("plugin is not installed in this workspace")]
+    NotInstalled,
+    #[error("the plugin's installed version does not declare this capability")]
+    UndeclaredCapability,
 }
 
 type SessionRow = (Uuid, Uuid, String, Option<String>, DateTime<Utc>);
@@ -695,6 +701,7 @@ const TENANT_PLUGIN_ACTIVATION_PROJECTION_SQL: &str = r#"
            v.manifest,
            v.lifecycle_state,
            v.verified_digest,
+           COALESCE(i.granted_capabilities, '{}'::jsonb),
            GREATEST(
              c.updated_at,
              COALESCE(i.updated_at, c.updated_at),
@@ -722,6 +729,7 @@ pub async fn list_tenant_plugin_activation_records(
         Option<serde_json::Value>,
         Option<String>,
         Option<String>,
+        serde_json::Value,
         DateTime<Utc>,
     );
     let mut tx = begin_tenant_tx(pool, tenant_id)
@@ -744,6 +752,7 @@ pub async fn list_tenant_plugin_activation_records(
                 manifest,
                 lifecycle_state,
                 verified_digest,
+                granted_capabilities,
                 revision,
             )| TenantPluginActivationRecord {
                 plugin_id,
@@ -752,6 +761,7 @@ pub async fn list_tenant_plugin_activation_records(
                 manifest,
                 lifecycle_state,
                 verified_digest,
+                granted_capabilities,
                 revision,
             },
         )
@@ -770,19 +780,22 @@ pub async fn lock_tenant_plugin_activation(
     tenant_id: Uuid,
     plugin_id: &str,
 ) -> Result<Option<TenantPluginActivationRecord>, sqlx::Error> {
-    let installation: Option<(String, Option<String>, DateTime<Utc>)> = sqlx::query_as(
-        r#"
-        SELECT state, active_version, updated_at
-        FROM tenant_plugin_installations
-        WHERE tenant_id = $1 AND plugin_id = $2
-        FOR SHARE
-        "#,
-    )
-    .bind(tenant_id)
-    .bind(plugin_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((installation_state, active_version, installation_revision)) = installation else {
+    let installation: Option<(String, Option<String>, serde_json::Value, DateTime<Utc>)> =
+        sqlx::query_as(
+            r#"
+            SELECT state, active_version, granted_capabilities, updated_at
+            FROM tenant_plugin_installations
+            WHERE tenant_id = $1 AND plugin_id = $2
+            FOR SHARE
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(plugin_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some((installation_state, active_version, granted_capabilities, installation_revision)) =
+        installation
+    else {
         return Ok(None);
     };
     // Lock the installed registry version too, so revoking or quarantining it
@@ -821,6 +834,7 @@ pub async fn lock_tenant_plugin_activation(
         manifest,
         lifecycle_state,
         verified_digest,
+        granted_capabilities,
         revision: version_revision.map_or(installation_revision, |revision| {
             revision.max(installation_revision)
         }),
@@ -880,11 +894,12 @@ pub async fn transition_tenant_plugin(
     )
     .await?;
 
-    let candidate: Option<(String, String, String)> = sqlx::query_as(
+    let candidate: Option<(String, String, String, serde_json::Value)> = sqlx::query_as(
         r#"
         SELECT c.latest_usable_version,
                COALESCE(v.manifest->>'name', c.plugin_id),
-               v.verified_digest
+               v.verified_digest,
+               COALESCE(v.manifest->'capabilities', '{}'::jsonb)
         FROM plugin_catalogue c
         JOIN plugin_versions v
           ON v.plugin_id = c.plugin_id AND v.version = c.latest_usable_version
@@ -894,7 +909,7 @@ pub async fn transition_tenant_plugin(
     .bind(plugin_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((version, name, verified_digest)) = candidate else {
+    let Some((version, name, verified_digest, declared_capabilities)) = candidate else {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM plugin_catalogue WHERE plugin_id = $1)",
         )
@@ -972,12 +987,17 @@ pub async fn transition_tenant_plugin(
     sqlx::query(
         r#"
         INSERT INTO tenant_plugin_installations (
-          tenant_id, plugin_id, state, active_version, enabled_at, disabled_at, updated_at
+          tenant_id, plugin_id, state, active_version, enabled_at, disabled_at, updated_at,
+          granted_capabilities
         ) VALUES (
           $1, $2, $3, $4,
           CASE WHEN $3 = 'enabled' THEN now() ELSE NULL END,
           CASE WHEN $3 = 'disabled' THEN now() ELSE NULL END,
-          now()
+          now(),
+          -- Installing grants what the installed version declares; later
+          -- widenings are approved one by one (ADR 0040), so an existing
+          -- installation keeps its grants however it is re-enabled.
+          CASE WHEN $3 = 'enabled' THEN $5 ELSE '{}'::jsonb END
         )
         ON CONFLICT (tenant_id, plugin_id) DO UPDATE SET
           state = EXCLUDED.state,
@@ -1004,6 +1024,13 @@ pub async fn transition_tenant_plugin(
             WHEN EXCLUDED.state = 'removed' THEN tenant_plugin_installations.extensions_purged_at
             ELSE NULL
           END,
+          -- An installation that was never enabled is installed by this
+          -- enable, which grants what the version declares.
+          granted_capabilities = CASE
+            WHEN EXCLUDED.state = 'enabled' AND tenant_plugin_installations.enabled_at IS NULL
+              THEN $5
+            ELSE tenant_plugin_installations.granted_capabilities
+          END,
           candidate_version = NULL,
           previous_state = NULL,
           transition_id = NULL,
@@ -1016,6 +1043,7 @@ pub async fn transition_tenant_plugin(
     .bind(plugin_id)
     .bind(desired.as_str())
     .bind(&version)
+    .bind(&declared_capabilities)
     .execute(&mut *tx)
     .await?;
     append_plugin_audit(
@@ -1041,6 +1069,188 @@ pub async fn transition_tenant_plugin(
         state: desired.as_str().into(),
         verified_digest,
     })
+}
+
+/// Whether the core migrations this build expects have run. The plugin
+/// registry is written only after they have, so a release's manifests are
+/// never registered before the migrations that read the previous ones.
+pub async fn core_migrations_current(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+          SELECT 1 FROM plugin_migration_ledger
+          WHERE tenant_id = '00000000-0000-0000-0000-000000000000'
+            AND plugin_id = 'platform.core'
+            AND migration_id = $1
+        )
+        "#,
+    )
+    .bind(CORE_MIGRATION_SENTINEL)
+    .fetch_one(pool)
+    .await
+}
+
+/// What a workspace granted a plugin and what its installed version
+/// declares (ADR 0040), as `(granted, declared)` capability objects.
+pub async fn tenant_plugin_capabilities(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    plugin_id: &str,
+) -> Result<(serde_json::Value, serde_json::Value), PluginLifecycleError> {
+    let mut tx = begin_tenant_tx(pool, tenant_id)
+        .await
+        .map_err(|DbError::Sqlx(error)| error)?;
+    let found = installed_capabilities(&mut tx, tenant_id, plugin_id, false).await?;
+    tx.commit().await?;
+    found.ok_or(PluginLifecycleError::NotInstalled)
+}
+
+/// The granted and declared capabilities of an installation, locked for
+/// update when `lock` is set.
+async fn installed_capabilities(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    plugin_id: &str,
+    lock: bool,
+) -> Result<Option<(serde_json::Value, serde_json::Value)>, sqlx::Error> {
+    let query = format!(
+        r#"
+        SELECT installation.granted_capabilities,
+               COALESCE(version.manifest->'capabilities', '{{}}'::jsonb)
+        FROM tenant_plugin_installations installation
+        LEFT JOIN plugin_versions version
+          ON version.plugin_id = installation.plugin_id
+         AND version.version = installation.active_version
+        WHERE installation.tenant_id = $1 AND installation.plugin_id = $2
+          AND installation.state <> 'removed'
+        {}
+        "#,
+        if lock {
+            "FOR UPDATE OF installation"
+        } else {
+            ""
+        }
+    );
+    sqlx::query_as(&query)
+        .bind(tenant_id)
+        .bind(plugin_id)
+        .fetch_optional(&mut **tx)
+        .await
+}
+
+/// Grants a workspace's installation of a plugin event types its installed
+/// version declares for consumption (ADR 0040), adding them to what it
+/// granted before, and audits the grant with the member's reason. Event
+/// types the version does not declare are refused.
+pub async fn grant_plugin_event_consumption(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    actor_id: Uuid,
+    plugin_id: &str,
+    events: &[String],
+    reason: &str,
+    correlation_id: Option<Uuid>,
+) -> Result<serde_json::Value, PluginLifecycleError> {
+    let mut tx = begin_tenant_tx(pool, tenant_id)
+        .await
+        .map_err(|DbError::Sqlx(error)| error)?;
+    // A refused grant is audited too, with its stable code.
+    let refused = serde_json::json!({"event_consume": events, "reason": reason});
+    let Some((mut granted, declared)) =
+        installed_capabilities(&mut tx, tenant_id, plugin_id, true).await?
+    else {
+        return refuse_grant(
+            tx,
+            (tenant_id, actor_id, correlation_id, plugin_id),
+            refused,
+            PluginLifecycleError::NotInstalled,
+            "plugin.not_installed",
+        )
+        .await;
+    };
+    let listed = |capabilities: &serde_json::Value| -> BTreeSet<String> {
+        capabilities
+            .get("event_consume")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|event| event.as_str().map(str::to_owned))
+            .collect()
+    };
+    let declared_events = listed(&declared);
+    if events.is_empty() || events.iter().any(|event| !declared_events.contains(event)) {
+        return refuse_grant(
+            tx,
+            (tenant_id, actor_id, correlation_id, plugin_id),
+            refused,
+            PluginLifecycleError::UndeclaredCapability,
+            "plugin.capability_undeclared",
+        )
+        .await;
+    }
+    let before = listed(&granted);
+    let mut after = before.clone();
+    after.extend(events.iter().cloned());
+    let added: Vec<&String> = after.difference(&before).collect();
+    if added.is_empty() {
+        // Already granted: nothing changes, so nothing is recorded.
+        tx.commit().await?;
+        return Ok(granted);
+    }
+    if let Some(map) = granted.as_object_mut() {
+        map.insert("event_consume".into(), serde_json::json!(after));
+    } else {
+        granted = serde_json::json!({"event_consume": after});
+    }
+    sqlx::query(
+        r#"
+        UPDATE tenant_plugin_installations
+        SET granted_capabilities = $3, updated_at = now()
+        WHERE tenant_id = $1 AND plugin_id = $2
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(plugin_id)
+    .bind(&granted)
+    .execute(&mut *tx)
+    .await?;
+    append_plugin_audit(
+        &mut tx,
+        Some(tenant_id),
+        Some(actor_id),
+        correlation_id,
+        "plugin.capabilities.granted",
+        plugin_id,
+        serde_json::json!({"event_consume": added, "reason": reason}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(granted)
+}
+
+/// Records a refused grant with its stable code, and refuses it.
+async fn refuse_grant(
+    mut tx: Transaction<'_, Postgres>,
+    (tenant_id, actor_id, correlation_id, plugin_id): (Uuid, Uuid, Option<Uuid>, &str),
+    mut metadata: serde_json::Value,
+    error: PluginLifecycleError,
+    control: &str,
+) -> Result<serde_json::Value, PluginLifecycleError> {
+    if let Some(map) = metadata.as_object_mut() {
+        map.insert("control".into(), serde_json::json!(control));
+    }
+    append_plugin_audit(
+        &mut tx,
+        Some(tenant_id),
+        Some(actor_id),
+        correlation_id,
+        "plugin.capabilities.refused",
+        plugin_id,
+        metadata,
+    )
+    .await?;
+    tx.commit().await?;
+    Err(error)
 }
 
 /// The version and manifest a transition to enabled would activate: the
