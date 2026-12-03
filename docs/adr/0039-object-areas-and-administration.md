@@ -34,7 +34,10 @@ Decided by the product owner before design (2026-12-03):
 - After a security review of the draft: a field filled from another
   field's value inherits that field's protection; each change a plugin upgrade
   makes that widens access is a request; a workspace with one administrator gets
-  its lowering changes after a 24-hour notified delay.
+  its lowering changes after a 24-hour notified delay, or may force one
+  through at once after re-authenticating, logged and notified.
+- Every change and attempt is written to an append-only security log,
+  for auditability.
 - Moving metadata changes between environments ("solutions") and tags for
   organising objects are later work, and neither ever grants access.
 
@@ -214,7 +217,8 @@ an area) apply at once.
   depends on (the field, the grant, the area's membership, the role)
   changed since it was made. The approval screen shows the change in
   effective access, computed at approval.
-- Requests, decisions and the applied change are audited together.
+- Requests, decisions and the applied change are recorded together in
+  the security log (§10).
 - The kernel's own paths (plugin installation, ADR 0035 G4's migrator)
   are not member changes. A plugin upgrade's review (ADR 0033 §2) lists
   every granted area the upgrade widens and every plugin field whose
@@ -228,7 +232,13 @@ an area) apply at once.
   hours unless cancelled, with every owner and security administrator
   notified when it is made; the count of holders leaves out elevated and
   break-glass holders and any holder removed in the last 30 days, so it
-  cannot be arranged.
+  cannot be arranged. In such a workspace the requester may instead
+  **force** the change through at once: they re-authenticate (a fresh
+  sign-in with the identity provider, not the session they already
+  have), confirm the effective-access change shown to them, and give a
+  reason. A forced change is marked as forced in the security log, and
+  every owner and security administrator is notified. Forcing is never
+  available where another holder could approve.
 - Automations, validation rules, lookup filters and formulas run with
   full access (G5), so one written by a member with the schema duty or
   `customise` could copy a protected value into an unprotected field. So
@@ -253,7 +263,8 @@ it, never the requester or someone it widens.
   owner's access at the time they run.
 - **Break-glass.** A workspace owner may elevate themselves at once, for
   at most one hour, with a reason; every other owner and every security
-  administrator is notified, and the elevation is marked in audit.
+  administrator is notified, and the elevation is marked in the security
+  log (§10).
   Break-glass never approves requests and never skips §5. With no other
   owner to notify, a break-glass elevation also waits 24 hours, as a
   single-holder request does.
@@ -281,7 +292,42 @@ Contacts, "Contacts administrator": `customise` and `administer`
 - **Navigation**: which objects a menu shows is chosen separately; an area
   may suggest a starting set.
 
-### 9. Contacts
+### 10. Security log
+
+Every change this ADR governs, and every attempt at one, is written to a
+security log, so that who could see what, when, and on whose decision can
+always be reconstructed.
+
+- **What it records:** areas and their objects; object and area grants;
+  `administer` and `customise`; duties and other workspace permissions
+  granted to roles; members added to or removed from roles; field read
+  and write permissions; classification, purpose, retention and
+  encryption; sharing settings; requests, approvals, rejections, lapses,
+  cancellations, forced changes and the 24-hour path; elevations, their
+  approval, revocation and expiry; break-glass; role template adoption;
+  changes a plugin upgrade makes that widen access; and every change refused by the
+  no-escalation rules.
+- **Each entry** holds the actor, the member they acted for if any, the
+  approver, the reason, the change before and after (names, ids,
+  permissions and flags, never record values), the effective-access
+  change shown at approval, the source and the request's correlation id.
+- It is written in the same transaction as the change, so a change is
+  never applied without its entry, and a refused attempt is written in
+  its own.
+- It is append-only: no member, administrator or plugin can change or
+  delete an entry. Entries are chained (each holds a hash of the one
+  before), so a gap or an edit is detectable, and a verification route
+  checks the chain.
+- Holders of `objects.security.manage` and workspace owners read it;
+  reading it is itself logged. It can be exported, and streamed to an
+  external log store, in a documented format.
+- It is kept at least as long as the workspace's audit retention and never
+  less than a year; deleting a workspace's data deletes it last.
+- Events and the general audit trail (`platform_audit`) still carry their own
+  entries; the security log is the one place that holds the whole
+  history of access decisions.
+
+### 11. Contacts
 
 At cutover (ADR 0035 slice 5), roles holding `contacts.settings.manage`
 get `customise` on `platform.contacts:all`, and the v1 permission is no
@@ -289,11 +335,12 @@ longer checked. Until then, v1's definition routes on the engine follow
 the engine's rules only: `customise` on the object with read access to its
 records, or the schema duty.
 
-### 10. Storage and API
+### 12. Storage and API
 
 - Tenant-scoped tables with `tenant_id`, tenant-first indexes and forced
   RLS: `object_areas`, `object_area_members`, `area_permissions` (flags and
-  `administer` duties per role), `admin_requests` and `elevations`.
+  `administer` duties per role), `admin_requests`, `elevations` and
+  `security_log` (append-only for the application role).
   SQLite replicas hold none of them.
 - Routes under `/objects/areas` (list, create, update, delete, members,
   permissions per role), `/admin/requests` (list, approve, reject, cancel)
@@ -333,14 +380,15 @@ records, or the schema duty.
 
 Delivery slices:
 
-1. Duties: the three permissions, every check moved to its duty, the
+1. The security log, then duties: the three permissions, every check moved to its duty, the
    rollout grants, ADR 0038's classification under governance.
 2. Areas: the model, automatic and declared plugin areas, workspace areas,
    area grants and the union in effective access, events, the Object
    Manager's areas and "where from" view.
 3. Delegated administration: `administer` with duties, the no-escalation
    checks, new objects joining an area.
-4. Approval to lower protection, including the plugin upgrade review.
+4. Approval to lower protection, including the plugin upgrade review
+   and forcing a change in a single-administrator workspace.
 5. Time-limited elevation and break-glass.
 6. Role templates.
 
