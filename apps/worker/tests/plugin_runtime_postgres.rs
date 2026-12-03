@@ -767,6 +767,37 @@ async fn consumers_wait_for_their_events_to_be_granted() {
     .expect("refusals are audited");
     assert!(refused >= 2);
 
+    // A worker linked against another build cannot release it: the release
+    // is put off, so the next passes try other events first.
+    let mut other_build =
+        plugin_contract::Manifest::parse_toml(MANIFEST).expect("fixture manifest");
+    other_build.supply_chain.artifact_digest = Some(format!("sha256:{}", "3".repeat(64)));
+    let skewed_plugin: Arc<dyn NativeWorkerPlugin> = Arc::new(FixturePlugin {
+        manifest: other_build,
+        consumer: Arc::new(ProbeConsumer::default()),
+        job: Arc::new(ProbeJob::default()),
+    });
+    let skewed = WorkerContributions::from_plugins(&[skewed_plugin]).expect("skewed build");
+    assert_eq!(
+        release_held_deliveries(
+            &harness.worker,
+            &harness.app,
+            &skewed.consumers[0],
+            &harness.settings,
+            &harness.metrics,
+        )
+        .await
+        .expect("skewed release"),
+        0
+    );
+    assert_eq!(harness.held(&held).await, 1);
+    assert_eq!(harness.release().await, 0, "postponed, not retried at once");
+    sqlx::query("UPDATE inbox_held SET next_release_at = now() WHERE event_id = $1")
+        .bind(held.id)
+        .execute(&harness.migrator)
+        .await
+        .expect("make the release due");
+
     // The held event is released once, by the worker, and leaves the hold.
     assert_eq!(harness.release().await, 1);
     assert_eq!(harness.event_effects(&held).await, 1);

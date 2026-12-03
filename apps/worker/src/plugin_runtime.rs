@@ -490,6 +490,29 @@ pub async fn process_delivery(
     max_deliver: u32,
     metrics: &PluginRuntimeMetrics,
 ) -> BrokerDisposition {
+    deliver(
+        tenant_pool,
+        consumer,
+        subject,
+        payload,
+        delivered,
+        max_deliver,
+        metrics,
+    )
+    .await
+    .0
+}
+
+/// [`process_delivery`], also answering whether the event was held.
+async fn deliver(
+    tenant_pool: &PgPool,
+    consumer: &RegisteredConsumer,
+    subject: &str,
+    payload: &[u8],
+    delivered: u64,
+    max_deliver: u32,
+    metrics: &PluginRuntimeMetrics,
+) -> (BrokerDisposition, bool) {
     let handler = DeclaredEventsHandler {
         events: &consumer.events,
         inner: consumer.handler.as_ref(),
@@ -534,7 +557,7 @@ pub async fn process_delivery(
     if let Err(error) = &result {
         log_consumption_error(consumer, error, control, disposition);
     }
-    disposition
+    (disposition, matches!(result, Ok(ConsumptionStatus::Held)))
 }
 
 fn log_consumption_error(
@@ -702,9 +725,9 @@ pub async fn release_held_deliveries(
     .await?;
     let mut released = 0;
     for held in ready {
-        // A failed release stays held and is tried again on the next pass,
-        // so the retry bound does not apply here.
-        let disposition = process_delivery(
+        // A release that does not complete stays held and waits before it
+        // is tried again, so the broker's retry bound does not apply here.
+        let (disposition, held_again) = deliver(
             tenant_pool,
             consumer,
             &held.subject,
@@ -715,7 +738,7 @@ pub async fn release_held_deliveries(
         )
         .await;
         match disposition {
-            BrokerDisposition::Acknowledge => released += 1,
+            BrokerDisposition::Acknowledge if !held_again => released += 1,
             BrokerDisposition::Terminate => {
                 match platform_inbox::drop_held_delivery(
                     tenant_pool,
@@ -731,7 +754,20 @@ pub async fn release_held_deliveries(
                     }
                 }
             }
-            BrokerDisposition::Retry => {}
+            // Held again (the grant changed meanwhile) or retryable: try
+            // other events first.
+            BrokerDisposition::Acknowledge | BrokerDisposition::Retry => {
+                if let Err(error) = platform_inbox::postpone_held_delivery(
+                    worker_pool,
+                    &consumer.plugin_id,
+                    &consumer.id,
+                    &held,
+                )
+                .await
+                {
+                    tracing::warn!(consumer_id = %consumer.id, error = %error, "a held delivery could not be postponed");
+                }
+            }
         }
     }
     metrics.held_released.fetch_add(

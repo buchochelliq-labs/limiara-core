@@ -341,12 +341,13 @@ async fn consume_inner(
             GateDecision::Hold => {
                 sqlx::query(
                     r#"
-                    INSERT INTO inbox_held (tenant_id, consumer_id, event_id, event_type, subject, payload)
-                    VALUES ($1, $2, $3, $4, $5, $6)
+                    INSERT INTO inbox_held (tenant_id, plugin_id, consumer_id, event_id, event_type, subject, payload)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
                     ON CONFLICT (tenant_id, consumer_id, event_id) DO NOTHING
                     "#,
                 )
                 .bind(event.tenant_id)
+                .bind(plugin_id)
                 .bind(consumer_id.as_str())
                 .bind(event.id)
                 .bind(&event.event_type)
@@ -463,6 +464,24 @@ pub async fn ready_held_deliveries(
             payload,
         })
         .collect())
+}
+
+/// Puts off a held delivery whose release did not complete, so the next
+/// passes try other workspaces' events first.
+pub async fn postpone_held_delivery(
+    worker_pool: &PgPool,
+    plugin_id: &str,
+    consumer_id: &ConsumerId,
+    held: &HeldDelivery,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT platform_postpone_held_delivery($1, $2, $3, $4)")
+        .bind(plugin_id)
+        .bind(consumer_id.as_str())
+        .bind(held.tenant_id)
+        .bind(held.event_id)
+        .execute(worker_pool)
+        .await?;
+    Ok(())
 }
 
 /// Drops a held delivery the consumer refused for good, as the broker

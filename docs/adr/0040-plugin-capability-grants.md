@@ -54,7 +54,14 @@ installed. A security review of that change asked for an approval step.
    whose workspace has since granted them or no longer runs the plugin.
    It consumes each again through the gate, in the workspace's own
    transaction. The held row is removed in the transaction that applies or
-   skips the event, so each event is released exactly once. An event the
+   skips the event, so each event is released exactly once. A release that
+   does not complete, for example on a worker linked against another
+   build, waits before it is tried again, doubling from a minute up to an
+   hour. One workspace's failing events therefore cannot fill every pass.
+   The routine starts from the plugin's installations and looks up only the
+   granted event types, so events a workspace never grants are not scanned.
+   Held rows name their plugin, and a plugin's transaction reaches only its
+   own, compared exactly. An event the
    consumer refuses for good is dropped, as the broker terminates such a
    delivery. An event whose workspace stops running the plugin is released
    without effect, as a delivery to a disabled installation is.
@@ -93,6 +100,10 @@ installed. A security review of that change asked for an approval step.
   counts held and released deliveries
   (`limiara_plugin_deliveries_held_total`,
   `limiara_plugin_held_deliveries_released_total`).
+- Released events can arrive after newer ones: once a grant lands, new
+  deliveries apply at once, while older held events are released on the
+  next tick. Consumers already handle events out of order, since the
+  broker redelivers.
 - Grants bind what the platform delivers to a plugin. They are not a
   sandbox for native plugin code, which ADR 0010 already trusts with its
   own transaction. Wasm and service plugins never get database access, so
