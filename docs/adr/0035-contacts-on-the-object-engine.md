@@ -334,6 +334,19 @@ Delivered:
   migration's, so both agree. The engine does not change a field's type,
   scale or uniqueness on a member's edit, so v1 updates that would are
   refused. The definition events follow.
+- Slice 4, v1 definition events from the engine (2026-12-03). The worker
+  consumer `platform.contacts.engine-events-v1` is the first part of the
+  event translator of §4: it turns the engine's `field-created` and
+  `field-updated` events on a workspace's `custom:` fields of Person and
+  Organisation into the four `custom-field-definition-*` events, with the
+  same payloads, the engine event as causation and the same actor and
+  correlation, written to the outbox in the consumer's transaction. It
+  announces only changes made after the workspace's `cutover_at` while it
+  is in the `engine` phase, since the typed store announced the rest. A
+  field update is a disable or an archive when the field's v1 settings
+  name its version as the one that change produced (`disabled_version`,
+  `archived_version`); every other update is an update, so a change made
+  outside the v1 routes is announced as one. The record events follow.
 - Slice 4, v1 definitions read from the engine (2026-12-01). For a
   workspace in the `engine` phase, Contacts' custom field definitions are
   its `custom:` fields, read as the member: the record reads and writes

@@ -17,14 +17,20 @@ use platform_events::EventEnvelope;
 use platform_id::PublicId;
 use platform_inbox::{ConsumerId, EventHandler, HandlerFailure};
 use platform_jobs::{ClaimedJob, JobFailure, ScheduledJob};
+use platform_objects::ObjectStore;
 use plugin_contract::{Manifest, ManifestError};
 use plugin_runtime_native::{NativeConsumer, NativeJob, NativeWorkerPlugin};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 
 pub const ACTIVITY_TIMELINE_CONSUMER_ID: &str = "platform.contacts.activity-timeline-v1";
+
+/// Publishes the v1 events of changes the engine made for a workspace it
+/// serves (ADR 0035 §4, "Events").
+pub const ENGINE_EVENTS_CONSUMER_ID: &str = "platform.contacts.engine-events-v1";
 pub const LIST_CURSOR_CLEANUP_JOB_ID: &str = "platform.contacts.list-cursor-cleanup-v1";
 
 /// Upper bound on cursors removed per tenant run, so one run's transaction
@@ -45,12 +51,16 @@ const MANIFEST: &str = include_str!("../../plugin.toml");
 /// The Contacts worker plugin: its manifest plus linked implementations.
 pub struct ContactsWorkerPlugin {
     manifest: Manifest,
+    objects: Arc<dyn ObjectStore>,
 }
 
 impl ContactsWorkerPlugin {
-    pub fn new() -> Result<Self, ManifestError> {
+    /// `objects` is the engine's store, through which the engine-events
+    /// consumer reads the fields an event names.
+    pub fn new(objects: Arc<dyn ObjectStore>) -> Result<Self, ManifestError> {
         Ok(Self {
             manifest: Manifest::parse_toml(MANIFEST)?,
+            objects,
         })
     }
 }
@@ -61,12 +71,23 @@ impl NativeWorkerPlugin for ContactsWorkerPlugin {
     }
 
     fn consumers(&self) -> Vec<NativeConsumer> {
-        ConsumerId::parse(ACTIVITY_TIMELINE_CONSUMER_ID)
-            .map(|id| NativeConsumer {
-                id,
-                handler: Arc::new(ActivityTimelineConsumer),
-            })
+        let handlers: [(&str, Arc<dyn EventHandler>); 2] = [
+            (
+                ACTIVITY_TIMELINE_CONSUMER_ID,
+                Arc::new(ActivityTimelineConsumer),
+            ),
+            (
+                ENGINE_EVENTS_CONSUMER_ID,
+                Arc::new(EngineEventsConsumer::new(self.objects.clone())),
+            ),
+        ];
+        handlers
             .into_iter()
+            .filter_map(|(id, handler)| {
+                ConsumerId::parse(id)
+                    .ok()
+                    .map(|id| NativeConsumer { id, handler })
+            })
             .collect()
     }
 
@@ -191,6 +212,108 @@ impl EventHandler for ActivityTimelineConsumer {
         .await
         .map_err(|_| failure(HandlerFailure::retryable("contacts.activity_database")))?;
         Ok(())
+    }
+}
+
+/// Publishes the v1 custom-field definition event for each engine change to
+/// a v1 definition (ADR 0035 §4, "Events"): the same four types and
+/// payloads as the typed store's, with the engine event as causation and
+/// its actor and correlation. Only changes made once the engine serves the
+/// workspace are published, since before that the typed store published
+/// its own; anything else is acknowledged and left alone.
+pub struct EngineEventsConsumer {
+    objects: Arc<dyn ObjectStore>,
+}
+
+/// The engine field event payload: the object, the field and its version.
+#[derive(Debug, Deserialize)]
+struct FieldEventPayload {
+    object: String,
+    field: String,
+    version: i64,
+}
+
+#[async_trait]
+impl EventHandler for EngineEventsConsumer {
+    async fn handle(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        event: &EventEnvelope,
+    ) -> Result<(), HandlerFailure> {
+        if event.source_plugin != platform_objects::ENGINE_CONTEXT {
+            return Err(poison("contacts.engine_foreign_source"));
+        }
+        let payload: FieldEventPayload = serde_json::from_value(event.payload.clone())
+            .map_err(|_| poison("contacts.engine_invalid_payload"))?;
+        if !matches!(
+            payload.object.as_str(),
+            crate::engine::PERSON_OBJECT | crate::engine::ORGANISATION_OBJECT
+        ) {
+            return Ok(());
+        }
+        // Published by the typed store until the cutover, by this consumer
+        // from then on; a rollback hands publishing back to the typed store.
+        let migration = crate::repository::engine_migration(transaction, event.tenant_id)
+            .await
+            .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
+        let served = migration.is_some_and(|state| {
+            state.phase == crate::EngineMigrationPhase::Engine
+                && state.cutover_at.is_some_and(|at| event.occurred_at >= at)
+        });
+        if !served {
+            return Ok(());
+        }
+        let Some(field) = self.field(event.tenant_id, &payload).await? else {
+            // Deleted since: nothing a v1 client could still read.
+            return Ok(());
+        };
+        let Some((event_type, definition)) = crate::engine::definition_change(
+            &event.event_type,
+            &payload.object,
+            &field,
+            payload.version,
+        ) else {
+            return Ok(());
+        };
+        let body = serde_json::to_value(definition)
+            .map_err(|_| poison("contacts.engine_invalid_payload"))?;
+        let published = EventEnvelope::with_context(
+            event_type,
+            CONTACTS_PLUGIN_ID,
+            event.tenant_id,
+            event.actor_id,
+            event.correlation_id,
+            Some(event.id),
+            body,
+        );
+        platform_outbox::append_in_transaction(transaction, &published)
+            .await
+            .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
+        Ok(())
+    }
+}
+
+impl EngineEventsConsumer {
+    /// The consumer, reading fields through the engine's `objects` store.
+    pub fn new(objects: Arc<dyn ObjectStore>) -> Self {
+        Self { objects }
+    }
+
+    /// The field an event names, as it is now, read in its own transaction.
+    async fn field(
+        &self,
+        tenant_id: Uuid,
+        payload: &FieldEventPayload,
+    ) -> Result<Option<platform_objects::FieldDefinition>, HandlerFailure> {
+        let retry = |_| failure(HandlerFailure::retryable("contacts.engine_database"));
+        let mut tx = self.objects.begin(tenant_id).await.map_err(retry)?;
+        let object = tx
+            .object_by_api_name(&payload.object)
+            .await
+            .map_err(retry)?;
+        // A read only: dropping the transaction rolls it back.
+        drop(tx);
+        Ok(object.and_then(|object| object.field(&payload.field).cloned()))
     }
 }
 
@@ -339,14 +462,37 @@ mod tests {
     use platform_inbox::HandlerFailureKind;
     use plugin_runtime_native::verify_worker_plugin;
 
+    /// A store the contribution checks never reach.
+    struct NoStore;
+
+    #[async_trait]
+    impl ObjectStore for NoStore {
+        async fn begin(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Box<dyn platform_objects::ObjectTx>, platform_objects::ObjectError> {
+            Err(platform_objects::ObjectError::Invariant)
+        }
+    }
+
     #[test]
     fn linked_contributions_match_the_contacts_manifest() {
-        let plugin = ContactsWorkerPlugin::new().expect("Contacts manifest parses");
+        let plugin =
+            ContactsWorkerPlugin::new(Arc::new(NoStore)).expect("Contacts manifest parses");
         verify_worker_plugin(&plugin).expect("implementations match declarations");
         let declared = &plugin.manifest().worker.consumers[0];
         for event in &declared.events {
             assert!(classify(event).is_some(), "{event} has a timeline mapping");
         }
+        let engine = &plugin.manifest().worker.consumers[1];
+        assert_eq!(engine.id, ENGINE_EVENTS_CONSUMER_ID);
+        assert_eq!(
+            engine.events,
+            [
+                platform_objects::events::FIELD_CREATED_V1,
+                platform_objects::events::FIELD_UPDATED_V1
+            ]
+        );
         assert_eq!(plugin.manifest().worker.jobs[0].interval_seconds, 3600);
     }
 

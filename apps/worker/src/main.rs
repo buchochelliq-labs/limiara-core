@@ -81,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
         pool.clone(),
         Duration::from_secs(60 * 60),
     ));
-    let plugin_runtime = start_plugin_runtime(&settings, &pool, worker::linked_worker_plugins()?)?;
+    let plugin_runtime = start_plugin_runtime(&settings, &pool, worker::linked_worker_plugins)?;
     start_automation_jobs(&settings, &pool)?;
 
     let state = WorkerState {
@@ -157,13 +157,14 @@ fn start_automation_jobs(
 fn start_plugin_runtime(
     settings: &Arc<platform_config::Settings>,
     worker_pool: &PgPool,
-    plugins: Vec<Arc<dyn plugin_runtime_native::NativeWorkerPlugin>>,
+    link: worker::LinkWorkerPlugins,
 ) -> anyhow::Result<PluginRuntimeHealth> {
-    let contributions = WorkerContributions::from_plugins(&plugins)?;
-    if contributions.is_empty() {
-        return Ok(PluginRuntimeHealth::NoContributions);
-    }
     let Some(tenant_url) = settings.platform.worker.tenant_database_url.as_deref() else {
+        // Linked only to tell whether there is anything to run; nothing
+        // runs, so their engine store is never used.
+        if WorkerContributions::from_plugins(&link(worker_pool)?)?.is_empty() {
+            return Ok(PluginRuntimeHealth::NoContributions);
+        }
         tracing::error!(
             "plugin worker contributions are linked but platform.worker.tenant_database_url is not configured"
         );
@@ -174,6 +175,11 @@ fn start_plugin_runtime(
         settings.platform.database.max_connections,
         Duration::from_millis(settings.platform.database.acquire_timeout_ms),
     )?;
+    let plugins = link(&tenant_pool)?;
+    let contributions = WorkerContributions::from_plugins(&plugins)?;
+    if contributions.is_empty() {
+        return Ok(PluginRuntimeHealth::NoContributions);
+    }
     // Hourly is ample for a 30-day window; a pass is cheap when nothing is due.
     tokio::spawn(worker::extension_retention::run(
         worker_pool.clone(),

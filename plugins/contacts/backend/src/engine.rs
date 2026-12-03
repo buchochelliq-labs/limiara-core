@@ -1262,8 +1262,8 @@ impl EngineContacts {
         .then(|| wanted.options.clone());
         change.governance =
             (field.governance != wanted.governance).then(|| wanted.governance.clone());
-        change.plugin_settings = (field.plugin_settings != wanted.plugin_settings)
-            .then(|| wanted.plugin_settings.clone());
+        let settings = V1FieldSettings::of(&desired).carrying(&field).document();
+        change.plugin_settings = (field.plugin_settings != settings).then_some(settings);
         let name = field
             .api_name
             .strip_prefix("custom:")
@@ -1328,10 +1328,17 @@ impl EngineContacts {
             return Err(ContactsError::VersionConflict);
         }
         let now = chrono::Utc::now();
-        let mut settings = V1FieldSettings::of(&existing);
+        let mut settings = V1FieldSettings::of(&existing).carrying(&field);
         settings.disabled_at = Some(existing.disabled_at.unwrap_or(now));
+        // The version this change gives the field, which the event
+        // translator reads to publish a disable or archive event for it.
+        let next = field.version + 1;
         if archive {
             settings.archived_at = Some(now);
+            settings.archived_version = Some(next);
+            settings.disabled_version = settings.disabled_version.or(Some(next));
+        } else {
+            settings.disabled_version = Some(next);
         }
         let mut change = update(field.version);
         change.read_only = (!field.read_only).then_some(true);
@@ -1452,6 +1459,66 @@ pub async fn engine_serves(
     Ok(engine)
 }
 
+/// The v1 definition event an engine field event stands for, with its
+/// payload, or `None` when the field is not a v1 definition.
+///
+/// `engine_event` is the engine event's type, `object` the object it names
+/// and `version` the field version it reports; `field` is the field as it
+/// is now. A definition is a workspace `custom:` field of a Contacts object,
+/// and its id is the field's. A field update is a disable or an archive when
+/// the v1 settings name its version as the one that change produced; any
+/// other update is an update.
+pub fn definition_change(
+    engine_event: &str,
+    object: &str,
+    field: &platform_objects::FieldDefinition,
+    version: i64,
+) -> Option<(
+    &'static str,
+    crate::events::CustomFieldDefinitionEventPayload,
+)> {
+    use crate::events::{
+        CUSTOM_FIELD_DEFINITION_ARCHIVED_V1, CUSTOM_FIELD_DEFINITION_CREATED_V1,
+        CUSTOM_FIELD_DEFINITION_DISABLED_V1, CUSTOM_FIELD_DEFINITION_UPDATED_V1,
+    };
+    let applies_to = match object {
+        PERSON_OBJECT => crate::ContactCustomFieldTarget::Person,
+        ORGANISATION_OBJECT => crate::ContactCustomFieldTarget::Organisation,
+        _ => return None,
+    };
+    if field.origin != platform_objects::Origin::Workspace
+        || !field.api_name.starts_with("custom:")
+        || version < 1
+    {
+        return None;
+    }
+    let event_type = match engine_event {
+        platform_objects::events::FIELD_CREATED_V1 => CUSTOM_FIELD_DEFINITION_CREATED_V1,
+        platform_objects::events::FIELD_UPDATED_V1 => {
+            let settings = V1FieldSettings::on(field);
+            let at = |kept: Option<i64>| kept == Some(version);
+            match settings {
+                Some(settings) if at(settings.archived_version) => {
+                    CUSTOM_FIELD_DEFINITION_ARCHIVED_V1
+                }
+                Some(settings) if at(settings.disabled_version) => {
+                    CUSTOM_FIELD_DEFINITION_DISABLED_V1
+                }
+                _ => CUSTOM_FIELD_DEFINITION_UPDATED_V1,
+            }
+        }
+        _ => return None,
+    };
+    Some((
+        event_type,
+        crate::events::CustomFieldDefinitionEventPayload {
+            entity_id: field.id,
+            applies_to,
+            version,
+        },
+    ))
+}
+
 /// What a v1 definition says that its engine field does not hold, kept in
 /// the field's plugin settings ("Plugin settings" in docs/api/objects.md):
 /// the v1 type (`json`, `textarea` and long `text` are all long text on
@@ -1469,6 +1536,13 @@ pub struct V1FieldSettings {
     pub disabled_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The field version a v1 disable produced, so the event translator
+    /// can tell that change from an update ([`definition_change`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_version: Option<i64>,
+    /// The field version a v1 archive produced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_version: Option<i64>,
 }
 
 impl V1FieldSettings {
@@ -1480,7 +1554,26 @@ impl V1FieldSettings {
             indexed: Some(definition.indexed),
             disabled_at: definition.disabled_at,
             archived_at: definition.archived_at,
+            disabled_version: None,
+            archived_version: None,
         }
+    }
+
+    /// The settings `field` keeps, if they are v1's.
+    pub fn on(field: &platform_objects::FieldDefinition) -> Option<Self> {
+        field
+            .plugin_settings
+            .clone()
+            .and_then(|settings| serde_json::from_value(settings).ok())
+    }
+
+    /// These settings, keeping the lifecycle versions `field` recorded.
+    fn carrying(mut self, field: &platform_objects::FieldDefinition) -> Self {
+        if let Some(kept) = Self::on(field) {
+            self.disabled_version = kept.disabled_version;
+            self.archived_version = kept.archived_version;
+        }
+        self
     }
 
     /// As the field keeps them: a JSON object.
@@ -1528,10 +1621,7 @@ pub fn definition_from_field(
         return None;
     }
     let name = field.api_name.strip_prefix("custom:")?;
-    let settings = field
-        .plugin_settings
-        .clone()
-        .and_then(|settings| serde_json::from_value::<V1FieldSettings>(settings).ok());
+    let settings = V1FieldSettings::on(field);
     let field_type = match &settings {
         Some(settings) => settings.field_type,
         None => v1_type(field.field_type)?,
@@ -1720,8 +1810,64 @@ mod tests {
             indexed: Some(false),
             disabled_at: if disabled { at } else { None },
             archived_at: if archived { at } else { None },
+            disabled_version: None,
+            archived_version: None,
         }
         .document()
+    }
+
+    #[test]
+    fn field_events_translate_to_v1_definition_events() {
+        use crate::events::*;
+        use crate::ContactCustomFieldTarget::{Organisation, Person};
+        use platform_objects::events::{FIELD_CREATED_V1, FIELD_DELETED_V1, FIELD_UPDATED_V1};
+        let mut field = engine_field("custom:visits", FieldType::Number);
+        let change = |event: &str, object: &str, field: &platform_objects::FieldDefinition, v| {
+            definition_change(event, object, field, v)
+        };
+
+        let (kind, payload) = change(FIELD_CREATED_V1, PERSON_OBJECT, &field, 1).expect("v1");
+        assert_eq!(kind, CUSTOM_FIELD_DEFINITION_CREATED_V1);
+        assert_eq!(
+            (payload.entity_id, payload.applies_to, payload.version),
+            (field.id, Person, 1)
+        );
+        let (_, payload) = change(FIELD_CREATED_V1, ORGANISATION_OBJECT, &field, 1).expect("v1");
+        assert_eq!(payload.applies_to, Organisation);
+
+        // A plain update, then the versions a disable and an archive produced.
+        let mut kept = V1FieldSettings {
+            field_type: crate::ContactCustomFieldType::Number,
+            validation_schema: Value::Null,
+            indexed: None,
+            disabled_at: None,
+            archived_at: None,
+            disabled_version: Some(4),
+            archived_version: Some(6),
+        };
+        field.plugin_settings = kept.document();
+        let kind = |version| change(FIELD_UPDATED_V1, PERSON_OBJECT, &field, version).map(|c| c.0);
+        assert_eq!(kind(3), Some(CUSTOM_FIELD_DEFINITION_UPDATED_V1));
+        assert_eq!(kind(4), Some(CUSTOM_FIELD_DEFINITION_DISABLED_V1));
+        assert_eq!(kind(5), Some(CUSTOM_FIELD_DEFINITION_UPDATED_V1));
+        assert_eq!(kind(6), Some(CUSTOM_FIELD_DEFINITION_ARCHIVED_V1));
+        // Archived straight away: both versions are the archive's.
+        kept.disabled_version = Some(6);
+        field.plugin_settings = kept.document();
+        assert_eq!(
+            change(FIELD_UPDATED_V1, PERSON_OBJECT, &field, 6).map(|c| c.0),
+            Some(CUSTOM_FIELD_DEFINITION_ARCHIVED_V1)
+        );
+
+        // Not v1 definitions: other objects, other fields, other events.
+        assert!(change(FIELD_CREATED_V1, "custom:visit", &field, 1).is_none());
+        assert!(change(FIELD_DELETED_V1, PERSON_OBJECT, &field, 7).is_none());
+        assert!(change(FIELD_CREATED_V1, PERSON_OBJECT, &field, 0).is_none());
+        let standard = engine_field("email", FieldType::Email);
+        assert!(change(FIELD_CREATED_V1, PERSON_OBJECT, &standard, 1).is_none());
+        let mut plugin = engine_field("custom:score", FieldType::Number);
+        plugin.origin = platform_objects::Origin::Plugin;
+        assert!(change(FIELD_CREATED_V1, PERSON_OBJECT, &plugin, 1).is_none());
     }
 
     #[test]

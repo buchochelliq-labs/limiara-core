@@ -12,13 +12,22 @@ pub mod recycle_bin;
 use plugin_runtime_native::{NativeExtensionHost, NativeWorkerPlugin};
 use std::sync::Arc;
 
+/// What links the worker's native plugins, given the tenant pool.
+pub type LinkWorkerPlugins =
+    fn(&sqlx::PgPool) -> Result<Vec<Arc<dyn NativeWorkerPlugin>>, plugin_contract::ManifestError>;
+
 /// Trusted native plugins linked into this worker binary. Each must declare
 /// every consumer and job it implements in its manifest; a manifest that does
 /// not parse stops startup rather than silently dropping background work.
+/// `tenant_pool` reaches the object engine in each tenant's own context.
 pub fn linked_worker_plugins(
+    tenant_pool: &sqlx::PgPool,
 ) -> Result<Vec<Arc<dyn NativeWorkerPlugin>>, plugin_contract::ManifestError> {
+    let objects: Arc<dyn platform_objects::ObjectStore> = Arc::new(
+        platform_objects::store::PostgresObjectStore::new(tenant_pool.clone()),
+    );
     Ok(vec![Arc::new(
-        contacts_plugin::worker::ContactsWorkerPlugin::new()?,
+        contacts_plugin::worker::ContactsWorkerPlugin::new(objects)?,
     )])
 }
 

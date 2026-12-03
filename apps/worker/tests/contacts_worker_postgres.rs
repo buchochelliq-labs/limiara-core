@@ -51,7 +51,7 @@ impl Harness {
         let app = pool("PLATFORM_TEST_DATABASE_URL").await;
         let worker = pool("PLATFORM_TEST_WORKER_DATABASE_URL").await;
         let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
-        let plugins = worker::linked_worker_plugins().expect("linked plugins");
+        let plugins = worker::linked_worker_plugins(&app).expect("linked plugins");
         let manifest = plugins[0].manifest().clone();
         let digest = manifest
             .supply_chain

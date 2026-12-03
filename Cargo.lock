@@ -485,8 +485,10 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "contacts-plugin",
+ "platform-events",
  "platform-extensions",
  "platform-id",
+ "platform-inbox",
  "platform-objects",
  "platform-storage",
  "plugin-contract",

@@ -35,6 +35,7 @@ async fn postgres_workspace() {
             .await
             .expect("tenant");
     }
+    let app_for_events = app.clone();
     let store: Arc<dyn ContactsStore> = Arc::new(PostgresContactsStore::new(app.clone()));
     let objects: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
     // Activity goes in as the worker's projection writes it: in the
@@ -72,5 +73,81 @@ async fn postgres_workspace() {
             })
         },
     );
-    conformance::run(store, objects, tenants[0], tenants[1], write_activity).await;
+    let translate: conformance::Translate = Some(Arc::new({
+        let (app, migrator, objects) = (app_for_events, migrator.clone(), objects.clone());
+        move |tenant| {
+            let (app, migrator, objects) = (app.clone(), migrator.clone(), objects.clone());
+            Box::pin(async move { translate(&app, &migrator, objects, tenant).await })
+        }
+    }));
+    conformance::run(
+        store,
+        objects,
+        tenants[0],
+        tenants[1],
+        write_activity,
+        translate,
+    )
+    .await;
+}
+
+/// The engine field events a workspace published, oldest first, each run
+/// through Contacts' engine-events consumer in the workspace and Contacts
+/// execution context, as the worker delivers them; then the v1 events the
+/// consumer published for them.
+async fn translate(
+    app: &sqlx::PgPool,
+    migrator: &sqlx::PgPool,
+    objects: Arc<dyn ObjectStore>,
+    tenant: Uuid,
+) -> Vec<(String, serde_json::Value, Uuid)> {
+    use platform_inbox::EventHandler;
+    let engine: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT envelope FROM outbox WHERE tenant_id = $1 \
+           AND event_type IN ('platform.objects.field-created.v1', \
+                              'platform.objects.field-updated.v1') \
+         ORDER BY created_at, id",
+    )
+    .bind(tenant)
+    .fetch_all(migrator)
+    .await
+    .expect("engine events");
+    let consumer = contacts_plugin::worker::EngineEventsConsumer::new(objects);
+    let mut handled = Vec::new();
+    for envelope in engine {
+        let event: platform_events::EventEnvelope =
+            serde_json::from_value(envelope).expect("an envelope");
+        let mut tx = app.begin().await.expect("begin");
+        sqlx::query(
+            "SELECT set_config('app.tenant_id', $1, true), \
+                    set_config('app.plugin_id', 'platform.contacts', true)",
+        )
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("context");
+        consumer.handle(&mut tx, &event).await.expect("translated");
+        tx.commit().await.expect("commit");
+        handled.push(event.id);
+    }
+    let published: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT envelope FROM outbox WHERE tenant_id = $1 \
+           AND event_type LIKE 'platform.contacts.custom-field-definition-%' \
+         ORDER BY created_at, id",
+    )
+    .bind(tenant)
+    .fetch_all(migrator)
+    .await
+    .expect("v1 events");
+    published
+        .into_iter()
+        .map(|envelope| {
+            serde_json::from_value::<platform_events::EventEnvelope>(envelope).expect("envelope")
+        })
+        // Those the consumer published, not the typed store before it.
+        .filter_map(|event| {
+            let cause = event.causation_id.filter(|cause| handled.contains(cause))?;
+            Some((event.event_type, event.payload, cause))
+        })
+        .collect()
 }

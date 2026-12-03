@@ -93,6 +93,23 @@ async fn install(objects: &Arc<dyn ObjectStore>, tenant: Uuid, member: Uuid) {
         .expect("enable");
 }
 
+/// Runs Contacts' engine-events consumer over the engine events a workspace
+/// published so far, as the worker does, and returns the v1 custom-field
+/// definition events it published: `(event type, payload, causation)`.
+/// Stores without the worker pass `None`.
+pub type Translate = Option<
+    Arc<
+        dyn Fn(
+                Uuid,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Vec<(String, serde_json::Value, Uuid)>> + Send,
+                >,
+            > + Send
+            + Sync,
+    >,
+>;
+
 /// Writes one activity entry, as Contacts' projection worker does after a
 /// change, at the event's own time: `(tenant, entity type, public id,
 /// entity version, occurred at)`.
@@ -134,6 +151,7 @@ pub async fn run(
     tenant: Uuid,
     other_tenant: Uuid,
     write_activity: WriteActivity,
+    translate: Translate,
 ) {
     let member = Uuid::now_v7();
     let former = Uuid::now_v7();
@@ -1268,7 +1286,7 @@ pub async fn run(
     );
 
     // --- Custom fields, and other plugins' values ---------------------------
-    custom_fields(&store, &objects, other_tenant, member).await;
+    custom_fields(&store, &objects, other_tenant, member, &translate).await;
 }
 
 const LOYALTY: &str = r#"
@@ -1345,6 +1363,7 @@ async fn custom_fields(
     objects: &Arc<dyn ObjectStore>,
     tenant: Uuid,
     member: Uuid,
+    translate: &Translate,
 ) {
     install(objects, tenant, member).await;
     // The extending plugin is installed too: its field joins Person (G6).
@@ -1834,6 +1853,8 @@ async fn custom_fields(
             tenant,
             &EngineMigration {
                 phase: EngineMigrationPhase::Engine,
+                // From now: the engine-events consumer publishes what changes.
+                cutover_at: Some(Utc::now()),
                 ..state.clone()
             },
             Some(state.version),
@@ -2324,6 +2345,45 @@ async fn custom_fields(
             matches!(refused, Err(ContactsError::VersionConflict)),
             "an archived definition stays as it is: {refused:?}"
         );
+    }
+    // Each change made the v1 event the typed store would have published,
+    // and only those: a refused change published nothing.
+    if let Some(translate) = translate {
+        let published = translate(tenant).await;
+        let of_score: Vec<(String, i64)> = published
+            .iter()
+            .filter(|(_, payload, _)| payload["entity_id"] == json!(score.id))
+            .map(|(kind, payload, _)| {
+                assert_eq!(payload["applies_to"], json!("person"), "{payload}");
+                (kind.clone(), payload["version"].as_i64().expect("version"))
+            })
+            .collect();
+        assert_eq!(
+            of_score,
+            vec![
+                (
+                    "platform.contacts.custom-field-definition-created.v1".to_owned(),
+                    score.version
+                ),
+                (
+                    "platform.contacts.custom-field-definition-updated.v1".to_owned(),
+                    changed.version
+                ),
+                (
+                    "platform.contacts.custom-field-definition-disabled.v1".to_owned(),
+                    disabled.version
+                ),
+                (
+                    "platform.contacts.custom-field-definition-archived.v1".to_owned(),
+                    archived.version
+                ),
+            ]
+        );
+        // Fields copied before the cutover were the typed store's to announce.
+        let copied = json!(field_of("custom:profile").await.id);
+        assert!(published
+            .iter()
+            .all(|(_, payload, _)| payload["entity_id"] != copied));
     }
     // A reader cannot retire one.
     assert!(matches!(
