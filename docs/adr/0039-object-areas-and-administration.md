@@ -37,7 +37,9 @@ Decided by the product owner before design (2026-12-03):
   its lowering changes after a 24-hour notified delay, or may force one
   through at once after re-authenticating, logged and notified.
 - Every change and attempt is written to an append-only security log,
-  for auditability.
+  for auditability: every event, the 24-hour path's included; every
+  change carries a reason; and each entry names who did it and, where
+  there is more than one administrator, who reviewed and authorised it.
 - Moving metadata changes between environments ("solutions") and tags for
   organising objects are later work, and neither ever grants access.
 
@@ -205,8 +207,8 @@ Changes that only raise protection (adding a field permission, raising a
 classification, removing a flag or a permission, taking an object out of
 an area) apply at once.
 
-- A request names the change, the reason (10 to 500 characters) and the
-  requester. Approvers hold the matching **workspace-wide** duty (members
+- A request names the change, the reason (10 to 500 characters, as for
+  every change, §10) and the requester. Approvers hold the matching **workspace-wide** duty (members
   and roles: `members.manage`); delegated area administrators never
   approve. The requester never approves their own request, and an
   approver may not hold a role the change widens. A request lapses after
@@ -301,19 +303,44 @@ Every change this ADR governs, and every attempt at one, is written to a
 security log, so that who could see what, when, and on whose decision can
 always be reconstructed.
 
-- **What it records:** areas and their objects; object and area grants;
-  `administer` and `customise`; duties and other workspace permissions
-  granted to roles; members added to or removed from roles; field read
-  and write permissions; classification, purpose, retention and
-  encryption; sharing settings; requests, approvals, rejections, lapses,
-  cancellations, forced changes and the 24-hour path; elevations, their
-  approval, revocation and expiry; break-glass; role template adoption;
-  changes a plugin upgrade makes that widen access; and every change refused by the
-  no-escalation rules.
-- **Each entry** holds the actor, the member they acted for if any, the
-  approver, the reason, the change before and after (names, ids,
-  permissions and flags, never record values), the effective-access
-  change shown at approval, the source and the request's correlation id.
+- **Every change has a reason.** Each change this ADR governs, whether
+  it lowers protection or raises it, applied at once or on approval, is
+  refused without a reason of 10 to 500 characters from the member who
+  makes it; an approval or rejection carries the approver's own reason.
+- **What it records:** every event of every change and attempt, each as
+  its own entry:
+  - the changes themselves: areas and their objects; object and area
+    grants; `administer` and `customise`; duties and other workspace
+    permissions granted to roles; members added to or removed from
+    roles; field read and write permissions; classification, purpose,
+    retention and encryption; sharing settings; role template adoption;
+    changes a plugin upgrade makes that widen access;
+  - each step of a request: made, shown to approvers, approved,
+    rejected, cancelled, lapsed, refused at approval because something it
+    depended on changed, and applied;
+  - each step of the single-administrator path: the request made, each
+    notification sent and to whom, the 24-hour wait starting, the wait
+    cancelled or ending, the change applied; and for a forced change, the
+    re-authentication, the confirmation of the effective-access change
+    and the change applied;
+  - elevations: requested, approved, rejected, started, revoked, expired;
+    break-glass, and each notification it sent;
+  - every change refused by the no-escalation rules or by a missing
+    reason.
+- **Each entry** holds:
+  - **who did it:** the member who made the change or request (and the
+    member they acted for, if any), with their roles and duties at the
+    time;
+  - **who reviewed and authorised it,** when the workspace has more than
+    one administrator: the approver (or the member who rejected it),
+    their roles and duties at the time, their reason and when they
+    decided; for a change applied by the 24-hour path or forced, that it
+    had no second approver and why (the holder count at the time);
+  - the reason, the change before and after (names, ids, permissions and
+    flags, never record values), the effective-access change shown at
+    approval, the source, the time and the request's correlation id;
+  - for a step of a request, the request's id, so every entry about one
+    change can be read together.
 - It is written in the same transaction as the change, so a change is
   never applied without its entry, and a refused attempt is written in
   its own.
