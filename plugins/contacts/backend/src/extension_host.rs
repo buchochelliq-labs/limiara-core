@@ -5,7 +5,7 @@
 //! tenant, so the existing tenant and plugin-context policies apply.
 
 use crate::events::CONTACTS_PLUGIN_ID;
-use crate::{ORGANISATION_RESOURCE, PERSON_RESOURCE};
+use crate::{EngineMigrationPhase, ORGANISATION_RESOURCE, PERSON_RESOURCE};
 use async_trait::async_trait;
 use platform_db::{begin_plugin_tx, DbError};
 use plugin_runtime_native::{
@@ -105,6 +105,30 @@ impl NativeExtensionHost for ContactsExtensionHost {
             return Err(ExtensionHostError::InvalidNamespace);
         }
         let mut tx = self.begin(tenant_id).await?;
+        // The old store takes no writes while the workspace's writes are
+        // frozen, so the purge is retried later; once the engine serves the
+        // workspace, the old store's values are no longer anyone's, and the
+        // engine retires the removed plugin's fields itself (ADR 0035 G6).
+        match crate::repository::locked_phase(&mut tx, tenant_id)
+            .await
+            .map_err(|error| ExtensionHostError::Storage(Box::new(error)))?
+        {
+            Some(EngineMigrationPhase::Engine) => {
+                tx.commit().await.map_err(storage)?;
+                return Ok(0);
+            }
+            Some(EngineMigrationPhase::Frozen) => {
+                return Err(ExtensionHostError::Storage(Box::new(
+                    crate::ContactsError::Migrating,
+                )));
+            }
+            Some(
+                EngineMigrationPhase::Legacy
+                | EngineMigrationPhase::Copying
+                | EngineMigrationPhase::Copied,
+            )
+            | None => {}
+        }
         let mut purged = 0;
         for (_, table) in HOSTED {
             // Values were already hidden from every caller; removing them is

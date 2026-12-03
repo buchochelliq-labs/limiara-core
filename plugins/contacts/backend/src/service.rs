@@ -741,6 +741,9 @@ impl ContactsService {
         context: ContactsMutationContext,
         mutation: ContactsMutation<'_>,
     ) -> Result<(), ContactsError> {
+        // Every write leaves its evidence here, so every write is admitted
+        // here too, in its own transaction (ADR 0035 §2, step 4).
+        tx.admit_write(authorized.tenant_id).await?;
         let records = mutation
             .records(EvidenceContext::new(
                 authorized.actor_id,

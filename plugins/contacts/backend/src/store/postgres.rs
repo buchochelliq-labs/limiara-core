@@ -408,6 +408,10 @@ impl ContactsTx for PostgresContactsTx {
         repository::engine_migration(&mut self.tx, tenant_id).await
     }
 
+    async fn admit_write(&mut self, tenant_id: Uuid) -> Result<(), ContactsError> {
+        repository::admit_write(&mut self.tx, tenant_id).await
+    }
+
     async fn save_engine_migration(
         &mut self,
         tenant_id: Uuid,

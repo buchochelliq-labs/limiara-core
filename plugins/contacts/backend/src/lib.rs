@@ -46,6 +46,11 @@ pub enum ContactsError {
     Database(#[from] sqlx::Error),
     #[error("contacts data invariant failed")]
     Invariant,
+    /// The workspace's records are moving to the object engine (ADR 0035
+    /// §2): writes pause while the final pass runs, and once the engine
+    /// serves the workspace the old store takes none.
+    #[error("contacts are being migrated")]
+    Migrating,
 }
 
 impl ContactsError {

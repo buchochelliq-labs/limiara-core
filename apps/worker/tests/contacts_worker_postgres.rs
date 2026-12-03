@@ -699,6 +699,70 @@ async fn contacts_recycle_bin_purge_removes_only_expired_deletions() {
     );
 }
 
+/// The old store takes no writes while a workspace's writes are frozen or
+/// once the engine serves it (ADR 0035 §2), so the purge leaves its
+/// recycle bin alone then; back in an earlier phase, it purges again.
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn contacts_recycle_bin_purge_skips_a_migrating_workspace() {
+    let harness = Harness::new().await;
+    harness
+        .transition(TENANT_A, platform_db::PluginDesiredState::Enabled)
+        .await;
+    let service = harness.service(TENANT_A);
+    let context = || ContactsMutationContext::new(Uuid::now_v7());
+    let expired = service
+        .create_person(
+            CreatePerson {
+                full_name: "Expired While Migrating".into(),
+                email: None,
+                telephone: None,
+                organisation_id: None,
+                tags: Vec::new(),
+                custom_fields: Default::default(),
+            },
+            context(),
+        )
+        .await
+        .expect("person");
+    service
+        .delete_person(&expired.public_id, expired.version, context())
+        .await
+        .expect("delete");
+    age_deletion(&harness.app, TENANT_A, "people", &expired.public_id, 16).await;
+    let jobs = std::slice::from_ref(&harness.purge_job);
+    assert!(reconcile_jobs(&harness.worker, jobs, &harness.metrics).await);
+    let run = || async {
+        harness.make_due().await;
+        run_due_jobs(
+            &harness.worker,
+            &harness.app,
+            &harness.purge_job,
+            &harness.settings,
+            &harness.metrics,
+        )
+        .await
+        .expect("run purge");
+    };
+
+    for phase in ["frozen", "engine"] {
+        harness.set_phase(TENANT_A, Some(phase)).await;
+        run().await;
+        let kept = service
+            .read_person(&expired.public_id, true)
+            .await
+            .unwrap_or_else(|error| panic!("kept while {phase}: {error:?}"));
+        assert!(kept.deleted_at.is_some());
+    }
+
+    harness.set_phase(TENANT_A, None).await;
+    run().await;
+    assert!(matches!(
+        service.read_person(&expired.public_id, true).await,
+        Err(ContactsError::NotFound)
+    ));
+}
+
 /// An engine record event as the object engine writes it to the outbox.
 fn engine_event(tenant_id: Uuid, event_type: &str, object: &str, entity_id: &str) -> EventEnvelope {
     EventEnvelope::with_context(

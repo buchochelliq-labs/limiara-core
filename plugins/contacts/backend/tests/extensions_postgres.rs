@@ -419,3 +419,142 @@ async fn postgres_store_exports_a_workspace_for_the_engine() {
     tx.commit().await.expect("commit");
     conformance::export_activity(store, &report).await;
 }
+
+/// A new workspace for one test, created as the platform does.
+async fn new_tenant(name: &str) -> Uuid {
+    let migrator = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(
+            &std::env::var("PLATFORM_TEST_MIGRATOR_DATABASE_URL")
+                .expect("PLATFORM_TEST_MIGRATOR_DATABASE_URL"),
+        )
+        .await
+        .expect("connect migrator");
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, $2)")
+        .bind(tenant)
+        .bind(name)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    tenant
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_writes_pause_while_a_workspace_migrates() {
+    let url = std::env::var("PLATFORM_TEST_DATABASE_URL").expect("PLATFORM_TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&url)
+        .await
+        .expect("connect");
+    let store: std::sync::Arc<dyn ContactsStore> =
+        std::sync::Arc::new(PostgresContactsStore::new(pool));
+    let tenant = new_tenant("Contacts write freeze").await;
+    conformance::writes_pause_while_migrating(store, tenant).await;
+}
+
+/// The freeze and the writes it pauses are ordered by the state row's
+/// lock: a freeze waits for a write already admitted, and a write that
+/// comes while a freeze is in progress waits for it, then is refused.
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_freeze_waits_for_admitted_writes() {
+    use contacts_plugin::store::Actor;
+    use contacts_plugin::{EngineMigration, EngineMigrationPhase};
+    use std::time::Duration;
+
+    let url = std::env::var("PLATFORM_TEST_DATABASE_URL").expect("PLATFORM_TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&url)
+        .await
+        .expect("connect");
+    let store: std::sync::Arc<dyn ContactsStore> =
+        std::sync::Arc::new(PostgresContactsStore::new(pool));
+    let tenant = new_tenant("Contacts freeze ordering").await;
+    let state = |phase| EngineMigration {
+        phase,
+        checkpoint: json!({}),
+        checksums: json!({}),
+        cutover_at: None,
+        rollback_deadline: None,
+        version: 0,
+        updated_at: chrono::Utc::now(),
+    };
+    let mut setup = store.begin(tenant, Actor::System).await.expect("begin");
+    let copied = setup
+        .save_engine_migration(tenant, &state(EngineMigrationPhase::Copied), None)
+        .await
+        .expect("copied");
+    setup.commit().await.expect("commit");
+
+    // A write is admitted first: the freeze waits until it ends.
+    let mut write = store.begin(tenant, Actor::System).await.expect("write");
+    write
+        .admit_write(tenant)
+        .await
+        .expect("admitted while copied");
+    let freeze = {
+        let store = store.clone();
+        let frozen = state(EngineMigrationPhase::Frozen);
+        tokio::spawn(async move {
+            let mut tx = store.begin(tenant, Actor::System).await.expect("freeze");
+            let saved = tx
+                .save_engine_migration(tenant, &frozen, Some(copied.version))
+                .await
+                .expect("freeze");
+            tx.commit().await.expect("commit freeze");
+            saved
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !freeze.is_finished(),
+        "the freeze waits for the admitted write"
+    );
+    write.commit().await.expect("the admitted write commits");
+    let frozen = tokio::time::timeout(Duration::from_secs(10), freeze)
+        .await
+        .expect("the freeze ends once the write has")
+        .expect("freeze task");
+    assert_eq!(frozen.phase, EngineMigrationPhase::Frozen);
+
+    // A freeze is in progress first: the write waits for it, then is
+    // refused.
+    let mut unfreeze = store.begin(tenant, Actor::System).await.expect("unfreeze");
+    let lifted = unfreeze
+        .save_engine_migration(
+            tenant,
+            &state(EngineMigrationPhase::Copied),
+            Some(frozen.version),
+        )
+        .await
+        .expect("lift");
+    let mut refreeze = store.begin(tenant, Actor::System).await.expect("refreeze");
+    unfreeze.commit().await.expect("commit lift");
+    refreeze
+        .save_engine_migration(
+            tenant,
+            &state(EngineMigrationPhase::Frozen),
+            Some(lifted.version),
+        )
+        .await
+        .expect("refreeze");
+    let waiting = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            let mut tx = store.begin(tenant, Actor::System).await.expect("write");
+            tx.admit_write(tenant).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!waiting.is_finished(), "the write waits for the freeze");
+    refreeze.commit().await.expect("commit refreeze");
+    let admitted = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the write ends once the freeze has")
+        .expect("write task");
+    assert!(matches!(admitted, Err(ContactsError::Migrating)));
+}

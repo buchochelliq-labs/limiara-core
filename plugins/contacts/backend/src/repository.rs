@@ -1402,6 +1402,48 @@ pub(crate) async fn engine_migration(
     row.map(engine_migration_from_row).transpose()
 }
 
+/// Share-locks the workspace's migration state row for the rest of the
+/// transaction and answers its phase, so the phase cannot change before the
+/// transaction ends. `None` means the migration has not started.
+pub(crate) async fn locked_phase(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> Result<Option<EngineMigrationPhase>, ContactsError> {
+    let phase: Option<String> = sqlx::query_scalar(
+        "SELECT phase FROM p_contacts.engine_migration WHERE tenant_id = $1 FOR SHARE",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    phase
+        .map(|phase| EngineMigrationPhase::parse(&phase).ok_or(ContactsError::Invariant))
+        .transpose()
+}
+
+/// Admits a write to the old store for the rest of the transaction, or
+/// refuses it when the workspace's phase pauses or ends those writes.
+pub(crate) async fn admit_write(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> Result<(), ContactsError> {
+    match locked_phase(tx, tenant_id).await? {
+        None => Ok(()),
+        Some(phase) => admit_phase(phase),
+    }
+}
+
+/// Whether the old store takes writes in `phase`.
+pub(crate) fn admit_phase(phase: EngineMigrationPhase) -> Result<(), ContactsError> {
+    match phase {
+        EngineMigrationPhase::Frozen | EngineMigrationPhase::Engine => {
+            Err(ContactsError::Migrating)
+        }
+        EngineMigrationPhase::Legacy
+        | EngineMigrationPhase::Copying
+        | EngineMigrationPhase::Copied => Ok(()),
+    }
+}
+
 pub(crate) async fn save_engine_migration(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,

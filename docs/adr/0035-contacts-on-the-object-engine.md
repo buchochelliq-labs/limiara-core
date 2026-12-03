@@ -416,6 +416,24 @@ Delivered:
   Contacts event id), action, version, actor and time. An engine
   unarchive appears as `unarchived`, an action v1 never wrote. A record in
   the recycle bin has none to show, as in v1.
+- Slice 5, first part: Contacts writes pause while a workspace migrates
+  (2026-12-03). Every write to the old store, records, other plugins'
+  values and custom-field definitions alike, is admitted in its own
+  transaction where it records its audit entry and event: while the
+  workspace's phase is `frozen` or `engine` it is refused with `503
+  contacts.migrating` and `Retry-After: 5`, changing nothing, and reads go
+  on. On PostgreSQL the admission share-locks the migration state row
+  until the write ends, so moving the phase to `frozen` waits for writes
+  already admitted and a write that arrives during the change waits for it
+  and is then refused; on SQLite the write already holds the workspace
+  file's lock. A write the API sent to the old store just before cutover
+  is refused the same way, and its retry reaches the engine. The
+  recycle-bin purge leaves the old store alone in those phases too, since
+  the engine purges its own bin (G2), and so does the purge of a removed
+  plugin's values: under the freeze it fails and is retried, and on the
+  engine it removes nothing from the old store, the engine's own
+  retirement of that plugin's fields being the G6 follow-up. Nothing sets `frozen` yet: the
+  cutover step that freezes, runs the final pass and verifies comes next.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked

@@ -955,3 +955,118 @@ pub async fn export_activity(store: Arc<dyn ContactsStore>, report: &ExportRepor
         .is_empty());
     tx.commit().await.expect("commit");
 }
+
+/// Writes pause while a workspace moves to the object engine (ADR 0035 §2,
+/// step 4): every Contacts write answers `Migrating` while the phase is
+/// `frozen` or `engine`, changes nothing, and reads go on; the earlier
+/// phases, and a freeze lifted after a failed verification, take writes.
+pub async fn writes_pause_while_migrating(store: Arc<dyn ContactsStore>, tenant: Uuid) {
+    use contacts_plugin::store::Actor;
+    use contacts_plugin::{EngineMigration, EngineMigrationPhase, UpdatePerson};
+
+    let a = service(&store, tenant);
+    let set_phase = |phase: EngineMigrationPhase| {
+        let store = store.clone();
+        async move {
+            let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
+            let current = tx.engine_migration(tenant).await.expect("state");
+            let state = EngineMigration {
+                phase,
+                checkpoint: json!({}),
+                checksums: json!({}),
+                cutover_at: None,
+                rollback_deadline: None,
+                version: 0,
+                updated_at: chrono::Utc::now(),
+            };
+            tx.save_engine_migration(tenant, &state, current.map(|state| state.version))
+                .await
+                .expect("save");
+            tx.commit().await.expect("commit");
+        }
+    };
+    let update = |version: i64, name: &str| UpdatePerson {
+        expected_version: version,
+        full_name: name.into(),
+        email: None,
+        telephone: None,
+        organisation_id: None,
+        tags: Vec::new(),
+        custom_fields: BTreeMap::new(),
+    };
+
+    // No state row yet, then copying and copied: writes go on.
+    let ada = a
+        .create_person(person("Ada Lovelace", None), context())
+        .await
+        .expect("before the migration");
+    set_phase(EngineMigrationPhase::Copying).await;
+    let ada = a
+        .update_person(&ada.public_id, update(ada.version, "Ada King"), context())
+        .await
+        .expect("while copying");
+    set_phase(EngineMigrationPhase::Copied).await;
+    let ada = a
+        .update_person(
+            &ada.public_id,
+            update(ada.version, "Ada Lovelace"),
+            context(),
+        )
+        .await
+        .expect("once copied");
+
+    for phase in [EngineMigrationPhase::Frozen, EngineMigrationPhase::Engine] {
+        set_phase(phase).await;
+        assert!(
+            matches!(
+                a.create_person(person("Grace Hopper", None), context())
+                    .await,
+                Err(ContactsError::Migrating)
+            ),
+            "create in {phase:?}"
+        );
+        assert!(
+            matches!(
+                a.update_person(&ada.public_id, update(ada.version, "Changed"), context())
+                    .await,
+                Err(ContactsError::Migrating)
+            ),
+            "update in {phase:?}"
+        );
+        assert!(
+            matches!(
+                a.archive_person(&ada.public_id, ada.version, context())
+                    .await,
+                Err(ContactsError::Migrating)
+            ),
+            "archive in {phase:?}"
+        );
+        assert!(
+            matches!(
+                a.create_definition(definition_input(), context()).await,
+                Err(ContactsError::Migrating)
+            ),
+            "definition in {phase:?}"
+        );
+        // Reads go on, and nothing moved.
+        let read = a.get_person(&ada.public_id).await.expect("read");
+        assert_eq!(
+            (read.version, read.full_name.as_str()),
+            (ada.version, "Ada Lovelace")
+        );
+        assert!(a
+            .list_definitions(ContactCustomFieldTarget::Person)
+            .await
+            .expect("definitions")
+            .is_empty());
+    }
+
+    // A failed verification lifts the freeze: writes go on again.
+    set_phase(EngineMigrationPhase::Copied).await;
+    a.update_person(&ada.public_id, update(ada.version, "Ada King"), context())
+        .await
+        .expect("after the freeze");
+    a.create_definition(definition_input(), context())
+        .await
+        .expect("definition after the freeze");
+}
