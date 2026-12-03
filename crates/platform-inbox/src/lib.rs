@@ -5,6 +5,7 @@ use platform_events::{EventEnvelope, EventSubjectError, MAX_EVENT_ENVELOPE_BYTES
 use sqlx::{PgPool, Postgres, Transaction};
 use std::fmt;
 use thiserror::Error;
+use uuid::Uuid;
 
 pub const MAX_CONSUMER_ID_BYTES: usize = 100;
 const MAX_CONTROL_CODE_BYTES: usize = 64;
@@ -54,6 +55,10 @@ pub enum ConsumptionStatus {
     /// The owning plugin is not active for the event's tenant. The delivery
     /// is acknowledged without effects and without an inbox marker.
     SkippedInactive,
+    /// The tenant has not granted the event to the consumer yet: the event
+    /// is kept in the tenant's held deliveries, and the delivery is
+    /// acknowledged so the broker does not keep it pending.
+    Held,
 }
 
 impl ConsumptionStatus {
@@ -66,6 +71,7 @@ impl ConsumptionStatus {
             Self::Applied => "consumer.applied",
             Self::Duplicate => "consumer.duplicate",
             Self::SkippedInactive => "consumer.plugin_inactive",
+            Self::Held => "consumer.held",
         }
     }
 }
@@ -191,6 +197,9 @@ pub enum GateDecision {
     /// This process cannot decide or serve the event now (for example it
     /// links a different plugin version): leave it for redelivery.
     Defer,
+    /// The tenant has not granted the event to the consumer: keep it in the
+    /// tenant's held deliveries until it is granted (ADR 0040).
+    Hold,
 }
 
 /// Decide inside the tenant transaction whether a consumer may apply an event.
@@ -319,16 +328,48 @@ async fn consume_inner(
             .decide(&mut transaction, &event)
             .await
             .map_err(ConsumptionError::Database)?;
-        if decision != GateDecision::Permit {
-            transaction
-                .rollback()
+        match decision {
+            GateDecision::Permit => {}
+            GateDecision::Skip => {
+                release_held(&mut transaction, &event, consumer_id).await?;
+                transaction
+                    .commit()
+                    .await
+                    .map_err(ConsumptionError::Database)?;
+                return Ok(ConsumptionStatus::SkippedInactive);
+            }
+            GateDecision::Hold => {
+                sqlx::query(
+                    r#"
+                    INSERT INTO inbox_held (tenant_id, consumer_id, event_id, event_type, subject, payload)
+                    VALUES ($1, $2, $3, $4, $5, $6)
+                    ON CONFLICT (tenant_id, consumer_id, event_id) DO NOTHING
+                    "#,
+                )
+                .bind(event.tenant_id)
+                .bind(consumer_id.as_str())
+                .bind(event.id)
+                .bind(&event.event_type)
+                .bind(subject)
+                .bind(payload)
+                .execute(&mut *transaction)
                 .await
                 .map_err(ConsumptionError::Database)?;
-            return match decision {
-                GateDecision::Skip => Ok(ConsumptionStatus::SkippedInactive),
-                _ => Err(ConsumptionError::Deferred),
-            };
+                transaction
+                    .commit()
+                    .await
+                    .map_err(ConsumptionError::Database)?;
+                return Ok(ConsumptionStatus::Held);
+            }
+            GateDecision::Defer => {
+                transaction
+                    .rollback()
+                    .await
+                    .map_err(ConsumptionError::Database)?;
+                return Err(ConsumptionError::Deferred);
+            }
         }
+        release_held(&mut transaction, &event, consumer_id).await?;
     }
     let inserted = sqlx::query(
         r#"
@@ -365,6 +406,92 @@ async fn consume_inner(
         .await
         .map_err(ConsumptionError::Database)?;
     Ok(ConsumptionStatus::Applied)
+}
+
+/// Removes the event from the tenant's held deliveries, in the transaction
+/// that applies or skips it, so a held event is released exactly once.
+async fn release_held(
+    transaction: &mut Transaction<'_, Postgres>,
+    event: &EventEnvelope,
+    consumer_id: &ConsumerId,
+) -> Result<(), ConsumptionError> {
+    sqlx::query(
+        "DELETE FROM inbox_held WHERE tenant_id = $1 AND consumer_id = $2 AND event_id = $3",
+    )
+    .bind(event.tenant_id)
+    .bind(consumer_id.as_str())
+    .bind(event.id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(ConsumptionError::Database)?;
+    Ok(())
+}
+
+/// One held delivery whose tenant now permits or no longer runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldDelivery {
+    pub tenant_id: Uuid,
+    pub event_id: Uuid,
+    pub subject: String,
+    pub payload: Vec<u8>,
+}
+
+/// The oldest held deliveries of `consumer_id` that are ready to be
+/// released: their tenant granted the event since, or no longer has the
+/// plugin enabled. Read through the worker's bounded cross-tenant routine;
+/// each is released by consuming it again through the gate.
+pub async fn ready_held_deliveries(
+    worker_pool: &PgPool,
+    plugin_id: &str,
+    consumer_id: &ConsumerId,
+    limit: u32,
+) -> Result<Vec<HeldDelivery>, sqlx::Error> {
+    let rows: Vec<(Uuid, Uuid, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT tenant_id, event_id, subject, payload FROM platform_ready_held_deliveries($1, $2, $3)",
+    )
+    .bind(plugin_id)
+    .bind(consumer_id.as_str())
+    .bind(i32::try_from(limit).unwrap_or(i32::MAX))
+    .fetch_all(worker_pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(tenant_id, event_id, subject, payload)| HeldDelivery {
+            tenant_id,
+            event_id,
+            subject,
+            payload,
+        })
+        .collect())
+}
+
+/// Drops a held delivery the consumer refused for good, as the broker
+/// terminates such a delivery, so it is not retried on every pass.
+pub async fn drop_held_delivery(
+    pool: &PgPool,
+    plugin_id: &str,
+    consumer_id: &ConsumerId,
+    held: &HeldDelivery,
+) -> Result<(), ConsumptionError> {
+    if !consumer_in_plugin(plugin_id, consumer_id) {
+        return Err(ConsumptionError::PluginContext);
+    }
+    let mut transaction = platform_db::begin_plugin_tx(pool, held.tenant_id, plugin_id)
+        .await
+        .map_err(|platform_db::DbError::Sqlx(error)| ConsumptionError::Database(error))?;
+    sqlx::query(
+        "DELETE FROM inbox_held WHERE tenant_id = $1 AND consumer_id = $2 AND event_id = $3",
+    )
+    .bind(held.tenant_id)
+    .bind(consumer_id.as_str())
+    .bind(held.event_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(ConsumptionError::Database)?;
+    transaction
+        .commit()
+        .await
+        .map_err(ConsumptionError::Database)
 }
 
 fn valid_consumer_id(value: &str) -> bool {

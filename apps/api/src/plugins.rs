@@ -245,6 +245,11 @@ pub(crate) async fn initialise(
     settings: &platform_config::PluginSettings,
     storage_backend: plugin_contract::StorageBackend,
 ) -> anyhow::Result<()> {
+    // Registering replaces a version's stored manifest, which migrations
+    // may still read (ADR 0040's grants), so it waits for them.
+    if !platform_db::core_migrations_current(pool).await? {
+        anyhow::bail!("core migrations have not run yet");
+    }
     let policy = RegistryPolicy {
         reserved_namespaces: settings.reserved_namespaces.clone(),
         trusted_core_repositories: settings.trusted_core_repositories.clone(),
@@ -472,6 +477,9 @@ fn checked_grant(input: &CapabilityGrant) -> Result<&str, &'static str> {
     let reason = input.reason.trim();
     if !REASON_CHARS.contains(&reason.chars().count()) {
         return Err("give a reason of 10 to 500 characters");
+    }
+    if reason.chars().any(char::is_control) {
+        return Err("write the reason on one line, without control characters");
     }
     if input.event_consume.is_empty() {
         return Err("name at least one event type");
@@ -975,6 +983,10 @@ mod tests {
                 Err("give a reason of 10 to 500 characters")
             );
         }
+        assert_eq!(
+            checked_grant(&grant(&[event], "approved by\nthe owner")),
+            Err("write the reason on one line, without control characters")
+        );
         assert_eq!(
             checked_grant(&grant(&[], "approved by the owner")),
             Err("name at least one event type")

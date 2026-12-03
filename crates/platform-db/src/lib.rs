@@ -997,7 +997,7 @@ pub async fn transition_tenant_plugin(
           -- Installing grants what the installed version declares; later
           -- widenings are approved one by one (ADR 0040), so an existing
           -- installation keeps its grants however it is re-enabled.
-          $5
+          CASE WHEN $3 = 'enabled' THEN $5 ELSE '{}'::jsonb END
         )
         ON CONFLICT (tenant_id, plugin_id) DO UPDATE SET
           state = EXCLUDED.state,
@@ -1023,6 +1023,13 @@ pub async fn transition_tenant_plugin(
           extensions_purged_at = CASE
             WHEN EXCLUDED.state = 'removed' THEN tenant_plugin_installations.extensions_purged_at
             ELSE NULL
+          END,
+          -- An installation that was never enabled is installed by this
+          -- enable, which grants what the version declares.
+          granted_capabilities = CASE
+            WHEN EXCLUDED.state = 'enabled' AND tenant_plugin_installations.enabled_at IS NULL
+              THEN $5
+            ELSE tenant_plugin_installations.granted_capabilities
           END,
           candidate_version = NULL,
           previous_state = NULL,
@@ -1062,6 +1069,25 @@ pub async fn transition_tenant_plugin(
         state: desired.as_str().into(),
         verified_digest,
     })
+}
+
+/// Whether the core migrations this build expects have run. The plugin
+/// registry is written only after they have, so a release's manifests are
+/// never registered before the migrations that read the previous ones.
+pub async fn core_migrations_current(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+          SELECT 1 FROM plugin_migration_ledger
+          WHERE tenant_id = '00000000-0000-0000-0000-000000000000'
+            AND plugin_id = 'platform.core'
+            AND migration_id = $1
+        )
+        "#,
+    )
+    .bind(CORE_MIGRATION_SENTINEL)
+    .fetch_one(pool)
+    .await
 }
 
 /// What a workspace granted a plugin and what its installed version
@@ -1128,10 +1154,19 @@ pub async fn grant_plugin_event_consumption(
     let mut tx = begin_tenant_tx(pool, tenant_id)
         .await
         .map_err(|DbError::Sqlx(error)| error)?;
+    // A refused grant is audited too, with its stable code.
+    let refused = serde_json::json!({"event_consume": events, "reason": reason});
     let Some((mut granted, declared)) =
         installed_capabilities(&mut tx, tenant_id, plugin_id, true).await?
     else {
-        return Err(PluginLifecycleError::NotInstalled);
+        return refuse_grant(
+            tx,
+            (tenant_id, actor_id, correlation_id, plugin_id),
+            refused,
+            PluginLifecycleError::NotInstalled,
+            "plugin.not_installed",
+        )
+        .await;
     };
     let listed = |capabilities: &serde_json::Value| -> BTreeSet<String> {
         capabilities
@@ -1144,12 +1179,24 @@ pub async fn grant_plugin_event_consumption(
     };
     let declared_events = listed(&declared);
     if events.is_empty() || events.iter().any(|event| !declared_events.contains(event)) {
-        return Err(PluginLifecycleError::UndeclaredCapability);
+        return refuse_grant(
+            tx,
+            (tenant_id, actor_id, correlation_id, plugin_id),
+            refused,
+            PluginLifecycleError::UndeclaredCapability,
+            "plugin.capability_undeclared",
+        )
+        .await;
     }
     let before = listed(&granted);
     let mut after = before.clone();
     after.extend(events.iter().cloned());
     let added: Vec<&String> = after.difference(&before).collect();
+    if added.is_empty() {
+        // Already granted: nothing changes, so nothing is recorded.
+        tx.commit().await?;
+        return Ok(granted);
+    }
     if let Some(map) = granted.as_object_mut() {
         map.insert("event_consume".into(), serde_json::json!(after));
     } else {
@@ -1179,6 +1226,31 @@ pub async fn grant_plugin_event_consumption(
     .await?;
     tx.commit().await?;
     Ok(granted)
+}
+
+/// Records a refused grant with its stable code, and refuses it.
+async fn refuse_grant(
+    mut tx: Transaction<'_, Postgres>,
+    (tenant_id, actor_id, correlation_id, plugin_id): (Uuid, Uuid, Option<Uuid>, &str),
+    mut metadata: serde_json::Value,
+    error: PluginLifecycleError,
+    control: &str,
+) -> Result<serde_json::Value, PluginLifecycleError> {
+    if let Some(map) = metadata.as_object_mut() {
+        map.insert("control".into(), serde_json::json!(control));
+    }
+    append_plugin_audit(
+        &mut tx,
+        Some(tenant_id),
+        Some(actor_id),
+        correlation_id,
+        "plugin.capabilities.refused",
+        plugin_id,
+        metadata,
+    )
+    .await?;
+    tx.commit().await?;
+    Err(error)
 }
 
 /// The version and manifest a transition to enabled would activate: the

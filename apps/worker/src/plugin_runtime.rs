@@ -86,8 +86,9 @@ pub struct ActivationGate {
     plugin_id: String,
     linked_version: String,
     linked_digest: Option<String>,
-    /// The event types a consumer behind this gate receives: each must be
-    /// granted by the workspace (ADR 0040). Empty for jobs.
+    /// The event types a consumer behind this gate receives, each of which
+    /// the workspace must grant before it is applied (ADR 0040). Empty for
+    /// jobs.
     consumes: BTreeSet<String>,
 }
 
@@ -108,25 +109,33 @@ impl ActivationGate {
         self
     }
 
-    /// Whether the workspace granted every event this gate's consumer
-    /// receives.
-    fn granted(&self, granted: &serde_json::Value) -> bool {
-        let granted: BTreeSet<&str> = granted
+    /// Whether the workspace granted `event_type` to this gate's consumer.
+    /// Each event type is decided on its own, so a consumer keeps receiving
+    /// the events it was granted while a newly declared one waits.
+    fn granted(&self, granted: &serde_json::Value, event_type: Option<&str>) -> bool {
+        let Some(event_type) = event_type else {
+            return true;
+        };
+        if !self.consumes.contains(event_type) {
+            // Not this consumer's event: the declared-events handler refuses
+            // it, so the grant does not decide it.
+            return true;
+        }
+        granted
             .get("event_consume")
             .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .collect();
-        self.consumes
-            .iter()
-            .all(|event| granted.contains(event.as_str()))
+            .is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|event| event.as_str() == Some(event_type))
+            })
     }
 
     async fn evaluate(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
         tenant_id: Uuid,
+        event_type: Option<&str>,
     ) -> Result<Activation, sqlx::Error> {
         let Some(record) =
             platform_db::lock_tenant_plugin_activation(transaction, tenant_id, &self.plugin_id)
@@ -147,18 +156,20 @@ impl ActivationGate {
         let linked = active.version.to_string() == self.linked_version
             && active.supply_chain.artifact_digest.is_some()
             && active.supply_chain.artifact_digest == self.linked_digest;
-        Ok(if linked && !self.granted(&record.granted_capabilities) {
-            // A consumer of events the workspace has not granted waits for
-            // an administrator to grant them; its events are held, not lost.
-            Activation::Ungranted
-        } else if linked {
-            Activation::Active
-        } else {
-            // The tenant is active on a version this binary does not link
-            // (rolling deploy or pending upgrade). Another worker may serve it,
-            // so this is never treated as a disable.
-            Activation::VersionSkew
-        })
+        Ok(
+            if linked && !self.granted(&record.granted_capabilities, event_type) {
+                // An event the workspace has not granted waits for an
+                // administrator to grant it; it is held, not lost.
+                Activation::Ungranted
+            } else if linked {
+                Activation::Active
+            } else {
+                // The tenant is active on a version this binary does not link
+                // (rolling deploy or pending upgrade). Another worker may serve it,
+                // so this is never treated as a disable.
+                Activation::VersionSkew
+            },
+        )
     }
 }
 
@@ -168,7 +179,8 @@ enum Activation {
     Active,
     Inactive,
     VersionSkew,
-    /// Active, but this consumer's events are not all granted (ADR 0040).
+    /// Active, but the workspace has not granted this event to the consumer
+    /// (ADR 0040).
     Ungranted,
 }
 
@@ -179,11 +191,17 @@ impl ConsumptionGate for ActivationGate {
         transaction: &mut Transaction<'_, Postgres>,
         event: &EventEnvelope,
     ) -> Result<GateDecision, sqlx::Error> {
-        Ok(match self.evaluate(transaction, event.tenant_id).await? {
-            Activation::Active => GateDecision::Permit,
-            Activation::Inactive => GateDecision::Skip,
-            Activation::VersionSkew | Activation::Ungranted => GateDecision::Defer,
-        })
+        Ok(
+            match self
+                .evaluate(transaction, event.tenant_id, Some(&event.event_type))
+                .await?
+            {
+                Activation::Active => GateDecision::Permit,
+                Activation::Inactive => GateDecision::Skip,
+                Activation::VersionSkew => GateDecision::Defer,
+                Activation::Ungranted => GateDecision::Hold,
+            },
+        )
     }
 }
 
@@ -194,7 +212,7 @@ impl JobGate for ActivationGate {
         transaction: &mut Transaction<'_, Postgres>,
         tenant_id: Uuid,
     ) -> Result<bool, sqlx::Error> {
-        Ok(self.evaluate(transaction, tenant_id).await? == Activation::Active)
+        Ok(self.evaluate(transaction, tenant_id, None).await? == Activation::Active)
     }
 }
 
@@ -349,6 +367,8 @@ pub struct PluginRuntimeMetrics {
     deliveries_skipped_inactive: AtomicU64,
     deliveries_retried: AtomicU64,
     deliveries_deferred: AtomicU64,
+    deliveries_held: AtomicU64,
+    held_released: AtomicU64,
     deliveries_terminated: AtomicU64,
     consumer_restarts: AtomicU64,
     jobs_succeeded: AtomicU64,
@@ -381,7 +401,7 @@ impl PluginRuntimeMetrics {
     /// label-free counter per outcome, with no tenant, workspace, event, or
     /// subject dimension.
     pub fn render(&self) -> String {
-        let counters: [(&str, &AtomicU64); 12] = [
+        let counters: [(&str, &AtomicU64); 14] = [
             (
                 "limiara_plugin_deliveries_applied_total",
                 &self.deliveries_applied,
@@ -401,6 +421,14 @@ impl PluginRuntimeMetrics {
             (
                 "limiara_plugin_deliveries_deferred_total",
                 &self.deliveries_deferred,
+            ),
+            (
+                "limiara_plugin_deliveries_held_total",
+                &self.deliveries_held,
+            ),
+            (
+                "limiara_plugin_held_deliveries_released_total",
+                &self.held_released,
             ),
             (
                 "limiara_plugin_deliveries_terminated_total",
@@ -497,6 +525,7 @@ pub async fn process_delivery(
         (Ok(ConsumptionStatus::Applied), _) => &metrics.deliveries_applied,
         (Ok(ConsumptionStatus::Duplicate), _) => &metrics.deliveries_duplicate,
         (Ok(ConsumptionStatus::SkippedInactive), _) => &metrics.deliveries_skipped_inactive,
+        (Ok(ConsumptionStatus::Held), _) => &metrics.deliveries_held,
         (Err(ConsumptionError::Deferred), _) => &metrics.deliveries_deferred,
         (Err(_), BrokerDisposition::Retry) => &metrics.deliveries_retried,
         (Err(_), _) => &metrics.deliveries_terminated,
@@ -647,6 +676,90 @@ async fn settle_job_run(
             // The lease expires on its own, so an unsettled claim is retried
             // after the lease window rather than lost.
             tracing::warn!(job_id = %job.id, error = %error, "plugin job settlement failed");
+        }
+    }
+}
+
+/// The most held deliveries one release pass takes per consumer.
+const HELD_RELEASE_BATCH: u32 = 100;
+
+/// Releases one batch of `consumer`'s held deliveries whose workspace has
+/// since granted them, or stopped running the plugin, by consuming each
+/// again through the gate (ADR 0040). Returns how many left the hold.
+pub async fn release_held_deliveries(
+    worker_pool: &PgPool,
+    tenant_pool: &PgPool,
+    consumer: &RegisteredConsumer,
+    settings: &PluginRuntimeSettings,
+    metrics: &PluginRuntimeMetrics,
+) -> Result<usize, sqlx::Error> {
+    let ready = platform_inbox::ready_held_deliveries(
+        worker_pool,
+        &consumer.plugin_id,
+        &consumer.id,
+        HELD_RELEASE_BATCH,
+    )
+    .await?;
+    let mut released = 0;
+    for held in ready {
+        // A failed release stays held and is tried again on the next pass,
+        // so the retry bound does not apply here.
+        let disposition = process_delivery(
+            tenant_pool,
+            consumer,
+            &held.subject,
+            &held.payload,
+            1,
+            settings.consumer_max_deliver.max(2),
+            metrics,
+        )
+        .await;
+        match disposition {
+            BrokerDisposition::Acknowledge => released += 1,
+            BrokerDisposition::Terminate => {
+                match platform_inbox::drop_held_delivery(
+                    tenant_pool,
+                    &consumer.plugin_id,
+                    &consumer.id,
+                    &held,
+                )
+                .await
+                {
+                    Ok(()) => released += 1,
+                    Err(error) => {
+                        tracing::warn!(consumer_id = %consumer.id, control = error.control(), "a refused held delivery could not be dropped");
+                    }
+                }
+            }
+            BrokerDisposition::Retry => {}
+        }
+    }
+    metrics.held_released.fetch_add(
+        u64::try_from(released).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    Ok(released)
+}
+
+/// Release held deliveries for every consumer until the process stops.
+pub async fn run_held_releases(
+    worker_pool: PgPool,
+    tenant_pool: PgPool,
+    consumers: Vec<Arc<RegisteredConsumer>>,
+    settings: PluginRuntimeSettings,
+    metrics: Arc<PluginRuntimeMetrics>,
+) {
+    let mut ticks = tokio::time::interval(settings.reconcile_interval);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        for consumer in &consumers {
+            if let Err(error) =
+                release_held_deliveries(&worker_pool, &tenant_pool, consumer, &settings, &metrics)
+                    .await
+            {
+                tracing::warn!(consumer_id = %consumer.id, error = %error, "held delivery release failed");
+            }
         }
     }
 }
@@ -818,6 +931,28 @@ fn epoch_seconds() -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn grants_decide_each_event_type_on_its_own() {
+        let manifest = plugin_contract::Manifest::parse_toml(include_str!(
+            "../../../plugins/contacts/plugin.toml"
+        ))
+        .expect("Contacts manifest");
+        let events: BTreeSet<String> = ["a.one.v1".to_owned(), "a.two.v1".to_owned()].into();
+        let gate = ActivationGate::for_manifest(&manifest).consuming(&events);
+        let granted = serde_json::json!({"event_consume": ["a.one.v1"]});
+        assert!(gate.granted(&granted, Some("a.one.v1")));
+        assert!(!gate.granted(&granted, Some("a.two.v1")));
+        assert!(!gate.granted(&serde_json::json!({}), Some("a.one.v1")));
+        assert!(!gate.granted(
+            &serde_json::json!({"event_consume": "a.one.v1"}),
+            Some("a.one.v1")
+        ));
+        // Jobs, and events the consumer does not declare, are not decided
+        // by the grant.
+        assert!(gate.granted(&serde_json::json!({}), None));
+        assert!(gate.granted(&serde_json::json!({}), Some("a.other.v1")));
+    }
     use super::*;
     use plugin_runtime_native::{NativeConsumer, NativeJob};
     use serde_json::Value;

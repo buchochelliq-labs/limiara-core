@@ -34,43 +34,69 @@ installed. A security review of that change asked for an approval step.
 
 1. **Grants are kept per installation.** Each workspace's installation of
    a plugin keeps `granted_capabilities`, a JSON object shaped like the
-   manifest's `[capabilities]`. Installing a plugin for the first time
-   grants what its version declares: enabling it is the approval. Enabling
-   it again later, or a newer version becoming active, keeps the
-   installation's grants as they are.
-2. **Consumers wait for their events.** The worker's activation gate
-   checks, for each delivery, that every event type the consumer handles is
-   in the installation's granted `event_consume`. If one is missing, the
-   delivery is deferred: it is retried without limit, with no effect and no
-   inbox marker, exactly as for a worker linked against another build. Once
-   the events are granted, the held events are handled, each once.
-3. **Granting is an administrator's act.** `GET .../plugins/{plugin}/capabilities`
+   manifest's `[capabilities]`. Enabling a plugin for the first time in a
+   workspace grants what its version declares: enabling it is the
+   approval. Enabling it again later, or a newer version becoming active,
+   keeps the installation's grants as they are. That includes enabling it
+   again after removal.
+2. **Events wait for their grant.** For each delivery, the worker's
+   activation gate checks that the event's type is in the installation's
+   granted `event_consume`. Each event type is decided on its own, so a
+   consumer keeps receiving the events it was granted while a newly
+   declared one waits. An event that is not granted is **held**: it is
+   kept in the workspace's held deliveries (`inbox_held`), and the broker
+   delivery is acknowledged. It has no effect and no inbox marker.
+   One durable broker consumer serves every workspace. Leaving such events
+   pending in the broker would, in time, stop that consumer for the
+   workspaces that did grant them, so they are held in PostgreSQL instead.
+3. **Held events are released once.** On each reconciliation tick the
+   worker reads, through one bounded cross-tenant routine, the held events
+   whose workspace has since granted them or no longer runs the plugin.
+   It consumes each again through the gate, in the workspace's own
+   transaction. The held row is removed in the transaction that applies or
+   skips the event, so each event is released exactly once. An event the
+   consumer refuses for good is dropped, as the broker terminates such a
+   delivery. An event whose workspace stops running the plugin is released
+   without effect, as a delivery to a disabled installation is.
+4. **Granting is an administrator's act.** `GET .../plugins/{plugin}/capabilities`
    answers what is granted, what the installed version declares, and what
    waits (`pending.event_consume`). `POST` with
    `{"event_consume": [...], "reason": "..."}` grants event types. Only
    event types the installed version declares can be granted
    (`422 plugin.capability_undeclared`), only to an installed plugin
    (`404 plugin.not_installed`), and only with a reason of 10 to 500
-   characters (`422 validation.failed`). Both routes need
-   `platform.plugins.manage`, reading included. Every grant is audited as
-   `plugin.capabilities.granted` with the event types it added and the
-   reason.
-4. **Existing installations keep what they have.** The migration that adds
-   the grants fills them from each installation's active version as the
-   migration runs, before the release registers its manifests, so the
-   widening a release brings is held like any other.
-5. **First-party plugins follow the same rule.** Contacts' consumer of the
+   characters on one line (`422 validation.failed`). Both routes need
+   `platform.plugins.manage`, reading included. Every route on one plugin
+   is matched by its path segments, so a plugin id cannot make it look like
+   another route. Every grant that adds an event type is audited as
+   `plugin.capabilities.granted`, with the event types it added and the
+   reason. Every refused grant is audited as `plugin.capabilities.refused`,
+   with its stable code.
+5. **Existing installations keep what they have.** The migration that adds
+   the grants fills them from each installation's active version. The API
+   registers a release's manifests only once the core migrations have run,
+   because registering replaces a version's stored manifest. The backfill
+   therefore reads the manifests of the previous release, and the widening
+   a release brings is held like any other.
+6. **First-party plugins follow the same rule.** Contacts' consumer of the
    object engine's field events waits in each workspace until it is
    granted there.
 
 ## Consequences
 
 - A deployment cannot widen what a plugin receives in a workspace without
-  that workspace's administrator. Until they approve, the broker keeps
-  redelivering the held events with the consumer's retry delay.
-- Held events are retried forever. A plugin whose widening is never
-  approved keeps its events waiting. The capabilities route shows them as
-  pending so the administrator can decide.
+  that workspace's administrator. Held events cost a row each in
+  PostgreSQL, not broker capacity, so other workspaces are not slowed.
+- Held events wait indefinitely. A plugin whose widening is never
+  approved keeps its events waiting. The capabilities route shows the
+  pending event types so the administrator can decide, and the worker
+  counts held and released deliveries
+  (`limiara_plugin_deliveries_held_total`,
+  `limiara_plugin_held_deliveries_released_total`).
+- Grants bind what the platform delivers to a plugin. They are not a
+  sandbox for native plugin code, which ADR 0010 already trusts with its
+  own transaction. Wasm and service plugins never get database access, so
+  they cannot change their grants.
 - Grants only ever grow in this decision. Withdrawing a grant, which
   would have to decide what happens to the events already held, is a
   follow-up.
@@ -86,4 +112,5 @@ installed. A security review of that change asked for an approval step.
   the API.
 - Two administrators for a grant, once ADR 0039's requests exist.
 - Withdrawing a grant.
-- A count of held deliveries per consumer in the worker's metrics.
+- A gauge of the deliveries currently held per consumer, and a retention
+  limit for held events a workspace never grants.
