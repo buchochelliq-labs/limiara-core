@@ -236,6 +236,23 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         matches!(taken, Err(ObjectError::Conflict("rules.name_taken"))),
         "{taken:?}"
     );
+    // However the name is spaced: rules keep their names trimmed.
+    let padded = customiser
+        .update_field_guarded(
+            VISIT,
+            "custom:score",
+            update(changed.version),
+            FieldRules {
+                set: vec![rule(" other_positive ", "custom:score > 2", "custom:score")],
+                remove: Vec::new(),
+            },
+            context(),
+        )
+        .await;
+    assert!(
+        matches!(padded, Err(ObjectError::Conflict("rules.name_taken"))),
+        "{padded:?}"
+    );
     assert!(rule_names(&admin)
         .await
         .contains(&("other_positive".into(), "custom:other < 0".into())));

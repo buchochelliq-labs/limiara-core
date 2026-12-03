@@ -2290,6 +2290,19 @@ async fn custom_fields(
         .await
         .expect("a shorter limit");
     assert_eq!(field_of("custom:ref").await.max_length, Some(12));
+    // Taking the limit away leaves the type's own.
+    let mut unlimited = update(&code);
+    unlimited.validation_schema = json!({});
+    let code = writer(as_customiser())
+        .await
+        .update_definition(code.id, unlimited, context())
+        .await
+        .expect("no limit");
+    assert_eq!(code.validation_schema, json!({}));
+    assert_eq!(
+        field_of("custom:ref").await.max_length,
+        Some(platform_objects::values::TEXT_LIMIT)
+    );
 
     // Disabling keeps its values and drops its rules; archiving ends it.
     let disabled = writer(as_customiser())
