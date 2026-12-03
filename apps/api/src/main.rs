@@ -288,6 +288,10 @@ async fn main() -> anyhow::Result<()> {
             post(plugins::disable),
         )
         .route(
+            "/api/v1/workspaces/:workspace_id/plugins/:plugin_id/capabilities",
+            get(plugins::capabilities).post(plugins::grant_capabilities),
+        )
+        .route(
             "/api/v1/workspaces/:workspace_id/contacts/migration",
             get(contacts_migration::get).post(contacts_migration::post),
         )

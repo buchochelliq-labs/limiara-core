@@ -20,8 +20,9 @@ use std::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 use worker::plugin_runtime::{
-    process_delivery, reconcile_jobs, run_due_jobs, ActivationGate, PluginRuntimeMetrics,
-    PluginRuntimeSettings, RegisteredConsumer, RegisteredJob, WorkerContributions,
+    process_delivery, reconcile_jobs, release_held_deliveries, run_due_jobs, ActivationGate,
+    PluginRuntimeMetrics, PluginRuntimeSettings, RegisteredConsumer, RegisteredJob,
+    WorkerContributions,
 };
 
 const TENANT_A: Uuid = Uuid::from_u128(0x018f0000_0000_7000_8000_000000000001);
@@ -309,6 +310,29 @@ impl Harness {
         .await
     }
 
+    async fn held(&self, event: &EventEnvelope) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM inbox_held WHERE consumer_id = $1 AND event_id = $2",
+        )
+        .bind(CONSUMER_ID)
+        .bind(event.id)
+        .fetch_one(&self.migrator)
+        .await
+        .expect("count held deliveries")
+    }
+
+    async fn release(&self) -> usize {
+        release_held_deliveries(
+            &self.worker,
+            &self.app,
+            &self.consumer,
+            &self.settings,
+            &self.metrics,
+        )
+        .await
+        .expect("release held deliveries")
+    }
+
     async fn markers(&self, event: &EventEnvelope) -> i64 {
         self.count(
             event.tenant_id,
@@ -380,6 +404,18 @@ impl Harness {
             .expect("reset schedules");
         // TRUNCATE by the owner clears the probe table across tenants; it is a
         // test-only fixture, so no runtime role can do this.
+        // Each test starts from a workspace that never installed the plugin,
+        // so the first enable grants what the manifest declares (ADR 0040).
+        sqlx::query("DELETE FROM tenant_plugin_installations WHERE plugin_id = $1")
+            .bind(PLUGIN_ID)
+            .execute(&self.migrator)
+            .await
+            .expect("reset installations");
+        sqlx::query("DELETE FROM inbox_held WHERE consumer_id = $1")
+            .bind(CONSUMER_ID)
+            .execute(&self.migrator)
+            .await
+            .expect("reset held deliveries");
         sqlx::query("TRUNCATE worker_acceptance_effects")
             .execute(&self.migrator)
             .await
@@ -588,6 +624,215 @@ async fn consumers_follow_tenant_lifecycle_without_losing_or_duplicating_effects
         metrics.contains("limiara_plugin_deliveries_deferred_total 2"),
         "{metrics}"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn consumers_wait_for_their_events_to_be_granted() {
+    let harness = Harness::new().await;
+    harness.reset().await;
+    // Added disabled first, as an administrator may: no version is active,
+    // so nothing is granted until it is enabled.
+    harness
+        .transition(TENANT_A, platform_db::PluginDesiredState::Disabled)
+        .await;
+    harness
+        .transition(TENANT_A, platform_db::PluginDesiredState::Enabled)
+        .await;
+    let grants = |harness: &Harness| {
+        let app = harness.app.clone();
+        async move {
+            platform_db::tenant_plugin_capabilities(&app, TENANT_A, PLUGIN_ID)
+                .await
+                .expect("installed plugin capabilities")
+        }
+    };
+    // The first enable grants what the manifest declares.
+    let (granted, declared) = grants(&harness).await;
+    assert_eq!(granted["event_consume"], json!([EVENT_TYPE]));
+    assert_eq!(granted, declared);
+
+    // A version that declares an event the workspace never approved: its
+    // installation's grants no longer cover the consumer.
+    sqlx::query(
+        "UPDATE tenant_plugin_installations SET granted_capabilities = '{}' \
+         WHERE tenant_id = $1 AND plugin_id = $2",
+    )
+    .bind(TENANT_A)
+    .bind(PLUGIN_ID)
+    .execute(&harness.migrator)
+    .await
+    .expect("withdraw grants");
+    // Re-enabling keeps the installation's grants rather than taking the
+    // manifest's again.
+    harness
+        .transition(TENANT_A, platform_db::PluginDesiredState::Disabled)
+        .await;
+    harness
+        .transition(TENANT_A, platform_db::PluginDesiredState::Enabled)
+        .await;
+    assert_eq!(grants(&harness).await.0, json!({}));
+
+    // Held, not dropped: kept in the workspace's held deliveries and
+    // acknowledged, so the broker does not keep it pending for every
+    // workspace, with no effect or marker. A redelivery holds it once.
+    let held = event(TENANT_A);
+    for delivered in [1, 2] {
+        assert_eq!(
+            harness.deliver(&held, delivered).await,
+            BrokerDisposition::Acknowledge
+        );
+    }
+    assert_eq!(harness.event_effects(&held).await, 0);
+    assert_eq!(harness.markers(&held).await, 0);
+    assert_eq!(harness.held(&held).await, 1);
+    // Nothing is released while the event is not granted.
+    assert_eq!(harness.release().await, 0);
+    assert_eq!(harness.held(&held).await, 1);
+
+    // Only declared events can be granted, and only to an installed plugin.
+    let reason = "approved by the workspace owner";
+    for (plugin, events) in [
+        (
+            PLUGIN_ID,
+            vec!["platform.contacts.person-deleted.v1".to_owned()],
+        ),
+        (PLUGIN_ID, Vec::new()),
+    ] {
+        assert!(matches!(
+            platform_db::grant_plugin_event_consumption(
+                &harness.app,
+                TENANT_A,
+                OPERATOR,
+                plugin,
+                &events,
+                reason,
+                None,
+            )
+            .await,
+            Err(platform_db::PluginLifecycleError::UndeclaredCapability)
+        ));
+    }
+    assert!(matches!(
+        platform_db::grant_plugin_event_consumption(
+            &harness.app,
+            TENANT_A,
+            OPERATOR,
+            "platform.absent",
+            &[EVENT_TYPE.to_owned()],
+            reason,
+            None,
+        )
+        .await,
+        Err(platform_db::PluginLifecycleError::NotInstalled)
+    ));
+    assert_eq!(grants(&harness).await.0, json!({}));
+
+    let correlation = Uuid::now_v7();
+    let granted = platform_db::grant_plugin_event_consumption(
+        &harness.app,
+        TENANT_A,
+        OPERATOR,
+        PLUGIN_ID,
+        &[EVENT_TYPE.to_owned()],
+        reason,
+        Some(correlation),
+    )
+    .await
+    .expect("grant");
+    assert_eq!(granted["event_consume"], json!([EVENT_TYPE]));
+    let audited: (Uuid, Value) = sqlx::query_as(
+        "SELECT actor_id, metadata FROM audit_log \
+         WHERE tenant_id = $1 AND correlation_id = $2 AND action = 'plugin.capabilities.granted'",
+    )
+    .bind(TENANT_A)
+    .bind(correlation)
+    .fetch_one(&harness.migrator)
+    .await
+    .expect("grant is audited");
+    assert_eq!(audited.0, OPERATOR);
+    assert_eq!(
+        audited.1,
+        json!({"event_consume": [EVENT_TYPE], "reason": reason})
+    );
+
+    let refused: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log \
+         WHERE tenant_id = $1 AND action = 'plugin.capabilities.refused' AND target = $2",
+    )
+    .bind(TENANT_A)
+    .bind(format!("plugin:{PLUGIN_ID}"))
+    .fetch_one(&harness.migrator)
+    .await
+    .expect("refusals are audited");
+    assert!(refused >= 2);
+
+    // A worker linked against another build cannot release it: the release
+    // is put off, so the next passes try other events first.
+    let mut other_build =
+        plugin_contract::Manifest::parse_toml(MANIFEST).expect("fixture manifest");
+    other_build.supply_chain.artifact_digest = Some(format!("sha256:{}", "3".repeat(64)));
+    let skewed_plugin: Arc<dyn NativeWorkerPlugin> = Arc::new(FixturePlugin {
+        manifest: other_build,
+        consumer: Arc::new(ProbeConsumer::default()),
+        job: Arc::new(ProbeJob::default()),
+    });
+    let skewed = WorkerContributions::from_plugins(&[skewed_plugin]).expect("skewed build");
+    assert_eq!(
+        release_held_deliveries(
+            &harness.worker,
+            &harness.app,
+            &skewed.consumers[0],
+            &harness.settings,
+            &harness.metrics,
+        )
+        .await
+        .expect("skewed release"),
+        0
+    );
+    assert_eq!(harness.held(&held).await, 1);
+    assert_eq!(harness.release().await, 0, "postponed, not retried at once");
+    sqlx::query("UPDATE inbox_held SET next_release_at = now() WHERE event_id = $1")
+        .bind(held.id)
+        .execute(&harness.migrator)
+        .await
+        .expect("make the release due");
+
+    // The held event is released once, by the worker, and leaves the hold.
+    assert_eq!(harness.release().await, 1);
+    assert_eq!(harness.event_effects(&held).await, 1);
+    assert_eq!(harness.markers(&held).await, 1);
+    assert_eq!(harness.held(&held).await, 0);
+    assert_eq!(harness.release().await, 0);
+    assert_eq!(
+        harness.deliver(&held, 3).await,
+        BrokerDisposition::Acknowledge
+    );
+    assert_eq!(harness.event_effects(&held).await, 1);
+
+    // A held event whose workspace stops running the plugin is released
+    // without effect, as a delivery to a disabled installation is.
+    sqlx::query(
+        "UPDATE tenant_plugin_installations SET granted_capabilities = '{}' \
+         WHERE tenant_id = $1 AND plugin_id = $2",
+    )
+    .bind(TENANT_A)
+    .bind(PLUGIN_ID)
+    .execute(&harness.migrator)
+    .await
+    .expect("withdraw grants again");
+    let abandoned = event(TENANT_A);
+    assert_eq!(
+        harness.deliver(&abandoned, 1).await,
+        BrokerDisposition::Acknowledge
+    );
+    assert_eq!(harness.held(&abandoned).await, 1);
+    harness
+        .transition(TENANT_A, platform_db::PluginDesiredState::Disabled)
+        .await;
+    assert_eq!(harness.release().await, 1);
+    assert_eq!(harness.held(&abandoned).await, 0);
+    assert_eq!(harness.event_effects(&abandoned).await, 0);
 }
 
 #[tokio::test]

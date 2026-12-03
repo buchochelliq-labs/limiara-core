@@ -481,6 +481,7 @@ write_permission = "loyalty.write"
             manifest: Some(serde_json::to_value(manifest).expect("manifest json")),
             lifecycle_state: Some("health_checked".into()),
             verified_digest: Some(digest.into()),
+            granted_capabilities: serde_json::json!({}),
             revision: chrono::Utc::now(),
         }
     }

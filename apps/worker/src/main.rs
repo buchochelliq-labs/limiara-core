@@ -198,6 +198,15 @@ fn start_plugin_runtime(
         plugin_runtime::mark_reconciled(&metrics);
         stale_after = Duration::MAX;
     }
+    if !contributions.consumers.is_empty() {
+        tokio::spawn(plugin_runtime::run_held_releases(
+            worker_pool.clone(),
+            tenant_pool.clone(),
+            contributions.consumers.clone(),
+            runtime_settings.clone(),
+            metrics.clone(),
+        ));
+    }
     for consumer in contributions.consumers {
         tokio::spawn(plugin_runtime::supervise_consumer(
             settings.platform.nats.url.clone(),
