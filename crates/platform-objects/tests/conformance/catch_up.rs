@@ -481,6 +481,31 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("loosened");
     assert!(!loosened.unique);
     assert!(!loosened.indexed, "the index uniqueness kept goes too");
+    // A read permission is brought in line too, and taken away again.
+    let mut guarded = loose.clone();
+    guarded.read_permission = Some("example.badges.read".into());
+    let read_guarded = migrator
+        .reconcile_imported_field(PERSON, badge_id, guarded.clone(), context())
+        .await
+        .expect("read permission");
+    assert_eq!(
+        read_guarded.read_permission.as_deref(),
+        Some("example.badges.read")
+    );
+    assert_eq!(
+        migrator
+            .reconcile_imported_field(PERSON, badge_id, guarded, context())
+            .await
+            .expect("again")
+            .version,
+        read_guarded.version,
+        "reconciled once"
+    );
+    let open = migrator
+        .reconcile_imported_field(PERSON, badge_id, loose.clone(), context())
+        .await
+        .expect("read permission removed");
+    assert_eq!(open.read_permission, None);
     // A plugin's own field is not the migration's to change.
     assert!(matches!(
         migrator

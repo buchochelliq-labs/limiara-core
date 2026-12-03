@@ -473,7 +473,8 @@ impl ObjectService {
     /// Brings a field an earlier import added (ADR 0035 §2: a Contacts
     /// custom field) in line with its definition as the source now has it:
     /// label, description, required, unique, indexed, maximum length,
-    /// options, governance, read-only and plugin settings, on any active
+    /// options, read permission, governance, read-only and plugin settings,
+    /// on any active
     /// object, suspended and dormant ones included. The type and scale stay as imported: a
     /// value they no longer hold is refused when it is imported, for the
     /// source to fix. Unlike a member's edit, uniqueness may change: the
@@ -541,7 +542,8 @@ impl ObjectService {
             formula: None,
             lookup_filter: None,
             reference_objects: None,
-            read_permission: None,
+            read_permission: (field.read_permission != desired.read_permission)
+                .then(|| desired.read_permission.clone()),
             write_permission: None,
             governance: (field.governance != desired.governance)
                 .then(|| desired.governance.clone()),
@@ -555,6 +557,7 @@ impl ObjectService {
             && change.indexed.is_none()
             && change.max_length.is_none()
             && change.options.is_none()
+            && change.read_permission.is_none()
             && change.governance.is_none()
             && change.read_only.is_none()
             && change.plugin_settings.is_none();
@@ -600,6 +603,57 @@ impl ObjectService {
         }
         tx.commit().await?;
         Ok(field)
+    }
+
+    /// Adds to a role's access on an object an earlier import filled, as
+    /// [`ObjectService::set_object_permission`] would, but on any active
+    /// object, suspended and dormant ones included, so the access a role
+    /// had in the source is in place before the object enters service
+    /// (ADR 0035 §4). Grants are only added: what the role already holds on
+    /// the object stays, so asking again, or after an administrator's own
+    /// grant, takes nothing away. Answers the role's access as it now is;
+    /// when nothing changes it writes nothing. The kernel verifies the role
+    /// belongs to the workspace before calling. Only the kernel's migrator
+    /// may call it.
+    pub async fn grant_imported_object_permission(
+        &self,
+        api_name: &str,
+        role_id: Uuid,
+        access: crate::AccessFlags,
+        context: MutationContext,
+    ) -> Result<crate::RolePermission, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let object = tx
+            .object_by_api_name(api_name)
+            .await?
+            .filter(|object| object.status == crate::DefinitionStatus::Active)
+            .ok_or(ObjectError::NotFound)?;
+        let held = tx
+            .object_permissions(object.id)
+            .await?
+            .into_iter()
+            .find(|permission| permission.role_id == role_id)
+            .map(|permission| permission.access)
+            .unwrap_or_default();
+        let permission = crate::RolePermission {
+            role_id,
+            access: held.union(access).normalised(),
+        };
+        if permission.access != held {
+            tx.set_object_permission(object.id, &permission, self.caller().user_id())
+                .await?;
+            self.record_change(
+                tx.as_mut(),
+                context,
+                crate::events::Change::PermissionsChanged(&object, role_id),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(permission)
     }
 
     /// Starts checking an import without writing it (a migration's dry
