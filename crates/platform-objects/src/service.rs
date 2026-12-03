@@ -914,6 +914,15 @@ impl ObjectService {
             .await?
             .ok_or(ObjectError::Invariant)?;
         let existing = tx.validation_rules(object.id).await?;
+        // A name another rule holds stays that rule's: the field's change
+        // never takes over a rule that guards something else.
+        if rules.set.iter().any(|rule| {
+            existing
+                .iter()
+                .any(|held| held.name == rule.name && !guards(held.error_field.as_deref()))
+        }) {
+            return Err(ObjectError::Conflict("rules.name_taken"));
+        }
         for name in &rules.remove {
             let ours = existing
                 .iter()

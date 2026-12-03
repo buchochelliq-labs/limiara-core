@@ -219,6 +219,27 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .iter()
         .any(|(name, _)| name == "score_maximum"));
 
+    // A rule's name held by a rule guarding something else stays its own.
+    let taken = customiser
+        .update_field_guarded(
+            VISIT,
+            "custom:score",
+            update(changed.version),
+            FieldRules {
+                set: vec![rule("other_positive", "custom:score > 2", "custom:score")],
+                remove: Vec::new(),
+            },
+            context(),
+        )
+        .await;
+    assert!(
+        matches!(taken, Err(ObjectError::Conflict("rules.name_taken"))),
+        "{taken:?}"
+    );
+    assert!(rule_names(&admin)
+        .await
+        .contains(&("other_positive".into(), "custom:other < 0".into())));
+
     // --- The same checks as the field's own routes ---------------------------
     assert!(matches!(
         stranger
