@@ -1115,6 +1115,337 @@ impl EngineContacts {
     }
 }
 
+/// The rules a v1 definition's limits may become, by suffix
+/// ([`crate::field_plan::plan`]); a change removes those it no longer has.
+const RULE_SUFFIXES: [&str; 4] = ["min_length", "max_length", "minimum", "maximum"];
+
+impl EngineContacts {
+    /// Creates a v1 custom field on the engine: its field and the rules
+    /// guarding it, together, as the member and under the engine's rules
+    /// (ADR 0039 §11: `customise` on the object with read access to its
+    /// records, or the schema duty). The field has no read permission, as
+    /// any field a customiser adds; administrators restrict or classify it.
+    pub async fn create_definition(
+        &self,
+        input: crate::CreateCustomFieldDefinition,
+        context: crate::ContactsMutationContext,
+    ) -> Result<crate::ContactCustomFieldDefinition, ContactsError> {
+        crate::validate_custom_field_definition(&input)?;
+        let object = object_of(input.applies_to);
+        if !self.customises(object).await? {
+            return Err(ContactsError::PermissionDenied);
+        }
+        let now = chrono::Utc::now();
+        let draft = crate::ContactCustomFieldDefinition {
+            id: Uuid::nil(),
+            tenant_id: self.tenant_id,
+            applies_to: input.applies_to,
+            api_name: input.api_name,
+            label: input.label,
+            description: input.description,
+            field_type: input.field_type,
+            required: input.required,
+            unique_per_tenant: input.unique_per_tenant,
+            indexed: input.indexed,
+            options: input.options,
+            validation_schema: input.validation_schema,
+            data_classification: input.data_classification,
+            purpose: input.purpose,
+            retention_days: input.retention_days,
+            encrypted: input.encrypted,
+            version: 0,
+            disabled_at: None,
+            archived_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        // A new field holds no values yet: numbers keep as many places as
+        // the engine allows, text without a declared limit is engine text.
+        let planned = crate::field_plan::plan(
+            object,
+            &draft,
+            crate::field_plan::ValueStats {
+                max_chars: 0,
+                max_decimals: crate::field_plan::SCALE_LIMIT,
+            },
+        );
+        let field = self
+            .objects
+            .create_field_guarded(
+                object,
+                planned.input,
+                planned.rules,
+                self.mutation(&context),
+            )
+            .await
+            .map_err(definition_error)?;
+        definition_from_field(self.tenant_id, input.applies_to, &field)
+            .ok_or(ContactsError::Invariant)
+    }
+
+    /// Changes a v1 custom field on the engine: its field and the rules
+    /// guarding it, together. The field's type, scale and uniqueness stay
+    /// as they are: the engine does not change them on a member's edit.
+    pub async fn update_definition(
+        &self,
+        id: Uuid,
+        input: crate::UpdateCustomFieldDefinition,
+        context: crate::ContactsMutationContext,
+    ) -> Result<crate::ContactCustomFieldDefinition, ContactsError> {
+        let (existing, field) = self.definition_field(id).await?;
+        crate::validation::validate_custom_field_definition_update(&existing, &input)?;
+        if existing.archived_at.is_some() || input.expected_version != field.version {
+            return Err(ContactsError::VersionConflict);
+        }
+        if input.unique_per_tenant != existing.unique_per_tenant {
+            return Err(ContactsError::validation(
+                "unique_per_tenant",
+                "custom_field.unique_unchangeable",
+                "uniqueness cannot change once the field exists",
+            ));
+        }
+        let object = object_of(existing.applies_to);
+        let desired = crate::ContactCustomFieldDefinition {
+            label: input.label,
+            description: input.description,
+            required: input.required,
+            indexed: input.indexed,
+            options: input.options,
+            validation_schema: input.validation_schema,
+            data_classification: input.data_classification,
+            purpose: input.purpose,
+            retention_days: input.retention_days,
+            encrypted: input.encrypted,
+            ..existing.clone()
+        };
+        // Planned as the field already is, so the plan keeps its type.
+        let stats = crate::field_plan::ValueStats {
+            max_chars: if field.field_type == FieldType::LongText {
+                crate::field_plan::TEXT_LIMIT + 1
+            } else {
+                0
+            },
+            max_decimals: field
+                .scale
+                .and_then(|scale| u32::try_from(scale).ok())
+                .unwrap_or(0),
+        };
+        let planned = crate::field_plan::plan(object, &desired, stats);
+        if planned.input.field_type != field.field_type {
+            return Err(ContactsError::validation(
+                "validation_schema",
+                "custom_field.max_length_invalid",
+                format!(
+                    "this field keeps at most {} characters",
+                    crate::field_plan::TEXT_LIMIT
+                ),
+            ));
+        }
+        let wanted = &planned.input;
+        let mut change = update(field.version);
+        change.label = (field.label != wanted.label).then(|| wanted.label.clone());
+        change.description =
+            (field.description != wanted.description).then(|| wanted.description.clone());
+        change.required = (field.required != wanted.required).then_some(wanted.required);
+        let indexed = wanted.indexed || wanted.unique;
+        change.indexed = (field.indexed != indexed).then_some(indexed);
+        // The engine keeps a limit until it is replaced, so a limit taken
+        // away becomes the type's own.
+        let max_length = wanted.max_length.or_else(|| {
+            field
+                .max_length
+                .and_then(|_| type_length_limit(field.field_type))
+        });
+        change.max_length = max_length.filter(|max| field.max_length != Some(*max));
+        let option_values = |options: &[platform_objects::PicklistOption]| -> Vec<String> {
+            options.iter().map(|option| option.value.clone()).collect()
+        };
+        change.options = (matches!(
+            field.field_type,
+            FieldType::Picklist | FieldType::MultiPicklist
+        ) && option_values(&field.options) != option_values(&wanted.options))
+        .then(|| wanted.options.clone());
+        change.governance =
+            (field.governance != wanted.governance).then(|| wanted.governance.clone());
+        change.plugin_settings = (field.plugin_settings != wanted.plugin_settings)
+            .then(|| wanted.plugin_settings.clone());
+        let name = field
+            .api_name
+            .strip_prefix("custom:")
+            .ok_or(ContactsError::Invariant)?;
+        let rules = platform_objects::FieldRules {
+            remove: RULE_SUFFIXES
+                .iter()
+                .map(|suffix| format!("{name}_{suffix}"))
+                .filter(|rule| !planned.rules.iter().any(|kept| &kept.name == rule))
+                .collect(),
+            set: planned.rules,
+        };
+        let changed = self
+            .objects
+            .update_field_guarded(
+                object,
+                &field.api_name,
+                change,
+                rules,
+                self.mutation(&context),
+            )
+            .await
+            .map_err(definition_error)?;
+        definition_from_field(self.tenant_id, existing.applies_to, &changed)
+            .ok_or(ContactsError::Invariant)
+    }
+
+    /// Disables a v1 custom field: its field becomes read-only, keeping
+    /// its values, and its rules go.
+    pub async fn disable_definition(
+        &self,
+        id: Uuid,
+        expected_version: i64,
+        context: crate::ContactsMutationContext,
+    ) -> Result<crate::ContactCustomFieldDefinition, ContactsError> {
+        self.retire_definition(id, expected_version, false, context)
+            .await
+    }
+
+    /// Archives a v1 custom field, disabled or not: as disabling, and it
+    /// can no longer be changed through v1.
+    pub async fn archive_definition(
+        &self,
+        id: Uuid,
+        expected_version: i64,
+        context: crate::ContactsMutationContext,
+    ) -> Result<crate::ContactCustomFieldDefinition, ContactsError> {
+        self.retire_definition(id, expected_version, true, context)
+            .await
+    }
+
+    async fn retire_definition(
+        &self,
+        id: Uuid,
+        expected_version: i64,
+        archive: bool,
+        context: crate::ContactsMutationContext,
+    ) -> Result<crate::ContactCustomFieldDefinition, ContactsError> {
+        crate::validation::validate_expected_version(expected_version)?;
+        let (existing, field) = self.definition_field(id).await?;
+        if existing.archived_at.is_some() || expected_version != field.version {
+            return Err(ContactsError::VersionConflict);
+        }
+        let now = chrono::Utc::now();
+        let mut settings = V1FieldSettings::of(&existing);
+        settings.disabled_at = Some(existing.disabled_at.unwrap_or(now));
+        if archive {
+            settings.archived_at = Some(now);
+        }
+        let mut change = update(field.version);
+        change.read_only = (!field.read_only).then_some(true);
+        change.required = field.required.then_some(false);
+        change.plugin_settings = Some(settings.document());
+        let name = field
+            .api_name
+            .strip_prefix("custom:")
+            .ok_or(ContactsError::Invariant)?;
+        let rules = platform_objects::FieldRules {
+            set: Vec::new(),
+            remove: RULE_SUFFIXES
+                .iter()
+                .map(|suffix| format!("{name}_{suffix}"))
+                .collect(),
+        };
+        let object = object_of(existing.applies_to);
+        let changed = self
+            .objects
+            .update_field_guarded(
+                object,
+                &field.api_name,
+                change,
+                rules,
+                self.mutation(&context),
+            )
+            .await
+            .map_err(definition_error)?;
+        definition_from_field(self.tenant_id, existing.applies_to, &changed)
+            .ok_or(ContactsError::Invariant)
+    }
+
+    /// A v1 definition the member may customise, with its engine field as
+    /// it is now.
+    async fn definition_field(
+        &self,
+        id: Uuid,
+    ) -> Result<
+        (
+            crate::ContactCustomFieldDefinition,
+            platform_objects::FieldDefinition,
+        ),
+        ContactsError,
+    > {
+        let definition = self.get_definition(id).await?;
+        let (object, _) = self
+            .objects
+            .describe(object_of(definition.applies_to))
+            .await
+            .map_err(engine_error)?;
+        let field = object
+            .fields
+            .into_iter()
+            .find(|field| field.id == id)
+            .ok_or(ContactsError::NotFound)?;
+        Ok((definition, field))
+    }
+}
+
+/// A field change that changes nothing yet.
+fn update(expected_version: i64) -> platform_objects::UpdateField {
+    platform_objects::UpdateField {
+        expected_version,
+        label: None,
+        description: None,
+        required: None,
+        indexed: None,
+        searchable: None,
+        track_history: None,
+        max_length: None,
+        options: None,
+        default_value: None,
+        position: None,
+        formula: None,
+        lookup_filter: None,
+        reference_objects: None,
+        read_permission: None,
+        write_permission: None,
+        governance: None,
+        read_only: None,
+        plugin_settings: None,
+    }
+}
+
+/// The v1 error for an engine one on a definition write: a name already
+/// taken is v1's conflict on the API name.
+fn definition_error(error: ObjectError) -> ContactsError {
+    match error {
+        ObjectError::Conflict("objects.duplicate_api_name") => ContactsError::validation(
+            "api_name",
+            "custom_field.api_name_conflict",
+            "a custom field with this API name already exists for the target",
+        ),
+        other => engine_error(other),
+    }
+}
+
+/// The longest value a field of this engine type holds, for the types that
+/// take a maximum length.
+fn type_length_limit(field_type: FieldType) -> Option<i32> {
+    use platform_objects::values;
+    match field_type {
+        FieldType::Text => Some(values::TEXT_LIMIT),
+        FieldType::LongText => Some(values::LONG_TEXT_LIMIT),
+        FieldType::Email => Some(values::EMAIL_LIMIT),
+        _ => None,
+    }
+}
+
 /// The engine object a v1 target is.
 fn object_of(target: crate::ContactCustomFieldTarget) -> &'static str {
     match target {
@@ -1224,13 +1555,16 @@ pub fn definition_from_field(
     };
     let (disabled_at, archived_at) = match (&settings, field.read_only) {
         (_, false) => (None, None),
+        // Archiving disables too, as v1 records it: when it was disabled
+        // (or archived, if it went straight there) and when archived.
         (
             Some(V1FieldSettings {
                 archived_at: Some(at),
+                disabled_at,
                 ..
             }),
             true,
-        ) => (None, Some(*at)),
+        ) => (Some(disabled_at.unwrap_or(*at)), Some(*at)),
         (
             Some(V1FieldSettings {
                 disabled_at: Some(at),
@@ -1439,8 +1773,9 @@ mod tests {
         let mut frozen = engine_field("custom:code", FieldType::Text);
         frozen.read_only = true;
         frozen.plugin_settings = settings(V1::Text, false, true);
+        // An archived definition was disabled no later than it was archived.
         let archived = read(&frozen);
-        assert_eq!((archived.disabled_at, archived.archived_at), (None, kept));
+        assert_eq!((archived.disabled_at, archived.archived_at), (kept, kept));
         frozen.plugin_settings = settings(V1::Text, true, false);
         let disabled = read(&frozen);
         assert_eq!((disabled.disabled_at, disabled.archived_at), (kept, None));

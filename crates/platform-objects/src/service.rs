@@ -12,11 +12,11 @@ use crate::values::{
 use crate::SaveEvent;
 use crate::{
     AccessFlags, ActivityKind, ActivityPage, ChangePage, CreateField, CreateObject,
-    DefinitionStatus, FieldDefinition, FieldType, HistoryEntry, HistoryKind, HistoryPage,
-    ObjectAccess, ObjectCaller, ObjectDefinition, ObjectError, ObjectStore, ObjectTx, Origin,
-    Record, RecordActivity, RecordChange, RecordCursor, RecordFilter, RecordIndex, RecordPage,
-    RecordQuery, RecordSort, RecordStatus, RelatedTarget, RolePermission, SortDirection,
-    UpdateField, UpdateObject, ValidationIssue,
+    CreateValidationRule, DefinitionStatus, FieldDefinition, FieldType, HistoryEntry, HistoryKind,
+    HistoryPage, ObjectAccess, ObjectCaller, ObjectDefinition, ObjectError, ObjectStore, ObjectTx,
+    Origin, Record, RecordActivity, RecordChange, RecordCursor, RecordFilter, RecordIndex,
+    RecordPage, RecordQuery, RecordSort, RecordStatus, RelatedTarget, RolePermission,
+    SortDirection, UpdateField, UpdateObject, ValidationIssue,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -157,6 +157,17 @@ pub fn sort_value(record: &Record, sort: RecordSort) -> String {
     }
 }
 
+/// The validation rules guarding one field, changed with it (see
+/// [`ObjectService::update_field_guarded`]).
+#[derive(Debug, Clone, Default)]
+pub struct FieldRules {
+    /// Rules to add or bring in line, each naming the field as its
+    /// `error_field`.
+    pub set: Vec<CreateValidationRule>,
+    /// Names of rules to remove, when they guard the field.
+    pub remove: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct ObjectService {
     store: Arc<dyn ObjectStore>,
@@ -237,6 +248,15 @@ impl ObjectService {
 
     pub fn caller(&self) -> &ObjectCaller {
         &self.caller
+    }
+
+    /// This engine, for the member through the routes `plugin_id` serves
+    /// in the kernel's own process ([`ObjectCaller::through_plugin`]).
+    /// Built by the kernel code serving those routes, never from request
+    /// input.
+    pub fn through_plugin(mut self, plugin_id: impl Into<String>) -> Self {
+        self.caller = self.caller.through_plugin(plugin_id);
+        self
     }
 
     pub(crate) async fn begin(&self) -> Result<Box<dyn ObjectTx>, ObjectError> {
@@ -807,6 +827,22 @@ impl ObjectService {
         input: CreateField,
         context: MutationContext,
     ) -> Result<FieldDefinition, ObjectError> {
+        self.create_field_guarded(api_name, input, Vec::new(), context)
+            .await
+    }
+
+    /// Adds a field with the validation rules that guard it, in one
+    /// transaction: either all of them are added or none is. Each rule must
+    /// name the new field as its `error_field`. The checks are those of
+    /// [`ObjectService::create_field`] and
+    /// [`ObjectService::create_validation_rule`].
+    pub async fn create_field_guarded(
+        &self,
+        api_name: &str,
+        input: CreateField,
+        rules: Vec<CreateValidationRule>,
+        context: MutationContext,
+    ) -> Result<FieldDefinition, ObjectError> {
         let mut issues = Vec::new();
         let field_api = match custom_api_name("name", &input.name) {
             Ok(name) => Some(name),
@@ -837,8 +873,69 @@ impl ObjectService {
             Uuid::now_v7(),
         ))
         .await?;
+        if !rules.is_empty() {
+            let guarded = FieldRules {
+                set: rules,
+                remove: Vec::new(),
+            };
+            Box::pin(self.guard_field_in(tx.as_mut(), object.id, &field, guarded, context)).await?;
+        }
         tx.commit().await?;
         Ok(field)
+    }
+
+    /// Sets and removes the validation rules guarding `field` in the
+    /// caller's transaction. Every rule set must name the field as its
+    /// `error_field`, and only rules that do are removed, so the change
+    /// stays within the field.
+    async fn guard_field_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object_id: Uuid,
+        field: &FieldDefinition,
+        rules: FieldRules,
+        context: MutationContext,
+    ) -> Result<(), ObjectError> {
+        let guards = |error_field: Option<&str>| error_field == Some(field.api_name.as_str());
+        if let Some(index) = rules
+            .set
+            .iter()
+            .position(|rule| !guards(rule.error_field.as_deref()))
+        {
+            return Err(ObjectError::invalid(
+                format!("rules/{index}/error_field"),
+                "rules.error_field_invalid",
+                "a field's rules name that field as their error field",
+            ));
+        }
+        // The object as it is now, holding the field as changed.
+        let object = tx
+            .object_by_id(object_id)
+            .await?
+            .ok_or(ObjectError::Invariant)?;
+        let existing = tx.validation_rules(object.id).await?;
+        // A name another rule holds stays that rule's: the field's change
+        // never takes over a rule that guards something else. Names are
+        // compared as they are kept, trimmed.
+        if rules.set.iter().any(|rule| {
+            existing
+                .iter()
+                .any(|held| held.name == rule.name.trim() && !guards(held.error_field.as_deref()))
+        }) {
+            return Err(ObjectError::Conflict("rules.name_taken"));
+        }
+        for name in &rules.remove {
+            let ours = existing
+                .iter()
+                .any(|rule| &rule.name == name && guards(rule.error_field.as_deref()));
+            if ours {
+                self.drop_rule_in(tx, &object, name, context).await?;
+            }
+        }
+        for rule in rules.set {
+            self.set_rule_in(tx, &object, rule, context).await?;
+        }
+        Ok(())
     }
 
     /// Validates and adds a field to `object` in the caller's transaction,
@@ -1047,6 +1144,30 @@ impl ObjectService {
         input: UpdateField,
         context: MutationContext,
     ) -> Result<FieldDefinition, ObjectError> {
+        self.update_field_guarded(
+            api_name,
+            field_api_name,
+            input,
+            FieldRules::default(),
+            context,
+        )
+        .await
+    }
+
+    /// Changes a field and the validation rules that guard it, in one
+    /// transaction: rules in `rules.set` are added or brought in line, and
+    /// rules named in `rules.remove` that guard the field are removed. The
+    /// checks are those of [`ObjectService::update_field`] and of the rule
+    /// routes.
+    pub async fn update_field_guarded(
+        &self,
+        api_name: &str,
+        field_api_name: &str,
+        input: UpdateField,
+        rules: FieldRules,
+        context: MutationContext,
+    ) -> Result<FieldDefinition, ObjectError> {
+        let guarded = !rules.set.is_empty() || !rules.remove.is_empty();
         let mut tx = self.begin().await?;
         // Serialised with field deletion when the formula changes (ADR 0021).
         tx.lock_metadata().await?;
@@ -1083,6 +1204,13 @@ impl ObjectService {
             {
                 field = current;
             }
+        }
+        if guarded {
+            // A plugin's own fields are guarded by the plugin.
+            if field.origin == Origin::Plugin {
+                return Err(ObjectError::Conflict(PLUGIN_OWNED));
+            }
+            Box::pin(self.guard_field_in(tx.as_mut(), object.id, &field, rules, context)).await?;
         }
         tx.commit().await?;
         Ok(field)

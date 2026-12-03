@@ -4,6 +4,7 @@ mod authorization;
 pub mod engine;
 pub mod events;
 pub mod extension_host;
+pub mod field_plan;
 mod model;
 mod repository;
 mod service;

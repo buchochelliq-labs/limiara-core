@@ -852,15 +852,17 @@ pub(crate) async fn create_definition(
     State(state): State<AppState>,
     Path(_workspace_id): Path<Uuid>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(input): Json<CreateCustomFieldDefinition>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match definition_source(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     result(
         StatusCode::CREATED,
-        service
+        source
             .create_definition(input, mutation_context(&request_id))
             .await,
     )
@@ -883,15 +885,17 @@ pub(crate) async fn update_definition(
     State(state): State<AppState>,
     Path((_workspace_id, id)): Path<(Uuid, Uuid)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(input): Json<UpdateCustomFieldDefinition>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match definition_source(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     result(
         StatusCode::OK,
-        service
+        source
             .update_definition(id, input, mutation_context(&request_id))
             .await,
     )
@@ -901,16 +905,23 @@ pub(crate) async fn disable_definition(
     State(state): State<AppState>,
     Path((_workspace_id, id)): Path<(Uuid, Uuid)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(input): Json<ExpectedVersion>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match definition_source(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     result(
         StatusCode::OK,
-        service
-            .disable_definition(id, input.expected_version, mutation_context(&request_id))
+        source
+            .retire_definition(
+                id,
+                input.expected_version,
+                false,
+                mutation_context(&request_id),
+            )
             .await,
     )
 }
@@ -919,16 +930,23 @@ pub(crate) async fn archive_definition(
     State(state): State<AppState>,
     Path((_workspace_id, id)): Path<(Uuid, Uuid)>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<RequestId>,
     Json(input): Json<ExpectedVersion>,
 ) -> Response {
-    let Some(service) = service(&state, &principal).await else {
-        return plugin_disabled();
+    let source = match definition_source(&state, &principal, &caller).await {
+        Ok(source) => source,
+        Err(response) => return response,
     };
     result(
         StatusCode::OK,
-        service
-            .archive_definition(id, input.expected_version, mutation_context(&request_id))
+        source
+            .retire_definition(
+                id,
+                input.expected_version,
+                true,
+                mutation_context(&request_id),
+            )
             .await,
     )
 }
@@ -997,6 +1015,60 @@ impl Reads {
         match self {
             Self::Contacts(service) => service.get_definition(id).await,
             Self::Engine(engine) => engine.get_definition(id).await,
+        }
+    }
+
+    async fn create_definition(
+        &self,
+        input: CreateCustomFieldDefinition,
+        context: ContactsMutationContext,
+    ) -> Result<ContactCustomFieldDefinition, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.create_definition(input, context).await,
+            Self::Engine(engine) => engine.create_definition(input, context).await,
+        }
+    }
+
+    async fn update_definition(
+        &self,
+        id: Uuid,
+        input: UpdateCustomFieldDefinition,
+        context: ContactsMutationContext,
+    ) -> Result<ContactCustomFieldDefinition, ContactsError> {
+        match self {
+            Self::Contacts(service) => service.update_definition(id, input, context).await,
+            Self::Engine(engine) => engine.update_definition(id, input, context).await,
+        }
+    }
+
+    async fn retire_definition(
+        &self,
+        id: Uuid,
+        expected_version: i64,
+        archive: bool,
+        context: ContactsMutationContext,
+    ) -> Result<ContactCustomFieldDefinition, ContactsError> {
+        match (self, archive) {
+            (Self::Contacts(service), false) => {
+                service
+                    .disable_definition(id, expected_version, context)
+                    .await
+            }
+            (Self::Contacts(service), true) => {
+                service
+                    .archive_definition(id, expected_version, context)
+                    .await
+            }
+            (Self::Engine(engine), false) => {
+                engine
+                    .disable_definition(id, expected_version, context)
+                    .await
+            }
+            (Self::Engine(engine), true) => {
+                engine
+                    .archive_definition(id, expected_version, context)
+                    .await
+            }
         }
     }
 
@@ -1253,25 +1325,42 @@ impl Reads {
     }
 }
 
-/// Where the definition routes read from. v1's own permission
-/// (`contacts.settings.manage`) is asked first, whichever store serves the
-/// workspace; on the engine, the member must also customise the object.
+/// Where the definition routes read from and write to. On Contacts' own
+/// store, v1's permission (`contacts.settings.manage`) decides. On the
+/// engine, the engine's rules alone decide (ADR 0039 §11): `customise` on
+/// the object with read access to its records, or the schema duty; the
+/// v1 permission is not asked. The engine is reached through Contacts'
+/// routes, which may keep Contacts' settings on its objects' fields.
 async fn definition_source(
     state: &AppState,
     principal: &WorkspacePrincipal,
     caller: &platform_objects_http::Caller,
 ) -> Result<Reads, Response> {
-    let Some(service) = service(state, principal).await else {
-        return Err(plugin_disabled());
-    };
-    service.may_manage_definitions().map_err(error_response)?;
-    reads(state, principal, caller).await
+    match reads_through(state, principal, caller, Some(CONTACTS_PLUGIN)).await? {
+        Reads::Contacts(service) => {
+            service.may_manage_definitions().map_err(error_response)?;
+            Ok(Reads::Contacts(service))
+        }
+        engine => Ok(engine),
+    }
 }
+
+/// The plugin whose routes these are.
+const CONTACTS_PLUGIN: &str = "platform.contacts";
 
 async fn reads(
     state: &AppState,
     principal: &WorkspacePrincipal,
     caller: &platform_objects_http::Caller,
+) -> Result<Reads, Response> {
+    reads_through(state, principal, caller, None).await
+}
+
+async fn reads_through(
+    state: &AppState,
+    principal: &WorkspacePrincipal,
+    caller: &platform_objects_http::Caller,
+    plugin_routes: Option<&str>,
 ) -> Result<Reads, Response> {
     let Some(service) = service(state, principal).await else {
         return Err(plugin_disabled());
@@ -1284,7 +1373,10 @@ async fn reads(
     match engine_serves(&store, tenant_id).await {
         Ok(false) => Ok(Reads::Contacts(service)),
         Ok(true) => {
-            let objects = state.engine(caller).await?;
+            let mut objects = state.engine(caller).await?;
+            if let Some(plugin) = plugin_routes {
+                objects = objects.through_plugin(plugin);
+            }
             let definitions = Definitions::load(&objects, tenant_id)
                 .await
                 .map_err(error_response)?;

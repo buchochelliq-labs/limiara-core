@@ -19,6 +19,7 @@ pub mod definitions;
 pub mod draft_settings;
 pub mod extension_fields;
 pub mod field_permissions;
+pub mod field_rules;
 pub mod field_types;
 pub mod formulas;
 pub mod governance;

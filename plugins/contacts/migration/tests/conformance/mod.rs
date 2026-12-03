@@ -2053,6 +2053,304 @@ async fn custom_fields(
     ] {
         assert!(matches!(result, Err(ContactsError::PermissionDenied)));
     }
+    // --- The definition writes, served by the engine ------------------------
+    // Each request loads the definitions as they are, through Contacts'
+    // routes, which may keep Contacts' settings on its objects' fields.
+    let writer = |objects_caller: ObjectCaller| {
+        let objects = objects.clone();
+        async move {
+            let engine =
+                ObjectService::new(objects, objects_caller).through_plugin("platform.contacts");
+            let definitions = contacts_plugin::engine::Definitions::load(&engine, tenant)
+                .await
+                .expect("definitions");
+            contacts_plugin::engine::EngineContacts::new(engine, tenant, definitions)
+        }
+    };
+    let as_customiser = || ObjectCaller::new(tenant, member, BTreeSet::new(), vec![role]);
+    let rules_of = |name: &'static str| {
+        let admin = admin.clone();
+        async move {
+            let mut found: Vec<(String, String)> = admin
+                .validation_rules(PERSON)
+                .await
+                .expect("rules")
+                .into_iter()
+                .filter(|rule| rule.error_field.as_deref() == Some(name))
+                .map(|rule| (rule.name, rule.condition))
+                .collect();
+            found.sort();
+            found
+        }
+    };
+    let field_of = |name: &'static str| {
+        let admin = admin.clone();
+        async move {
+            let (person, _) = admin.describe(PERSON).await.expect("person");
+            person.field(name).cloned().expect("the field")
+        }
+    };
+    // A customiser of Person creates one under the engine's rules alone.
+    let score = writer(as_customiser())
+        .await
+        .create_definition(
+            definition(
+                "visits__c",
+                ContactCustomFieldType::Number,
+                json!({"minimum": 0, "maximum": 10}),
+            ),
+            context(),
+        )
+        .await
+        .expect("a customiser creates a definition");
+    assert_eq!(
+        (score.api_name.as_str(), score.field_type),
+        ("visits__c", ContactCustomFieldType::Number)
+    );
+    assert_eq!(
+        score.validation_schema,
+        json!({"minimum": 0, "maximum": 10})
+    );
+    let field = field_of("custom:visits").await;
+    assert_eq!(field.id, score.id, "the definition is its field");
+    assert_eq!(field.version, score.version);
+    assert_eq!(
+        field.read_permission, None,
+        "no read permission, as any field a customiser adds"
+    );
+    assert_eq!(
+        rules_of("custom:visits").await,
+        vec![
+            (
+                "visits_maximum".to_owned(),
+                "AND(NOT(ISBLANK(custom:visits)), custom:visits > 10)".to_owned()
+            ),
+            (
+                "visits_minimum".to_owned(),
+                "AND(NOT(ISBLANK(custom:visits)), custom:visits < 0)".to_owned()
+            ),
+        ],
+        "its limits guard the field from the start"
+    );
+    // Reads back the same through the definition routes.
+    assert_eq!(
+        writer(as_customiser())
+            .await
+            .get_definition(score.id)
+            .await
+            .expect("by id")
+            .version,
+        score.version
+    );
+    // Only through Contacts' routes may its settings be kept.
+    assert!(matches!(
+        as_member(as_customiser())
+            .create_definition(
+                definition("note_two__c", ContactCustomFieldType::Text, json!({})),
+                context(),
+            )
+            .await,
+        Err(ContactsError::PermissionDenied)
+    ));
+    // Not on an object the member does not customise, nor by a reader, nor
+    // by a customiser who cannot read the records.
+    let mut elsewhere = definition("tier__c", ContactCustomFieldType::Number, json!({}));
+    elsewhere.applies_to = ContactCustomFieldTarget::Organisation;
+    for (who, input) in [
+        (as_customiser(), elsewhere),
+        (
+            ObjectCaller::new(tenant, member, BTreeSet::new(), vec![reader_role]),
+            definition("tier__c", ContactCustomFieldType::Number, json!({})),
+        ),
+        (
+            ObjectCaller::new(tenant, member, BTreeSet::new(), vec![blind_role]),
+            definition("tier__c", ContactCustomFieldType::Number, json!({})),
+        ),
+    ] {
+        let refused = writer(who).await.create_definition(input, context()).await;
+        assert!(
+            matches!(refused, Err(ContactsError::PermissionDenied)),
+            "{refused:?}"
+        );
+    }
+    let (described, _) = admin.describe(PERSON).await.expect("person");
+    assert!(described.field("custom:tier").is_none());
+    // A name already taken is v1's conflict.
+    match writer(as_customiser())
+        .await
+        .create_definition(
+            definition("visits__c", ContactCustomFieldType::Number, json!({})),
+            context(),
+        )
+        .await
+    {
+        Err(ContactsError::Validation(issues)) => assert!(issues
+            .iter()
+            .any(|issue| issue.code == "custom_field.api_name_conflict")),
+        other => panic!("expected the name's conflict, got {other:?}"),
+    }
+    // v1's own checks come first.
+    assert!(matches!(
+        writer(as_customiser())
+            .await
+            .create_definition(
+                definition("bad", ContactCustomFieldType::Number, json!({})),
+                context(),
+            )
+            .await,
+        Err(ContactsError::Validation(_))
+    ));
+
+    // Changing it changes its field and rules together.
+    let update = |definition: &contacts_plugin::ContactCustomFieldDefinition| {
+        contacts_plugin::UpdateCustomFieldDefinition {
+            expected_version: definition.version,
+            label: definition.label.clone(),
+            description: definition.description.clone(),
+            required: definition.required,
+            unique_per_tenant: definition.unique_per_tenant,
+            indexed: definition.indexed,
+            options: definition.options.clone(),
+            validation_schema: definition.validation_schema.clone(),
+            data_classification: definition.data_classification,
+            purpose: definition.purpose.clone(),
+            retention_days: definition.retention_days,
+            encrypted: definition.encrypted,
+        }
+    };
+    let mut change = update(&score);
+    change.label = "Visit score".into();
+    change.validation_schema = json!({"minimum": 1});
+    let changed = writer(as_customiser())
+        .await
+        .update_definition(score.id, change, context())
+        .await
+        .expect("change it");
+    assert_eq!(changed.label, "Visit score");
+    assert_eq!(changed.validation_schema, json!({"minimum": 1}));
+    assert!(changed.version > score.version);
+    assert_eq!(
+        rules_of("custom:visits").await,
+        vec![(
+            "visits_minimum".to_owned(),
+            "AND(NOT(ISBLANK(custom:visits)), custom:visits < 1)".to_owned()
+        )],
+        "the limit it lost has no rule left"
+    );
+    let stale = writer(as_customiser())
+        .await
+        .update_definition(score.id, update(&score), context())
+        .await;
+    assert!(
+        matches!(stale, Err(ContactsError::VersionConflict)),
+        "{stale:?}"
+    );
+    let mut unique = update(&changed);
+    unique.unique_per_tenant = true;
+    match writer(as_customiser())
+        .await
+        .update_definition(score.id, unique, context())
+        .await
+    {
+        Err(ContactsError::Validation(issues)) => assert!(issues
+            .iter()
+            .any(|issue| issue.code == "custom_field.unique_unchangeable")),
+        other => panic!("expected uniqueness to stay, got {other:?}"),
+    }
+    // A text field keeps the engine's text limit.
+    let code = writer(as_customiser())
+        .await
+        .create_definition(
+            definition(
+                "ref__c",
+                ContactCustomFieldType::Text,
+                json!({"max_length": 20}),
+            ),
+            context(),
+        )
+        .await
+        .expect("a text field");
+    let mut longer = update(&code);
+    longer.validation_schema = json!({"max_length": 400});
+    match writer(as_customiser())
+        .await
+        .update_definition(code.id, longer, context())
+        .await
+    {
+        Err(ContactsError::Validation(issues)) => assert!(issues
+            .iter()
+            .any(|issue| issue.code == "custom_field.max_length_invalid")),
+        other => panic!("expected the text limit, got {other:?}"),
+    }
+    let mut shorter = update(&code);
+    shorter.validation_schema = json!({"max_length": 12});
+    let code = writer(as_customiser())
+        .await
+        .update_definition(code.id, shorter, context())
+        .await
+        .expect("a shorter limit");
+    assert_eq!(field_of("custom:ref").await.max_length, Some(12));
+    // Taking the limit away leaves the type's own.
+    let mut unlimited = update(&code);
+    unlimited.validation_schema = json!({});
+    let code = writer(as_customiser())
+        .await
+        .update_definition(code.id, unlimited, context())
+        .await
+        .expect("no limit");
+    assert_eq!(code.validation_schema, json!({}));
+    assert_eq!(
+        field_of("custom:ref").await.max_length,
+        Some(platform_objects::values::TEXT_LIMIT)
+    );
+
+    // Disabling keeps its values and drops its rules; archiving ends it.
+    let disabled = writer(as_customiser())
+        .await
+        .disable_definition(score.id, changed.version, context())
+        .await
+        .expect("disable");
+    assert!(disabled.disabled_at.is_some() && disabled.archived_at.is_none());
+    assert!(field_of("custom:visits").await.read_only);
+    assert!(rules_of("custom:visits").await.is_empty());
+    let archived = writer(as_customiser())
+        .await
+        .archive_definition(score.id, disabled.version, context())
+        .await
+        .expect("archive");
+    assert!(archived.archived_at.is_some());
+    assert_eq!(
+        archived.disabled_at, disabled.disabled_at,
+        "disabled when it was"
+    );
+    for refused in [
+        writer(as_customiser())
+            .await
+            .update_definition(score.id, update(&archived), context())
+            .await,
+        writer(as_customiser())
+            .await
+            .archive_definition(score.id, archived.version, context())
+            .await,
+    ] {
+        assert!(
+            matches!(refused, Err(ContactsError::VersionConflict)),
+            "an archived definition stays as it is: {refused:?}"
+        );
+    }
+    // A reader cannot retire one.
+    assert!(matches!(
+        writer(ObjectCaller::new(
+            tenant,
+            member,
+            BTreeSet::new(),
+            vec![reader_role]
+        ))
+        .await
+        .disable_definition(code.id, code.version, context())
+        .await,
+        Err(ContactsError::PermissionDenied)
+    ));
     assert!(
         json_fields.json_fields(ORGANISATION).is_empty(),
         "an organisation's field of the same name is text"
