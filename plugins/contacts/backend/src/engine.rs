@@ -1756,8 +1756,9 @@ mod tests {
         let mut frozen = engine_field("custom:code", FieldType::Text);
         frozen.read_only = true;
         frozen.plugin_settings = settings(V1::Text, false, true);
+        // An archived definition was disabled no later than it was archived.
         let archived = read(&frozen);
-        assert_eq!((archived.disabled_at, archived.archived_at), (None, kept));
+        assert_eq!((archived.disabled_at, archived.archived_at), (kept, kept));
         frozen.plugin_settings = settings(V1::Text, true, false);
         let disabled = read(&frozen);
         assert_eq!((disabled.disabled_at, disabled.archived_at), (kept, None));
