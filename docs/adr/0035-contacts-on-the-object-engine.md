@@ -416,6 +416,18 @@ Delivered:
   Contacts event id), action, version, actor and time. An engine
   unarchive appears as `unarchived`, an action v1 never wrote. A record in
   the recycle bin has none to show, as in v1.
+- Slice 5, the engine's part of cutover (2026-12-03). Two kernel entry
+  points, for the migrator only, let a cutover hand roles their access
+  before the objects enter service. `grant_imported_object_permission`
+  adds object permissions (§4's read, create, edit, delete, view all,
+  modify all and `customise`) to one role on an active object, dormant and
+  suspended ones included; it only ever adds, so asking again, or after an
+  administrator's own grant, takes nothing away, and it writes nothing
+  when nothing changes. `reconcile_imported_field` now brings a field's
+  read permission in line too, so the copy and each catch-up keep the
+  `custom:` fields' read permissions (§4, G5) as Contacts' definitions say.
+  Administrators keep `set_object_permission` and field edits once the
+  objects are in service.
 - Slice 5, first part: Contacts writes pause while a workspace migrates
   (2026-12-03). Every write to the old store, records, other plugins'
   values and custom-field definitions alike, is admitted as its

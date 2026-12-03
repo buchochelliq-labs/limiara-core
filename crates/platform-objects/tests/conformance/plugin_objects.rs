@@ -766,6 +766,82 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         ),
         "a dormant object stays out of service when its plugin is enabled"
     );
+    // A migration grants roles access before the object wakes (ADR 0035
+    // §4): only the migrator, and grants are only ever added.
+    let role = Uuid::now_v7();
+    let reader = AccessFlags {
+        read: true,
+        ..AccessFlags::default()
+    };
+    let writer = AccessFlags {
+        edit: true,
+        customise: true,
+        ..AccessFlags::default()
+    };
+    for refused in [
+        admin.clone(),
+        keeper.clone(),
+        service(&store, ObjectCaller::system(tenant)),
+        service(&store, caller(tenant, Uuid::now_v7(), &[], &[])),
+    ] {
+        assert!(matches!(
+            refused
+                .grant_imported_object_permission("example.vault:safe", role, reader, context())
+                .await,
+            Err(ObjectError::PermissionDenied)
+        ));
+    }
+    let migrator = service(&store, ObjectCaller::migrator(tenant, member));
+    let granted = migrator
+        .grant_imported_object_permission("example.vault:safe", role, reader, context())
+        .await
+        .expect("granted while dormant");
+    assert_eq!(granted.access, reader);
+    let metadata_version = || async {
+        admin
+            .list_changes(None, Some(1), None)
+            .await
+            .expect("changes")
+            .metadata_version
+    };
+    let before = metadata_version().await;
+    let widened = migrator
+        .grant_imported_object_permission("example.vault:safe", role, writer, context())
+        .await
+        .expect("widened");
+    let after = metadata_version().await;
+    assert!(after > before, "a grant is a metadata change");
+    assert_eq!(
+        widened.access,
+        AccessFlags {
+            read: true,
+            edit: true,
+            customise: true,
+            ..AccessFlags::default()
+        },
+        "added to what the role held, and normalised"
+    );
+    assert_eq!(
+        migrator
+            .grant_imported_object_permission("example.vault:safe", role, reader, context())
+            .await
+            .expect("again")
+            .access,
+        widened.access,
+        "asking again takes nothing away"
+    );
+    assert_eq!(
+        metadata_version().await,
+        after,
+        "a grant that changes nothing writes nothing"
+    );
+    assert!(matches!(
+        migrator
+            .grant_imported_object_permission("example.vault:missing", role, reader, context())
+            .await,
+        Err(ObjectError::NotFound)
+    ));
+
     // Only its plugin's installer wakes it, and only its own objects.
     assert!(matches!(
         admin
@@ -800,6 +876,17 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("waking again")
         .is_empty());
+    assert_eq!(
+        admin
+            .object_permissions("example.vault:safe")
+            .await
+            .expect("permissions")
+            .into_iter()
+            .find(|permission| permission.role_id == role)
+            .map(|permission| permission.access),
+        Some(widened.access),
+        "the grant is in place once the object is in service"
+    );
     // Waking is for good: it follows its plugin, and an upgrade that still
     // declares it dormant leaves it awake.
     keeper
