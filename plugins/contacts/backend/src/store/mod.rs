@@ -277,5 +277,16 @@ pub trait ContactsTx: Send {
     /// SQLite the transaction already holds the workspace's write lock.
     async fn admit_write(&mut self, tenant_id: Uuid) -> Result<(), ContactsError>;
 
+    /// How many of the workspace's person and organisation events
+    /// published since `since` the activity timeline has not projected
+    /// yet. A cutover waits for none before its final pass, since the copy
+    /// carries the timeline as history. Zero where nothing projects
+    /// activity (SQLite runs no worker).
+    async fn unprojected_activity(
+        &mut self,
+        tenant_id: Uuid,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, ContactsError>;
+
     async fn commit(self: Box<Self>) -> Result<(), ContactsError>;
 }

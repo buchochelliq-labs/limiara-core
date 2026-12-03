@@ -40,7 +40,9 @@ pub(crate) enum Action {
     /// Before cutover, gives up the copy; after it, the 30-day rollback of
     /// slice 5.
     Rollback,
-    /// Switches the workspace to the engine (slice 5).
+    /// Freezes Contacts writes, runs the final pass and verification, gives
+    /// roles their object permissions, and switches the workspace to the
+    /// engine. Refused unless the server turns cutover on.
     Cutover,
 }
 
@@ -56,12 +58,17 @@ pub(crate) struct ActionInput {
 }
 
 /// Runs one step for `tenant_id` as `actor` and answers its report.
+/// `cutover_enabled` is the server's `platform.migrations.cutover_enabled`.
 pub(crate) async fn run(
     pool: &sqlx::PgPool,
     tenant_id: Uuid,
     actor: Uuid,
     action: Action,
+    cutover_enabled: bool,
 ) -> Result<Value, MigrationProblem> {
+    if action == Action::Cutover && !cutover_enabled {
+        return Err(MigrationError::CutoverUnavailable.into());
+    }
     let members: BTreeSet<Uuid> = platform_db::workspace_members(pool, tenant_id)
         .await
         .map_err(|_| MigrationProblem::Unavailable)?
@@ -79,8 +86,10 @@ pub(crate) async fn run(
         Action::Status => status(migration.state().await?),
         Action::Rollback => to_value(migration.abandon().await?),
         Action::Cutover => {
-            migration.cutover().await?;
-            Value::Null
+            let roles = platform_db::workspace_role_permissions(pool, tenant_id)
+                .await
+                .map_err(|_| MigrationProblem::Unavailable)?;
+            to_value(migration.cutover(&roles).await?)
         }
     };
     Ok(report)
@@ -130,7 +139,8 @@ impl MigrationProblem {
             Self::Migration(
                 MigrationError::Phase(_)
                 | MigrationError::Blocked(_)
-                | MigrationError::CutoverUnavailable,
+                | MigrationError::CutoverUnavailable
+                | MigrationError::VerificationFailed(_),
             ) => StatusCode::CONFLICT,
             Self::Migration(MigrationError::Engine(
                 ObjectError::Validation(_)
@@ -157,8 +167,20 @@ impl MigrationProblem {
                 json!({ "report": to_value(report.as_ref()) }),
             ),
             Self::Migration(MigrationError::CutoverUnavailable) => {
-                ("cutover is not available yet", json!({}))
+                ("cutover is not turned on for this server", json!({}))
             }
+            Self::Migration(MigrationError::ActivityBehind(pending)) => (
+                "the activity timeline is still catching up; writes resumed, run cutover again",
+                json!({ "pending": pending }),
+            ),
+            Self::Migration(MigrationError::Unsettled(report)) => (
+                "the final pass still found changes; writes resumed, run cutover again",
+                json!({ "report": to_value(report.as_ref()) }),
+            ),
+            Self::Migration(MigrationError::VerificationFailed(report)) => (
+                "the verification found differences; writes resumed",
+                json!({ "report": to_value(report.as_ref()) }),
+            ),
             Self::Migration(MigrationError::Engine(
                 ObjectError::Validation(issues) | ObjectError::Refused(_, issues),
             )) => (
@@ -243,7 +265,11 @@ pub(crate) fn parse_command(arguments: &[String]) -> Option<Invocation> {
 /// workspace holding `platform.plugins.manage`, as for the route; the
 /// command is for an operator who can already reach the database, and names
 /// the administrator the work is done for in the engine's evidence.
-pub(crate) async fn command(pool: &sqlx::PgPool, arguments: &[String]) -> i32 {
+pub(crate) async fn command(
+    pool: &sqlx::PgPool,
+    cutover_enabled: bool,
+    arguments: &[String],
+) -> i32 {
     let Some(invocation) = parse_command(arguments) else {
         eprintln!("{USAGE}");
         return 2;
@@ -265,6 +291,7 @@ pub(crate) async fn command(pool: &sqlx::PgPool, arguments: &[String]) -> i32 {
         invocation.workspace,
         invocation.actor,
         invocation.action,
+        cutover_enabled,
     )
     .await
     {
@@ -309,6 +336,7 @@ pub(crate) async fn get(
             principal.workspace.tenant_id,
             principal.session.user.id,
             Action::Status,
+            false,
         )
         .await,
     )
@@ -343,6 +371,7 @@ pub(crate) async fn post(
             principal.workspace.tenant_id,
             principal.session.user.id,
             input.action,
+            state.settings.platform.migrations.cutover_enabled,
         )
         .await,
     )
@@ -403,6 +432,33 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn cutover_is_refused_unless_the_server_turns_it_on() {
+        // Never connects: the refusal comes before any read.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .expect("a lazy pool");
+        let refused = run(
+            &pool,
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Action::Cutover,
+            false,
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(refused.code(), "contacts.migration_cutover_unavailable");
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        // The default configuration leaves it off.
+        assert!(
+            !crate::AppState::default()
+                .settings
+                .platform
+                .migrations
+                .cutover_enabled
+        );
+    }
+
     #[test]
     fn problems_carry_stable_codes_and_statuses() {
         let phase =
@@ -416,6 +472,21 @@ mod tests {
             cutover.body()["code"],
             "contacts.migration_cutover_unavailable"
         );
+        let behind = MigrationProblem::Migration(MigrationError::ActivityBehind(3));
+        assert_eq!(behind.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(behind.body()["code"], "contacts.migration_activity_behind");
+        assert_eq!(behind.body()["pending"], 3);
+        let unsettled = MigrationProblem::Migration(MigrationError::Unsettled(Box::default()));
+        assert_eq!(unsettled.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(unsettled.body()["code"], "contacts.migration_unsettled");
+        let failed =
+            MigrationProblem::Migration(MigrationError::VerificationFailed(Box::default()));
+        assert_eq!(failed.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            failed.body()["code"],
+            "contacts.migration_verification_failed"
+        );
+        assert_eq!(failed.body()["report"]["passed"], false);
         let refused =
             MigrationProblem::Migration(MigrationError::Engine(ObjectError::Validation(vec![
                 platform_objects::ValidationIssue::new(

@@ -12,9 +12,10 @@ use contacts_plugin::{
     ContactCustomFieldTarget, ContactCustomFieldType, ContactsAuthorization,
     ContactsMutationContext, ContactsService, CreateCustomFieldDefinition, CreateOrganisation,
     CreatePerson, DataClassification, EngineMigration, EngineMigrationPhase,
-    UpdateCustomFieldDefinition, UpdateOrganisation, UpdatePerson, ORGANISATIONS_READ_PERMISSION,
-    ORGANISATIONS_WRITE_PERMISSION, PEOPLE_READ_PERMISSION, PEOPLE_WRITE_PERMISSION,
-    SETTINGS_MANAGE_PERMISSION,
+    UpdateCustomFieldDefinition, UpdateOrganisation, UpdatePerson,
+    ORGANISATIONS_CUSTOM_FIELDS_READ_PERMISSION, ORGANISATIONS_READ_PERMISSION,
+    ORGANISATIONS_WRITE_PERMISSION, PEOPLE_CUSTOM_FIELDS_READ_PERMISSION, PEOPLE_READ_PERMISSION,
+    PEOPLE_WRITE_PERMISSION, SETTINGS_MANAGE_PERMISSION,
 };
 use contacts_plugin::{
     ContactSort, ContactsError, ListRequest, Person, RecordStatus as ContactsStatus,
@@ -1504,10 +1505,6 @@ async fn custom_fields(
     migration.copy().await.expect("copy");
 
     // --- Abandoned before cutover, then copied again --------------------
-    assert!(matches!(
-        migration.cutover().await,
-        Err(MigrationError::CutoverUnavailable)
-    ));
     let engine = ObjectService::new(objects.clone(), ObjectCaller::migrator(tenant, member));
     let people = engine
         .imported_record_ids(PERSON)
@@ -1767,6 +1764,10 @@ async fn custom_fields(
                 OBJECTS_MANAGE_PERMISSION,
                 RECORDS_MODIFY_ALL_PERMISSION,
                 "loyalty.fields",
+                // The copy keeps Contacts' custom-field read permissions
+                // (ADR 0035 §4).
+                PEOPLE_CUSTOM_FIELDS_READ_PERMISSION,
+                ORGANISATIONS_CUSTOM_FIELDS_READ_PERMISSION,
             ]
             .into_iter()
             .map(str::to_owned)
@@ -2625,4 +2626,331 @@ async fn custom_fields(
         tiered.extensions["example.loyalty"]["tier"],
         json!("silver")
     );
+}
+
+/// Projects the workspace's Contacts events into the activity timeline, as
+/// the worker does: each through the timeline consumer, with its inbox
+/// marker. Stores without the worker pass `None`.
+pub type Project = Option<
+    Arc<
+        dyn Fn(Uuid) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+            + Send
+            + Sync,
+    >,
+>;
+
+async fn set_phase(store: &Arc<dyn ContactsStore>, tenant: Uuid, phase: EngineMigrationPhase) {
+    let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
+    let state = tx
+        .engine_migration(tenant)
+        .await
+        .expect("state")
+        .expect("started");
+    tx.save_engine_migration(
+        tenant,
+        &EngineMigration {
+            phase,
+            ..state.clone()
+        },
+        Some(state.version),
+    )
+    .await
+    .expect("phase");
+    tx.commit().await.expect("commit");
+}
+
+async fn phase(migration: &Migration) -> EngineMigrationPhase {
+    migration
+        .state()
+        .await
+        .expect("state")
+        .expect("started")
+        .phase
+}
+
+/// Cutting a workspace over (ADR 0035 §2, step 4): refused before the
+/// copy; a cutover that cannot finish lets writes resume; one stopped
+/// after the freeze resumes; then the engine serves the workspace, with
+/// roles holding the object permissions their Contacts permissions map to.
+pub async fn cutover(
+    store: Arc<dyn ContactsStore>,
+    objects: Arc<dyn ObjectStore>,
+    tenant: Uuid,
+    project: Project,
+) {
+    let member = Uuid::now_v7();
+    install(&objects, tenant, member).await;
+    let service = contacts(&store, tenant, member);
+    service
+        .create_definition(
+            definition("badge__c", ContactCustomFieldType::Text, json!({})),
+            context(),
+        )
+        .await
+        .expect("a person's custom field");
+    let mut org_note = definition("note__c", ContactCustomFieldType::Text, json!({}));
+    org_note.applies_to = ContactCustomFieldTarget::Organisation;
+    service
+        .create_definition(org_note, context())
+        .await
+        .expect("an organisation's custom field");
+    let acme = service
+        .create_organisation(organisation("Acme"), context())
+        .await
+        .expect("acme");
+    let mut ada = person("Ada Lovelace", Some(&acme.public_id));
+    ada.custom_fields = BTreeMap::from([("badge__c".to_owned(), json!("A-1"))]);
+    let ada = service.create_person(ada, context()).await.expect("ada");
+
+    let (reader, writer, customiser, other) = (
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+    );
+    let roles: BTreeMap<Uuid, BTreeSet<String>> = [
+        (reader, vec![PEOPLE_READ_PERMISSION]),
+        (
+            writer,
+            vec![PEOPLE_WRITE_PERMISSION, ORGANISATIONS_READ_PERMISSION],
+        ),
+        (customiser, vec![SETTINGS_MANAGE_PERMISSION]),
+        (other, vec!["platform.plugins.manage"]),
+    ]
+    .into_iter()
+    .map(|(role, held)| (role, held.into_iter().map(str::to_owned).collect()))
+    .collect();
+    let migration = Migration::new(
+        store.clone(),
+        objects.clone(),
+        tenant,
+        member,
+        BTreeSet::from([member]),
+    )
+    .with_activity_wait(std::time::Duration::from_millis(300));
+
+    // --- Nothing to cut over before the copy -----------------------------
+    assert!(matches!(
+        migration.cutover(&roles).await,
+        Err(MigrationError::Phase(EngineMigrationPhase::Legacy))
+    ));
+    if let Some(project) = &project {
+        project(tenant).await;
+    }
+    migration.copy().await.expect("copy");
+
+    // A change after the copy, for the final pass to bring over.
+    let edit = |person: &Person, name: &str, telephone: Option<&str>| UpdatePerson {
+        expected_version: person.version,
+        full_name: name.into(),
+        email: None,
+        telephone: telephone.map(str::to_owned),
+        organisation_id: Some(acme.public_id.clone()),
+        tags: Vec::new(),
+        custom_fields: BTreeMap::from([("badge__c".to_owned(), json!("A-1"))]),
+    };
+    let ada = service
+        .update_person(&ada.public_id, edit(&ada, "Ada King", None), context())
+        .await
+        .expect("renamed after the copy");
+
+    // --- The activity timeline behind: writes resume ---------------------
+    if let Some(project) = &project {
+        // Not projected yet, so the copy would lack it.
+        match migration.cutover(&roles).await {
+            Err(MigrationError::ActivityBehind(pending)) => assert!(pending >= 1, "{pending}"),
+            other => panic!("waits for the activity timeline: {other:?}"),
+        }
+        assert_eq!(phase(&migration).await, EngineMigrationPhase::Copied);
+        project(tenant).await;
+    }
+
+    // --- A value the engine refuses: writes resume so it can be fixed ----
+    let ada = service
+        .update_person(
+            &ada.public_id,
+            edit(&ada, "Ada King", Some("ext twelve")),
+            context(),
+        )
+        .await
+        .expect("a telephone Contacts never checked");
+    if let Some(project) = &project {
+        project(tenant).await;
+    }
+    let refused = migration.cutover(&roles).await.expect_err("refused");
+    assert_eq!(refused.code(), MIGRATION_REFUSED, "{refused:?}");
+    assert_eq!(phase(&migration).await, EngineMigrationPhase::Copied);
+    let ada = service
+        .update_person(
+            &ada.public_id,
+            edit(&ada, "Ada King", Some("+44 20 7946 0018")),
+            context(),
+        )
+        .await
+        .expect("writable again, and fixed");
+    if let Some(project) = &project {
+        project(tenant).await;
+    }
+
+    // --- A cutover stopped right after the freeze resumes ----------------
+    set_phase(&store, tenant, EngineMigrationPhase::Frozen).await;
+    assert!(matches!(
+        service
+            .create_person(person("Frozen Out", None), context())
+            .await,
+        Err(ContactsError::Migrating)
+    ));
+    let report = migration.cutover(&roles).await.expect("cutover");
+    let final_pass = report.final_pass.as_ref().expect("a final pass");
+    assert!(final_pass.settled, "{final_pass:?}");
+    assert_eq!(
+        final_pass.passes.last().map(PassReport::total),
+        Some(0),
+        "settled by a pass that changed nothing"
+    );
+    assert!(
+        final_pass.passes[0].people.replaced >= 1,
+        "the edits after the copy came over: {final_pass:?}"
+    );
+    assert!(report
+        .verification
+        .as_ref()
+        .is_some_and(|verification| verification.passed));
+    assert_eq!(
+        report.woken,
+        vec![ORGANISATION.to_owned(), PERSON.to_owned()]
+    );
+
+    let state = migration.state().await.expect("state").expect("kept");
+    assert_eq!(state.phase, EngineMigrationPhase::Engine);
+    let cutover_at = state.cutover_at.expect("a cutover time");
+    assert_eq!(micros(cutover_at), micros(report.cutover_at));
+    assert_eq!(
+        state
+            .rollback_deadline
+            .map(|deadline| deadline - cutover_at),
+        Some(chrono::Duration::days(ROLLBACK_WINDOW_DAYS))
+    );
+    // The old store takes no more writes.
+    assert!(matches!(
+        service
+            .create_person(person("Too Late", None), context())
+            .await,
+        Err(ContactsError::Migrating)
+    ));
+    // Done once.
+    assert!(matches!(
+        migration.cutover(&roles).await,
+        Err(MigrationError::Phase(EngineMigrationPhase::Engine))
+    ));
+
+    // --- The engine serves the records, with the roles' access ----------
+    let admin = ObjectService::new(
+        objects.clone(),
+        ObjectCaller::new(
+            tenant,
+            member,
+            [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            Vec::new(),
+        ),
+    );
+    let served = admin
+        .get_record(PERSON, &ada.public_id, true)
+        .await
+        .expect("ada, in service");
+    assert_eq!(served.name, "Ada King");
+    assert_eq!(served.version, ada.version);
+    let access = |permissions: &[RolePermission], role: Uuid| {
+        permissions
+            .iter()
+            .find(|permission| permission.role_id == role)
+            .map(|permission| permission.access)
+            .unwrap_or_default()
+    };
+    let people = admin.object_permissions(PERSON).await.expect("person");
+    let organisations = admin
+        .object_permissions(ORGANISATION)
+        .await
+        .expect("organisation");
+    let read = AccessFlags {
+        read: true,
+        ..AccessFlags::default()
+    };
+    let customise = AccessFlags {
+        read: true,
+        customise: true,
+        ..AccessFlags::default()
+    };
+    assert_eq!(access(&people, reader), read);
+    assert_eq!(access(&organisations, reader), AccessFlags::default());
+    assert_eq!(access(&people, writer), AccessFlags::FULL);
+    assert_eq!(access(&organisations, writer), read);
+    assert_eq!(access(&people, customiser), customise);
+    assert_eq!(access(&organisations, customiser), customise);
+    assert_eq!(access(&people, other), AccessFlags::default());
+    assert_eq!(access(&organisations, other), AccessFlags::default());
+    assert_eq!(
+        report.grants.len(),
+        5,
+        "the reader, the writer twice and the customiser twice: {:?}",
+        report.grants
+    );
+
+    // A role's members reach records through it, and the custom fields
+    // only with the Contacts permission that read them before.
+    let as_reader = |permissions: &[&str]| {
+        ObjectService::new(
+            objects.clone(),
+            ObjectCaller::new(
+                tenant,
+                member,
+                permissions.iter().map(|&p| p.to_owned()).collect(),
+                vec![reader],
+            ),
+        )
+    };
+    let without = as_reader(&[])
+        .get_record(PERSON, &ada.public_id, true)
+        .await
+        .expect("the reader reads people");
+    assert!(
+        !without.values.contains_key("custom:badge"),
+        "{:?}",
+        without.values
+    );
+    let with = as_reader(&[PEOPLE_CUSTOM_FIELDS_READ_PERMISSION])
+        .get_record(PERSON, &ada.public_id, true)
+        .await
+        .expect("the reader reads people");
+    assert_eq!(with.values.get("custom:badge"), Some(&json!("A-1")));
+    assert!(
+        as_reader(&[])
+            .get_record(ORGANISATION, &acme.public_id, true)
+            .await
+            .is_err(),
+        "the reader had no organisations"
+    );
+    for (object, permission) in [
+        (PERSON, PEOPLE_CUSTOM_FIELDS_READ_PERMISSION),
+        (ORGANISATION, ORGANISATIONS_CUSTOM_FIELDS_READ_PERMISSION),
+    ] {
+        let (definition, _) = admin.describe(object).await.expect("described");
+        let custom: Vec<_> = definition
+            .fields
+            .iter()
+            .filter(|field| field.api_name.starts_with("custom:"))
+            .collect();
+        assert!(!custom.is_empty());
+        for field in custom {
+            assert_eq!(
+                field.read_permission.as_deref(),
+                Some(permission),
+                "{}",
+                field.api_name
+            );
+        }
+    }
 }

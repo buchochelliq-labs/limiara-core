@@ -35,6 +35,18 @@ pub struct PlatformSettings {
     pub analytics: AnalyticsSettings,
     #[serde(default)]
     pub devices: DeviceSettings,
+    #[serde(default)]
+    pub migrations: MigrationSettings,
+}
+
+/// Moving a plugin's records from its own store to the object engine.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MigrationSettings {
+    /// Whether administrators may cut a workspace over to the engine. Off
+    /// by default: a deployment turns it on when it is ready to move
+    /// workspaces, one at a time.
+    #[serde(default)]
+    pub cutover_enabled: bool,
 }
 
 /// Device apps that sign members in through the system browser (ADR 0029).
@@ -862,6 +874,25 @@ platform:
         );
         assert_eq!(settings.platform.devices.offline_limit_seconds, 1_209_600);
         settings.validate().expect("valid device settings");
+    }
+
+    #[test]
+    fn cutover_is_off_unless_the_deployment_turns_it_on() {
+        let _guard = ENV_LOCK.lock().expect("environment test lock");
+        let settings =
+            deserialize(test_builder(None, "LIMIARA_CUTOVER_OFF")).expect("valid settings");
+        assert!(!settings.platform.migrations.cutover_enabled);
+        const KEY: &str = "LIMIARA_CUTOVER_TEST__PLATFORM__MIGRATIONS__CUTOVER_ENABLED";
+        std::env::set_var(KEY, "true");
+        let settings = deserialize(test_builder(None, "LIMIARA_CUTOVER_TEST"));
+        std::env::remove_var(KEY);
+        assert!(
+            settings
+                .expect("valid settings")
+                .platform
+                .migrations
+                .cutover_enabled
+        );
     }
 
     #[test]

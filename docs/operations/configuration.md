@@ -102,3 +102,11 @@ transport, and secure cookies. `SameSite=None` is rejected unless
 placed in YAML, logs, URLs, or error responses; use the browser-managed
 HTTP-only cookie and deployment secret injection for confidential client
 credentials.
+
+## Migration settings
+
+`platform.migrations.cutover_enabled` (default `false`) decides whether
+administrators may cut a workspace over from a plugin's own store to the
+object engine, through the route or the `api` command. A deployment turns
+it on when it is ready to move workspaces, one at a time; see
+[database migrations](migrations.md#moving-contacts-to-the-object-engine).

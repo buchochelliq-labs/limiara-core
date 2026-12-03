@@ -12,7 +12,7 @@
 //! since Contacts writes activity after the change it records, sometimes
 //! out of order, the entries the engine lacks are sent with the record. Passes
 //! repeat until one finds few enough changes for the final pass under the
-//! freeze (slice 5).
+//! freeze ([`crate::cutover`]).
 //!
 //! Verification reads both sides afresh and compares counts by state, an
 //! order-independent digest of the per-record checksums, every record's
@@ -147,7 +147,7 @@ pub struct FieldDifference {
     pub field: String,
     /// What differs: `missing`, `type`, `label`, `options`, `read_only`,
     /// `description`, `required`, `unique`, `indexed`, `max_length`,
-    /// `governance` or `rules`.
+    /// `governance`, `read_permission` or `rules`.
     pub differs: Vec<&'static str>,
 }
 
@@ -200,15 +200,29 @@ impl Migration {
     /// with the rules their limits make.
     pub async fn catch_up(&self) -> Result<CatchUpReport, MigrationError> {
         let state = self.copied().await?;
+        let (_, report) = self
+            .catch_up_from(state, EngineMigrationPhase::Copied, CATCH_UP_SETTLED)
+            .await?;
+        Ok(report)
+    }
+
+    /// A catch-up from `state`, kept in `phase`: settled once a pass
+    /// changes fewer than `settled_below` records. The cutover's final
+    /// pass runs it under the freeze, settled only by a pass that changes
+    /// nothing. Answers the state as last saved.
+    pub(crate) async fn catch_up_from(
+        &self,
+        state: contacts_plugin::EngineMigration,
+        phase: EngineMigrationPhase,
+        settled_below: u64,
+    ) -> Result<(contacts_plugin::EngineMigration, CatchUpReport), MigrationError> {
         let mut checkpoint: Checkpoint =
             serde_json::from_value(state.checkpoint.clone()).map_err(|_| MigrationError::State)?;
         // What was verified no longer holds once the engine moves on: kept
         // before the first write, so a catch-up that fails or stops part
         // way leaves the workspace unverified.
         checkpoint.verified = false;
-        let state = self
-            .save(&state, EngineMigrationPhase::Copied, &checkpoint)
-            .await?;
+        let state = self.save(&state, phase, &checkpoint).await?;
         let correlation = MutationContext::new(Uuid::now_v7());
         let plans = self.plans().await?;
         let mut report = CatchUpReport::default();
@@ -284,7 +298,7 @@ impl Migration {
             let pass = self.pass(&plans, counters, correlation).await?;
             report.passes.push(pass);
             checkpoint.catch_up_passes += 1;
-            if pass.total() < CATCH_UP_SETTLED {
+            if pass.total() < settled_below {
                 report.settled = true;
                 break;
             }
@@ -298,9 +312,8 @@ impl Migration {
             }
         }
         checkpoint.caught_up_at = Some(Utc::now());
-        self.save(&state, EngineMigrationPhase::Copied, &checkpoint)
-            .await?;
-        Ok(report)
+        let state = self.save(&state, phase, &checkpoint).await?;
+        Ok((state, report))
     }
 
     /// The workspace's state, if it is copied and so may catch up or be
@@ -452,6 +465,19 @@ impl Migration {
     /// or a fix to settle.
     pub async fn verify(&self) -> Result<Verification, MigrationError> {
         let state = self.copied().await?;
+        let (_, verification) = self
+            .verify_from(state, EngineMigrationPhase::Copied)
+            .await?;
+        Ok(verification)
+    }
+
+    /// A verification from `state`, kept in `phase`; answers the state as
+    /// saved.
+    pub(crate) async fn verify_from(
+        &self,
+        state: contacts_plugin::EngineMigration,
+        phase: EngineMigrationPhase,
+    ) -> Result<(contacts_plugin::EngineMigration, Verification), MigrationError> {
         let plans = self.plans().await?;
         let mut verification = Verification::default();
         for object in [ORGANISATION, PERSON] {
@@ -567,9 +593,8 @@ impl Migration {
         checkpoint.checksums.people = verification.people.contacts_digest.clone();
         checkpoint.verified_at = Some(Utc::now());
         checkpoint.verified = verification.passed;
-        self.save(&state, EngineMigrationPhase::Copied, &checkpoint)
-            .await?;
-        Ok(verification)
+        let state = self.save(&state, phase, &checkpoint).await?;
+        Ok((state, verification))
     }
 }
 
@@ -616,6 +641,9 @@ fn field_differences(
     }
     if field.governance != input.governance {
         differs.push("governance");
+    }
+    if field.read_permission != input.read_permission {
+        differs.push("read_permission");
     }
     differs
 }
