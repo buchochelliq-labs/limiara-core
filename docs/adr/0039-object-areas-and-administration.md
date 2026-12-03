@@ -31,6 +31,10 @@ Decided by the product owner before design (2026-12-03):
   break-glass path.
 - Plugins may offer role templates, which grant nothing until a workspace
   adopts them.
+- After a security review of the draft: a field filled from another
+  field's value inherits that field's protection; each change a plugin upgrade
+  makes that widens access is a request; a workspace with one administrator gets
+  its lowering changes after a 24-hour notified delay.
 - Moving metadata changes between environments ("solutions") and tags for
   organising objects are later work, and neither ever grants access.
 
@@ -72,7 +76,8 @@ An area is a named, flat set of objects in a workspace.
 
 - It has an `api_name`, a label, a description, an origin (`plugin` or
   `workspace`) and a version. Workspace areas are named `custom:<name>`,
-  plugin areas `<namespace>:<name>`; `all` is reserved.
+  plugin areas `<namespace>:<name>`; `all` is reserved, compared in
+  lower case, and a manifest declaring it is refused.
 - An object may be in up to 20 areas; a workspace may have up to 200
   areas. An area holds objects only, never other areas.
 - **Plugin areas.** Every plugin with objects has the automatic area
@@ -87,8 +92,9 @@ An area is a named, flat set of objects in a workspace.
   object of the workspace, plugin objects included.
 - There is no implicit area of all objects, and no grant on a namespace:
   every way to widen access is a named area someone chose.
-- Deleting an area removes its grants. Deleting an object removes it from
-  its areas.
+- Deleting an area removes its grants, refuses its pending requests and
+  ends elevations scoped to it. Deleting an object removes it from its
+  areas.
 - Areas are metadata: versioned, audited, published as events
   (`platform.objects.area-created.v1`, `-updated.v1`, `-deleted.v1`,
   carrying ids and versions only) and moving the workspace metadata
@@ -127,7 +133,12 @@ A role's grant on an area has the same flags as an object grant, plus
   so nothing changes for them. `objects.manage` remains accepted as
   implying all three until the 0.3 contract, then leaves the catalog.
 - G10's `customise` stays a per-object (or per-area) flag; it covers the
-  schema duty's work on that object only, as today.
+  schema duty's work on that object only, as today. Granting `customise`
+  hands out schema authority, so only holders of the workspace-wide
+  `objects.security.manage` grant it.
+- Each object setting belongs to exactly one duty; the delivery of slice 1
+  lists them all in `docs/api/objects.md`. Sharing defaults, sharing rules
+  and a master-detail relationship's existence are security settings.
 - Every check that names `objects.manage` today names one duty instead.
   ADR 0038's "classifying needs `objects.manage`" becomes
   `data.governance.manage`.
@@ -148,54 +159,102 @@ objects only.
 No-escalation rules, checked by the engine on every change:
 
 - A delegated administrator never grants a flag they do not hold
-  themselves on that object, and never grants `administer`: only holders
-  of the workspace-wide `objects.security.manage` delegate.
-- They never change grants of a role they hold.
+  themselves on that object through an object or area grant (flags that
+  come from workspace permissions such as `records.modify_all` do not
+  count), and never grants `administer` or `customise`: only holders of
+  the workspace-wide `objects.security.manage` do.
+- They never change grants of a role they hold, or of a role they can
+  assign themselves or be assigned to by someone they administer for.
+- A field permission they set names only a permission they hold, so they
+  cannot hide a field from those who audit it.
 - They never lower protection (§5) themselves; they may request it.
-- They never change which objects are in an area, beyond the objects they
-  create joining it.
+- They never change which objects are in an area, beyond a new object
+  they create joining it. That join needs no approval only while the
+  object has no records and is not a detail of an object outside the
+  area.
 - Administering an area grants no record access: reading records still
   needs the `read` flag and sharing, as `customise` does today.
 
 ### 5. Approval to lower protection
 
-These changes are requests, applied only when a second administrator
-approves:
+A change is **lowering** when it makes a value, record or object readable
+or writable by a member who could not read or write it before, or lets a
+member grant, approve or administer what they could not. A lowering change
+is a request, applied only when a second administrator approves it.
+Examples, not a complete list:
 
 - removing or replacing a field's read or write permission;
-- lowering a field's classification, or turning encryption off;
-- adding a flag to an object or area grant, or granting `administer`;
-- adding an object to an area that carries grants.
+- lowering a field's classification, turning encryption off, or composing
+  a name (G17) from fields classified lower than the name;
+- adding a flag to an object or area grant, granting `customise` or
+  `administer`, or adding an object to an area that carries grants;
+- granting a role any workspace permission (a duty, `records.view_all`,
+  `records.modify_all`, `data.*.read` or `reveal`, a permission a field
+  names), and adding a member to a role that holds permissions or grants;
+- opening sharing defaults or sharing rules, or turning a master-detail
+  relationship into a lookup;
+- an elevation (§6).
 
-Changes that raise protection (adding a field permission, raising a
-classification, removing a flag, taking an object out of an area) apply
-at once.
+A retired field's values never reattach to a new field of the same name,
+so retiring and recreating a field is not a way round a field permission.
+
+Changes that only raise protection (adding a field permission, raising a
+classification, removing a flag or a permission, taking an object out of
+an area) apply at once.
 
 - A request names the change, the reason (10 to 500 characters) and the
-  requester. Any holder of the matching workspace-wide duty other than the
-  requester may approve or reject it; it lapses after 7 days. Requests,
-  decisions and the applied change are audited together, and the change
-  is applied at approval against the definitions as they are then (a
-  request whose target changed meanwhile is refused, not applied blind).
+  requester. Approvers hold the matching **workspace-wide** duty (members
+  and roles: `members.manage`); delegated area administrators never
+  approve. The requester never approves their own request, and an
+  approver may not hold a role the change widens. A request lapses after
+  7 days.
+- Approval re-runs every check, for the requester and the approver,
+  against the current state. It is refused if the version of anything it
+  depends on (the field, the grant, the area's membership, the role)
+  changed since it was made. The approval screen shows the change in
+  effective access, computed at approval.
+- Requests, decisions and the applied change are audited together.
 - The kernel's own paths (plugin installation, ADR 0035 G4's migrator)
-  are not member changes and need no approval; a plugin upgrade's review
-  (ADR 0033 §2) lists every granted area the upgrade widens and the roles
-  it widens for, and the administrator accepting the upgrade accepts them.
-- Open: a workspace with a single holder of a duty cannot get a second
-  approval. Proposed: the request then applies after 24 hours unless
-  cancelled, with every workspace owner notified when it is made.
+  are not member changes. A plugin upgrade's review (ADR 0033 §2) lists
+  every granted area the upgrade widens and every plugin field whose
+  permission or classification it lowers, with the roles affected.
+  Accepting the upgrade does not accept them: each is a request. Until it
+  is approved, a new object stays out of the granted areas and a plugin
+  field keeps its earlier permission and classification.
+- A workspace with a single holder of a duty cannot get a second
+  approval. The request then applies after 24
+  hours unless cancelled, with every owner and security administrator
+  notified when it is made; the count of holders leaves out elevated and
+  break-glass holders and any holder removed in the last 30 days, so it
+  cannot be arranged.
+- Automations, validation rules, lookup filters and formulas run with
+  full access (G5), so one written by a member with the schema duty or
+  `customise` could copy a protected value into an unprotected field. So
+  a field an automation, formula or quick action fills from another
+  field's value takes at least that field's read permission and
+  classification, and anything that would weaken this is a lowering
+  change.
 
 ### 6. Time-limited elevation
 
 A member may request a duty, workspace-wide or on an area, for a limited
-time (at most 8 hours) with a reason.
+time (at most 8 hours) with a reason. An elevation is a lowering change
+(§5): only workspace-wide holders of `objects.security.manage` approve
+it, never the requester or someone it widens.
 
-- Another holder of that duty approves it; it starts at approval and ends
-  on its own. The engine checks expiry on every request; a revoked or
-  expired elevation stops at once.
+- It starts at approval and ends on its own. The engine checks expiry on
+  every request and caches computed access for no longer than the
+  elevation's remaining time; a revoked or expired elevation stops at
+  once. Changes made while elevated stay, under their own audit; device
+  replicas get the narrower definitions at their next sync, as for any
+  change of access; scheduled reports and automations run as their
+  owner's access at the time they run.
 - **Break-glass.** A workspace owner may elevate themselves at once, for
-  at most one hour, with a reason; every other owner and security
+  at most one hour, with a reason; every other owner and every security
   administrator is notified, and the elevation is marked in audit.
+  Break-glass never approves requests and never skips §5. With no other
+  owner to notify, a break-glass elevation also waits 24 hours, as a
+  single-holder request does.
 - Standing duties stay possible; elevation lets a workspace have none.
 
 ### 7. Role templates
