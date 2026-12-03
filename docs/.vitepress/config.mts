@@ -161,6 +161,7 @@ export default {
             { text: "Record drafts", link: "/adr/0036-record-drafts" },
             { text: "Sales: leads, opportunities and pipelines", link: "/adr/0037-sales-pipeline" },
             { text: "Personal data protection", link: "/adr/0038-personal-data-protection" },
+            { text: "Object areas and administration", link: "/adr/0039-object-areas-and-administration" },
             { text: "Plugin capability grants", link: "/adr/0040-plugin-capability-grants" }
           ]
         }
