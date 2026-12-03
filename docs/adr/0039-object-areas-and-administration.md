@@ -296,6 +296,12 @@ Contacts, "Contacts administrator": `customise` and `administer`
   Object Manager and reports; nothing reads them for access.
 - **Navigation**: which objects a menu shows is chosen separately; an area
   may suggest a starting set.
+- **Automated review** (later): an agent may read a pending change to
+  protection, grants or delegation and attach its findings to the request,
+  as a pull-request reviewer does. It is advice only: it never approves,
+  never counts as the second administrator in §5, never shortens the
+  24-hour delay, and its findings are recorded in the security log with
+  the request.
 
 ### 10. Security log
 
