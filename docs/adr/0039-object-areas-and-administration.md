@@ -207,7 +207,8 @@ an area) apply at once.
   and roles: `members.manage`); delegated area administrators never
   approve. The requester never approves their own request, and an
   approver may not hold a role the change widens. A request lapses after
-  7 days.
+  7 days. With two or more holders there is no waiting period: the
+  change applies as soon as another holder approves it.
 - Approval re-runs every check, for the requester and the approver,
   against the current state. It is refused if the version of anything it
   depends on (the field, the grant, the area's membership, the role)
@@ -222,7 +223,8 @@ an area) apply at once.
   is approved, a new object stays out of the granted areas and a plugin
   field keeps its earlier permission and classification.
 - A workspace with a single holder of a duty cannot get a second
-  approval. The request then applies after 24
+  approval, and nor can a request no other holder may approve (every
+  other holder holds a role it widens). The request then applies after 24
   hours unless cancelled, with every owner and security administrator
   notified when it is made; the count of holders leaves out elevated and
   break-glass holders and any holder removed in the last 30 days, so it
