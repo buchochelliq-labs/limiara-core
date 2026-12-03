@@ -346,9 +346,18 @@ Delivered:
   field update is a disable or an archive when the field's v1 settings
   name its version as one that change produced (`disabled_versions`, the
   last 16 disables, and `archived_version`); every other update is an
-  update, so a change made outside the v1 routes is announced as one. An
-  event newer than the field it names, whose name was taken again since,
-  is not announced. The field events are new to what the consumer
+  update, so a change made outside the v1 routes is announced as one.
+  Only fields the definition routes read as definitions are announced
+  (active, and of a type v1 has), so nothing reaches a v1 consumer that v1
+  would not show. The engine's field events name the field's id as well
+  as its name (`field_id`, added for this): an event for another field
+  that has since taken the name is not announced, and an event without an
+  id, published before, is not announced when it is newer than the field.
+  Each event keeps the engine event's time, so a delivery released late
+  is not moved. The consumer reads fields through a reader the worker
+  gives it, which only reads (`platform_objects::store::FieldReader`):
+  it is never handed the engine's store, whose transactions act as the
+  engine. The field events are new to what the consumer
   receives, so they wait in each workspace until its administrator grants
   them (ADR 0040): until then they are held, and once granted they are
   announced, the held ones included.

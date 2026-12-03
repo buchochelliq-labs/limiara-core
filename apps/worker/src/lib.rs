@@ -19,15 +19,19 @@ pub type LinkWorkerPlugins =
 /// Trusted native plugins linked into this worker binary. Each must declare
 /// every consumer and job it implements in its manifest; a manifest that does
 /// not parse stops startup rather than silently dropping background work.
-/// `tenant_pool` reaches the object engine in each tenant's own context.
+/// `tenant_pool` reaches the object engine in each tenant's own context,
+/// through which plugins read, and only read, the engine's fields.
 pub fn linked_worker_plugins(
     tenant_pool: &sqlx::PgPool,
 ) -> Result<Vec<Arc<dyn NativeWorkerPlugin>>, plugin_contract::ManifestError> {
+    // Plugins read the engine's fields; they never get the store, whose
+    // transactions act as the engine.
     let objects: Arc<dyn platform_objects::ObjectStore> = Arc::new(
         platform_objects::store::PostgresObjectStore::new(tenant_pool.clone()),
     );
+    let fields = Arc::new(platform_objects::store::StoreFieldReader::new(objects));
     Ok(vec![Arc::new(
-        contacts_plugin::worker::ContactsWorkerPlugin::new(objects)?,
+        contacts_plugin::worker::ContactsWorkerPlugin::new(fields)?,
     )])
 }
 

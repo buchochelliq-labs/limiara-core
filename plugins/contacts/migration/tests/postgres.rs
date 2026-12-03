@@ -112,11 +112,21 @@ async fn translate(
     .fetch_all(migrator)
     .await
     .expect("engine events");
-    let consumer = contacts_plugin::worker::EngineEventsConsumer::new(objects);
+    let consumer = contacts_plugin::worker::EngineEventsConsumer::new(Arc::new(
+        platform_objects::store::StoreFieldReader::new(objects),
+    ));
     let mut handled = Vec::new();
     for envelope in engine {
         let event: platform_events::EventEnvelope =
             serde_json::from_value(envelope).expect("an envelope");
+        // The engine names the field by id as well as by name.
+        assert!(
+            event.payload["field_id"]
+                .as_str()
+                .is_some_and(|id| id.parse::<Uuid>().is_ok()),
+            "{}",
+            event.payload
+        );
         let mut tx = app.begin().await.expect("begin");
         sqlx::query(
             "SELECT set_config('app.tenant_id', $1, true), \

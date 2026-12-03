@@ -47,6 +47,49 @@ pub trait ObjectStore: Send + Sync {
     async fn begin(&self, tenant_id: Uuid) -> Result<Box<dyn ObjectTx>, ObjectError>;
 }
 
+/// Reads one field of a workspace's object, as it is now, and nothing
+/// else. A plugin's background consumer that needs the engine's fields is
+/// given this, never the store: the store's transactions write in the
+/// engine's own execution context, which no plugin may act in.
+#[async_trait]
+pub trait FieldReader: Send + Sync {
+    /// The field `field` of the object `object`, if both exist.
+    async fn field(
+        &self,
+        tenant_id: Uuid,
+        object: &str,
+        field: &str,
+    ) -> Result<Option<FieldDefinition>, ObjectError>;
+}
+
+/// A [`FieldReader`] over a store: each read opens a workspace transaction
+/// and rolls it back.
+pub struct StoreFieldReader {
+    store: std::sync::Arc<dyn ObjectStore>,
+}
+
+impl StoreFieldReader {
+    pub fn new(store: std::sync::Arc<dyn ObjectStore>) -> Self {
+        Self { store }
+    }
+}
+
+#[async_trait]
+impl FieldReader for StoreFieldReader {
+    async fn field(
+        &self,
+        tenant_id: Uuid,
+        object: &str,
+        field: &str,
+    ) -> Result<Option<FieldDefinition>, ObjectError> {
+        let mut tx = self.store.begin(tenant_id).await?;
+        let object = tx.object_by_api_name(object).await?;
+        // A read only: dropping the transaction rolls it back.
+        drop(tx);
+        Ok(object.and_then(|object| object.field(field).cloned()))
+    }
+}
+
 /// One roll-up summary for one master record (ADR 0026).
 #[derive(Debug, Clone, Copy)]
 pub struct RollupQuery {

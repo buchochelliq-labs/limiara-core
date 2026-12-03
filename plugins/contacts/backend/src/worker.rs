@@ -17,7 +17,7 @@ use platform_events::EventEnvelope;
 use platform_id::PublicId;
 use platform_inbox::{ConsumerId, EventHandler, HandlerFailure};
 use platform_jobs::{ClaimedJob, JobFailure, ScheduledJob};
-use platform_objects::ObjectStore;
+use platform_objects::store::FieldReader;
 use plugin_contract::{Manifest, ManifestError};
 use plugin_runtime_native::{NativeConsumer, NativeJob, NativeWorkerPlugin};
 use serde::Deserialize;
@@ -51,16 +51,16 @@ const MANIFEST: &str = include_str!("../../plugin.toml");
 /// The Contacts worker plugin: its manifest plus linked implementations.
 pub struct ContactsWorkerPlugin {
     manifest: Manifest,
-    objects: Arc<dyn ObjectStore>,
+    fields: Arc<dyn FieldReader>,
 }
 
 impl ContactsWorkerPlugin {
-    /// `objects` is the engine's store, through which the engine-events
-    /// consumer reads the fields an event names.
-    pub fn new(objects: Arc<dyn ObjectStore>) -> Result<Self, ManifestError> {
+    /// `fields` reads, and only reads, the engine fields the engine-events
+    /// consumer's events name.
+    pub fn new(fields: Arc<dyn FieldReader>) -> Result<Self, ManifestError> {
         Ok(Self {
             manifest: Manifest::parse_toml(MANIFEST)?,
-            objects,
+            fields,
         })
     }
 }
@@ -78,7 +78,7 @@ impl NativeWorkerPlugin for ContactsWorkerPlugin {
             ),
             (
                 ENGINE_EVENTS_CONSUMER_ID,
-                Arc::new(EngineEventsConsumer::new(self.objects.clone())),
+                Arc::new(EngineEventsConsumer::new(self.fields.clone())),
             ),
         ];
         handlers
@@ -233,14 +233,16 @@ impl EventHandler for ActivityTimelineConsumer {
 /// Only events from the engine itself are taken. Events for other objects
 /// are acknowledged and dropped.
 pub struct EngineEventsConsumer {
-    objects: Arc<dyn ObjectStore>,
+    fields: Arc<dyn FieldReader>,
 }
 
-/// The engine field event payload: the object, the field and its version.
+/// The engine field event payload: the object, the field, its id (absent
+/// from events published before the engine named it) and its version.
 #[derive(Debug, Deserialize)]
 struct FieldEventPayload {
     object: String,
     field: String,
+    field_id: Option<Uuid>,
     version: i64,
 }
 
@@ -307,9 +309,9 @@ impl EventHandler for EngineEventsConsumer {
 }
 
 impl EngineEventsConsumer {
-    /// The consumer, reading fields through the engine's `objects` store.
-    pub fn new(objects: Arc<dyn ObjectStore>) -> Self {
-        Self { objects }
+    /// The consumer, reading the fields events name through `fields`.
+    pub fn new(fields: Arc<dyn FieldReader>) -> Self {
+        Self { fields }
     }
 
     /// Publishes the v1 definition event for an engine field event.
@@ -338,7 +340,12 @@ impl EngineEventsConsumer {
         if !served {
             return Ok(());
         }
-        let Some(field) = self.field(event.tenant_id, &payload).await? else {
+        let field = self
+            .fields
+            .field(event.tenant_id, &payload.object, &payload.field)
+            .await
+            .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
+        let Some(field) = field else {
             // Deleted since: nothing a v1 client could still read.
             return Ok(());
         };
@@ -346,43 +353,37 @@ impl EngineEventsConsumer {
             &event.event_type,
             &payload.object,
             &field,
+            payload.field_id,
             payload.version,
         ) else {
             return Ok(());
         };
         let body = serde_json::to_value(definition)
             .map_err(|_| poison("contacts.engine_invalid_payload"))?;
-        let published = EventEnvelope::with_context(
-            event_type,
-            CONTACTS_PLUGIN_ID,
-            event.tenant_id,
-            event.actor_id,
-            event.correlation_id,
-            Some(event.id),
-            body,
-        );
+        let published = published_as(event, event_type, body);
         platform_outbox::append_in_transaction(transaction, &published)
             .await
             .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
         Ok(())
     }
+}
 
-    /// The field an event names, as it is now, read in its own transaction.
-    async fn field(
-        &self,
-        tenant_id: Uuid,
-        payload: &FieldEventPayload,
-    ) -> Result<Option<platform_objects::FieldDefinition>, HandlerFailure> {
-        let retry = |_| failure(HandlerFailure::retryable("contacts.engine_database"));
-        let mut tx = self.objects.begin(tenant_id).await.map_err(retry)?;
-        let object = tx
-            .object_by_api_name(&payload.object)
-            .await
-            .map_err(retry)?;
-        // A read only: dropping the transaction rolls it back.
-        drop(tx);
-        Ok(object.and_then(|object| object.field(&payload.field).cloned()))
-    }
+/// The v1 event published for an engine event: the engine event as its
+/// causation, with its actor, correlation and time. The time is when the
+/// change happened, not when it was published: a backlog, a retry or a
+/// delivery held for a grant must not move it.
+fn published_as(event: &EventEnvelope, event_type: &str, payload: Value) -> EventEnvelope {
+    let mut published = EventEnvelope::with_context(
+        event_type,
+        CONTACTS_PLUGIN_ID,
+        event.tenant_id,
+        event.actor_id,
+        event.correlation_id,
+        Some(event.id),
+        payload,
+    );
+    published.occurred_at = event.occurred_at;
+    published
 }
 
 /// Publishes the v1 person or organisation event for an engine record
@@ -418,18 +419,7 @@ async fn record_event(
         version: payload.version,
     })
     .map_err(|_| poison("contacts.translator_invalid_payload"))?;
-    let mut envelope = EventEnvelope::with_context(
-        v1_type,
-        CONTACTS_PLUGIN_ID,
-        event.tenant_id,
-        event.actor_id,
-        event.correlation_id,
-        Some(event.id),
-        translated,
-    );
-    // When the change happened, not when it was translated: a backlog
-    // or a retry must not move it on the timeline.
-    envelope.occurred_at = event.occurred_at;
+    let envelope = published_as(event, v1_type, translated);
     platform_outbox::append_in_transaction(transaction, &envelope)
         .await
         .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_outbox")))
@@ -580,17 +570,47 @@ mod tests {
     use platform_inbox::HandlerFailureKind;
     use plugin_runtime_native::verify_worker_plugin;
 
-    /// A store the contribution checks never reach.
+    /// A field reader the contribution checks never reach.
     struct NoStore;
 
     #[async_trait]
-    impl ObjectStore for NoStore {
-        async fn begin(
+    impl FieldReader for NoStore {
+        async fn field(
             &self,
             _tenant_id: Uuid,
-        ) -> Result<Box<dyn platform_objects::ObjectTx>, platform_objects::ObjectError> {
+            _object: &str,
+            _field: &str,
+        ) -> Result<Option<platform_objects::FieldDefinition>, platform_objects::ObjectError>
+        {
             Err(platform_objects::ObjectError::Invariant)
         }
+    }
+
+    #[test]
+    fn published_events_keep_the_engine_event_s_context_and_time() {
+        let mut engine = EventEnvelope::with_context(
+            platform_objects::events::FIELD_UPDATED_V1,
+            platform_objects::ENGINE_CONTEXT,
+            Uuid::now_v7(),
+            Some(Uuid::now_v7()),
+            Uuid::now_v7(),
+            None,
+            json!({}),
+        );
+        // Released from a backlog, a retry or a hold an hour later.
+        engine.occurred_at -= chrono::Duration::hours(1);
+        let published = published_as(&engine, PERSON_UPDATED_V1, json!({"version": 2}));
+        assert_eq!(published.occurred_at, engine.occurred_at);
+        assert_eq!(published.source_plugin, CONTACTS_PLUGIN_ID);
+        assert_eq!(published.causation_id, Some(engine.id));
+        assert_eq!(
+            (
+                published.tenant_id,
+                published.actor_id,
+                published.correlation_id
+            ),
+            (engine.tenant_id, engine.actor_id, engine.correlation_id)
+        );
     }
 
     #[test]

@@ -1483,16 +1483,18 @@ pub async fn engine_serves(
 /// The v1 definition event an engine field event stands for, with its
 /// payload, or `None` when the field is not a v1 definition.
 ///
-/// `engine_event` is the engine event's type, `object` the object it names
-/// and `version` the field version it reports; `field` is the field as it
-/// is now. A definition is a workspace `custom:` field of a Contacts object,
-/// and its id is the field's. A field update is a disable or an archive when
-/// the v1 settings name its version as the one that change produced; any
-/// other update is an update.
+/// `engine_event` is the engine event's type, `object` the object it names,
+/// `field_id` the field it names (events published before the engine named
+/// it carry none) and `version` the field version it reports; `field` is
+/// the field with that name as it is now. A definition is what the v1 routes
+/// read as one (`definition_from_field`), and its id is the field's. A field
+/// update is a disable or an archive when the v1 settings name its version
+/// as the one that change produced; any other update is an update.
 pub fn definition_change(
     engine_event: &str,
     object: &str,
     field: &platform_objects::FieldDefinition,
+    field_id: Option<Uuid>,
     version: i64,
 ) -> Option<(
     &'static str,
@@ -1507,15 +1509,14 @@ pub fn definition_change(
         ORGANISATION_OBJECT => crate::ContactCustomFieldTarget::Organisation,
         _ => return None,
     };
-    // A field older than the event is not the one that changed: its name
-    // was taken again since.
-    if field.origin != platform_objects::Origin::Workspace
-        || !field.api_name.starts_with("custom:")
-        || version < 1
-        || field.version < version
-    {
+    // Another field, or one older than the event, is not the one that
+    // changed: its name was taken again since.
+    if field_id.is_some_and(|id| id != field.id) || version < 1 || field.version < version {
         return None;
     }
+    // Only what a v1 client can read as a definition: nothing is announced
+    // that the definition routes would not show.
+    definition_from_field(Uuid::nil(), applies_to, field)?;
     let event_type = match engine_event {
         platform_objects::events::FIELD_CREATED_V1 => CUSTOM_FIELD_DEFINITION_CREATED_V1,
         platform_objects::events::FIELD_UPDATED_V1 => match V1FieldSettings::on(field) {
@@ -1850,7 +1851,7 @@ mod tests {
         use platform_objects::events::{FIELD_CREATED_V1, FIELD_DELETED_V1, FIELD_UPDATED_V1};
         let mut field = engine_field("custom:visits", FieldType::Number);
         let change = |event: &str, object: &str, field: &platform_objects::FieldDefinition, v| {
-            definition_change(event, object, field, v)
+            definition_change(event, object, field, Some(field.id), v)
         };
 
         let (kind, payload) = change(FIELD_CREATED_V1, PERSON_OBJECT, &field, 1).expect("v1");
@@ -1903,6 +1904,34 @@ mod tests {
         let mut plugin = engine_field("custom:score", FieldType::Number);
         plugin.origin = platform_objects::Origin::Plugin;
         assert!(change(FIELD_CREATED_V1, PERSON_OBJECT, &plugin, 1).is_none());
+    }
+
+    #[test]
+    fn only_fields_v1_can_read_are_announced() {
+        use platform_objects::events::{FIELD_CREATED_V1, FIELD_UPDATED_V1};
+        let field = engine_field("custom:visits", FieldType::Number);
+        let announced = |field: &platform_objects::FieldDefinition| {
+            definition_change(FIELD_UPDATED_V1, PERSON_OBJECT, field, Some(field.id), 1).is_some()
+        };
+        assert!(announced(&field));
+        // A deleted field, and a type v1 has no definition for, are never
+        // read as definitions, so they are not announced either.
+        let mut deleted = field.clone();
+        deleted.status = platform_objects::DefinitionStatus::Deleted;
+        assert!(!announced(&deleted));
+        let formula = engine_field("custom:total", FieldType::Formula);
+        assert!(!announced(&formula));
+
+        // An event names its field: another field that took the name since
+        // is not the one that changed, whatever its version. Events from
+        // before the engine named the field fall back on the version.
+        let mut renamed = field.clone();
+        renamed.id = Uuid::now_v7();
+        renamed.version = 9;
+        let change = |id| definition_change(FIELD_CREATED_V1, PERSON_OBJECT, &renamed, id, 1);
+        assert!(change(Some(field.id)).is_none());
+        assert!(change(Some(renamed.id)).is_some());
+        assert!(change(None).is_some());
     }
 
     #[test]
