@@ -164,6 +164,18 @@ describe('metadata-driven person detail', () => {
     const resolved = resolveContactsPersonDetail({person: fixtureRecord(people[4], true), state: 'archived', permissions: allPermissions, canRestore: false});
     expect(resolved.page.actions.map(action => action.id)).not.toContain('restore-person');
   });
+
+  it('titles every activity action, including restores from the archive', () => {
+    const entry = (action: string, version: number) => ({id: `e${version}`, action, version, actorId: 'usr-hannah', occurredAt: '2026-10-11T12:00:00Z'});
+    const resolved = resolveContactsPersonDetail({
+      person: fixtureRecord(people[0], false),
+      state: 'ready',
+      permissions: allPermissions,
+      activity: [entry('unarchived', 3), entry('archived', 2), entry('created', 1)],
+    });
+    const activity = (resolved.dataSources as {person?: {activity?: Array<{title?: string}>}}).person?.activity ?? [];
+    expect(activity.map(item => item.title)).toEqual(['Person restored from the archive', 'Person archived', 'Person created']);
+  });
 });
 
 describe('person detail record operations', () => {

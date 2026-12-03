@@ -367,6 +367,13 @@ Delivered:
   the translated events as before, keeping a rolled-back workspace's
   timeline complete. The custom-field definition events follow with the
   definition writes.
+- Slice 4, `/activity` over the engine (2026-12-02). For a workspace in
+  the `engine` phase, a person's or organisation's v1 timeline is the
+  engine's record activity, read as the member: at most 50 entries,
+  newest version first, each with its id (a copied entry keeps its
+  Contacts event id), action, version, actor and time. An engine
+  unarchive appears as `unarchived`, an action v1 never wrote. A record in
+  the recycle bin has none to show, as in v1.
 - Slice 2, dual definitions (2026-11-27). Contacts' manifest declares
   `platform.contacts:person` and `platform.contacts:organisation` with the
   §1 fields, prefixes `per` and `org`, `read_write` sharing and tracked
