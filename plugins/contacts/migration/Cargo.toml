@@ -20,6 +20,8 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+platform-events.workspace = true
+platform-inbox.workspace = true
 platform-extensions.workspace = true
 platform-id.workspace = true
 plugin-contract.workspace = true

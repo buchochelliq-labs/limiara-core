@@ -53,6 +53,8 @@ async fn sqlite_workspace() {
         uuid::Uuid::now_v7(),
         uuid::Uuid::now_v7(),
         write_activity,
+        // The engine-events consumer runs in the PostgreSQL worker only.
+        None,
     )
     .await;
 }

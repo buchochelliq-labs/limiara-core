@@ -310,6 +310,13 @@ with the same checks:
   definition answers `409` to any further change, as in v1.
 - A name already taken, by an active or retired field, answers
   `422 custom_field.api_name_conflict`.
-- The definition events (`custom-field-definition-*`) are not yet
-  published for these writes; they follow in a later release.
+- The definition events (`custom-field-definition-*`) keep their types
+  and payloads. The worker consumer `platform.contacts.engine-events-v1`
+  publishes them from the engine's `field-created` and `field-updated`
+  events on the workspace's `custom:` fields of people and organisations,
+  so a change made in the Object Manager is announced too. Each carries
+  the engine event as its causation, with the same actor and correlation,
+  and arrives shortly after the change rather than in its transaction.
+  Only changes made after the workspace's cutover are announced, and a
+  field deleted before the worker reaches its event is not.
 

@@ -334,6 +334,34 @@ Delivered:
   migration's, so both agree. The engine does not change a field's type,
   scale or uniqueness on a member's edit, so v1 updates that would are
   refused. The definition events follow.
+- Slice 4, v1 definition events from the engine (2026-12-03). The worker
+  consumer `platform.contacts.engine-events-v1`, the event translator of
+  §4, also turns the engine's `field-created` and
+  `field-updated` events on a workspace's `custom:` fields of Person and
+  Organisation into the four `custom-field-definition-*` events, with the
+  same payloads, the engine event as causation and the same actor and
+  correlation, written to the outbox in the consumer's transaction. It
+  announces only changes made after the workspace's `cutover_at` while it
+  is in the `engine` phase, since the typed store announced the rest. A
+  field update is a disable or an archive when the field's v1 settings
+  name its version as one that change produced (`disabled_versions`, the
+  last 16 disables, and `archived_version`); every other update is an
+  update, so a change made outside the v1 routes is announced as one.
+  Only fields the definition routes read as definitions are announced
+  (active, and of a type v1 has), so nothing reaches a v1 consumer that v1
+  would not show. The engine's field events name the field's id as well
+  as its name (`field_id`, added for this): an event for another field
+  that has since taken the name is not announced, and an event without an
+  id, published before, is not announced when it is newer than the field.
+  Each event keeps the engine event's time, so a delivery released late
+  is not moved. The consumer reads the field in the inbox's own
+  transaction, in Contacts' execution context, through a read-only engine
+  function (`field_in_transaction`): it needs no second connection, so it
+  runs on the smallest pool the worker allows, and it is never handed the
+  engine's store, whose transactions act as the engine. The field events are new to what the consumer
+  receives, so they wait in each workspace until its administrator grants
+  them (ADR 0040): until then they are held, and once granted they are
+  announced, the held ones included.
 - Slice 4, v1 definitions read from the engine (2026-12-01). For a
   workspace in the `engine` phase, Contacts' custom field definitions are
   its `custom:` fields, read as the member: the record reads and writes

@@ -103,6 +103,13 @@ keeps its correlation id, actor and `occurred_at`, the time of the change. An en
 event for, is published as `-updated`. Only events whose source is the
 engine are translated, and only for workspaces in the `engine` phase, so
 nothing is published twice while a copy is under way or after a rollback.
+The same consumer publishes the custom-field definition events from the
+engine's `platform.objects.field-created.v1` and `-updated.v1` events on
+the `custom:` fields of the two objects, with the same payloads, for
+changes made after the workspace's cutover. A field update is announced as
+`-disabled` or `-archived` when it was that change, and as `-updated`
+otherwise. The field events wait in each workspace until its administrator
+grants them to Contacts (ADR 0040).
 New consumers should prefer the `platform.objects.*` events, filtered by
 object; the v1 events are deprecated with the rest of the v1 Contacts API.
 

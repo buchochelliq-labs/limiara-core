@@ -112,6 +112,10 @@ type = "platform.objects.record-unarchived.v1"
 type = "platform.objects.record-deleted.v1"
 [[events.consume]]
 type = "platform.objects.record-undeleted.v1"
+[[events.consume]]
+type = "platform.objects.field-created.v1"
+[[events.consume]]
+type = "platform.objects.field-updated.v1"
 
 [[worker.consumers]]
 id = "platform.contacts.activity-timeline-v1"
@@ -128,13 +132,16 @@ events = [
   "platform.contacts.organisation-undeleted.v1",
 ]
 
-# Engine record events for People and Organisations, translated into the
-# v1 events above for workspaces whose records the engine serves (ADR 0035
-# §3). Events for other objects, and for workspaces not on the engine, are
-# acknowledged and dropped.
+# Engine events for People and Organisations, for workspaces the engine
+# serves (ADR 0035 §3 and §4): record events are translated into the v1
+# events above, and field events into the v1 custom-field definition
+# events. Events for other objects, and for workspaces not on the engine,
+# are acknowledged and dropped.
 [[worker.consumers]]
 id = "platform.contacts.engine-events-v1"
 events = [
+  "platform.objects.field-created.v1",
+  "platform.objects.field-updated.v1",
   "platform.objects.record-created.v1",
   "platform.objects.record-updated.v1",
   "platform.objects.record-archived.v1",
@@ -231,6 +238,8 @@ event_consume = [
   "platform.objects.record-unarchived.v1",
   "platform.objects.record-deleted.v1",
   "platform.objects.record-undeleted.v1",
+  "platform.objects.field-created.v1",
+  "platform.objects.field-updated.v1",
 ]
 outbound_http = []
 secrets = []

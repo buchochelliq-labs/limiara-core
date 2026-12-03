@@ -19,12 +19,16 @@ use platform_inbox::{ConsumerId, EventHandler, HandlerFailure};
 use platform_jobs::{ClaimedJob, JobFailure, ScheduledJob};
 use plugin_contract::{Manifest, ManifestError};
 use plugin_runtime_native::{NativeConsumer, NativeJob, NativeWorkerPlugin};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 
 pub const ACTIVITY_TIMELINE_CONSUMER_ID: &str = "platform.contacts.activity-timeline-v1";
+
+/// Publishes the v1 events of changes the engine made for a workspace it
+/// serves (ADR 0035 §4, "Events").
 pub const ENGINE_EVENTS_CONSUMER_ID: &str = "platform.contacts.engine-events-v1";
 pub const LIST_CURSOR_CLEANUP_JOB_ID: &str = "platform.contacts.list-cursor-cleanup-v1";
 
@@ -67,7 +71,7 @@ impl NativeWorkerPlugin for ContactsWorkerPlugin {
                 ACTIVITY_TIMELINE_CONSUMER_ID,
                 Arc::new(ActivityTimelineConsumer),
             ),
-            (ENGINE_EVENTS_CONSUMER_ID, Arc::new(EngineEventsTranslator)),
+            (ENGINE_EVENTS_CONSUMER_ID, Arc::new(EngineEventsConsumer)),
         ];
         handlers
             .into_iter()
@@ -203,19 +207,34 @@ impl EventHandler for ActivityTimelineConsumer {
     }
 }
 
-/// Translates the engine's record events for People and Organisations into
-/// the v1 `platform.contacts.*.v1` events (ADR 0035 §3), for workspaces
-/// whose records the engine serves. The v1 event carries the same payload
-/// as before (public id and version), the engine event as its causation,
-/// and the engine event's correlation, actor and time. It is appended to the
-/// outbox in the inbox's transaction, so it is published exactly once per
-/// engine event, in the record's order.
+/// Publishes the v1 events of the engine's changes to People and
+/// Organisations for workspaces the engine serves (ADR 0035 §3 and §4,
+/// "Events"), with the engine event as causation and its actor and
+/// correlation. The v1 event is appended to the outbox in the inbox's
+/// transaction, so it is published exactly once per engine event.
+///
+/// - Record events become the v1 person and organisation events, carrying
+///   the same payload as before (public id and version) and the engine
+///   event's time. They are translated once the workspace is in the
+///   `engine` phase: while a copy runs, or after a rollback, Contacts still
+///   publishes its own events and a translation would repeat them.
+/// - Field events become the four v1 custom-field definition events, with
+///   the typed store's payloads, for changes made once the engine serves
+///   the workspace, since before that the typed store published its own.
 ///
 /// Only events from the engine itself are taken. Events for other objects
-/// are acknowledged and dropped, as are events of a workspace that is not
-/// in the `engine` phase: while a copy runs, or after a rollback, Contacts
-/// still publishes its own events and a translation would repeat them.
-pub struct EngineEventsTranslator;
+/// are acknowledged and dropped.
+pub struct EngineEventsConsumer;
+
+/// The engine field event payload: the object, the field, its id (absent
+/// from events published before the engine named it) and its version.
+#[derive(Debug, Deserialize)]
+struct FieldEventPayload {
+    object: String,
+    field: String,
+    field_id: Option<Uuid>,
+    version: i64,
+}
 
 /// What the engine's record events carry that the translation needs.
 #[derive(serde::Deserialize)]
@@ -260,59 +279,140 @@ fn contacts_entity(object: &str) -> Option<EntityType> {
 }
 
 #[async_trait]
-impl EventHandler for EngineEventsTranslator {
+impl EventHandler for EngineEventsConsumer {
     async fn handle(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
         event: &EventEnvelope,
     ) -> Result<(), HandlerFailure> {
         if event.source_plugin != platform_objects::ENGINE_CONTEXT {
-            return Err(poison("contacts.translator_foreign_source"));
+            return Err(poison("contacts.engine_foreign_source"));
         }
-        let payload: EngineRecordPayload = serde_json::from_value(event.payload.clone())
-            .map_err(|_| poison("contacts.translator_invalid_payload"))?;
-        let Some(entity) = contacts_entity(&payload.object) else {
-            // Another object's record: not Contacts' to translate.
+        match event.event_type.as_str() {
+            platform_objects::events::FIELD_CREATED_V1
+            | platform_objects::events::FIELD_UPDATED_V1 => {
+                self.definition_event(transaction, event).await
+            }
+            _ => record_event(transaction, event).await,
+        }
+    }
+}
+
+impl EngineEventsConsumer {
+    /// Publishes the v1 definition event for an engine field event.
+    async fn definition_event(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        event: &EventEnvelope,
+    ) -> Result<(), HandlerFailure> {
+        let payload: FieldEventPayload = serde_json::from_value(event.payload.clone())
+            .map_err(|_| poison("contacts.engine_invalid_payload"))?;
+        if !matches!(
+            payload.object.as_str(),
+            crate::engine::PERSON_OBJECT | crate::engine::ORGANISATION_OBJECT
+        ) {
+            return Ok(());
+        }
+        // Published by the typed store until the cutover, by this consumer
+        // from then on; a rollback hands publishing back to the typed store.
+        let migration = crate::repository::engine_migration(transaction, event.tenant_id)
+            .await
+            .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
+        let served = migration.is_some_and(|state| {
+            state.phase == crate::EngineMigrationPhase::Engine
+                && state.cutover_at.is_some_and(|at| event.occurred_at >= at)
+        });
+        if !served {
+            return Ok(());
+        }
+        // Read in the inbox's own transaction: no second connection, and
+        // the read stays in Contacts' execution context.
+        let field = platform_objects::store::postgres::field_in_transaction(
+            transaction,
+            event.tenant_id,
+            &payload.object,
+            &payload.field,
+        )
+        .await
+        .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
+        let Some(field) = field else {
+            // Deleted since: nothing a v1 client could still read.
             return Ok(());
         };
-        let valid_id = PublicId::parse(&payload.entity_id)
-            .is_ok_and(|parsed| parsed.prefix() == entity.prefix());
-        if !valid_id || payload.version < 1 {
-            return Err(poison("contacts.translator_invalid_payload"));
-        }
-        let v1_type = translate(&event.event_type, entity)
-            .ok_or_else(|| poison("contacts.translator_unknown_event"))?;
-        let phase: Option<String> = sqlx::query_scalar(
-            "SELECT phase FROM p_contacts.engine_migration WHERE tenant_id = $1",
-        )
-        .bind(event.tenant_id)
-        .fetch_optional(&mut **transaction)
-        .await
-        .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_database")))?;
-        if phase.as_deref() != Some("engine") {
+        let Some((event_type, definition)) = crate::engine::definition_change(
+            &event.event_type,
+            &payload.object,
+            &field,
+            payload.field_id,
+            payload.version,
+        ) else {
             return Ok(());
-        }
-        let translated = serde_json::to_value(PersonEventPayload {
-            entity_id: payload.entity_id,
-            version: payload.version,
-        })
-        .map_err(|_| poison("contacts.translator_invalid_payload"))?;
-        let mut envelope = EventEnvelope::with_context(
-            v1_type,
-            CONTACTS_PLUGIN_ID,
-            event.tenant_id,
-            event.actor_id,
-            event.correlation_id,
-            Some(event.id),
-            translated,
-        );
-        // When the change happened, not when it was translated: a backlog
-        // or a retry must not move it on the timeline.
-        envelope.occurred_at = event.occurred_at;
-        platform_outbox::append_in_transaction(transaction, &envelope)
+        };
+        let body = serde_json::to_value(definition)
+            .map_err(|_| poison("contacts.engine_invalid_payload"))?;
+        let published = published_as(event, event_type, body);
+        platform_outbox::append_in_transaction(transaction, &published)
             .await
-            .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_outbox")))
+            .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
+        Ok(())
     }
+}
+
+/// The v1 event published for an engine event: the engine event as its
+/// causation, with its actor, correlation and time. The time is when the
+/// change happened, not when it was published: a backlog, a retry or a
+/// delivery held for a grant must not move it.
+fn published_as(event: &EventEnvelope, event_type: &str, payload: Value) -> EventEnvelope {
+    let mut published = EventEnvelope::with_context(
+        event_type,
+        CONTACTS_PLUGIN_ID,
+        event.tenant_id,
+        event.actor_id,
+        event.correlation_id,
+        Some(event.id),
+        payload,
+    );
+    published.occurred_at = event.occurred_at;
+    published
+}
+
+/// Publishes the v1 person or organisation event for an engine record
+/// event.
+async fn record_event(
+    transaction: &mut Transaction<'_, Postgres>,
+    event: &EventEnvelope,
+) -> Result<(), HandlerFailure> {
+    let payload: EngineRecordPayload = serde_json::from_value(event.payload.clone())
+        .map_err(|_| poison("contacts.translator_invalid_payload"))?;
+    let Some(entity) = contacts_entity(&payload.object) else {
+        // Another object's record: not Contacts' to translate.
+        return Ok(());
+    };
+    let valid_id =
+        PublicId::parse(&payload.entity_id).is_ok_and(|parsed| parsed.prefix() == entity.prefix());
+    if !valid_id || payload.version < 1 {
+        return Err(poison("contacts.translator_invalid_payload"));
+    }
+    let v1_type = translate(&event.event_type, entity)
+        .ok_or_else(|| poison("contacts.translator_unknown_event"))?;
+    let phase: Option<String> =
+        sqlx::query_scalar("SELECT phase FROM p_contacts.engine_migration WHERE tenant_id = $1")
+            .bind(event.tenant_id)
+            .fetch_optional(&mut **transaction)
+            .await
+            .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_database")))?;
+    if phase.as_deref() != Some("engine") {
+        return Ok(());
+    }
+    let translated = serde_json::to_value(PersonEventPayload {
+        entity_id: payload.entity_id,
+        version: payload.version,
+    })
+    .map_err(|_| poison("contacts.translator_invalid_payload"))?;
+    let envelope = published_as(event, v1_type, translated);
+    platform_outbox::append_in_transaction(transaction, &envelope)
+        .await
+        .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_outbox")))
 }
 
 /// Removes expired keyset-pagination cursors for one tenant per run.
@@ -461,6 +561,33 @@ mod tests {
     use plugin_runtime_native::verify_worker_plugin;
 
     #[test]
+    fn published_events_keep_the_engine_event_s_context_and_time() {
+        let mut engine = EventEnvelope::with_context(
+            platform_objects::events::FIELD_UPDATED_V1,
+            platform_objects::ENGINE_CONTEXT,
+            Uuid::now_v7(),
+            Some(Uuid::now_v7()),
+            Uuid::now_v7(),
+            None,
+            json!({}),
+        );
+        // Released from a backlog, a retry or a hold an hour later.
+        engine.occurred_at -= chrono::Duration::hours(1);
+        let published = published_as(&engine, PERSON_UPDATED_V1, json!({"version": 2}));
+        assert_eq!(published.occurred_at, engine.occurred_at);
+        assert_eq!(published.source_plugin, CONTACTS_PLUGIN_ID);
+        assert_eq!(published.causation_id, Some(engine.id));
+        assert_eq!(
+            (
+                published.tenant_id,
+                published.actor_id,
+                published.correlation_id
+            ),
+            (engine.tenant_id, engine.actor_id, engine.correlation_id)
+        );
+    }
+
+    #[test]
     fn linked_contributions_match_the_contacts_manifest() {
         let plugin = ContactsWorkerPlugin::new().expect("Contacts manifest parses");
         verify_worker_plugin(&plugin).expect("implementations match declarations");
@@ -468,6 +595,21 @@ mod tests {
         for event in &declared.events {
             assert!(classify(event).is_some(), "{event} has a timeline mapping");
         }
+        let engine = &plugin.manifest().worker.consumers[1];
+        assert_eq!(engine.id, ENGINE_EVENTS_CONSUMER_ID);
+        assert_eq!(
+            engine.events,
+            [
+                platform_objects::events::FIELD_CREATED_V1,
+                platform_objects::events::FIELD_UPDATED_V1,
+                platform_objects::events::RECORD_CREATED_V1,
+                platform_objects::events::RECORD_UPDATED_V1,
+                platform_objects::events::RECORD_ARCHIVED_V1,
+                platform_objects::events::RECORD_UNARCHIVED_V1,
+                platform_objects::events::RECORD_DELETED_V1,
+                platform_objects::events::RECORD_UNDELETED_V1,
+            ]
+        );
         assert_eq!(plugin.manifest().worker.jobs[0].interval_seconds, 3600);
     }
 
@@ -525,7 +667,8 @@ mod tests {
             Some(EntityType::Organisation)
         );
         assert_eq!(contacts_entity("custom:invoice"), None);
-        // Every engine event the translator is declared for has a mapping.
+        // Every engine record event the consumer is declared for has a
+        // mapping; the field events go to the definition events instead.
         let plugin = ContactsWorkerPlugin::new().expect("Contacts manifest parses");
         let declared = plugin
             .manifest()
@@ -534,7 +677,13 @@ mod tests {
             .iter()
             .find(|consumer| consumer.id == ENGINE_EVENTS_CONSUMER_ID)
             .expect("the translator is declared");
-        for event in &declared.events {
+        for event in declared.events.iter().filter(|event| {
+            ![
+                platform_objects::events::FIELD_CREATED_V1,
+                platform_objects::events::FIELD_UPDATED_V1,
+            ]
+            .contains(&event.as_str())
+        }) {
             assert!(translate(event, EntityType::Person).is_some(), "{event}");
         }
     }
@@ -581,7 +730,9 @@ mod tests {
             "contacts.activity_invalid_payload",
             "contacts.activity_foreign_source",
             "contacts.activity_unknown_event",
-            "contacts.translator_foreign_source",
+            "contacts.engine_foreign_source",
+            "contacts.engine_invalid_payload",
+            "contacts.engine_database",
             "contacts.translator_invalid_payload",
             "contacts.translator_unknown_event",
             "contacts.translator_database",

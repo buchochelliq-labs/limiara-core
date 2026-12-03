@@ -715,7 +715,12 @@ fn object_payload(object: &ObjectDefinition) -> Value {
 }
 
 fn field_payload(object: &ObjectDefinition, field: &FieldDefinition) -> Value {
-    json!({"object": object.api_name, "field": field.api_name, "version": field.version})
+    json!({
+        "object": object.api_name,
+        "field": field.api_name,
+        "field_id": field.id,
+        "version": field.version,
+    })
 }
 
 fn record_payload(object: &ObjectDefinition, record: &Record, fields: &[String]) -> Value {
