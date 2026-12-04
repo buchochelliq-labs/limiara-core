@@ -301,13 +301,13 @@ hands an `engine` workspace back to Contacts' own store:
 
 1. **Work out the losses.** Values Contacts cannot hold, or cannot hide as
    the engine does, are listed: those in an engine custom field whose type
-   has no Contacts counterpart or which is no longer in service
+   has no Contacts counterpart or which was deleted on the engine
    (`no_definition`); those in a field that replaced a Contacts definition
    of the same name after cutover (`replaced`); and those in a field with a
    read permission other than the one every Contacts custom field shares
    (`restricted`), since Contacts would show them to everyone who reads
    custom fields. Each loss names the object, the field and how many
-   records changed since cutover hold a value in it. With any, the rollback
+   records hold a value in it, whether or not they changed since cutover. With any, the rollback
    answers `409 contacts.migration_rollback_lossy` and changes nothing,
    unless the request sets `accept_losses`.
 2. **Freeze.** Writes answer `503 contacts.migrating` and the engine objects
@@ -317,8 +317,12 @@ hands an `engine` workspace back to Contacts' own store:
    the same `409`. The workspace stays `frozen`: run `rollback` again with
    `accept_losses`, or `cutover` to return it to the engine.
 3. **Copy back.** By internal id, and without events: the custom field
-   definitions as the engine holds them; every record the engine changed
-   since cutover, organisations first, with its version and stamps; the
+   definitions as the engine holds them, with those whose field the engine
+   deleted removed (the engine keeps a deleted field's name, so a later
+   migration could not copy it again); every record the engine changed
+   since cutover, organisations first, with its version and stamps; every
+   other record still holding a lost value, without it, so none stays
+   readable in Contacts' store; the
    deletion for good of Contacts records the engine purged (they are not
    put in the recycle bin, where they could be restored); and the public-id
    counters past every id the engine issued, purged records' included, so
@@ -328,7 +332,7 @@ hands an `engine` workspace back to Contacts' own store:
    whether losses were accepted, which, and what was written.
 
 The report (`"kind": "reversed"`) counts the organisations, people and
-definitions written back and the records purged, with the losses accepted
+definitions written back or removed and the records purged, with the losses accepted
 and the objects put to sleep. Once copying back has started, `cutover`
 answers `409 contacts.migration_phase` and `rollback` finishes it, whatever
 the deadline; a rollback that stopped before then is not resumed after the

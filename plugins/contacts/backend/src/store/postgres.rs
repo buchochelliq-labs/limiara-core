@@ -445,6 +445,14 @@ impl ContactsTx for PostgresContactsTx {
         Ok(())
     }
 
+    async fn remove_definition(
+        &mut self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<bool, ContactsError> {
+        repository::remove_definition(&mut self.tx, tenant_id, id).await
+    }
+
     async fn restore_definition(
         &mut self,
         tenant_id: Uuid,

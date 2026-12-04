@@ -1573,6 +1573,23 @@ pub(crate) async fn remove_purged(
         .rows_affected())
 }
 
+/// Deletes a definition for good.
+pub(crate) async fn remove_definition(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<bool, ContactsError> {
+    Ok(sqlx::query(
+        "DELETE FROM p_contacts.custom_field_definitions WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
 /// Writes a definition as the engine holds it.
 pub(crate) async fn restore_definition(
     tx: &mut Transaction<'_, Postgres>,

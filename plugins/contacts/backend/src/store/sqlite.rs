@@ -1569,6 +1569,22 @@ impl ContactsTx for SqliteContactsTx {
         Ok(())
     }
 
+    async fn remove_definition(
+        &mut self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<bool, ContactsError> {
+        Ok(sqlx::query(
+            "DELETE FROM p_contacts_custom_field_definitions WHERE tenant_id = ?1 AND id = ?2",
+        )
+        .bind(tenant_id.to_string())
+        .bind(id.to_string())
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected()
+            > 0)
+    }
+
     async fn restore_definition(
         &mut self,
         tenant_id: Uuid,

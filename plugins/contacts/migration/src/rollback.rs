@@ -70,7 +70,8 @@ pub struct ReversalReport {
     pub people: u64,
     /// Records the engine purged, deleted for good here too.
     pub purged: u64,
-    /// Custom field definitions written back.
+    /// Custom field definitions written back, or removed because the
+    /// engine deleted their field.
     pub definitions: u64,
     /// The losses the administrator accepted.
     pub losses: Vec<Loss>,
@@ -113,6 +114,9 @@ struct Plan {
     kept: BTreeMap<&'static str, BTreeSet<String>>,
     /// Per object, v1 names whose values go nowhere, with the reason.
     dropped: BTreeMap<&'static str, BTreeMap<String, &'static str>>,
+    /// Contacts definitions whose engine field was deleted after cutover,
+    /// removed here too.
+    retired: Vec<ContactCustomFieldDefinition>,
     /// Per object, v1 names of fields whose values the engine hides
     /// behind a read permission of their own.
     restricted: BTreeMap<&'static str, BTreeSet<String>>,
@@ -161,7 +165,7 @@ impl Migration {
         let state = if state.phase == EngineMigrationPhase::Engine {
             // Refused while the engine still serves the workspace, so a
             // rollback with losses nobody accepted changes nothing.
-            let plan = self.plan(cutover_at).await?;
+            let plan = self.plan().await?;
             if !plan.losses.is_empty() && !accept_losses {
                 return Err(MigrationError::RollbackLossy(plan.losses));
             }
@@ -175,7 +179,7 @@ impl Migration {
         let (state, slept) = self.sleep_objects(&state).await?;
         // Nothing writes to either side now; the engine served writes until
         // the sleep, so the losses are worked out again before writing.
-        let plan = self.plan(cutover_at).await?;
+        let plan = self.plan().await?;
         let writing = checkpoint_of(&state)?.rollback_writing;
         if !plan.losses.is_empty() && !accept_losses && !writing {
             return Err(MigrationError::RollbackLossy(plan.losses));
@@ -301,7 +305,7 @@ impl Migration {
 
     /// Works out what goes back and what is lost, reading the engine as
     /// the kernel's migrator. Writes nothing.
-    async fn plan(&self, cutover_at: DateTime<Utc>) -> Result<Plan, MigrationError> {
+    async fn plan(&self) -> Result<Plan, MigrationError> {
         let person = self.engine.imported_object(PERSON).await?;
         let organisation = self.engine.imported_object(ORGANISATION).await?;
         let engine = Definitions::of_objects(
@@ -342,36 +346,40 @@ impl Migration {
             (PERSON, ContactCustomFieldTarget::Person),
         ] {
             let existing = tx.definitions(self.tenant, target).await?;
-            let mut kept: BTreeSet<String> = existing
-                .iter()
-                .map(|definition| definition.api_name.clone())
-                .collect();
+            // Only fields the engine still holds go back: one deleted there
+            // after cutover is removed here too, and its values are lost.
+            // The engine keeps a deleted field's name and cannot bring the
+            // field back, so neither does Contacts: a definition kept, even
+            // archived, would only be copied again into a name the engine
+            // refuses.
+            let mut kept: BTreeSet<String> = BTreeSet::new();
             let dropped = plan.dropped.entry(object).or_default();
+            let held: BTreeSet<Uuid> = engine.of(object).iter().map(|field| field.id).collect();
             for definition in engine.of(object) {
                 let replaced = existing
                     .iter()
                     .any(|old| old.api_name == definition.api_name && old.id != definition.id);
                 if replaced {
-                    kept.remove(&definition.api_name);
                     dropped.insert(definition.api_name.clone(), LOSS_REPLACED);
                 } else {
                     kept.insert(definition.api_name.clone());
                     plan.definitions.push(definition.clone());
                 }
             }
+            plan.retired
+                .extend(existing.into_iter().filter(|old| !held.contains(&old.id)));
             plan.kept.insert(object, kept);
         }
         tx.commit().await?;
         plan.engine = engine;
-        // Values in fields nothing holds, on the records that go back.
+        // Values in fields that cannot go back, on any record.
         let mut counts: BTreeMap<(&'static str, String, &'static str), u64> = BTreeMap::new();
         for object in [ORGANISATION, PERSON] {
             let ids = self.engine.imported_record_ids(object).await?;
             for batch in ids.chunks(IMPORT_BATCH_MAX) {
+                // Every record, changed since cutover or not: the Contacts
+                // store holds the same values for those that were not.
                 for record in self.engine.imported_records(batch).await? {
-                    if !changed_since(&record, cutover_at) {
-                        continue;
-                    }
                     for name in plan.custom_names(&record) {
                         if let Some(reason) = plan.lost(object, &name) {
                             *counts
@@ -404,12 +412,16 @@ impl Migration {
         for definition in &plan.definitions {
             tx.restore_definition(self.tenant, definition).await?;
         }
+        for definition in &plan.retired {
+            tx.remove_definition(self.tenant, definition.id).await?;
+        }
         tx.commit().await?;
-        Ok(plan.definitions.len() as u64)
+        Ok((plan.definitions.len() + plan.retired.len()) as u64)
     }
 
     /// Writes back the records of `object` the engine changed since
-    /// cutover and raises its public-id counter past every id the engine
+    /// cutover, and any holding a value that cannot go back without it,
+    /// and raises its public-id counter past every id the engine
     /// issued, purged records' included. Returns how many went back, and the ids of the Contacts
     /// records the engine no longer holds.
     async fn restore_records(
@@ -434,7 +446,13 @@ impl Migration {
                 {
                     last_sequence = last_sequence.max(sequence);
                 }
-                if !changed_since(&record, cutover_at) {
+                // Unchanged records go back too when they hold a value that
+                // cannot, so none stays readable in the Contacts store.
+                let holds_lost = plan
+                    .custom_names(&record)
+                    .iter()
+                    .any(|name| plan.lost(object, name).is_some());
+                if !changed_since(&record, cutover_at) && !holds_lost {
                     continue;
                 }
                 if object == PERSON {
@@ -467,18 +485,34 @@ impl Migration {
             .await?;
         let mut after = None;
         loop {
+            // A row still holding a value that cannot go back, one the
+            // engine record no longer carries, loses it here too.
             let page: Vec<Uuid> = if object == PERSON {
-                tx.export_people(self.tenant, after, IMPORT_BATCH_MAX as u32)
+                let mut page = Vec::new();
+                for mut person in tx
+                    .export_people(self.tenant, after, IMPORT_BATCH_MAX as u32)
                     .await?
-                    .into_iter()
-                    .map(|person| person.id)
-                    .collect()
+                {
+                    page.push(person.id);
+                    if held.contains(&person.id) && plan.strip(object, &mut person.custom_fields) {
+                        tx.restore_person(self.tenant, &person).await?;
+                    }
+                }
+                page
             } else {
-                tx.export_organisations(self.tenant, after, IMPORT_BATCH_MAX as u32)
+                let mut page = Vec::new();
+                for mut organisation in tx
+                    .export_organisations(self.tenant, after, IMPORT_BATCH_MAX as u32)
                     .await?
-                    .into_iter()
-                    .map(|organisation| organisation.id)
-                    .collect()
+                {
+                    page.push(organisation.id);
+                    if held.contains(&organisation.id)
+                        && plan.strip(object, &mut organisation.custom_fields)
+                    {
+                        tx.restore_organisation(self.tenant, &organisation).await?;
+                    }
+                }
+                page
             };
             let Some(last) = page.last().copied() else {
                 break;
@@ -519,6 +553,13 @@ impl Plan {
             .get(object)
             .is_some_and(|kept| kept.contains(name));
         (!kept).then_some(LOSS_NO_DEFINITION)
+    }
+
+    /// Removes the values that cannot go back; whether there were any.
+    fn strip(&self, object: &str, values: &mut BTreeMap<String, serde_json::Value>) -> bool {
+        let before = values.len();
+        self.keep_custom(object, values);
+        values.len() != before
     }
 
     /// Leaves out the values that cannot go back.

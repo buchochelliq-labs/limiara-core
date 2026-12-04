@@ -3076,10 +3076,23 @@ pub async fn rollback(
         .create_person(person("Cara Purged", None), context())
         .await
         .expect("cara");
-    let untouched = service
-        .create_person(person("Una Touched", None), context())
-        .await
-        .expect("una");
+    // Una is never edited after cutover, but the engine restricts one of
+    // her fields and deletes another: neither value may go back.
+    for api_name in ["clearance__c", "legacy__c"] {
+        service
+            .create_definition(
+                definition(api_name, ContactCustomFieldType::Text, json!({})),
+                context(),
+            )
+            .await
+            .expect("a person's custom field");
+    }
+    let mut una = person("Una Touched", None);
+    una.custom_fields = BTreeMap::from([
+        ("clearance__c".to_owned(), json!("secret")),
+        ("legacy__c".to_owned(), json!("old")),
+    ]);
+    let untouched = service.create_person(una, context()).await.expect("una");
     let migration = Migration::new(
         store.clone(),
         objects.clone(),
@@ -3138,6 +3151,41 @@ pub async fn rollback(
         )
         .await
         .expect("a restricted field");
+    let field_version = |field: &'static str| {
+        let admin = &admin;
+        async move {
+            admin
+                .describe(PERSON)
+                .await
+                .expect("describe")
+                .0
+                .field(field)
+                .expect("field")
+                .version
+        }
+    };
+    admin
+        .update_field(
+            PERSON,
+            "custom:clearance",
+            serde_json::from_value(json!({
+                "expected_version": field_version("custom:clearance").await,
+                "read_permission": "hr.salary.read",
+            }))
+            .expect("a change"),
+            edit,
+        )
+        .await
+        .expect("restricted on the engine");
+    admin
+        .delete_field(
+            PERSON,
+            "custom:legacy",
+            field_version("custom:legacy").await,
+            edit,
+        )
+        .await
+        .expect("deleted on the engine");
     let served = admin
         .get_record(PERSON, &ada.public_id, true)
         .await
@@ -3220,6 +3268,18 @@ pub async fn rollback(
                 },
                 Loss {
                     object: PERSON,
+                    field: "custom:clearance".into(),
+                    reason: LOSS_RESTRICTED,
+                    records: 1,
+                },
+                Loss {
+                    object: PERSON,
+                    field: "custom:legacy".into(),
+                    reason: LOSS_NO_DEFINITION,
+                    records: 1,
+                },
+                Loss {
+                    object: PERSON,
                     field: "custom:salary".into(),
                     reason: LOSS_RESTRICTED,
                     records: 1,
@@ -3258,9 +3318,9 @@ pub async fn rollback(
         vec![PERSON.to_owned(), ORGANISATION.to_owned()]
     );
     assert_eq!(report.organisations, 1, "{report:?}");
-    assert_eq!(report.people, 2, "ada and dan: {report:?}");
+    assert_eq!(report.people, 3, "ada, dan, and una stripped: {report:?}");
     assert_eq!(report.purged, 1, "cara: {report:?}");
-    assert_eq!(report.losses.len(), 2, "{report:?}");
+    assert_eq!(report.losses.len(), 4, "{report:?}");
     assert_eq!(phase(&migration).await, EngineMigrationPhase::Legacy);
     let state = migration.state().await.expect("state").expect("kept");
     assert!(state.cutover_at.is_none() && state.rollback_deadline.is_none());
@@ -3313,6 +3373,14 @@ pub async fn rollback(
         .await
         .expect("una");
     assert_eq!(kept.version, untouched.version, "untouched since cutover");
+    // Her restricted value and the one whose field the engine deleted do
+    // not come back, though nobody edited her after cutover.
+    assert!(
+        !kept.custom_fields.contains_key("clearance__c")
+            && !kept.custom_fields.contains_key("legacy__c"),
+        "{:?}",
+        kept.custom_fields
+    );
     let definitions = tx
         .definitions(tenant, ContactCustomFieldTarget::Person)
         .await
@@ -3321,6 +3389,13 @@ pub async fn rollback(
         definitions
             .iter()
             .any(|definition| definition.api_name == "nickname__c"),
+        "{definitions:?}"
+    );
+    // The engine deleted it, so it is not brought back to life.
+    assert!(
+        definitions
+            .iter()
+            .all(|definition| definition.api_name != "legacy__c"),
         "{definitions:?}"
     );
     let organisation_fields = tx
@@ -3353,7 +3428,7 @@ pub async fn rollback(
     let (actor, metadata) = &entries[0];
     assert_eq!(*actor, Some(member));
     assert_eq!(metadata["accept_losses"], json!(false), "{metadata}");
-    assert_eq!(metadata["losses"].as_array().map(Vec::len), Some(2));
+    assert_eq!(metadata["losses"].as_array().map(Vec::len), Some(4));
     assert_eq!(metadata["purged"], json!(1));
     // The engine objects sleep, their records kept for a later migration.
     assert!(matches!(

@@ -297,6 +297,11 @@ pub trait ContactsTx: Send {
         target: ContactCustomFieldTarget,
         ids: &[Uuid],
     ) -> Result<u64, ContactsError>;
+    /// Deletes a definition for good, by id: one whose field the engine
+    /// deleted, so its name stays the engine's. Writes no evidence; the
+    /// caller has already removed its values. Returns whether it was there.
+    async fn remove_definition(&mut self, tenant_id: Uuid, id: Uuid)
+        -> Result<bool, ContactsError>;
     /// Writes a definition as the engine holds it, by id: creates it or
     /// replaces every column. Writes no evidence.
     async fn restore_definition(

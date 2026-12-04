@@ -502,11 +502,12 @@ Delivered:
   the Reversal below describes (`409 contacts.migration_rollback_closed`
   after the deadline). It first works out the losses while the engine still
   serves the workspace: values in an engine `custom:` field with no Contacts
-  definition to hold them (its type has no counterpart, or it is out of
-  service: `no_definition`), in a field that replaced a Contacts definition
+  definition to hold them (its type has no counterpart, or the engine
+  deleted it: `no_definition`), in a field that replaced a Contacts definition
   of that name (`replaced`), or in a field whose read permission is not the
   per-object one every Contacts custom field shares (`restricted`: Contacts
-  would show the values to more members than the engine does). Any loss is
+  would show the values to more members than the engine does), counted
+  over every record, not only those changed since cutover. Any loss is
   refused with `409 contacts.migration_rollback_lossy` and the list, unless
   the administrator accepts the losses (`accept_losses`,
   `--accept-losses`). It then freezes the workspace with the checkpoint
@@ -521,8 +522,13 @@ Delivered:
   Every write back holds the state locked and checks it is the rollback's
   own, so a second run or a cutover cannot interleave. It writes by
   internal id and without events: the definitions as the engine holds
-  them, every record the engine changed since cutover (organisations
-  first, versions and stamps included), the deletion for good of Contacts
+  them, removing those whose field the engine deleted (it keeps the
+  field's name and cannot restore the field, so a definition kept would
+  only be copied again into a name it refuses), every record the engine
+  changed since cutover (organisations first, versions and stamps
+  included), every other record holding a lost value, rewritten without
+  it so no restricted or deleted value stays readable in the Contacts
+  store, the deletion for good of Contacts
   records the engine purged (not the recycle bin, which would let them be
   restored and restart their retention), and each public-id counter raised
   to the engine's own record sequence, so ids of records the engine issued
