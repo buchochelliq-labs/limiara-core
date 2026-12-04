@@ -1091,7 +1091,8 @@ impl ObjectService {
         crate::field_security::check_permissions(&field)
             .map_err(|issue| ObjectError::Validation(vec![issue]))?;
         if let (Some(formula), Some(formula_type)) = (&field.formula, field.formula_type) {
-            crate::formula_fields::check_formula(tx, object, formula, formula_type, None).await?;
+            crate::formula_fields::check_formula(self, tx, object, formula, formula_type, None)
+                .await?;
         }
         tx.insert_field(&field).await?;
         if field.field_type == FieldType::Formula {
@@ -1425,6 +1426,7 @@ impl ObjectService {
                 let formula = formula.trim().to_owned();
                 let formula_type = field.formula_type.ok_or(ObjectError::Invariant)?;
                 crate::formula_fields::check_formula(
+                    self,
                     tx,
                     object,
                     &formula,

@@ -32,16 +32,22 @@ pub(crate) fn compile_field(
     formula::compile(formula, &catalog, Some(result_type(formula_type)))
 }
 
-/// Checks a formula field's formula against the object it belongs to.
+/// Checks a formula field's formula against the object it belongs to, as
+/// `service`'s caller may write it: a member who customises the object
+/// names only fields they read (G5), since automations, rules and lookup
+/// filters inline formula fields and run with every field.
 pub(crate) async fn check_formula(
+    service: &ObjectService,
     tx: &mut dyn ObjectTx,
     object: &ObjectDefinition,
     formula: &str,
     formula_type: FieldType,
     field: Option<Uuid>,
 ) -> Result<(), ObjectError> {
-    let objects = formula_objects(tx, object).await?;
-    compile_field(formula, formula_type, object, &objects, field).map_err(|error| {
+    let all = formula_objects(tx, object).await?;
+    let objects = service.authored_objects(tx, all).await?;
+    let base = objects.get(&object.id).ok_or(ObjectError::Invariant)?;
+    compile_field(formula, formula_type, base, &objects, field).map_err(|error| {
         ObjectError::Validation(vec![ValidationIssue::new(
             "formula",
             "objects.formula_invalid",

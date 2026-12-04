@@ -324,8 +324,57 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .await,
         "a rule testing a hidden value",
     );
+    // A formula field naming a hidden one, written or re-pointed: the
+    // definitions above inline formula fields.
     invalid(
-        admin
+        customiser
+            .create_field(
+                PROJECT,
+                {
+                    let mut leak = field("peek", FieldType::Formula);
+                    leak.formula = Some("custom:secret".into());
+                    leak.formula_type = Some(FieldType::Text);
+                    leak
+                },
+                context(),
+            )
+            .await,
+        "a formula field reading a hidden value",
+    );
+    let mut echo = field("echo", FieldType::Formula);
+    echo.formula = Some("name".into());
+    echo.formula_type = Some(FieldType::Text);
+    let echo = customiser
+        .create_field(PROJECT, echo, context())
+        .await
+        .expect("a formula field on a field the customiser reads");
+    invalid(
+        customiser
+            .update_field(
+                PROJECT,
+                "custom:echo",
+                parse(json!({"expected_version": echo.version, "formula": "custom:secret"})),
+                context(),
+            )
+            .await,
+        "a formula field re-pointed at a hidden value",
+    );
+    // A lookup filter on the target's hidden field, by a customiser who
+    // reads the target object.
+    admin
+        .set_object_permission(
+            INVOICE,
+            role,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("grant read on invoices");
+    invalid(
+        customiser
             .update_field(
                 PROJECT,
                 "custom:client",
@@ -336,7 +385,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
                 context(),
             )
             .await,
-        "a lookup filter on a field hidden from the administrator",
+        "a lookup filter on a hidden field",
     );
     // A member who holds the permissions may.
     let trusted = service(
@@ -374,16 +423,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("a rule on a field its author reads");
     let reader = service(
         &store,
-        caller(
-            tenant,
-            Uuid::now_v7(),
-            &[
-                ADMIN_PERMISSIONS[0],
-                ADMIN_PERMISSIONS[1],
-                "invoices.total.read",
-            ],
-            &[],
-        ),
+        caller(tenant, Uuid::now_v7(), &["invoices.total.read"], &[role]),
     );
     reader
         .update_field(

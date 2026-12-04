@@ -182,15 +182,17 @@ every request as the member, on the server and in a device's replica.
 System context bypasses it, as it bypasses sharing: the kernel, a plugin's
 installation, the migrator (G4, when it lands), automations, validation rules, lookup filters
 and roll-up summaries kept current read and write every field. Because they
-run that way, their authors are held to their own access when they write
-them: an automation, a validation rule or a lookup filter may name only the
-fields its author reads (`automations.*_invalid`, `rules.condition_invalid`
-or the query language's `query.field_unknown`, as for a field the object
-does not have), and an automation may set only fields its author may
-change. Otherwise a member who customises an object could have an
-automation copy a hidden value into a field they read, or test one through
-a rule's outcome. A plugin's installation, in system context, is not held
-to this. Member permissions never bypass it: `records.view_all` and `records.modify_all` widen record
+run that way, a member who customises an object without `objects.manage`
+(G10) is held to their own access when writing them: an automation, a
+validation rule, a lookup filter or a formula field (which the others
+inline) may name only the fields the member reads (`automations.*_invalid`,
+`rules.condition_invalid`, `objects.formula_invalid` or the query
+language's `query.field_unknown`, as for a field the object does not
+have), and an automation may set only fields the member may change.
+Otherwise such a member could have an automation copy a hidden value into a
+field they read, or test one through a rule's outcome. Administrators set
+field permissions themselves, so they are not held to this, nor are a
+plugin's installation and the migrator, which are system context. Member permissions never bypass it: `records.view_all` and `records.modify_all` widen record
 access, not field access. Role-based field-level security (#316) is a
 follow-up that extends the same function.
 

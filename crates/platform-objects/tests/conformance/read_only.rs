@@ -233,6 +233,9 @@ dormant = true
     let id = Uuid::now_v7();
     let mut badge = field("badge", FieldType::Text);
     badge.read_only = true;
+    // Behind a read permission the migrator does not hold: an import is
+    // system context, so the rule below still names it.
+    badge.read_permission = Some("vault.badges.read".into());
     assert!(matches!(
         admin
             .import_field("example.vault:safe", id, badge.clone(), context())
