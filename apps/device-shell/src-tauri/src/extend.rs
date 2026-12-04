@@ -2,8 +2,8 @@
 //! ADR 0034 §9).
 //!
 //! The shell's own plugins (`device-keystore`, `device-browser`,
-//! `device-push` and, in debug builds, `device-route-probe`) are named in
-//! [`crate::app`]. An app crate built on the shell can link more, without
+//! `device-push`, `device-system` and, in debug builds,
+//! `device-route-probe`) are named in [`crate::app`]. An app crate built on the shell can link more, without
 //! the shell naming them: it builds the app with [`crate::app::AppBuilder`]
 //! and adds each one as an [`ExtraPlugin`]:
 //!
@@ -31,6 +31,7 @@ pub const SHELL_PLUGINS: &[&str] = &[
     device_browser::NAME,
     device_push::NAME,
     device_route_probe::NAME,
+    device_system::NAME,
 ];
 
 /// Why an extra plugin was refused.

@@ -1,0 +1,300 @@
+//! Local workspaces through the `limiara://` scheme, as the sign-in screen
+//! and the app's bar reach them: listed, created, opened, closed and
+//! deleted, every delete only after the phone's owner check passes.
+
+use async_trait::async_trait;
+use device_shell::local::{OwnerCheck, OwnerVerdict};
+use device_shell::{Asset, Shell};
+use http::{Request, Response};
+use platform_device::app::{
+    AppSettings, Browser, Controller, LoopbackRedirects, MemoryLocalKeys, MemoryLocalWorkspaces,
+    MemoryVault, Services,
+};
+use platform_device::MemoryKeys;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+struct NoBrowser;
+
+impl Browser for NoBrowser {
+    fn open(&self, _url: &str) -> Result<(), String> {
+        Err("no browser in tests".into())
+    }
+}
+
+/// An owner check that answers as told and counts what it was asked.
+struct Scripted {
+    verdict: Mutex<OwnerVerdict>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Scripted {
+    fn new(verdict: OwnerVerdict) -> Arc<Self> {
+        Arc::new(Self {
+            verdict: Mutex::new(verdict),
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn answer(&self, verdict: OwnerVerdict) {
+        *self.verdict.lock().expect("verdict") = verdict;
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().expect("asked").clone()
+    }
+}
+
+#[async_trait]
+impl OwnerCheck for Scripted {
+    async fn available(&self) -> bool {
+        !matches!(
+            *self.verdict.lock().expect("verdict"),
+            OwnerVerdict::Unavailable(_)
+        )
+    }
+
+    async fn verify(&self, reason: &str) -> OwnerVerdict {
+        self.asked.lock().expect("asked").push(reason.to_owned());
+        self.verdict.lock().expect("verdict").clone()
+    }
+}
+
+fn shell(directory: &std::path::Path) -> Shell {
+    let assets: HashMap<String, Asset> = HashMap::new();
+    let controller = Controller::new(
+        directory.join("workspaces"),
+        AppSettings {
+            redirect_uri: "http://127.0.0.1:47185/callback".into(),
+            device_name: "Test".into(),
+            platform: "ios".into(),
+        },
+        Services {
+            vault: Arc::new(MemoryVault::default()),
+            keys: Arc::new(MemoryKeys::new()),
+            local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
+            local_keys: Arc::new(MemoryLocalKeys::default()),
+            browser: Arc::new(NoBrowser),
+            redirects: Arc::new(
+                LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
+            ),
+        },
+    );
+    Shell::new(
+        controller,
+        Arc::new(assets),
+        directory.join("demonstration"),
+    )
+}
+
+async fn send(shell: &Shell, method: &str, path: &str, body: Option<Value>) -> Response<Vec<u8>> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("limiara://localhost{path}"));
+    let bytes = match body {
+        Some(body) => {
+            request = request.header("content-type", "application/json");
+            serde_json::to_vec(&body).expect("body")
+        }
+        None => Vec::new(),
+    };
+    shell.respond(request.body(bytes).expect("request")).await
+}
+
+fn json_body(response: &Response<Vec<u8>>) -> Value {
+    serde_json::from_slice(response.body()).expect("JSON body")
+}
+
+async fn create(shell: &Shell, name: &str) -> String {
+    let created = send(
+        shell,
+        "POST",
+        "/api/device/local",
+        Some(json!({"name": name, "owner_name": "Ada Lovelace"})),
+    )
+    .await;
+    assert_eq!(created.status(), 200, "{}", json_body(&created));
+    assert_eq!(created.headers()["cache-control"], "no-store");
+    assert!(created.headers().contains_key("content-security-policy"));
+    let status = json_body(&created);
+    assert_eq!(status["phase"], "local");
+    assert_eq!(status["workspace"], name);
+    let list = json_body(&send(shell, "GET", "/api/device/local", None).await);
+    list["workspaces"]
+        .as_array()
+        .and_then(|workspaces| workspaces.iter().find(|local| local["name"] == name))
+        .and_then(|local| local["id"].as_str())
+        .expect("listed")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn local_workspaces_are_created_opened_and_closed_through_the_scheme() {
+    let directory = tempfile::tempdir().expect("dir");
+    let changes = Arc::new(AtomicUsize::new(0));
+    let counted = changes.clone();
+    let shell = shell(directory.path()).on_local_change(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    let empty = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+    assert_eq!(empty["workspaces"], json!([]));
+    assert_eq!(empty["can_delete"], false, "no owner check by default");
+    assert_eq!(empty["unavailable"], Value::Null);
+
+    let id = create(&shell, "Notebook").await;
+    assert_eq!(changes.load(Ordering::SeqCst), 1);
+    // The bridge answers over it, as a local workspace.
+    let workspaces = json_body(&send(&shell, "GET", "/api/v1/workspaces", None).await);
+    assert_eq!(workspaces["data"][0]["mode"], "local");
+
+    // A second one cannot open beside it.
+    let busy = send(&shell, "POST", &format!("/api/device/local/{id}"), None).await;
+    assert_eq!(busy.status(), 409);
+    assert_eq!(json_body(&busy)["code"], "local.busy");
+
+    // Closing is the session's sign-out; reopening is a POST.
+    let closed = json_body(&send(&shell, "DELETE", "/api/device/session", None).await);
+    assert_eq!(closed["phase"], "signed_out");
+    let reopened = send(&shell, "POST", &format!("/api/device/local/{id}"), None).await;
+    assert_eq!(reopened.status(), 200);
+    assert_eq!(json_body(&reopened)["phase"], "local");
+
+    // Names are checked; the detail says what to fix.
+    send(&shell, "DELETE", "/api/device/session", None).await;
+    let invalid = send(
+        &shell,
+        "POST",
+        "/api/device/local",
+        Some(json!({"name": "  ", "owner_name": "Ada"})),
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
+    assert_eq!(json_body(&invalid)["code"], "local.name_invalid");
+
+    // Unknown ids and paths.
+    let missing = send(
+        &shell,
+        "POST",
+        &format!("/api/device/local/{}", uuid::Uuid::now_v7()),
+        None,
+    )
+    .await;
+    assert_eq!(missing.status(), 404);
+    assert_eq!(json_body(&missing)["code"], "local.not_found");
+    let nonsense = send(&shell, "POST", "/api/device/local/not-an-id", None).await;
+    assert_eq!(nonsense.status(), 404);
+}
+
+#[tokio::test]
+async fn a_delete_happens_only_after_the_owner_check_passes() {
+    let directory = tempfile::tempdir().expect("dir");
+    let owner = Scripted::new(OwnerVerdict::Declined);
+    let shell = shell(directory.path()).with_owner_check(owner.clone());
+    let id = create(&shell, "Notebook").await;
+    let path = format!("/api/device/local/{id}");
+
+    // Declined: the workspace stays, and stays open.
+    let declined = send(&shell, "DELETE", &path, None).await;
+    assert_eq!(declined.status(), 403);
+    assert_eq!(json_body(&declined)["code"], "device.owner_check_declined");
+    assert_eq!(owner.asked().len(), 1);
+    assert!(
+        owner.asked()[0].contains("“Notebook”"),
+        "{:?}",
+        owner.asked()
+    );
+    let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+    assert_eq!(list["workspaces"].as_array().map(Vec::len), Some(1));
+    assert_eq!(list["can_delete"], true);
+    let status = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert_eq!(status["phase"], "local");
+
+    // No owner check on the device: refused, never allowed.
+    owner.answer(OwnerVerdict::Unavailable("no passcode".into()));
+    let unavailable = send(&shell, "DELETE", &path, None).await;
+    assert_eq!(unavailable.status(), 403);
+    assert_eq!(
+        json_body(&unavailable)["code"],
+        "device.owner_check_unavailable"
+    );
+    let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+    assert_eq!(list["workspaces"].as_array().map(Vec::len), Some(1));
+    assert_eq!(list["can_delete"], false);
+
+    // Passed: deleted, and closed first.
+    owner.answer(OwnerVerdict::Passed);
+    let deleted = send(&shell, "DELETE", &path, None).await;
+    assert_eq!(deleted.status(), 200, "{}", json_body(&deleted));
+    assert_eq!(json_body(&deleted)["phase"], "signed_out");
+    let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+    assert_eq!(list["workspaces"], json!([]));
+    assert_eq!(owner.asked().len(), 3);
+
+    // Gone: nothing to ask about.
+    let again = send(&shell, "DELETE", &path, None).await;
+    assert_eq!(again.status(), 404);
+    assert_eq!(owner.asked().len(), 3);
+}
+
+#[tokio::test]
+async fn without_an_owner_check_nothing_is_deleted() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path());
+    let id = create(&shell, "Notebook").await;
+    let refused = send(&shell, "DELETE", &format!("/api/device/local/{id}"), None).await;
+    assert_eq!(refused.status(), 403);
+    assert_eq!(
+        json_body(&refused)["code"],
+        "device.owner_check_unavailable"
+    );
+    let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+    assert_eq!(list["workspaces"].as_array().map(Vec::len), Some(1));
+}
+
+#[tokio::test]
+async fn unprotected_local_workspaces_are_listed_but_not_opened() {
+    let directory = tempfile::tempdir().expect("dir");
+    let owner = Scripted::new(OwnerVerdict::Passed);
+    let shell = shell(directory.path()).with_owner_check(owner.clone());
+    let id = create(&shell, "Notebook").await;
+    send(&shell, "DELETE", "/api/device/session", None).await;
+    shell.local_unavailable("this phone could not protect them");
+
+    let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+    assert_eq!(list["unavailable"], "this phone could not protect them");
+    assert_eq!(list["workspaces"].as_array().map(Vec::len), Some(1));
+    for (method, path, body) in [
+        (
+            "POST",
+            "/api/device/local".to_owned(),
+            Some(json!({"name": "Another", "owner_name": "Ada"})),
+        ),
+        ("POST", format!("/api/device/local/{id}"), None),
+        ("DELETE", format!("/api/device/local/{id}"), None),
+    ] {
+        let refused = send(&shell, method, &path, body).await;
+        assert_eq!(refused.status(), 503, "{method} {path}");
+        assert_eq!(json_body(&refused)["code"], "device.local_unavailable");
+    }
+    assert!(owner.asked().is_empty());
+}
+
+#[tokio::test]
+async fn the_sign_in_screen_suggests_the_address_from_settings() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path());
+    let status = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert!(status.get("suggested_address").is_none());
+    shell.suggest_address(Some("  https://limiara.example/workspaces/1  "));
+    let status = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert_eq!(
+        status["suggested_address"],
+        "https://limiara.example/workspaces/1"
+    );
+    shell.suggest_address(Some("   "));
+    let status = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert!(status.get("suggested_address").is_none());
+}

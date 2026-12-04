@@ -6,6 +6,8 @@
 //! - `/api/device/session` is the app's sign-in (ADR 0029): its state, and
 //!   signing in, out and into the demonstration workspace, run by
 //!   `platform_device::app::Controller`;
+//! - `/api/device/local` lists, creates, opens and deletes local workspaces
+//!   (`local`), each delete after the phone's own owner check;
 //! - the rest of `/api/...` goes to the local command bridge
 //!   (`platform-device`), which answers with the server's own routes over
 //!   the replica on the device, or `401 auth.signed_out` while no workspace
@@ -23,12 +25,13 @@ use platform_device::app::{Controller, SignInError};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 pub mod app;
 pub mod extend;
 pub mod fixture;
 pub mod keychain;
+pub mod local;
 #[cfg(any(mobile, test))]
 pub mod phone;
 pub mod probe;
@@ -74,6 +77,23 @@ pub struct Shell {
     assets: Arc<dyn Assets>,
     /// Where the demonstration workspace's file goes.
     directory: PathBuf,
+    /// The phone's owner check, asked before every delete.
+    owner: Arc<dyn local::OwnerCheck>,
+    device: Arc<RwLock<DeviceState>>,
+    /// Told after a local workspace is created or deleted.
+    local_changed: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// What the platform told the shell.
+#[derive(Debug, Default)]
+struct DeviceState {
+    /// The address the member set in the platform's settings, offered on
+    /// the sign-in screen. Only a suggestion: signing in still goes
+    /// through the browser.
+    suggested_address: Option<String>,
+    /// Why local workspaces cannot be used here, if so: on iOS, when their
+    /// directory could not be given complete file protection.
+    local_unavailable: Option<String>,
 }
 
 impl Shell {
@@ -86,6 +106,43 @@ impl Shell {
             controller,
             assets,
             directory: directory.into(),
+            owner: Arc::new(local::NoOwnerCheck),
+            device: Arc::new(RwLock::new(DeviceState::default())),
+            local_changed: None,
+        }
+    }
+
+    /// Calls `listener` after a local workspace is created or deleted, as
+    /// the phone's diagnostics count them.
+    pub fn on_local_change(mut self, listener: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.local_changed = Some(listener);
+        self
+    }
+
+    /// The platform's owner check. Without one, deleting a local workspace
+    /// is refused.
+    pub fn with_owner_check(mut self, owner: Arc<dyn local::OwnerCheck>) -> Self {
+        self.owner = owner;
+        self
+    }
+
+    /// The workspace address from the platform's settings, suggested on
+    /// the sign-in screen; `None` or blank suggests nothing.
+    pub fn suggest_address(&self, address: Option<&str>) {
+        let address = address
+            .map(str::trim)
+            .filter(|address| !address.is_empty() && address.len() <= 2048)
+            .map(str::to_owned);
+        if let Ok(mut device) = self.device.write() {
+            device.suggested_address = address;
+        }
+    }
+
+    /// Local workspaces cannot be used on this device, for `reason`: they
+    /// are listed, but not created, opened or deleted.
+    pub fn local_unavailable(&self, reason: impl Into<String>) {
+        if let Ok(mut device) = self.device.write() {
+            device.local_unavailable = Some(reason.into());
         }
     }
 
@@ -98,6 +155,20 @@ impl Shell {
         let path = request.uri().path().to_owned();
         if path == SESSION_PATH {
             return secure(no_store(self.session(request).await));
+        }
+        if path == local::LOCAL_PATH || path.starts_with("/api/device/local/") {
+            let unavailable = self
+                .device
+                .read()
+                .ok()
+                .and_then(|device| device.local_unavailable.clone());
+            let routes = local::LocalRoutes {
+                controller: &self.controller,
+                owner: self.owner.as_ref(),
+                unavailable,
+                changed: self.local_changed.as_deref(),
+            };
+            return secure(no_store(routes.respond(request).await));
         }
         if path == "/api" || path.starts_with("/api/") {
             // The route message (ADR 0034 §9) stays on the device: nothing
@@ -206,7 +277,16 @@ impl Shell {
             Method::DELETE => controller.sign_out().await,
             _ => return plain(StatusCode::METHOD_NOT_ALLOWED),
         }
-        json_response(StatusCode::OK, &json!(controller.status().await))
+        let mut status = json!(controller.status().await);
+        if let Some(address) = self
+            .device
+            .read()
+            .ok()
+            .and_then(|device| device.suggested_address.clone())
+        {
+            status["suggested_address"] = Value::String(address);
+        }
+        json_response(StatusCode::OK, &status)
     }
 }
 

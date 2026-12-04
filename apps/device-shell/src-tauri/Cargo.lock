@@ -869,6 +869,7 @@ dependencies = [
  "device-keystore",
  "device-push",
  "device-route-probe",
+ "device-system",
  "http",
  "keyring",
  "open",
@@ -883,6 +884,16 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "device-system"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]
