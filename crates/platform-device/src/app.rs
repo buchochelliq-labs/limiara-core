@@ -1574,8 +1574,13 @@ impl Controller {
             };
             (active.generation, active.session.clone())
         };
-        match tokio::time::timeout(budget, session.refresh()).await {
-            Ok(Err(AuthError::WipeRequired | AuthError::InvalidGrant(_))) => {
+        // The budget bounds the wait, never the refresh: once the server
+        // has rotated the token the new one must be kept, or the spent one
+        // would be sent next and revoke the device. The task runs on after
+        // the budget, and the session stores what it gets.
+        let refresh = tokio::spawn(async move { session.refresh().await });
+        match tokio::time::timeout(budget, refresh).await {
+            Ok(Ok(Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)))) => {
                 self.wipe(generation, WIPED).await;
                 Ok(WakeOutcome::Wiped)
             }

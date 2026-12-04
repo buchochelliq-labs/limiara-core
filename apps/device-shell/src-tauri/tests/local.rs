@@ -323,6 +323,30 @@ async fn the_settings_for_local_workspaces_reach_the_app() {
     }
 }
 
+/// Creating, opening and closing a local workspace answer the same status
+/// as the session route, preferences included: the app replaces its status
+/// with the answer, so a reminder the member turned off stays off.
+#[tokio::test]
+async fn local_actions_answer_the_member_preferences() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path());
+    shell.remind_no_backup(false);
+    shell.default_owner_name(Some("Ada Lovelace"));
+    let created = send(
+        &shell,
+        "POST",
+        "/api/device/local",
+        Some(json!({"name": "Notes", "owner_name": "Ada Lovelace"})),
+    )
+    .await;
+    let status = json_body(&created);
+    assert_eq!(status["phase"], "local");
+    assert_eq!(status["remind_no_backup"], false, "{status}");
+    assert_eq!(status["default_owner_name"], "Ada Lovelace");
+    let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert_eq!(status, session);
+}
+
 #[test]
 fn the_storage_figure_counts_every_file_under_the_workspaces() {
     let directory = tempfile::tempdir().expect("dir");

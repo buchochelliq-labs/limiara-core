@@ -502,6 +502,81 @@ async fn a_held_wake_still_wipes_a_revoked_device() {
     assert_eq!(syncs.load(Ordering::SeqCst), 0, "synced on battery");
 }
 
+/// A held wake's budget bounds how long it waits, never the refresh
+/// itself: a rotation the server has made is kept even when its answer
+/// comes after the budget, so the spent token is never sent again (which
+/// would revoke the device).
+#[tokio::test]
+async fn a_held_wake_keeps_a_rotation_that_outlasts_its_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let workspace = Uuid::now_v7();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let app = axum::Router::new().route(
+        "/oauth/token",
+        post(move || {
+            let counted = counted.clone();
+            async move {
+                let call = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                // The held loop's first check answers at once; the wake's
+                // refresh answers after its budget.
+                if call > 1 {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                }
+                axum::Json(serde_json::json!({
+                    "access_token": format!("access-{call}"),
+                    "refresh_token": format!("refresh-{call}"),
+                    "token_type": "Bearer",
+                    "expires_in": 900,
+                    "workspace_id": workspace,
+                    "device_id": Uuid::now_v7(),
+                    "offline_limit_seconds": 3_600,
+                }))
+            }
+        }),
+    );
+    let address = serve(app).await;
+
+    let directory = tempfile::tempdir().expect("dir");
+    let (controller, vault) = controller_on(
+        directory.path(),
+        stored(format!("http://{address}"), workspace),
+        "ios",
+    )
+    .await;
+    controller.set_sync_only_while_charging(true);
+    controller.set_power(false);
+    controller.resume().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        vault
+            .load()
+            .await
+            .expect("vault")
+            .expect("session")
+            .refresh_token,
+        "refresh-1"
+    );
+
+    assert_eq!(
+        controller.wake(Duration::from_millis(100)).await,
+        Ok(platform_device::app::WakeOutcome::Held)
+    );
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        vault
+            .load()
+            .await
+            .expect("vault")
+            .expect("session")
+            .refresh_token,
+        "refresh-2",
+        "the rotation the server made was dropped"
+    );
+}
+
 async fn serve(app: axum::Router) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

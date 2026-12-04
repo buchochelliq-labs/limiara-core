@@ -61,6 +61,8 @@ impl OwnerCheck for NoOwnerCheck {
 
 /// The parts of the shell the routes need.
 pub(crate) struct LocalRoutes<'a> {
+    /// Answers the status after an action, as the session route does.
+    pub shell: &'a crate::Shell,
     pub controller: &'a Controller,
     pub owner: &'a dyn OwnerCheck,
     /// Why local workspaces cannot be used on this device, if so.
@@ -195,7 +197,7 @@ impl LocalRoutes<'_> {
     }
 
     async fn status(&self) -> Response<Vec<u8>> {
-        crate::json_response(StatusCode::OK, &json!(self.controller.status().await))
+        crate::json_response(StatusCode::OK, &self.shell.status().await)
     }
 }
 

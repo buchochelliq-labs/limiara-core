@@ -268,6 +268,7 @@ impl Shell {
                 .ok()
                 .and_then(|device| device.local_unavailable.clone());
             let routes = local::LocalRoutes {
+                shell: self,
                 controller: &self.controller,
                 owner: self.owner.as_ref(),
                 unavailable,
@@ -382,7 +383,15 @@ impl Shell {
             Method::DELETE => controller.sign_out().await,
             _ => return plain(StatusCode::METHOD_NOT_ALLOWED),
         }
-        let mut status = json!(controller.status().await);
+        json_response(StatusCode::OK, &self.status().await)
+    }
+
+    /// The controller's status with what the shell adds: the suggested
+    /// address and the member's preferences. The session route and the
+    /// local-workspace actions answer it alike, since the app replaces its
+    /// status with whichever it gets.
+    pub(crate) async fn status(&self) -> Value {
+        let mut status = json!(self.controller.status().await);
         if let Ok(device) = self.device.read() {
             if let Some(address) = &device.suggested_address {
                 status["suggested_address"] = Value::String(address.clone());
@@ -392,7 +401,7 @@ impl Shell {
             }
             status["remind_no_backup"] = Value::Bool(device.remind_no_backup);
         }
-        json_response(StatusCode::OK, &status)
+        status
     }
 }
 
