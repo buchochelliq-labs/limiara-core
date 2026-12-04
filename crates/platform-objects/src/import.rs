@@ -298,6 +298,25 @@ impl ObjectService {
         Ok(object)
     }
 
+    /// The object's record sequence: the last public-id sequence the
+    /// engine issued or an import raised it to, purged records' included,
+    /// so a migration handing the object back never issues one again. Only
+    /// the kernel's migrator may read it.
+    pub async fn imported_record_sequence(&self, api_name: &str) -> Result<u64, ObjectError> {
+        if !self.caller().is_migrator() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let object = tx
+            .object_by_api_name(api_name)
+            .await?
+            .ok_or(ObjectError::NotFound)?;
+        // Raising to zero changes nothing and answers the sequence.
+        let sequence = tx.raise_record_sequence(object.id, 0).await?;
+        tx.commit().await?;
+        Ok(sequence)
+    }
+
     /// The records among `ids`, in any state and as stored, for a
     /// migration to compare with the source; ids that are not records are
     /// left out. Only the kernel's migrator may read them.

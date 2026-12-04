@@ -2637,6 +2637,18 @@ async fn custom_fields(
 /// Projects the workspace's Contacts events into the activity timeline, as
 /// the worker does: each through the timeline consumer, with its inbox
 /// marker. Stores without the worker pass `None`.
+/// The workspace's audit entries with an action, read from its store:
+/// each one's actor and metadata.
+pub type Audits = Arc<
+    dyn Fn(
+            Uuid,
+            &'static str,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Vec<(Option<Uuid>, serde_json::Value)>> + Send>,
+        > + Send
+        + Sync,
+>;
+
 pub type Project = Option<
     Arc<
         dyn Fn(Uuid) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
@@ -3041,6 +3053,7 @@ pub async fn rollback(
     objects: Arc<dyn ObjectStore>,
     tenant: Uuid,
     project: Project,
+    audits: Audits,
 ) {
     let member = Uuid::now_v7();
     install(&objects, tenant, member).await;
@@ -3087,10 +3100,14 @@ pub async fn rollback(
         ObjectCaller::new(
             tenant,
             member,
-            [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            [
+                OBJECTS_MANAGE_PERMISSION,
+                RECORDS_MODIFY_ALL_PERMISSION,
+                "hr.salary.read",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
             Vec::new(),
         ),
     );
@@ -3107,6 +3124,20 @@ pub async fn rollback(
         )
         .await
         .expect("a field Contacts cannot hold");
+    // A field the engine hides behind its own permission: Contacts shows
+    // every custom field to whoever reads custom fields, so it cannot go
+    // back without widening who sees it.
+    admin
+        .create_field(
+            PERSON,
+            CreateField {
+                read_permission: Some("hr.salary.read".into()),
+                ..engine_field("salary", FieldType::Number)
+            },
+            edit,
+        )
+        .await
+        .expect("a restricted field");
     let served = admin
         .get_record(PERSON, &ada.public_id, true)
         .await
@@ -3130,6 +3161,7 @@ pub async fn rollback(
                 "platform.contacts:last_name": "Newcomb",
                 "platform.contacts:first_name": "Dan",
                 "custom:nickname": "Danny",
+                "custom:salary": 5000,
             })
             .as_object()
             .expect("an object"),
@@ -3153,10 +3185,25 @@ pub async fn rollback(
         )
         .await
         .expect("a budget");
+    // Created on the engine and then purged there: the highest id it
+    // issued, which Contacts must never issue again.
+    let pia = admin
+        .create_record(
+            PERSON,
+            json!({
+                "platform.contacts:last_name": "Gone",
+                "platform.contacts:first_name": "Pia",
+            })
+            .as_object()
+            .expect("an object"),
+            edit,
+        )
+        .await
+        .expect("created on the engine");
     // Purged on the engine: gone for good.
     let migrator = ObjectService::new(objects.clone(), ObjectCaller::migrator(tenant, member));
     migrator
-        .remove_imported_records(PERSON, &[cara.id], edit)
+        .remove_imported_records(PERSON, &[cara.id, pia.id], edit)
         .await
         .expect("purged");
 
@@ -3164,12 +3211,20 @@ pub async fn rollback(
     match migration.rollback(false).await {
         Err(MigrationError::RollbackLossy(losses)) => assert_eq!(
             losses,
-            vec![Loss {
-                object: ORGANISATION,
-                field: "custom:budget".into(),
-                reason: LOSS_NO_DEFINITION,
-                records: 1,
-            }]
+            vec![
+                Loss {
+                    object: ORGANISATION,
+                    field: "custom:budget".into(),
+                    reason: LOSS_NO_DEFINITION,
+                    records: 1,
+                },
+                Loss {
+                    object: PERSON,
+                    field: "custom:salary".into(),
+                    reason: LOSS_RESTRICTED,
+                    records: 1,
+                },
+            ]
         ),
         other => panic!("refused with the losses: {other:?}"),
     }
@@ -3204,8 +3259,8 @@ pub async fn rollback(
     );
     assert_eq!(report.organisations, 1, "{report:?}");
     assert_eq!(report.people, 2, "ada and dan: {report:?}");
-    assert_eq!(report.deleted, 1, "cara: {report:?}");
-    assert_eq!(report.losses.len(), 1, "{report:?}");
+    assert_eq!(report.purged, 1, "cara: {report:?}");
+    assert_eq!(report.losses.len(), 2, "{report:?}");
     assert_eq!(phase(&migration).await, EngineMigrationPhase::Legacy);
     let state = migration.state().await.expect("state").expect("kept");
     assert!(state.cutover_at.is_none() && state.rollback_deadline.is_none());
@@ -3233,6 +3288,11 @@ pub async fn rollback(
         newcomer.custom_fields.get("nickname__c"),
         Some(&json!("Danny"))
     );
+    assert!(
+        !newcomer.custom_fields.contains_key("salary__c"),
+        "a restricted value stays behind: {:?}",
+        newcomer.custom_fields
+    );
     let organisation = tx
         .get_organisation(tenant, &acme.public_id, true)
         .await
@@ -3242,11 +3302,12 @@ pub async fn rollback(
         "the budget had nowhere to go: {:?}",
         organisation.custom_fields
     );
-    let purged = tx
-        .get_person(tenant, &cara.public_id, true)
-        .await
-        .expect("cara, kept");
-    assert!(purged.deleted_at.is_some(), "in the recycle bin");
+    // Purged on the engine, so purged here too: not in the recycle bin,
+    // where anyone could restore it and its retention would start again.
+    assert!(matches!(
+        tx.get_person(tenant, &cara.public_id, true).await,
+        Err(ContactsError::NotFound)
+    ));
     let kept = tx
         .get_person(tenant, &untouched.public_id, true)
         .await
@@ -3280,7 +3341,20 @@ pub async fn rollback(
             .sequence()
             .expect("a server id")
     };
-    assert!(sequence(&next.public_id) > sequence(&dan.public_id));
+    assert!(
+        sequence(&next.public_id) > sequence(&pia.public_id),
+        "{} after the purged {}",
+        next.public_id,
+        pia.public_id
+    );
+    // One audit entry names who rolled back and the losses they accepted.
+    let entries = audits(tenant, ROLLED_BACK_ACTION).await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let (actor, metadata) = &entries[0];
+    assert_eq!(*actor, Some(member));
+    assert_eq!(metadata["accept_losses"], json!(false), "{metadata}");
+    assert_eq!(metadata["losses"].as_array().map(Vec::len), Some(2));
+    assert_eq!(metadata["purged"], json!(1));
     // The engine objects sleep, their records kept for a later migration.
     assert!(matches!(
         admin.describe(PERSON).await,

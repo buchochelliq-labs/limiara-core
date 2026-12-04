@@ -288,15 +288,14 @@ pub trait ContactsTx: Send {
         tenant_id: Uuid,
         organisation: &Organisation,
     ) -> Result<(), ContactsError>;
-    /// Moves the records of `target` among `ids` into the recycle bin at
-    /// `at`, a new version each, for records the engine no longer holds.
-    /// Records already there are left alone. Returns how many moved.
-    async fn restore_deleted(
+    /// Deletes for good the records of `target` among `ids`, the ones the
+    /// engine purged, as the recycle-bin purge does: people lose a link to
+    /// a deleted organisation first. Returns how many went.
+    async fn remove_purged(
         &mut self,
         tenant_id: Uuid,
         target: ContactCustomFieldTarget,
         ids: &[Uuid],
-        at: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, ContactsError>;
     /// Writes a definition as the engine holds it, by id: creates it or
     /// replaces every column. Writes no evidence.
@@ -314,6 +313,19 @@ pub trait ContactsTx: Send {
         construct: &str,
         at_least: i64,
     ) -> Result<(), ContactsError>;
+
+    /// The workspace's migration state, locked until the transaction ends
+    /// so no other step changes it meanwhile: on PostgreSQL the row is
+    /// locked for update; on SQLite the transaction already holds the
+    /// workspace's write lock.
+    async fn lock_engine_migration(
+        &mut self,
+        tenant_id: Uuid,
+    ) -> Result<Option<EngineMigration>, ContactsError>;
+
+    /// Appends an audit entry with no event, for a step that announces
+    /// nothing, such as a rollback.
+    async fn append_audit(&mut self, audit: &AuditEvent) -> Result<(), ContactsError>;
 
     /// Admits a write to the old store in this transaction, or answers
     /// `Migrating` when the workspace's writes are frozen or the engine

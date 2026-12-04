@@ -5,8 +5,9 @@
 //! an administrator may hand the workspace back to the Contacts store. The
 //! losses are worked out first, while the engine still serves the
 //! workspace: values in engine custom fields Contacts cannot hold, such as
-//! a lookup added after cutover. A rollback with any is refused with the
-//! list unless the administrator accepts it.
+//! a lookup added after cutover, or cannot hide as the engine does, such
+//! as a field with a read permission of its own. A rollback with any is
+//! refused with the list unless the administrator accepts it.
 //!
 //! The rollback then freezes Contacts (`503 contacts.migrating`) and puts
 //! the engine objects back to sleep, so nothing writes to either side. It
@@ -17,12 +18,17 @@
 //!
 //! The copy back writes, by internal id and without events: the custom
 //! field definitions as the engine holds them; every record the engine
-//! changed since cutover, organisations first; the recycle bin for records
-//! the engine purged; and the public-id counters past every id the engine
-//! issued. The workspace then goes back to `legacy`. Engine records, their
-//! history, owners and shares stay with the sleeping objects, so a later
-//! migration picks them up. Each step can be repeated, so a rollback
-//! stopped part way is finished by running it again, whatever the window.
+//! changed since cutover, organisations first; the deletion for good of
+//! records the engine purged, so none returns past its retention; and the
+//! public-id counters past every id the engine issued. The workspace then
+//! goes back to `legacy`, and one audit entry names who rolled back and
+//! the losses accepted. Engine records, their history, owners and shares
+//! stay with the sleeping objects, so a later migration picks them up.
+//! Every write holds the migration state locked and checks it is the one
+//! the rollback set, so a second run or a cutover cannot interleave. Each
+//! step can be repeated, so a rollback stopped while writing is finished
+//! by running it again, whatever the window; one stopped before writing
+//! is not resumed after the window.
 //!
 //! Reads answer from the Contacts store while the rollback runs, as it
 //! stood at cutover and as far as the copy has come.
@@ -32,10 +38,13 @@ use crate::cutover::{checkpoint_of, CONTACTS_PLUGIN};
 use crate::{Migration, MigrationError, ORGANISATION, PERSON};
 use chrono::{DateTime, Utc};
 use contacts_plugin::engine::{organisation_from_record, person_from_record, Definitions};
-use contacts_plugin::store::Actor;
+use contacts_plugin::store::{Actor, ContactsTx};
 use contacts_plugin::{
-    ContactCustomFieldDefinition, ContactCustomFieldTarget, EngineMigration, EngineMigrationPhase,
+    ContactCustomFieldDefinition, ContactCustomFieldTarget, ContactsError, EngineMigration,
+    EngineMigrationPhase, ORGANISATIONS_CUSTOM_FIELDS_READ_PERMISSION,
+    PEOPLE_CUSTOM_FIELDS_READ_PERMISSION,
 };
+use platform_audit::AuditEvent;
 use platform_id::PublicId;
 use platform_objects::import::IMPORT_BATCH_MAX;
 use platform_objects::{MutationContext, ObjectCaller, ObjectService, Record};
@@ -59,8 +68,8 @@ pub struct ReversalReport {
     /// Records the engine changed since cutover, written back.
     pub organisations: u64,
     pub people: u64,
-    /// Records the engine purged, moved to the recycle bin.
-    pub deleted: u64,
+    /// Records the engine purged, deleted for good here too.
+    pub purged: u64,
     /// Custom field definitions written back.
     pub definitions: u64,
     /// The losses the administrator accepted.
@@ -76,18 +85,24 @@ pub struct Loss {
     pub object: &'static str,
     /// The engine field, `custom:badge`.
     pub field: String,
-    /// [`LOSS_NO_DEFINITION`] or [`LOSS_REPLACED`].
+    /// [`LOSS_NO_DEFINITION`], [`LOSS_REPLACED`] or [`LOSS_RESTRICTED`].
     pub reason: &'static str,
     /// Records changed since cutover that hold a value in it.
     pub records: u64,
 }
 
+/// The audit action a completed rollback records.
+pub const ROLLED_BACK_ACTION: &str = "contacts.migration.rolled_back";
 /// The field has no Contacts definition to hold its values: its type has
 /// no Contacts counterpart, or it is no longer in service on the engine.
 pub const LOSS_NO_DEFINITION: &str = "no_definition";
 /// The Contacts definition of that name is another field, which the
 /// engine replaced after cutover.
 pub const LOSS_REPLACED: &str = "replaced";
+/// The engine field's read permission is not the Contacts permission
+/// every custom field shares, so Contacts could not hide its values from
+/// those the field hides them from.
+pub const LOSS_RESTRICTED: &str = "restricted";
 
 /// What one look over the engine found.
 #[derive(Debug, Default)]
@@ -98,6 +113,9 @@ struct Plan {
     kept: BTreeMap<&'static str, BTreeSet<String>>,
     /// Per object, v1 names whose values go nowhere, with the reason.
     dropped: BTreeMap<&'static str, BTreeMap<String, &'static str>>,
+    /// Per object, v1 names of fields whose values the engine hides
+    /// behind a read permission of their own.
+    restricted: BTreeMap<&'static str, BTreeSet<String>>,
     losses: Vec<Loss>,
     engine: Definitions,
 }
@@ -106,34 +124,16 @@ impl Migration {
     /// Rolls the workspace back. Before cutover it abandons the copy
     /// ([`Migration::abandon`]). After it, within the window, it hands the
     /// workspace back to the Contacts store, accepting the losses listed
-    /// in a refusal only with `accept_losses`; a rollback stopped part way
-    /// goes on whatever the window.
+    /// in a refusal only with `accept_losses`; a rollback stopped while
+    /// writing goes on whatever the window.
     pub async fn rollback(&self, accept_losses: bool) -> Result<RollbackOutcome, MigrationError> {
         let Some(state) = self.state().await? else {
             return Ok(RollbackOutcome::Abandoned(self.abandon().await?));
         };
         let checkpoint = checkpoint_of(&state)?;
-        let state = match state.phase {
-            EngineMigrationPhase::Engine => {
-                if state
-                    .rollback_deadline
-                    .is_some_and(|deadline| Utc::now() > deadline)
-                {
-                    return Err(MigrationError::RollbackClosed);
-                }
-                let cutover_at = state.cutover_at.ok_or(MigrationError::State)?;
-                // Refused while the engine still serves the workspace, so a
-                // rollback with losses nobody accepted changes nothing.
-                let plan = self.plan(cutover_at).await?;
-                if !plan.losses.is_empty() && !accept_losses {
-                    return Err(MigrationError::RollbackLossy(plan.losses));
-                }
-                self.with_phase(&state, EngineMigrationPhase::Frozen, |checkpoint| {
-                    checkpoint.rolling_back = true;
-                })
-                .await?
-            }
-            EngineMigrationPhase::Frozen if checkpoint.rolling_back => state,
+        match state.phase {
+            EngineMigrationPhase::Engine => {}
+            EngineMigrationPhase::Frozen if checkpoint.rolling_back => {}
             // A freeze before the cutover's verification passed is still a
             // copy: abandoning it lets writes resume.
             EngineMigrationPhase::Frozen if !checkpoint.cutover_verified => {
@@ -147,16 +147,32 @@ impl Migration {
             | EngineMigrationPhase::Copied => {
                 return Ok(RollbackOutcome::Abandoned(self.abandon().await?));
             }
-        };
+        }
         let cutover_at = state.cutover_at.ok_or(MigrationError::State)?;
-        let correlation = MutationContext::new(Uuid::now_v7());
-        let installer = ObjectService::new(
-            self.objects.clone(),
-            ObjectCaller::plugin_installer(self.tenant, self.actor, CONTACTS_PLUGIN),
-        );
-        let slept = installer
-            .sleep_plugin_objects(CONTACTS_PLUGIN, &[PERSON, ORGANISATION], correlation)
-            .await?;
+        // Only a rollback already writing goes on past the window; one that
+        // stopped before is cancelled by running the cutover again.
+        if !checkpoint.rollback_writing
+            && state
+                .rollback_deadline
+                .is_some_and(|deadline| Utc::now() > deadline)
+        {
+            return Err(MigrationError::RollbackClosed);
+        }
+        let state = if state.phase == EngineMigrationPhase::Engine {
+            // Refused while the engine still serves the workspace, so a
+            // rollback with losses nobody accepted changes nothing.
+            let plan = self.plan(cutover_at).await?;
+            if !plan.losses.is_empty() && !accept_losses {
+                return Err(MigrationError::RollbackLossy(plan.losses));
+            }
+            self.with_phase(&state, EngineMigrationPhase::Frozen, |checkpoint| {
+                checkpoint.rolling_back = true;
+            })
+            .await?
+        } else {
+            state
+        };
+        let (state, slept) = self.sleep_objects(&state).await?;
         // Nothing writes to either side now; the engine served writes until
         // the sleep, so the losses are worked out again before writing.
         let plan = self.plan(cutover_at).await?;
@@ -177,24 +193,29 @@ impl Migration {
             slept,
             ..ReversalReport::default()
         };
-        report.definitions = self.restore_definitions(&plan).await?;
+        report.definitions = self.restore_definitions(&state, &plan).await?;
         let (organisations, purged_organisations) = self
-            .restore_records(ORGANISATION, cutover_at, &plan)
+            .restore_records(&state, ORGANISATION, cutover_at, &plan)
             .await?;
-        let (people, purged_people) = self.restore_records(PERSON, cutover_at, &plan).await?;
+        let (people, purged_people) = self
+            .restore_records(&state, PERSON, cutover_at, &plan)
+            .await?;
         report.organisations = organisations;
         report.people = people;
         let now = Utc::now();
         let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
+        self.hold(&mut tx, &state).await?;
+        // People first: purging an organisation unlinks its people, and
+        // those already gone need no unlinking.
         for (target, purged) in [
+            (ContactCustomFieldTarget::Person, &purged_people),
             (
                 ContactCustomFieldTarget::Organisation,
                 &purged_organisations,
             ),
-            (ContactCustomFieldTarget::Person, &purged_people),
         ] {
             for batch in purged.chunks(IMPORT_BATCH_MAX) {
-                report.deleted += tx.restore_deleted(self.tenant, target, batch, now).await?;
+                report.purged += tx.remove_purged(self.tenant, target, batch).await?;
             }
         }
         let legacy = EngineMigration {
@@ -208,8 +229,74 @@ impl Migration {
         };
         tx.save_engine_migration(self.tenant, &legacy, Some(state.version))
             .await?;
+        tx.append_audit(&AuditEvent::new(
+            Some(self.tenant),
+            Some(self.actor),
+            ROLLED_BACK_ACTION,
+            format!("plugin:{CONTACTS_PLUGIN}"),
+            json!({
+                "cutover_at": cutover_at,
+                "accept_losses": accept_losses,
+                "losses": report.losses,
+                "organisations": report.organisations,
+                "people": report.people,
+                "purged": report.purged,
+                "definitions": report.definitions,
+                "slept": report.slept,
+            }),
+        ))
+        .await?;
         tx.commit().await?;
         Ok(RollbackOutcome::Reversed(report))
+    }
+
+    /// Puts the objects back to sleep while the migration state is
+    /// locked, so a cutover cannot return the workspace to the engine in
+    /// between, and moves the state on so one that read it before fails.
+    async fn sleep_objects(
+        &self,
+        state: &EngineMigration,
+    ) -> Result<(EngineMigration, Vec<String>), MigrationError> {
+        let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
+        self.hold(&mut tx, state).await?;
+        let installer = ObjectService::new(
+            self.objects.clone(),
+            ObjectCaller::plugin_installer(self.tenant, self.actor, CONTACTS_PLUGIN),
+        );
+        let slept = installer
+            .sleep_plugin_objects(
+                CONTACTS_PLUGIN,
+                &[PERSON, ORGANISATION],
+                MutationContext::new(Uuid::now_v7()),
+            )
+            .await?;
+        let moved = EngineMigration {
+            updated_at: Utc::now(),
+            ..state.clone()
+        };
+        let state = tx
+            .save_engine_migration(self.tenant, &moved, Some(state.version))
+            .await?;
+        tx.commit().await?;
+        Ok((state, slept))
+    }
+
+    /// Locks the migration state for the rest of `tx` and checks it is
+    /// still `state`: a rollback another run finished, or a cutover that
+    /// cancelled this one, stops it before it writes.
+    async fn hold(
+        &self,
+        tx: &mut Box<dyn ContactsTx>,
+        state: &EngineMigration,
+    ) -> Result<(), MigrationError> {
+        let current = tx
+            .lock_engine_migration(self.tenant)
+            .await?
+            .ok_or(MigrationError::State)?;
+        if current.version != state.version {
+            return Err(ContactsError::VersionConflict.into());
+        }
+        Ok(())
     }
 
     /// Works out what goes back and what is lost, reading the engine as
@@ -225,6 +312,30 @@ impl Migration {
             ],
         );
         let mut plan = Plan::default();
+        for (object, definition, shared) in [
+            (
+                ORGANISATION,
+                &organisation,
+                ORGANISATIONS_CUSTOM_FIELDS_READ_PERMISSION,
+            ),
+            (PERSON, &person, PEOPLE_CUSTOM_FIELDS_READ_PERMISSION),
+        ] {
+            plan.restricted.insert(
+                object,
+                definition
+                    .fields
+                    .iter()
+                    .filter(|field| {
+                        field
+                            .read_permission
+                            .as_deref()
+                            .is_some_and(|permission| permission != shared)
+                    })
+                    .filter_map(|field| field.api_name.strip_prefix("custom:"))
+                    .map(|name| format!("{name}__c"))
+                    .collect(),
+            );
+        }
         let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
         for (object, target) in [
             (ORGANISATION, ContactCustomFieldTarget::Organisation),
@@ -283,8 +394,13 @@ impl Migration {
         Ok(plan)
     }
 
-    async fn restore_definitions(&self, plan: &Plan) -> Result<u64, MigrationError> {
+    async fn restore_definitions(
+        &self,
+        state: &EngineMigration,
+        plan: &Plan,
+    ) -> Result<u64, MigrationError> {
         let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
+        self.hold(&mut tx, state).await?;
         for definition in &plan.definitions {
             tx.restore_definition(self.tenant, definition).await?;
         }
@@ -294,10 +410,11 @@ impl Migration {
 
     /// Writes back the records of `object` the engine changed since
     /// cutover and raises its public-id counter past every id the engine
-    /// holds. Returns how many went back, and the ids of the Contacts
+    /// issued, purged records' included. Returns how many went back, and the ids of the Contacts
     /// records the engine no longer holds.
     async fn restore_records(
         &self,
+        state: &EngineMigration,
         object: &'static str,
         cutover_at: DateTime<Utc>,
         plan: &Plan,
@@ -308,6 +425,7 @@ impl Migration {
         for batch in ids.chunks(IMPORT_BATCH_MAX) {
             let records = self.engine.imported_records(batch).await?;
             let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
+            self.hold(&mut tx, state).await?;
             for record in records {
                 if let Some(sequence) = PublicId::parse(&record.public_id)
                     .ok()
@@ -338,9 +456,13 @@ impl Migration {
         } else {
             "organisation"
         };
+        let issued = self.engine.imported_record_sequence(object).await?;
+        let last_sequence =
+            last_sequence.max(i64::try_from(issued).map_err(|_| MigrationError::State)?);
         let held: BTreeSet<Uuid> = ids.into_iter().collect();
         let mut purged = Vec::new();
         let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
+        self.hold(&mut tx, state).await?;
         tx.raise_public_id_counter(self.tenant, construct, last_sequence)
             .await?;
         let mut after = None;
@@ -382,6 +504,13 @@ impl Plan {
 
     /// Why the values of `name` cannot go back, if they cannot.
     fn lost(&self, object: &str, name: &str) -> Option<&'static str> {
+        if self
+            .restricted
+            .get(object)
+            .is_some_and(|restricted| restricted.contains(name))
+        {
+            return Some(LOSS_RESTRICTED);
+        }
         if let Some(reason) = self.dropped.get(object).and_then(|map| map.get(name)) {
             return Some(reason);
         }

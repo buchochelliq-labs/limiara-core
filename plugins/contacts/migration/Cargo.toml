@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 contacts-plugin.workspace = true
+platform-audit.workspace = true
 platform-id.workspace = true
 platform-objects.workspace = true
 serde.workspace = true

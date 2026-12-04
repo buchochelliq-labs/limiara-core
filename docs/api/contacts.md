@@ -299,14 +299,17 @@ contacts.migration_phase`.
 Until the workspace's `rollback_deadline`, 30 days after cutover, `rollback`
 hands an `engine` workspace back to Contacts' own store:
 
-1. **Work out the losses.** Values Contacts cannot hold are listed: those in
-   an engine custom field whose type has no Contacts counterpart or which is
-   no longer in service (`no_definition`), and those in a field that replaced
-   a Contacts definition of the same name after cutover (`replaced`). Each
-   loss names the object, the field and how many records changed since
-   cutover hold a value in it. With any, the rollback answers `409
-   contacts.migration_rollback_lossy` and changes nothing, unless the request
-   sets `accept_losses`.
+1. **Work out the losses.** Values Contacts cannot hold, or cannot hide as
+   the engine does, are listed: those in an engine custom field whose type
+   has no Contacts counterpart or which is no longer in service
+   (`no_definition`); those in a field that replaced a Contacts definition
+   of the same name after cutover (`replaced`); and those in a field with a
+   read permission other than the one every Contacts custom field shares
+   (`restricted`), since Contacts would show them to everyone who reads
+   custom fields. Each loss names the object, the field and how many
+   records changed since cutover hold a value in it. With any, the rollback
+   answers `409 contacts.migration_rollback_lossy` and changes nothing,
+   unless the request sets `accept_losses`.
 2. **Freeze.** Writes answer `503 contacts.migrating` and the engine objects
    go back to sleep, so neither side changes. The losses are worked out
    again, since the engine served writes until then; should there be new
@@ -316,18 +319,26 @@ hands an `engine` workspace back to Contacts' own store:
 3. **Copy back.** By internal id, and without events: the custom field
    definitions as the engine holds them; every record the engine changed
    since cutover, organisations first, with its version and stamps; the
-   recycle bin for Contacts records the engine purged; and the public-id
-   counters past every id the engine issued, so none is issued twice.
-4. The phase returns to `legacy`, and writes resume on Contacts' store.
+   deletion for good of Contacts records the engine purged (they are not
+   put in the recycle bin, where they could be restored); and the public-id
+   counters past every id the engine issued, purged records' included, so
+   none is issued twice.
+4. The phase returns to `legacy`, writes resume on Contacts' store, and a
+   `contacts.migration.rolled_back` audit entry records who rolled back,
+   whether losses were accepted, which, and what was written.
 
-The report (`"kind": "reversed"`) counts the organisations, people,
-definitions and deleted records written back, with the losses accepted and
-the objects put to sleep. Once copying back has started, `cutover` answers
-`409 contacts.migration_phase` and `rollback` finishes it, whatever the
-deadline. While the rollback runs, reads answer from Contacts' store as it
-stood at cutover and as far as the copy has come. Engine records, their
-history, owners and shares stay with the sleeping objects, so moving the
-workspace again later copies only what differs.
+The report (`"kind": "reversed"`) counts the organisations, people and
+definitions written back and the records purged, with the losses accepted
+and the objects put to sleep. Once copying back has started, `cutover`
+answers `409 contacts.migration_phase` and `rollback` finishes it, whatever
+the deadline; a rollback that stopped before then is not resumed after the
+deadline, and `cutover` returns the workspace to the engine. Every write
+holds the migration state locked and checks it is the rollback's own, so a
+second rollback or a cutover cannot interleave with one. While the rollback
+runs, reads answer from Contacts' store as it stood at cutover and as far
+as the copy has come. Engine records, their history, owners and shares stay
+with the sleeping objects, so moving the workspace again later copies only
+what differs.
 
 ### After cutover
 

@@ -1522,33 +1522,51 @@ impl ContactsTx for SqliteContactsTx {
         Ok(())
     }
 
-    async fn restore_deleted(
+    async fn remove_purged(
         &mut self,
         tenant_id: Uuid,
         target: ContactCustomFieldTarget,
         ids: &[Uuid],
-        at: DateTime<Utc>,
     ) -> Result<u64, ContactsError> {
-        let table = match target {
-            ContactCustomFieldTarget::Person => "p_contacts_people",
-            ContactCustomFieldTarget::Organisation => "p_contacts_organisations",
-        };
-        let at = timestamp(at);
-        let mut moved = 0;
+        let mut removed = 0;
         for id in ids {
-            moved += sqlx::query(&format!(
-                "UPDATE {table} SET deleted_at = ?3, version = version + 1, updated_at = ?3, \
-                   touched_at = ?3 \
-                 WHERE tenant_id = ?1 AND id = ?2 AND deleted_at IS NULL"
+            if target == ContactCustomFieldTarget::Organisation {
+                sqlx::query(
+                    "UPDATE p_contacts_people SET organisation_id = NULL \
+                     WHERE tenant_id = ?1 AND organisation_id = ?2",
+                )
+                .bind(tenant_id.to_string())
+                .bind(id.to_string())
+                .execute(&mut *self.tx)
+                .await?;
+            }
+            let table = match target {
+                ContactCustomFieldTarget::Person => "p_contacts_people",
+                ContactCustomFieldTarget::Organisation => "p_contacts_organisations",
+            };
+            removed += sqlx::query(&format!(
+                "DELETE FROM {table} WHERE tenant_id = ?1 AND id = ?2"
             ))
             .bind(tenant_id.to_string())
             .bind(id.to_string())
-            .bind(&at)
             .execute(&mut *self.tx)
             .await?
             .rows_affected();
         }
-        Ok(moved)
+        Ok(removed)
+    }
+
+    async fn lock_engine_migration(
+        &mut self,
+        tenant_id: Uuid,
+    ) -> Result<Option<EngineMigration>, ContactsError> {
+        // BEGIN IMMEDIATE already holds the workspace file's write lock.
+        self.engine_migration(tenant_id).await
+    }
+
+    async fn append_audit(&mut self, audit: &AuditEvent) -> Result<(), ContactsError> {
+        append_audit(&mut self.tx, audit).await?;
+        Ok(())
     }
 
     async fn restore_definition(

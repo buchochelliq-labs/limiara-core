@@ -424,14 +424,25 @@ impl ContactsTx for PostgresContactsTx {
         repository::restore_organisation(&mut self.tx, tenant_id, organisation).await
     }
 
-    async fn restore_deleted(
+    async fn remove_purged(
         &mut self,
         tenant_id: Uuid,
         target: ContactCustomFieldTarget,
         ids: &[Uuid],
-        at: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, ContactsError> {
-        repository::restore_deleted(&mut self.tx, tenant_id, target, ids, at).await
+        repository::remove_purged(&mut self.tx, tenant_id, target, ids).await
+    }
+
+    async fn lock_engine_migration(
+        &mut self,
+        tenant_id: Uuid,
+    ) -> Result<Option<EngineMigration>, ContactsError> {
+        repository::lock_engine_migration(&mut self.tx, tenant_id).await
+    }
+
+    async fn append_audit(&mut self, audit: &AuditEvent) -> Result<(), ContactsError> {
+        platform_audit::append_in_transaction(&mut self.tx, audit).await?;
+        Ok(())
     }
 
     async fn restore_definition(

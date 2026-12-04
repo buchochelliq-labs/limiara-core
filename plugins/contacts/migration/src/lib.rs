@@ -32,7 +32,10 @@ pub use cutover::{
     ROLLBACK_WINDOW_DAYS,
 };
 
-pub use rollback::{Loss, ReversalReport, RollbackOutcome, LOSS_NO_DEFINITION, LOSS_REPLACED};
+pub use rollback::{
+    Loss, ReversalReport, RollbackOutcome, LOSS_NO_DEFINITION, LOSS_REPLACED, LOSS_RESTRICTED,
+    ROLLED_BACK_ACTION,
+};
 
 pub use catch_up::{
     engine_form, CatchUpReport, FieldDifference, ObjectChanges, ObjectVerification, PassReport,

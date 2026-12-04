@@ -1402,6 +1402,22 @@ pub(crate) async fn engine_migration(
     row.map(engine_migration_from_row).transpose()
 }
 
+/// The workspace's migration state, locked for update until the
+/// transaction ends.
+pub(crate) async fn lock_engine_migration(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> Result<Option<EngineMigration>, ContactsError> {
+    let row: Option<EngineMigrationRow> = sqlx::query_as(
+        "SELECT phase, checkpoint, checksums, cutover_at, rollback_deadline, version, updated_at \
+         FROM p_contacts.engine_migration WHERE tenant_id = $1 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    row.map(engine_migration_from_row).transpose()
+}
+
 /// Share-locks the workspace's migration state row for the rest of the
 /// transaction and answers its phase, so the phase cannot change before the
 /// transaction ends. `None` means the migration has not started.
@@ -1525,30 +1541,33 @@ pub(crate) async fn restore_organisation(
     Ok(())
 }
 
-/// Moves records the engine no longer holds into the recycle bin.
-pub(crate) async fn restore_deleted(
+/// Deletes for good the records the engine purged, unlinking people
+/// from a deleted organisation first, as the recycle-bin purge does.
+pub(crate) async fn remove_purged(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     target: ContactCustomFieldTarget,
     ids: &[Uuid],
-    at: DateTime<Utc>,
 ) -> Result<u64, ContactsError> {
     let sql = match target {
         ContactCustomFieldTarget::Person => {
-            "UPDATE p_contacts.people SET deleted_at = $3, version = version + 1, \
-               updated_at = $3, touched_at = $3 \
-             WHERE tenant_id = $1 AND id = ANY($2) AND deleted_at IS NULL"
+            "DELETE FROM p_contacts.people WHERE tenant_id = $1 AND id = ANY($2)"
         }
         ContactCustomFieldTarget::Organisation => {
-            "UPDATE p_contacts.organisations SET deleted_at = $3, version = version + 1, \
-               updated_at = $3, touched_at = $3 \
-             WHERE tenant_id = $1 AND id = ANY($2) AND deleted_at IS NULL"
+            sqlx::query(
+                "UPDATE p_contacts.people SET organisation_id = NULL \
+                 WHERE tenant_id = $1 AND organisation_id = ANY($2)",
+            )
+            .bind(tenant_id)
+            .bind(ids)
+            .execute(&mut **tx)
+            .await?;
+            "DELETE FROM p_contacts.organisations WHERE tenant_id = $1 AND id = ANY($2)"
         }
     };
     Ok(sqlx::query(sql)
         .bind(tenant_id)
         .bind(ids)
-        .bind(at)
         .execute(&mut **tx)
         .await?
         .rows_affected())

@@ -133,6 +133,10 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             Err(ObjectError::PermissionDenied)
         ));
         assert!(matches!(
+            refused.imported_record_sequence(ORG).await,
+            Err(ObjectError::PermissionDenied)
+        ));
+        assert!(matches!(
             refused.imported_history_ids(&[acme.id]).await,
             Err(ObjectError::PermissionDenied)
         ));

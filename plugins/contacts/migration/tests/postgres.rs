@@ -59,7 +59,24 @@ async fn postgres_workspace() {
         }
     }));
     conformance::cutover(store.clone(), objects.clone(), tenants[2], project.clone()).await;
-    conformance::rollback(store.clone(), objects.clone(), tenants[3], project).await;
+    let audits: conformance::Audits = Arc::new({
+        let migrator = migrator.clone();
+        move |tenant, action| {
+            let migrator = migrator.clone();
+            Box::pin(async move {
+                sqlx::query_as(
+                    "SELECT actor_id, metadata FROM audit_log \
+                     WHERE tenant_id = $1 AND action = $2 ORDER BY occurred_at",
+                )
+                .bind(tenant)
+                .bind(action)
+                .fetch_all(&migrator)
+                .await
+                .expect("audit")
+            })
+        }
+    });
+    conformance::rollback(store.clone(), objects.clone(), tenants[3], project, audits).await;
     // Activity goes in as the worker's projection writes it: in the
     // workspace and the Contacts execution context.
     let write_activity: conformance::WriteActivity = Arc::new(
