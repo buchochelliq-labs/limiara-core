@@ -21,7 +21,11 @@
 //! ADR 0022 §3): the kernel, a plugin's installation, the migrator (G4,
 //! once it lands, through the same system paths), automations, validation
 //! rules, lookup filters and roll-up summaries kept current read and write
-//! every field. Member permissions never bypass it: `records.view_all` and
+//! every field. Their authors are held to their own access instead: an
+//! automation, a validation rule or a lookup filter a member writes may
+//! name only the fields that member reads, and an automation may set only
+//! fields they may change (`ObjectService::authored_objects`). Member
+//! permissions never bypass it: `records.view_all` and
 //! `records.modify_all` widen record access, not field access.
 
 use crate::formula::{FieldRef, Leaf, Node};
@@ -256,6 +260,61 @@ async fn rollup_hidden(
 }
 
 impl ObjectService {
+    /// The objects a formula the caller writes may read: `objects` with the
+    /// fields the caller cannot read removed from each, so an automation,
+    /// a validation rule or a lookup filter that names one is refused as if
+    /// the field did not exist. Those definitions run with every field
+    /// (system context), so without this a member could have one copy a
+    /// hidden value into a field they read, or test it through a rule's
+    /// outcome. Unchanged in system context: a plugin's installation.
+    pub(crate) async fn authored_objects(
+        &self,
+        tx: &mut dyn ObjectTx,
+        objects: BTreeMap<Uuid, ObjectDefinition>,
+    ) -> Result<BTreeMap<Uuid, ObjectDefinition>, ObjectError> {
+        if FieldSecurity::for_caller(self.caller()).is_system() {
+            return Ok(objects);
+        }
+        let access = self.access(tx).await?;
+        let mut visible_objects = BTreeMap::new();
+        for (id, object) in &objects {
+            let hidden = self.hidden_fields(tx, &access, object).await?;
+            visible_objects.insert(*id, visible(object, &hidden));
+        }
+        Ok(visible_objects)
+    }
+
+    /// One object as [`Self::authored_objects`] leaves it.
+    pub(crate) async fn authored_object(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+    ) -> Result<ObjectDefinition, ObjectError> {
+        let mut objects = self
+            .authored_objects(tx, BTreeMap::from([(object.id, object.clone())]))
+            .await?;
+        objects.remove(&object.id).ok_or(ObjectError::Invariant)
+    }
+
+    /// An object an automation of the caller's writes to: as
+    /// [`Self::authored_object`] leaves it, without the fields the caller
+    /// reads but may not change either, since the automation writes as the
+    /// system. Read-only fields stay, for the engine's own refusal.
+    pub(crate) async fn authored_target(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+    ) -> Result<ObjectDefinition, ObjectError> {
+        let mut target = self.authored_object(tx, object).await?;
+        let fields = FieldSecurity::for_caller(self.caller());
+        if !fields.is_system() {
+            target
+                .fields
+                .retain(|field| field.read_only || fields.field(field).edit);
+        }
+        Ok(target)
+    }
+
     /// The API names of `object`'s fields the caller may not read: those
     /// whose read permission they lack, formula fields that read such a
     /// field (on the record, through a lookup, or through another formula

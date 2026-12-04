@@ -21,6 +21,13 @@ fn denied<T: std::fmt::Debug>(result: Result<T, ObjectError>) {
     );
 }
 
+fn invalid<T: std::fmt::Debug>(result: Result<T, ObjectError>, what: &str) {
+    match result {
+        Err(ObjectError::Validation(_)) => {}
+        other => panic!("{what}: expected a validation error, got {other:?}"),
+    }
+}
+
 fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
     serde_json::from_value(value).expect("input")
 }
@@ -38,7 +45,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     }
     let mut client = field("client", FieldType::Lookup);
     client.reference_object = Some(INVOICE.into());
-    admin
+    let client = admin
         .create_field(PROJECT, client, context())
         .await
         .expect("a lookup to invoices");
@@ -220,6 +227,176 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         )
         .await
         .expect("administrators keep cross-object automations");
+
+    // --- Only the fields the author reads (G5) -------------------------------
+    // Automations, validation rules and lookup filters run with every field,
+    // so their author may name only fields they read, and an automation
+    // writes only fields its author may change: otherwise one could copy a
+    // hidden value into a field the author reads, or test it by a rule.
+    let mut secret = field("secret", FieldType::Text);
+    secret.read_permission = Some("projects.secret.read".into());
+    let mut locked = field("locked", FieldType::Text);
+    locked.write_permission = Some("projects.locked.write".into());
+    for definition in [secret, locked] {
+        admin
+            .create_field(PROJECT, definition, context())
+            .await
+            .expect("a protected field");
+    }
+    let mut total = field("total", FieldType::Text);
+    total.read_permission = Some("invoices.total.read".into());
+    total.indexed = true;
+    admin
+        .create_field(INVOICE, total, context())
+        .await
+        .expect("a protected invoice field");
+    let copy = |name: &str, condition: Option<&str>, field: &str, formula: &str| {
+        let mut automation = json!({
+            "name": name, "trigger": "create_or_update", "timing": "before_save",
+            "actions": [{"type": "update_record", "values": [
+                {"field": field, "formula": formula}]}]});
+        if let Some(condition) = condition {
+            automation["condition"] = json!(condition);
+        }
+        parse::<CreateAutomation>(automation)
+    };
+    for (what, input) in [
+        (
+            "a hidden value copied",
+            copy("leak", None, "custom:code", "custom:secret"),
+        ),
+        (
+            "a hidden value tested",
+            copy("probe", Some("custom:secret = 'x'"), "custom:code", "'x'"),
+        ),
+        (
+            "a hidden value through a lookup",
+            copy(
+                "reach_total",
+                None,
+                "custom:code",
+                "custom:client.custom:total",
+            ),
+        ),
+        (
+            "a field the author may not change",
+            copy("force", None, "custom:locked", "'x'"),
+        ),
+    ] {
+        invalid(
+            customiser
+                .create_automation(PROJECT, input, context())
+                .await,
+            what,
+        );
+    }
+    let tidy = customiser
+        .automations(PROJECT)
+        .await
+        .expect("automations")
+        .into_iter()
+        .find(|automation| automation.name == "tidy")
+        .expect("tidy");
+    invalid(
+        customiser
+            .update_automation(
+                PROJECT,
+                "tidy",
+                parse(json!({
+                    "expected_version": tidy.version,
+                    "actions": [{"type": "update_record", "values": [
+                        {"field": "custom:code", "formula": "custom:secret"}]}],
+                })),
+                context(),
+            )
+            .await,
+        "an automation changed to copy a hidden value",
+    );
+    invalid(
+        customiser
+            .create_validation_rule(
+                PROJECT,
+                parse(
+                    json!({"name": "probe", "condition": "custom:secret = 'x'", "message": "No"}),
+                ),
+                context(),
+            )
+            .await,
+        "a rule testing a hidden value",
+    );
+    invalid(
+        admin
+            .update_field(
+                PROJECT,
+                "custom:client",
+                parse(json!({
+                    "expected_version": client.version,
+                    "lookup_filter": "custom:total = 'x'",
+                })),
+                context(),
+            )
+            .await,
+        "a lookup filter on a field hidden from the administrator",
+    );
+    // A member who holds the permissions may.
+    let trusted = service(
+        &store,
+        caller(
+            tenant,
+            Uuid::now_v7(),
+            &["projects.secret.read", "projects.locked.write"],
+            &[role],
+        ),
+    );
+    trusted
+        .create_automation(
+            PROJECT,
+            copy("leak", None, "custom:code", "custom:secret"),
+            context(),
+        )
+        .await
+        .expect("an automation reading a field its author reads");
+    trusted
+        .create_automation(
+            PROJECT,
+            copy("force", None, "custom:locked", "'x'"),
+            context(),
+        )
+        .await
+        .expect("an automation writing a field its author changes");
+    trusted
+        .create_validation_rule(
+            PROJECT,
+            parse(json!({"name": "probe", "condition": "custom:secret = 'x'", "message": "No"})),
+            context(),
+        )
+        .await
+        .expect("a rule on a field its author reads");
+    let reader = service(
+        &store,
+        caller(
+            tenant,
+            Uuid::now_v7(),
+            &[
+                ADMIN_PERMISSIONS[0],
+                ADMIN_PERMISSIONS[1],
+                "invoices.total.read",
+            ],
+            &[],
+        ),
+    );
+    reader
+        .update_field(
+            PROJECT,
+            "custom:client",
+            parse(json!({
+                "expected_version": client.version,
+                "lookup_filter": "custom:total = 'x'",
+            })),
+            context(),
+        )
+        .await
+        .expect("a lookup filter on a field its author reads");
 
     // --- Nothing beyond that object, and nothing on records -----------------
     denied(

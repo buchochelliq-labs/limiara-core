@@ -416,6 +416,16 @@ Delivered:
   Contacts event id), action, version, actor and time. An engine
   unarchive appears as `unarchived`, an action v1 never wrote. A record in
   the recycle bin has none to show, as in v1.
+- Authors held to their own field access (2026-12-04). Automations,
+  validation rules and lookup filters run with every field (G5), so a
+  member who customises an object (G10), such as a role the cutover maps
+  `contacts.settings.manage` onto, could have an automation copy a custom
+  field hidden from them into one they read, or test it through a rule.
+  The engine now checks each of them, when created or changed, against the
+  fields its author reads, and an automation's assignments against the
+  fields its author may change; a field hidden from the author is refused
+  as one the object does not have. A plugin's installation is system
+  context and keeps declaring automations as before.
 - Slice 5, the engine's part of cutover (2026-12-03). Two kernel entry
   points, for the migrator only, let a cutover hand roles their access
   before the objects enter service. `grant_imported_object_permission`
