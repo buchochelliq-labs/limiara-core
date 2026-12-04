@@ -495,7 +495,35 @@ Delivered:
   restores: its check allowed only created, updated and archived, so on
   PostgreSQL those events failed to project for ever and would have held
   every cutover at the timeline wait.
-  Rollback after cutover and the §7 Activities entries come next.
+  Rollback after cutover follows (below); the §7 Activities entries come
+  next.
+- Slice 5, rollback after cutover (2026-12-04). `rollback` on an `engine`
+  workspace, before its `rollback_deadline`, hands it back to Contacts as
+  the Reversal below describes (`409 contacts.migration_rollback_closed`
+  after the deadline). It first works out the losses while the engine still
+  serves the workspace: values in an engine `custom:` field with no Contacts
+  definition to hold them (its type has no counterpart, or it is out of
+  service: `no_definition`) or in a field that replaced a Contacts
+  definition of that name (`replaced`). Any loss is refused with `409
+  contacts.migration_rollback_lossy` and the list, unless the administrator
+  accepts the losses (`accept_losses`, `--accept-losses`). It then freezes
+  the workspace with the checkpoint marking a rollback, puts both objects
+  back to sleep through the kernel's installer-only
+  `sleep_plugin_objects` (audited as `objects.object.slept`), and works
+  the losses out again; new ones not accepted stop it before it writes,
+  and `cutover` then cancels the rollback and returns the workspace to the
+  engine. Otherwise the checkpoint marks the copy back as started, after
+  which only `rollback` can finish it, whatever the deadline. It writes by
+  internal id and without events: the definitions as the engine holds
+  them, every record the engine changed since cutover (organisations
+  first, versions and stamps included), the recycle bin for Contacts
+  records the engine purged, and each public-id counter raised past every
+  id the engine issued. The phase returns to `legacy` with the checkpoint,
+  checksums, cutover time and deadline cleared. Engine records and their
+  history, owners and shares stay with the sleeping objects, so the dry run
+  and the copy skip records the engine already holds and a later migration
+  copies only what differs. Reads answer from the Contacts store while the
+  rollback runs.
 - Slice 5, the engine's part of cutover (2026-12-03). Two kernel entry
   points, for the migrator only, let a cutover hand roles their access
   before the objects enter service. `grant_imported_object_permission`
@@ -903,8 +931,8 @@ For 30 days after cutover (the ADR 0012 retention window) an administrator
 may roll a workspace back. The tool freezes writes, copies engine records
 touched since cutover back to the old tables (new records keep their ids;
 the old counters are raised past them), marks records deleted or purged
-on the engine as deleted, re-creates definitions for `custom:` fields
-added since cutover when their type maps back, suspends the objects again
+on the engine as deleted, writes back the definitions of `custom:` fields
+whose type maps back, including those added since cutover, suspends the objects again
 and sets the phase back to `legacy`. A rollback that would lose data (a
 field type with no Contacts equivalent, or values in fields added by
 extenders after cutover) is refused with a report unless the administrator

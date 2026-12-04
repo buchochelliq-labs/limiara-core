@@ -34,6 +34,11 @@ pub const MIGRATION_UNSETTLED: &str = "contacts.migration_unsettled";
 pub const MIGRATION_VERIFICATION_FAILED: &str = "contacts.migration_verification_failed";
 /// The state row holds a checkpoint this tool did not write.
 pub const MIGRATION_STATE: &str = "contacts.migration_state";
+/// The 30-day window for rolling back after cutover has passed.
+pub const MIGRATION_ROLLBACK_CLOSED: &str = "contacts.migration_rollback_closed";
+/// Rolling back would lose values; the report lists them, and the
+/// rollback runs once the administrator accepts them.
+pub const MIGRATION_ROLLBACK_LOSSY: &str = "contacts.migration_rollback_lossy";
 /// A store failed; retrying is safe.
 pub const MIGRATION_UNAVAILABLE: &str = "contacts.migration_unavailable";
 
@@ -56,6 +61,8 @@ impl MigrationError {
             Self::Unsettled(_) => MIGRATION_UNSETTLED,
             Self::VerificationFailed(_) => MIGRATION_VERIFICATION_FAILED,
             Self::State => MIGRATION_STATE,
+            Self::RollbackClosed => MIGRATION_ROLLBACK_CLOSED,
+            Self::RollbackLossy(_) => MIGRATION_ROLLBACK_LOSSY,
             Self::Engine(
                 ObjectError::Validation(_)
                 | ObjectError::Refused(..)

@@ -27,7 +27,12 @@ async fn postgres_workspace() {
     };
     let app = connect("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = connect("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
-    let tenants = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+    let tenants = [
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+    ];
     for tenant in tenants {
         sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Contacts migration')")
             .bind(tenant)
@@ -53,7 +58,8 @@ async fn postgres_workspace() {
             Box::pin(async move { project(&app, tenant).await })
         }
     }));
-    conformance::cutover(store.clone(), objects.clone(), tenants[2], project).await;
+    conformance::cutover(store.clone(), objects.clone(), tenants[2], project.clone()).await;
+    conformance::rollback(store.clone(), objects.clone(), tenants[3], project).await;
     // Activity goes in as the worker's projection writes it: in the
     // workspace and the Contacts execution context.
     let write_activity: conformance::WriteActivity = Arc::new(

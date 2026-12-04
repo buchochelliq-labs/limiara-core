@@ -2974,3 +2974,353 @@ pub async fn cutover(
         }
     }
 }
+
+fn engine_field(name: &str, kind: FieldType) -> CreateField {
+    CreateField {
+        name: name.into(),
+        label: name.replace('_', " "),
+        field_type: kind,
+        description: None,
+        required: false,
+        unique: false,
+        indexed: false,
+        searchable: false,
+        track_history: false,
+        max_length: None,
+        scale: None,
+        options: Vec::new(),
+        default_value: None,
+        reference_object: None,
+        reference_objects: None,
+        delete_behaviour: None,
+        formula: None,
+        formula_type: None,
+        rollup: None,
+        lookup_filter: None,
+        read_permission: None,
+        write_permission: None,
+        governance: Default::default(),
+        read_only: false,
+        plugin_settings: None,
+    }
+}
+
+/// Changes the migration's checkpoint as a rollback stopped part way would
+/// have left it.
+async fn stop_rollback(store: &Arc<dyn ContactsStore>, tenant: Uuid, writing: bool) {
+    let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
+    let state = tx
+        .engine_migration(tenant)
+        .await
+        .expect("state")
+        .expect("started");
+    let mut checkpoint = state.checkpoint.clone();
+    checkpoint["rolling_back"] = json!(true);
+    checkpoint["rollback_writing"] = json!(writing);
+    tx.save_engine_migration(
+        tenant,
+        &EngineMigration {
+            phase: EngineMigrationPhase::Frozen,
+            checkpoint,
+            ..state.clone()
+        },
+        Some(state.version),
+    )
+    .await
+    .expect("stopped");
+    tx.commit().await.expect("commit");
+}
+
+/// Rolling a workspace back after cutover (ADR 0035 §2, "Reversal"): what
+/// the engine changed goes back to the Contacts store, by id and without
+/// events, with the losses refused until accepted; a rollback stopped
+/// before writing can be undone by the cutover, one stopped while writing
+/// only finished; the window closes after 30 days.
+pub async fn rollback(
+    store: Arc<dyn ContactsStore>,
+    objects: Arc<dyn ObjectStore>,
+    tenant: Uuid,
+    project: Project,
+) {
+    let member = Uuid::now_v7();
+    install(&objects, tenant, member).await;
+    let service = contacts(&store, tenant, member);
+    service
+        .create_definition(
+            definition("badge__c", ContactCustomFieldType::Text, json!({})),
+            context(),
+        )
+        .await
+        .expect("a person's custom field");
+    let acme = service
+        .create_organisation(organisation("Acme"), context())
+        .await
+        .expect("acme");
+    let mut ada = person("Ada Lovelace", Some(&acme.public_id));
+    ada.custom_fields = BTreeMap::from([("badge__c".to_owned(), json!("A-1"))]);
+    let ada = service.create_person(ada, context()).await.expect("ada");
+    let cara = service
+        .create_person(person("Cara Purged", None), context())
+        .await
+        .expect("cara");
+    let untouched = service
+        .create_person(person("Una Touched", None), context())
+        .await
+        .expect("una");
+    let migration = Migration::new(
+        store.clone(),
+        objects.clone(),
+        tenant,
+        member,
+        BTreeSet::from([member]),
+    )
+    .with_activity_wait(std::time::Duration::from_millis(300));
+    if let Some(project) = &project {
+        project(tenant).await;
+    }
+    migration.copy().await.expect("copy");
+    migration.cutover(&BTreeMap::new()).await.expect("cutover");
+
+    // --- The engine serves the workspace and changes it ------------------
+    let admin = ObjectService::new(
+        objects.clone(),
+        ObjectCaller::new(
+            tenant,
+            member,
+            [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            Vec::new(),
+        ),
+    );
+    let edit = MutationContext::new(Uuid::now_v7());
+    admin
+        .create_field(PERSON, engine_field("nickname", FieldType::Text), edit)
+        .await
+        .expect("a field Contacts can hold");
+    admin
+        .create_field(
+            ORGANISATION,
+            engine_field("budget", FieldType::Currency),
+            edit,
+        )
+        .await
+        .expect("a field Contacts cannot hold");
+    let served = admin
+        .get_record(PERSON, &ada.public_id, true)
+        .await
+        .expect("ada");
+    let renamed = admin
+        .update_record(
+            PERSON,
+            &ada.public_id,
+            served.version,
+            json!({ "platform.contacts:first_name": "Ada", "platform.contacts:last_name": "Byron" })
+                .as_object()
+                .expect("an object"),
+            edit,
+        )
+        .await
+        .expect("renamed on the engine");
+    let dan = admin
+        .create_record(
+            PERSON,
+            json!({
+                "platform.contacts:last_name": "Newcomb",
+                "platform.contacts:first_name": "Dan",
+                "custom:nickname": "Danny",
+            })
+            .as_object()
+            .expect("an object"),
+            edit,
+        )
+        .await
+        .expect("created on the engine");
+    let served_acme = admin
+        .get_record(ORGANISATION, &acme.public_id, true)
+        .await
+        .expect("acme");
+    admin
+        .update_record(
+            ORGANISATION,
+            &acme.public_id,
+            served_acme.version,
+            json!({ "custom:budget": 1200 })
+                .as_object()
+                .expect("an object"),
+            edit,
+        )
+        .await
+        .expect("a budget");
+    // Purged on the engine: gone for good.
+    let migrator = ObjectService::new(objects.clone(), ObjectCaller::migrator(tenant, member));
+    migrator
+        .remove_imported_records(PERSON, &[cara.id], edit)
+        .await
+        .expect("purged");
+
+    // --- Refused with the losses; nothing changes ------------------------
+    match migration.rollback(false).await {
+        Err(MigrationError::RollbackLossy(losses)) => assert_eq!(
+            losses,
+            vec![Loss {
+                object: ORGANISATION,
+                field: "custom:budget".into(),
+                reason: LOSS_NO_DEFINITION,
+                records: 1,
+            }]
+        ),
+        other => panic!("refused with the losses: {other:?}"),
+    }
+    assert_eq!(phase(&migration).await, EngineMigrationPhase::Engine);
+    admin
+        .describe(PERSON)
+        .await
+        .expect("still in service after a refusal");
+
+    // --- A rollback stopped before writing is undone by the cutover ------
+    stop_rollback(&store, tenant, false).await;
+    migration
+        .cutover(&BTreeMap::new())
+        .await
+        .expect("back to the engine");
+    assert_eq!(phase(&migration).await, EngineMigrationPhase::Engine);
+    admin.describe(PERSON).await.expect("in service again");
+
+    // --- One stopped while writing is only finished ----------------------
+    stop_rollback(&store, tenant, true).await;
+    assert!(matches!(
+        migration.cutover(&BTreeMap::new()).await,
+        Err(MigrationError::Phase(EngineMigrationPhase::Frozen))
+    ));
+    let RollbackOutcome::Reversed(report) = migration.rollback(false).await.expect("finished")
+    else {
+        panic!("a rollback after cutover reverses it");
+    };
+    assert_eq!(
+        report.slept,
+        vec![PERSON.to_owned(), ORGANISATION.to_owned()]
+    );
+    assert_eq!(report.organisations, 1, "{report:?}");
+    assert_eq!(report.people, 2, "ada and dan: {report:?}");
+    assert_eq!(report.deleted, 1, "cara: {report:?}");
+    assert_eq!(report.losses.len(), 1, "{report:?}");
+    assert_eq!(phase(&migration).await, EngineMigrationPhase::Legacy);
+    let state = migration.state().await.expect("state").expect("kept");
+    assert!(state.cutover_at.is_none() && state.rollback_deadline.is_none());
+
+    // --- The Contacts store holds what the engine had --------------------
+    let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
+    let back = tx
+        .get_person(tenant, &ada.public_id, true)
+        .await
+        .expect("ada");
+    assert_eq!(back.full_name, "Ada Byron");
+    assert_eq!(back.version, renamed.version);
+    assert_eq!(
+        back.organisation_public_id.as_deref(),
+        Some(acme.public_id.as_str())
+    );
+    assert_eq!(back.custom_fields.get("badge__c"), Some(&json!("A-1")));
+    let newcomer = tx
+        .get_person(tenant, &dan.public_id, true)
+        .await
+        .expect("dan, created on the engine");
+    assert_eq!(newcomer.id, dan.id);
+    assert_eq!(newcomer.full_name, "Dan Newcomb");
+    assert_eq!(
+        newcomer.custom_fields.get("nickname__c"),
+        Some(&json!("Danny"))
+    );
+    let organisation = tx
+        .get_organisation(tenant, &acme.public_id, true)
+        .await
+        .expect("acme");
+    assert!(
+        organisation.custom_fields.is_empty(),
+        "the budget had nowhere to go: {:?}",
+        organisation.custom_fields
+    );
+    let purged = tx
+        .get_person(tenant, &cara.public_id, true)
+        .await
+        .expect("cara, kept");
+    assert!(purged.deleted_at.is_some(), "in the recycle bin");
+    let kept = tx
+        .get_person(tenant, &untouched.public_id, true)
+        .await
+        .expect("una");
+    assert_eq!(kept.version, untouched.version, "untouched since cutover");
+    let definitions = tx
+        .definitions(tenant, ContactCustomFieldTarget::Person)
+        .await
+        .expect("definitions");
+    assert!(
+        definitions
+            .iter()
+            .any(|definition| definition.api_name == "nickname__c"),
+        "{definitions:?}"
+    );
+    let organisation_fields = tx
+        .definitions(tenant, ContactCustomFieldTarget::Organisation)
+        .await
+        .expect("definitions");
+    assert!(organisation_fields.is_empty(), "{organisation_fields:?}");
+    tx.commit().await.expect("commit");
+
+    // Contacts takes writes again, past every id the engine issued.
+    let next = service
+        .create_person(person("Eve Later", None), context())
+        .await
+        .expect("writable again");
+    let sequence = |public_id: &str| {
+        platform_id::PublicId::parse(public_id)
+            .expect("public id")
+            .sequence()
+            .expect("a server id")
+    };
+    assert!(sequence(&next.public_id) > sequence(&dan.public_id));
+    // The engine objects sleep, their records kept for a later migration.
+    assert!(matches!(
+        admin.describe(PERSON).await,
+        Err(ObjectError::NotFound)
+    ));
+    assert!(migrator
+        .imported_record_ids(PERSON)
+        .await
+        .expect("kept")
+        .contains(&dan.id));
+
+    // --- The window closes 30 days after cutover --------------------------
+    if let Some(project) = &project {
+        project(tenant).await;
+    }
+    migration.copy().await.expect("copied again");
+    migration
+        .cutover(&BTreeMap::new())
+        .await
+        .expect("cut over again");
+    let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
+    let state = tx
+        .engine_migration(tenant)
+        .await
+        .expect("state")
+        .expect("started");
+    tx.save_engine_migration(
+        tenant,
+        &EngineMigration {
+            rollback_deadline: Some(Utc::now() - chrono::Duration::minutes(1)),
+            ..state.clone()
+        },
+        Some(state.version),
+    )
+    .await
+    .expect("past the window");
+    tx.commit().await.expect("commit");
+    assert!(matches!(
+        migration.rollback(true).await,
+        Err(MigrationError::RollbackClosed)
+    ));
+    assert_eq!(phase(&migration).await, EngineMigrationPhase::Engine);
+}

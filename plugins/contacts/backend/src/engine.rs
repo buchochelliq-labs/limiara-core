@@ -271,104 +271,118 @@ impl EngineContacts {
     }
 
     fn person(&self, record: Record) -> Person {
-        let mut own = BTreeMap::new();
-        let (custom_fields, extensions) = self.split(PERSON_OBJECT, &record, &mut own);
-        let text = |name: &str| own.get(name).and_then(Value::as_str).map(str::to_owned);
-        Person {
-            id: record.id,
-            public_id: record.public_id,
-            tenant_id: self.tenant_id,
-            full_name: record.name,
-            email: text("email"),
-            telephone: text("telephone"),
-            // The lookup holds the organisation's public id; its internal
-            // id is the engine's own and is not served.
-            organisation_id: None,
-            organisation_public_id: text("organisation"),
-            tags: own
-                .get("tags")
-                .and_then(Value::as_array)
-                .map(|tags| {
-                    tags.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
-            custom_fields,
-            extensions,
-            version: record.version,
-            archived_at: record.archived_at,
-            created_at: record.created_at,
-            updated_at: record.updated_at,
-            created_by: record.created_by,
-            updated_by: record.updated_by,
-            touched_at: record.touched_at,
-            deleted_at: record.deleted_at,
-        }
+        person_from_record(&self.definitions, self.tenant_id, record)
     }
 
     fn organisation(&self, record: Record) -> Organisation {
-        let mut own = BTreeMap::new();
-        let (custom_fields, extensions) = self.split(ORGANISATION_OBJECT, &record, &mut own);
-        let text = |name: &str| own.get(name).and_then(Value::as_str).map(str::to_owned);
-        Organisation {
-            id: record.id,
-            public_id: record.public_id,
-            tenant_id: self.tenant_id,
-            name: record.name,
-            email: text("email"),
-            telephone: text("telephone"),
-            custom_fields,
-            extensions,
-            version: record.version,
-            archived_at: record.archived_at,
-            created_at: record.created_at,
-            updated_at: record.updated_at,
-            created_by: record.created_by,
-            updated_by: record.updated_by,
-            touched_at: record.touched_at,
-            deleted_at: record.deleted_at,
-        }
+        organisation_from_record(&self.definitions, self.tenant_id, record)
     }
+}
 
-    /// Splits a record's values into Contacts' own fields (into `own`, by
-    /// their short name), its custom fields under their v1 names, and other
-    /// plugins' values by namespace.
-    fn split(
-        &self,
-        object: &str,
-        record: &Record,
-        own: &mut BTreeMap<String, Value>,
-    ) -> (
-        BTreeMap<String, Value>,
-        platform_extensions::ExtensionValues,
-    ) {
-        let mut custom = BTreeMap::new();
-        let mut extensions = platform_extensions::ExtensionValues::new();
-        let json_fields = self.definitions.json_fields(object);
-        for (name, value) in &record.values {
-            if let Some(field) = name.strip_prefix(OWN) {
-                own.insert(field.to_owned(), value.clone());
-            } else if let Some(field) = name.strip_prefix("custom:") {
-                let value = if json_fields.contains(name) {
-                    value
-                        .as_str()
-                        .and_then(|text| serde_json::from_str(text).ok())
-                        .unwrap_or_else(|| value.clone())
-                } else {
-                    value.clone()
-                };
-                custom.insert(format!("{field}__c"), value);
-            } else if let Some((namespace, key)) = name.split_once(':') {
-                extensions
-                    .entry(namespace.to_owned())
-                    .or_default()
-                    .insert(key.to_owned(), value.clone());
-            }
-        }
-        (custom, extensions)
+/// A person record as v1 reads it, with `definitions`' custom fields.
+pub fn person_from_record(definitions: &Definitions, tenant_id: Uuid, record: Record) -> Person {
+    let mut own = BTreeMap::new();
+    let (custom_fields, extensions) = split(definitions, PERSON_OBJECT, &record, &mut own);
+    let text = |name: &str| own.get(name).and_then(Value::as_str).map(str::to_owned);
+    Person {
+        id: record.id,
+        public_id: record.public_id,
+        tenant_id,
+        full_name: record.name,
+        email: text("email"),
+        telephone: text("telephone"),
+        // The lookup holds the organisation's public id; its internal
+        // id is the engine's own and is not served.
+        organisation_id: None,
+        organisation_public_id: text("organisation"),
+        tags: own
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|tags| {
+                tags.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        custom_fields,
+        extensions,
+        version: record.version,
+        archived_at: record.archived_at,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+        created_by: record.created_by,
+        updated_by: record.updated_by,
+        touched_at: record.touched_at,
+        deleted_at: record.deleted_at,
     }
+}
+
+/// An organisation record as v1 reads it, with `definitions`' custom fields.
+pub fn organisation_from_record(
+    definitions: &Definitions,
+    tenant_id: Uuid,
+    record: Record,
+) -> Organisation {
+    let mut own = BTreeMap::new();
+    let (custom_fields, extensions) = split(definitions, ORGANISATION_OBJECT, &record, &mut own);
+    let text = |name: &str| own.get(name).and_then(Value::as_str).map(str::to_owned);
+    Organisation {
+        id: record.id,
+        public_id: record.public_id,
+        tenant_id,
+        name: record.name,
+        email: text("email"),
+        telephone: text("telephone"),
+        custom_fields,
+        extensions,
+        version: record.version,
+        archived_at: record.archived_at,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+        created_by: record.created_by,
+        updated_by: record.updated_by,
+        touched_at: record.touched_at,
+        deleted_at: record.deleted_at,
+    }
+}
+
+/// Splits a record's values into Contacts' own fields (into `own`, by
+/// their short name), its custom fields under their v1 names, and other
+/// plugins' values by namespace.
+fn split(
+    definitions: &Definitions,
+    object: &str,
+    record: &Record,
+    own: &mut BTreeMap<String, Value>,
+) -> (
+    BTreeMap<String, Value>,
+    platform_extensions::ExtensionValues,
+) {
+    let mut custom = BTreeMap::new();
+    let mut extensions = platform_extensions::ExtensionValues::new();
+    let json_fields = definitions.json_fields(object);
+    for (name, value) in &record.values {
+        if let Some(field) = name.strip_prefix(OWN) {
+            own.insert(field.to_owned(), value.clone());
+        } else if let Some(field) = name.strip_prefix("custom:") {
+            let value = if json_fields.contains(name) {
+                value
+                    .as_str()
+                    .and_then(|text| serde_json::from_str(text).ok())
+                    .unwrap_or_else(|| value.clone())
+            } else {
+                value.clone()
+            };
+            custom.insert(format!("{field}__c"), value);
+        } else if let Some((namespace, key)) = name.split_once(':') {
+            extensions
+                .entry(namespace.to_owned())
+                .or_default()
+                .insert(key.to_owned(), value.clone());
+        }
+    }
+    (custom, extensions)
 }
 
 /// Splits a `full_name` into first and last name by ADR 0035 §1: white
@@ -1717,6 +1731,31 @@ pub fn definition_from_field(
         created_at: field.created_at,
         updated_at: field.updated_at,
     })
+}
+
+impl Definitions {
+    /// The custom fields of each object as stored, whoever may read them:
+    /// for the migration, which reads the objects as the kernel's migrator.
+    pub fn of_objects(
+        tenant_id: Uuid,
+        objects: &[(
+            crate::ContactCustomFieldTarget,
+            &platform_objects::ObjectDefinition,
+        )],
+    ) -> Self {
+        let mut definitions = Self::default();
+        for (target, object) in objects {
+            definitions.by_object.insert(
+                object.api_name.clone(),
+                object
+                    .fields
+                    .iter()
+                    .filter_map(|field| definition_from_field(tenant_id, *target, field))
+                    .collect(),
+            );
+        }
+        definitions
+    }
 }
 
 impl Definitions {

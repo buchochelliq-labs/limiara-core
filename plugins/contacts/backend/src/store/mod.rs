@@ -270,6 +270,51 @@ pub trait ContactsTx: Send {
         expected_version: Option<i64>,
     ) -> Result<EngineMigration, ContactsError>;
 
+    // --- Rolling a workspace back from the engine (ADR 0035 §2) ---------
+
+    /// Writes a person as the engine holds it, by internal id: creates the
+    /// row or replaces every column, the version and stamps included. The
+    /// organisation is found by its public id in any state, and is left
+    /// empty when the store has none. Writes no evidence: a rollback
+    /// re-emits no events.
+    async fn restore_person(
+        &mut self,
+        tenant_id: Uuid,
+        person: &Person,
+    ) -> Result<(), ContactsError>;
+    /// Writes an organisation as the engine holds it, likewise.
+    async fn restore_organisation(
+        &mut self,
+        tenant_id: Uuid,
+        organisation: &Organisation,
+    ) -> Result<(), ContactsError>;
+    /// Moves the records of `target` among `ids` into the recycle bin at
+    /// `at`, a new version each, for records the engine no longer holds.
+    /// Records already there are left alone. Returns how many moved.
+    async fn restore_deleted(
+        &mut self,
+        tenant_id: Uuid,
+        target: ContactCustomFieldTarget,
+        ids: &[Uuid],
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, ContactsError>;
+    /// Writes a definition as the engine holds it, by id: creates it or
+    /// replaces every column. Writes no evidence.
+    async fn restore_definition(
+        &mut self,
+        tenant_id: Uuid,
+        definition: &ContactCustomFieldDefinition,
+    ) -> Result<(), ContactsError>;
+    /// Raises the last public-id sequence issued for `construct` to at
+    /// least `at_least`, so ids the engine handed out are never issued
+    /// again. A counter already past it is left alone.
+    async fn raise_public_id_counter(
+        &mut self,
+        tenant_id: Uuid,
+        construct: &str,
+        at_least: i64,
+    ) -> Result<(), ContactsError>;
+
     /// Admits a write to the old store in this transaction, or answers
     /// `Migrating` when the workspace's writes are frozen or the engine
     /// serves it. On PostgreSQL the state row stays share-locked until the

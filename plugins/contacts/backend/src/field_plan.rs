@@ -167,12 +167,17 @@ pub fn plan(
         read_permission: None,
         write_permission: None,
         governance: FieldGovernance {
-            data_classification: Some(match definition.data_classification {
-                DataClassification::Public => EngineClassification::Public,
-                DataClassification::Internal => EngineClassification::Internal,
-                DataClassification::Personal => EngineClassification::Personal,
-                DataClassification::Sensitive => EngineClassification::Sensitive,
-            }),
+            data_classification: match (definition.data_classification, &definition.purpose) {
+                // Contacts states a purpose for every field that is not
+                // public. An internal one without is an engine field that
+                // stated no classification, as v1 reads it
+                // (`definition_from_field`): it goes back stating none.
+                (DataClassification::Internal, None) => None,
+                (DataClassification::Public, _) => Some(EngineClassification::Public),
+                (DataClassification::Internal, Some(_)) => Some(EngineClassification::Internal),
+                (DataClassification::Personal, _) => Some(EngineClassification::Personal),
+                (DataClassification::Sensitive, _) => Some(EngineClassification::Sensitive),
+            },
             purpose: definition.purpose.clone(),
             retention_days: definition
                 .retention_days
