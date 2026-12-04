@@ -521,8 +521,15 @@ impl ObjectService {
         rule.message = message;
         rule.error_field = error_field;
         rule.active = active;
-        let objects = formula_objects(tx, object).await?;
-        let issues = check_rule(&rule, object, &objects);
+        // Checked against the fields the author reads (G5): the rule runs
+        // with every field, and its outcome would reveal a hidden one.
+        let all = formula_objects(tx, object).await?;
+        let objects = self.authored_objects(tx, all).await?;
+        let base = objects
+            .get(&object.id)
+            .ok_or(ObjectError::Invariant)?
+            .clone();
+        let issues = check_rule(&rule, &base, &objects);
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
@@ -638,8 +645,15 @@ impl ObjectService {
             updated_at: now,
             updated_by: actor,
         };
-        let objects = formula_objects(tx, object).await?;
-        let issues = check_rule(&rule, object, &objects);
+        // Checked against the fields the author reads (G5): the rule runs
+        // with every field, and its outcome would reveal a hidden one.
+        let all = formula_objects(tx, object).await?;
+        let objects = self.authored_objects(tx, all).await?;
+        let base = objects
+            .get(&object.id)
+            .ok_or(ObjectError::Invariant)?
+            .clone();
+        let issues = check_rule(&rule, &base, &objects);
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
@@ -686,8 +700,14 @@ impl ObjectService {
         if let Some(active) = input.active {
             rule.active = active;
         }
-        let objects = formula_objects(tx.as_mut(), &object).await?;
-        let issues = check_rule(&rule, &object, &objects);
+        // Checked against the fields the author reads (G5).
+        let all = formula_objects(tx.as_mut(), &object).await?;
+        let objects = self.authored_objects(tx.as_mut(), all).await?;
+        let base = objects
+            .get(&object.id)
+            .ok_or(ObjectError::Invariant)?
+            .clone();
+        let issues = check_rule(&rule, &base, &objects);
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }

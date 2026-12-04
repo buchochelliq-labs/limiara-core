@@ -416,6 +416,23 @@ Delivered:
   Contacts event id), action, version, actor and time. An engine
   unarchive appears as `unarchived`, an action v1 never wrote. A record in
   the recycle bin has none to show, as in v1.
+- Authors held to their own field access (2026-12-04). Automations,
+  validation rules and lookup filters run with every field (G5), so a
+  member who customises an object (G10), such as a role the cutover maps
+  `contacts.settings.manage` onto, could have an automation copy a custom
+  field hidden from them into one they read, or test it through a rule.
+  The engine now checks each of them, and every formula field (which they
+  inline), when a customiser without `objects.manage` creates or changes
+  it, against the fields that member reads, and an automation's
+  assignments against the fields they may change; a field hidden from them
+  is refused as one the object does not have. Administrators, who set
+  field permissions themselves, a plugin's installation and the migrator
+  are not held to it. Follow-ups: definitions written before this check,
+  or before a field gained a read permission, are not re-checked; a member
+  who reads a field can still re-point a formula field another member's
+  automation inlines; and a customiser cannot switch off an
+  administrator's automation or rule that names a field hidden from them,
+  though they may delete it.
 - Slice 5, the cutover step (2026-12-04). `cutover` on the
   administrator route and the `api contacts-migration` command hands a
   copied workspace to the engine. It is off unless a deployment sets

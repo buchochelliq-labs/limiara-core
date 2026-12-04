@@ -1503,9 +1503,23 @@ impl ObjectService {
         object: &ObjectDefinition,
         automation: &Automation,
     ) -> Result<(), ObjectError> {
-        let objects = formula_objects(tx, object).await?;
-        let targets = action_targets(tx, object, &automation.actions).await?;
-        let issues = check_automation(automation, object, &objects, &targets);
+        // Checked against the fields the author reads, and writes only those
+        // they may change: the automation runs with every field, so naming
+        // one hidden from them would copy it somewhere they read (G5).
+        let all = formula_objects(tx, object).await?;
+        let objects = self.authored_objects(tx, all).await?;
+        let base = objects
+            .get(&object.id)
+            .ok_or(ObjectError::Invariant)?
+            .clone();
+        let mut targets = Vec::new();
+        for target in action_targets(tx, object, &automation.actions).await? {
+            targets.push(match target {
+                Some(target) => Some(self.authored_target(tx, &target).await?),
+                None => None,
+            });
+        }
+        let issues = check_automation(automation, &base, &objects, &targets);
         if issues.is_empty() {
             Ok(())
         } else {

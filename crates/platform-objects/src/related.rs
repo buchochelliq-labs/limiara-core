@@ -132,8 +132,16 @@ impl ObjectService {
                 "write one condition, as after WHERE, without ORDER BY, GROUP BY or LIMIT",
             ));
         }
-        // Lookup filters read every field, as validation rules do (G5).
-        let access = self.access(tx).await?.with_system_fields();
+        // Lookup filters run with every field, as validation rules do, so
+        // a customiser may name only fields they read: one hidden from them
+        // is unknown here (G5), or the picker would reveal its values.
+        // Administrators set field permissions and may name any field.
+        let access = self.access(tx).await?;
+        let access = if self.authoring_held() {
+            access
+        } else {
+            access.with_system_fields()
+        };
         let request = QueryRequest {
             // The shape a filter is enforced in, with the record and the
             // picker's search, so it fits the query's limits when used.
