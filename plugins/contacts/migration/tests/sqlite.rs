@@ -9,6 +9,28 @@ use platform_storage::sqlite::SqliteTenantDatabases;
 use std::sync::Arc;
 
 #[test]
+fn a_sqlite_workspace_cuts_over_to_the_engine() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store: Arc<dyn ContactsStore> = Arc::new(SqliteContactsStore::new(Arc::new(
+            SqliteTenantDatabases::new(
+                directory.path().join("contacts"),
+                contacts_plugin::store::sqlite::SQLITE_MIGRATIONS,
+            ),
+        )));
+        let objects: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(Arc::new(
+            SqliteTenantDatabases::new(
+                directory.path().join("engine"),
+                platform_objects::store::sqlite::SQLITE_MIGRATIONS,
+            ),
+        )));
+        // No worker projects activity on SQLite, so the cutover waits for
+        // none.
+        conformance::cutover(store, objects, uuid::Uuid::now_v7(), None).await;
+    });
+}
+
+#[test]
 fn a_sqlite_workspace_moves_to_the_engine() {
     conformance::on_large_stack(sqlite_workspace);
 }

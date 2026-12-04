@@ -11,16 +11,23 @@
 //! It covers the dry run and the first copy: records with their standard
 //! fields, tags, organisation lookups and activity history, custom fields
 //! ([`fields`]) and other plugins' values; then catching up with later
-//! changes and verifying both sides ([`catch_up`]), and abandoning a copy
-//! ([`admin`]). Cutover comes with slice 5.
+//! changes and verifying both sides ([`catch_up`]), abandoning a copy
+//! ([`admin`]), and the cutover that hands the workspace to the engine
+//! ([`cutover`]).
 
 pub mod admin;
 pub mod catch_up;
+pub mod cutover;
 pub mod fields;
 
 pub use admin::{
-    AbandonReport, MIGRATION_BLOCKED, MIGRATION_CUTOVER_UNAVAILABLE, MIGRATION_PHASE,
-    MIGRATION_REFUSED, MIGRATION_STATE, MIGRATION_UNAVAILABLE,
+    AbandonReport, MIGRATION_ACTIVITY_BEHIND, MIGRATION_BLOCKED, MIGRATION_CUTOVER_UNAVAILABLE,
+    MIGRATION_PHASE, MIGRATION_PLUGIN_DISABLED, MIGRATION_REFUSED, MIGRATION_STATE,
+    MIGRATION_UNAVAILABLE, MIGRATION_UNSETTLED, MIGRATION_VERIFICATION_FAILED,
+};
+pub use cutover::{
+    object_access, CutoverReport, Grant, ACTIVITY_LOOKBACK_HOURS, ACTIVITY_WAIT_SECONDS,
+    ROLLBACK_WINDOW_DAYS,
 };
 
 pub use catch_up::{
@@ -32,7 +39,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use contacts_plugin::store::{Actor, ContactsStore};
 use contacts_plugin::{
     ActivityEntry, ContactCustomFieldTarget, ContactsError, EngineMigration, EngineMigrationPhase,
-    ExportedActivity, Organisation, Person,
+    ExportedActivity, Organisation, Person, ORGANISATIONS_CUSTOM_FIELDS_READ_PERMISSION,
+    PEOPLE_CUSTOM_FIELDS_READ_PERMISSION,
 };
 use platform_objects::import::{ImportedHistory, ImportedRecord, IMPORT_BATCH_MAX};
 use platform_objects::{
@@ -43,6 +51,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// The engine objects Contacts declares (ADR 0035 §1).
@@ -73,9 +82,26 @@ pub enum MigrationError {
     /// The state row holds a checkpoint this tool did not write.
     #[error("the migration state is unreadable")]
     State,
-    /// Cutover comes with slice 5 of ADR 0035.
-    #[error("cutover is not available yet")]
+    /// Cutover is not turned on for this server.
+    #[error("cutover is not turned on")]
     CutoverUnavailable,
+    /// Contacts is not enabled for the workspace: a cutover would bring its
+    /// objects into service for a plugin the workspace turned off.
+    #[error("Contacts is not enabled for the workspace")]
+    PluginDisabled,
+    /// The activity timeline had not projected every change made before
+    /// the freeze within the wait: the cutover let writes resume, and can
+    /// run again. Carries how many were still to project.
+    #[error("the activity timeline is still catching up")]
+    ActivityBehind(u64),
+    /// The final pass under the freeze still found changes after its
+    /// passes: the cutover let writes resume, and can run again.
+    #[error("the final pass did not settle")]
+    Unsettled(Box<CatchUpReport>),
+    /// The verification under the freeze found differences: the cutover
+    /// let writes resume; its report says what differs.
+    #[error("the verification failed")]
+    VerificationFailed(Box<Verification>),
 }
 
 /// Splits a Contacts `full_name` into first and last name by ADR 0035 §1;
@@ -218,6 +244,10 @@ struct Checkpoint {
     verified_at: Option<DateTime<Utc>>,
     /// The last verification passed, and nothing caught up since.
     verified: bool,
+    /// A cutover's final pass and verification passed under the freeze:
+    /// a resumed cutover goes on from there, and the workspace no longer
+    /// goes back to `copied` on a failure.
+    cutover_verified: bool,
 }
 
 fn time(at: DateTime<Utc>) -> String {
@@ -404,9 +434,13 @@ struct Page {
 /// One workspace's migration.
 pub struct Migration {
     contacts: Arc<dyn ContactsStore>,
+    objects: Arc<dyn ObjectStore>,
     engine: ObjectService,
     tenant: Uuid,
+    actor: Uuid,
     members: BTreeSet<Uuid>,
+    /// How long a cutover waits for the activity timeline.
+    activity_wait: Duration,
 }
 
 impl Migration {
@@ -422,10 +456,20 @@ impl Migration {
     ) -> Self {
         Self {
             contacts,
-            engine: ObjectService::new(objects, ObjectCaller::migrator(tenant, actor)),
+            engine: ObjectService::new(objects.clone(), ObjectCaller::migrator(tenant, actor)),
+            objects,
             tenant,
+            actor,
             members,
+            activity_wait: Duration::from_secs(cutover::ACTIVITY_WAIT_SECONDS),
         }
+    }
+
+    /// How long a cutover waits for the activity timeline to project the
+    /// changes made before the freeze.
+    pub fn with_activity_wait(mut self, wait: Duration) -> Self {
+        self.activity_wait = wait;
+        self
     }
 
     async fn organisations_page(
@@ -640,6 +684,17 @@ impl Migration {
                         .copied()
                         .unwrap_or_default();
                     let mut plan = fields::plan(object, definition, measured);
+                    // Read as the Contacts permission said (ADR 0035 §4):
+                    // the engine enforces it once the objects are in
+                    // service.
+                    plan.input.read_permission = Some(
+                        if *object == ORGANISATION {
+                            ORGANISATIONS_CUSTOM_FIELDS_READ_PERMISSION
+                        } else {
+                            PEOPLE_CUSTOM_FIELDS_READ_PERMISSION
+                        }
+                        .to_owned(),
+                    );
                     if let Some(field) = held.get(&plan.id) {
                         plan.input.field_type = field.field_type;
                         plan.input.scale = field.scale;

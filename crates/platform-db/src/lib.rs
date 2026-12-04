@@ -2165,6 +2165,32 @@ pub async fn workspace_roles(
     Ok(rows.into_iter().collect())
 }
 
+/// Every role defined in a workspace with the permissions it holds, by
+/// role id; a role holding none maps to an empty set.
+pub async fn workspace_role_permissions(
+    pool: &PgPool,
+    tenant_id: Uuid,
+) -> Result<BTreeMap<Uuid, BTreeSet<String>>, DbError> {
+    let mut tx = begin_tenant_tx(pool, tenant_id).await?;
+    let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT r.id, rp.permission_id FROM roles r \
+         LEFT JOIN role_permissions rp ON rp.tenant_id = r.tenant_id AND rp.role_id = r.id \
+         WHERE r.tenant_id = $1 ORDER BY r.id, rp.permission_id",
+    )
+    .bind(tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut roles: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
+    for (role_id, permission) in rows {
+        let held = roles.entry(role_id).or_default();
+        if let Some(permission) = permission {
+            held.insert(permission);
+        }
+    }
+    Ok(roles)
+}
+
 /// The permission catalog roles are given from, by id with descriptions.
 /// It is the platform's, not a workspace's, so it carries no tenant id; it
 /// is read inside the workspace's transaction like every request.

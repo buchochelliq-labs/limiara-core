@@ -127,7 +127,12 @@ async fn main() -> anyhow::Result<()> {
             settings.platform.database.max_connections,
             Duration::from_millis(settings.platform.database.acquire_timeout_ms),
         )?;
-        let code = contacts_migration::command(&pool, &arguments[1..]).await;
+        let code = contacts_migration::command(
+            &pool,
+            settings.platform.migrations.cutover_enabled,
+            &arguments[1..],
+        )
+        .await;
         std::process::exit(code);
     }
     platform_observability::init("api");

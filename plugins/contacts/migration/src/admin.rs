@@ -1,7 +1,7 @@
-//! What an administrator does with a workspace's migration besides copying
-//! and catching up (ADR 0035 §2): abandoning a copy before cutover, the
-//! cutover step that slice 5 makes available, and the stable codes the
-//! administrator route and command answer with.
+//! What an administrator does with a workspace's migration besides copying,
+//! catching up and cutting over (ADR 0035 §2): abandoning a copy before
+//! cutover, and the stable codes the administrator route and command answer
+//! with.
 
 use crate::{Migration, MigrationError, ORGANISATION, PERSON};
 use chrono::Utc;
@@ -19,8 +19,19 @@ pub const MIGRATION_PHASE: &str = "contacts.migration_phase";
 pub const MIGRATION_BLOCKED: &str = "contacts.migration_blocked";
 /// The engine refused a record or field the migration wrote.
 pub const MIGRATION_REFUSED: &str = "contacts.migration_refused";
-/// Cutover comes with slice 5 of ADR 0035.
+/// Cutover is not turned on for this server.
 pub const MIGRATION_CUTOVER_UNAVAILABLE: &str = "contacts.migration_cutover_unavailable";
+/// Contacts is not enabled for the workspace, so the cutover does not run.
+pub const MIGRATION_PLUGIN_DISABLED: &str = "contacts.migration_plugin_disabled";
+/// The activity timeline was still projecting changes made before the
+/// freeze; writes resumed, and the cutover can run again.
+pub const MIGRATION_ACTIVITY_BEHIND: &str = "contacts.migration_activity_behind";
+/// The final pass under the freeze did not settle; writes resumed, and the
+/// cutover can run again.
+pub const MIGRATION_UNSETTLED: &str = "contacts.migration_unsettled";
+/// The verification under the freeze failed; writes resumed, and the
+/// report says what differs.
+pub const MIGRATION_VERIFICATION_FAILED: &str = "contacts.migration_verification_failed";
 /// The state row holds a checkpoint this tool did not write.
 pub const MIGRATION_STATE: &str = "contacts.migration_state";
 /// A store failed; retrying is safe.
@@ -40,6 +51,10 @@ impl MigrationError {
             Self::Phase(_) => MIGRATION_PHASE,
             Self::Blocked(_) => MIGRATION_BLOCKED,
             Self::CutoverUnavailable => MIGRATION_CUTOVER_UNAVAILABLE,
+            Self::PluginDisabled => MIGRATION_PLUGIN_DISABLED,
+            Self::ActivityBehind(_) => MIGRATION_ACTIVITY_BEHIND,
+            Self::Unsettled(_) => MIGRATION_UNSETTLED,
+            Self::VerificationFailed(_) => MIGRATION_VERIFICATION_FAILED,
             Self::State => MIGRATION_STATE,
             Self::Engine(
                 ObjectError::Validation(_)
@@ -58,15 +73,21 @@ impl Migration {
     /// to `legacy`, as before the copy. The fields and rules the copy
     /// added stay on the dormant objects, out of service, for a later copy
     /// to use. It can be repeated, so a removal that stops part way is
-    /// finished by asking again; it is refused once writes are frozen or
-    /// the engine serves the workspace. Run no copy or catch-up meanwhile.
+    /// finished by asking again. It is refused once the engine serves the
+    /// workspace, and under a freeze once the cutover's verification
+    /// passed; a freeze whose cutover stopped earlier can be abandoned,
+    /// which lets writes resume. Run no copy or catch-up meanwhile.
     pub async fn abandon(&self) -> Result<AbandonReport, MigrationError> {
         let current = self.state().await?;
         if let Some(state) = &current {
-            if matches!(
-                state.phase,
-                EngineMigrationPhase::Frozen | EngineMigrationPhase::Engine
-            ) {
+            // A freeze whose cutover stopped before its verification
+            // passed has granted and woken nothing: abandoning it is how
+            // writes resume should the cutover not be run again.
+            let stopped_freeze = state.phase == EngineMigrationPhase::Frozen
+                && !crate::cutover::checkpoint_of(state)?.cutover_verified;
+            if state.phase == EngineMigrationPhase::Engine
+                || (state.phase == EngineMigrationPhase::Frozen && !stopped_freeze)
+            {
                 return Err(MigrationError::Phase(state.phase));
             }
         }
@@ -109,12 +130,5 @@ impl Migration {
             }
         }
         Ok(report)
-    }
-
-    /// Cuts the workspace over to the engine (ADR 0035 §2, step 4). The
-    /// freeze, final pass and switch come with slice 5; until then it is
-    /// refused, whatever the phase.
-    pub async fn cutover(&self) -> Result<(), MigrationError> {
-        Err(MigrationError::CutoverUnavailable)
     }
 }

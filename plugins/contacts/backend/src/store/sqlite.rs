@@ -1439,6 +1439,15 @@ impl ContactsTx for SqliteContactsTx {
         }
     }
 
+    async fn unprojected_activity(
+        &mut self,
+        _tenant_id: Uuid,
+        _since: DateTime<Utc>,
+    ) -> Result<u64, ContactsError> {
+        // No worker projects activity into a SQLite workspace.
+        Ok(0)
+    }
+
     async fn save_engine_migration(
         &mut self,
         tenant_id: Uuid,

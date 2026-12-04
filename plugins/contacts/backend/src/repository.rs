@@ -1432,6 +1432,44 @@ pub(crate) async fn admit_write(
     }
 }
 
+/// The person and organisation events the activity timeline projects.
+const PROJECTED_EVENTS: [&str; 10] = [
+    crate::events::PERSON_CREATED_V1,
+    crate::events::PERSON_UPDATED_V1,
+    crate::events::PERSON_ARCHIVED_V1,
+    crate::events::PERSON_DELETED_V1,
+    crate::events::PERSON_UNDELETED_V1,
+    crate::events::ORGANISATION_CREATED_V1,
+    crate::events::ORGANISATION_UPDATED_V1,
+    crate::events::ORGANISATION_ARCHIVED_V1,
+    crate::events::ORGANISATION_DELETED_V1,
+    crate::events::ORGANISATION_UNDELETED_V1,
+];
+
+/// How many of the workspace's person and organisation events since
+/// `since` carry no marker of the activity timeline's consumer: Contacts'
+/// own events and its own consumer's markers, read in the workspace.
+pub(crate) async fn unprojected_activity(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    since: DateTime<Utc>,
+) -> Result<u64, ContactsError> {
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox o \
+         WHERE o.tenant_id = $1 AND o.event_type = ANY($2) AND o.created_at >= $3 \
+           AND NOT EXISTS (SELECT 1 FROM inbox i \
+                           WHERE i.tenant_id = o.tenant_id AND i.consumer_id = $4 \
+                             AND i.event_id = o.id)",
+    )
+    .bind(tenant_id)
+    .bind(&PROJECTED_EVENTS[..])
+    .bind(since)
+    .bind(crate::worker::ACTIVITY_TIMELINE_CONSUMER_ID)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(u64::try_from(pending).unwrap_or(0))
+}
+
 /// Whether the old store takes writes in `phase`.
 pub(crate) fn admit_phase(phase: EngineMigrationPhase) -> Result<(), ContactsError> {
     match phase {

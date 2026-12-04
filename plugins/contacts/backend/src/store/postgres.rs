@@ -412,6 +412,14 @@ impl ContactsTx for PostgresContactsTx {
         repository::admit_write(&mut self.tx, tenant_id).await
     }
 
+    async fn unprojected_activity(
+        &mut self,
+        tenant_id: Uuid,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, ContactsError> {
+        repository::unprojected_activity(&mut self.tx, tenant_id, since).await
+    }
+
     async fn save_engine_migration(
         &mut self,
         tenant_id: Uuid,

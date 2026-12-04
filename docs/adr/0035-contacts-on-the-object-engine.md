@@ -416,6 +416,66 @@ Delivered:
   Contacts event id), action, version, actor and time. An engine
   unarchive appears as `unarchived`, an action v1 never wrote. A record in
   the recycle bin has none to show, as in v1.
+- Slice 5, the cutover step (2026-12-04). `cutover` on the
+  administrator route and the `api contacts-migration` command hands a
+  copied workspace to the engine. It is off unless a deployment sets
+  `platform.migrations.cutover_enabled`, and refused (`409
+  contacts.migration_plugin_disabled`) for a workspace without Contacts
+  enabled, since the wake would bring a disabled plugin's objects into
+  service. The steps run in order:
+  1. The phase becomes `frozen` in a commit of its own.
+  2. On PostgreSQL, the cutover waits up to 30 seconds until no Contacts
+     person or organisation event from the last 24 hours lacks the activity
+     timeline consumer's inbox marker. Older events are not in flight: their
+     delivery failed, and waiting would not bring them. SQLite runs no
+     worker, so it has nothing to wait for.
+  3. Catch-up passes run under the freeze until one changes nothing, then
+     the verification runs. Verification now also compares each `custom:`
+     field's read permission.
+  4. Each role is granted the §4 object permissions through
+     `grant_imported_object_permission`. Roles are read from the
+     workspace's role permissions; settings map to `customise` with read on
+     both objects.
+  5. `cutover_at` is saved, still `frozen`, and the objects are woken as
+     the plugin's installer. The engine-events consumer announces the v1
+     events of engine changes made at or after `cutover_at` while the
+     phase is `frozen` or `engine`, so none made between the wake and the
+     switch goes unannounced.
+  6. The phase becomes `engine`, keeping `cutover_at`, with a
+     `rollback_deadline` 30 days later.
+
+  The copy and every catch-up give the `custom:` fields
+  `contacts.people.custom-fields.read` or
+  `contacts.organisations.custom-fields.read` as their read permission, so
+  the engine hides those values from members without it from the moment
+  the objects come into service. Custom fields created through the v1
+  routes after cutover still start without one, since only administrators
+  set field permissions (G10).
+
+  Recovery depends on how far the cutover got:
+  - Anything that fails before the verification passes sends the workspace
+    back to `copied`, so writes resume. That covers the timeline still
+    behind (`503 contacts.migration_activity_behind`), a final pass that
+    does not settle (`503 contacts.migration_unsettled`), a failed
+    verification (`409 contacts.migration_verification_failed`, with the
+    report) and a value the engine refuses (`409
+    contacts.migration_refused`, fixed through the v1 API). If going back
+    fails, that error is the answer and the workspace stays frozen; a
+    rollback (abandon) releases a freeze whose verification has not passed,
+    since nothing has been granted or woken yet.
+  - Once verified, the checkpoint records it and the workspace stays
+    frozen. Granting, waking and switching can all be repeated, so running
+    `cutover` again finishes them without another final pass. That pass
+    could otherwise remove engine records members created on objects
+    already in service.
+
+  These are ordered, repeatable steps on both stores rather than one
+  transaction on SQLite, since the two stores are separate files there.
+  Contacts migration 0011 lets the activity timeline record deletions and
+  restores: its check allowed only created, updated and archived, so on
+  PostgreSQL those events failed to project for ever and would have held
+  every cutover at the timeline wait.
+  Rollback after cutover and the §7 Activities entries come next.
 - Slice 5, the engine's part of cutover (2026-12-03). Two kernel entry
   points, for the migrator only, let a cutover hand roles their access
   before the objects enter service. `grant_imported_object_permission`
@@ -802,10 +862,10 @@ migration does not rewrite evidence.
 4. **Freeze and cut over.** Contacts writes for the workspace, including
    custom-field definition and settings writes, answer `503
    contacts.migrating` with `Retry-After`; reads continue from the old
-   store. A final catch-up pass and the verification run, then the phase
-   becomes `engine` and the dormant objects are resumed (G11), in one
-   transaction on SQLite and as ordered, idempotent steps on PostgreSQL
-   like the ADR 0033 §2 install. Only Contacts writes in that workspace
+   store. A final catch-up pass and the verification run, roles receive
+   their §4 object permissions, the dormant objects are resumed (G11), and
+   the phase becomes `engine`, as ordered, repeatable steps on both
+   stores, like the ADR 0033 §2 install. Only Contacts writes in that workspace
    pause, normally for seconds; the dry run's estimate decides whether a
    workspace needs a scheduled window.
 5. **Verify.** Counts per object and state must match, and a per-record

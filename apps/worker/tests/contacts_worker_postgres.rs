@@ -225,7 +225,21 @@ impl Harness {
 
     /// Sets the workspace's Contacts migration phase, or removes the row,
     /// in Contacts' execution context as the migration tool does.
+    /// On the engine phase the cutover happened a day ago, before any
+    /// event these tests translate.
     async fn set_phase(&self, tenant_id: Uuid, phase: Option<&str>) {
+        let cutover_at =
+            (phase == Some("engine")).then(|| chrono::Utc::now() - chrono::Duration::days(1));
+        self.set_phase_at(tenant_id, phase, cutover_at).await;
+    }
+
+    /// Sets the phase with an explicit cutover time.
+    async fn set_phase_at(
+        &self,
+        tenant_id: Uuid,
+        phase: Option<&str>,
+        cutover_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) {
         let mut tx = platform_db::begin_plugin_tx(&self.app, tenant_id, CONTACTS)
             .await
             .expect("Contacts tx");
@@ -236,10 +250,12 @@ impl Harness {
             .expect("clear phase");
         if let Some(phase) = phase {
             sqlx::query(
-                "INSERT INTO p_contacts.engine_migration (tenant_id, phase) VALUES ($1, $2)",
+                "INSERT INTO p_contacts.engine_migration (tenant_id, phase, cutover_at) \
+                 VALUES ($1, $2, $3)",
             )
             .bind(tenant_id)
             .bind(phase)
+            .bind(cutover_at)
             .execute(&mut *tx)
             .await
             .expect("set phase");
@@ -841,6 +857,47 @@ async fn engine_record_events_become_v1_events_once_the_engine_serves_contacts()
         );
         assert!(harness.translated(TENANT_B, event.id).await.is_empty());
     }
+
+    // Each case below delivers a fresh event an hour old: a delivery is
+    // consumed once, translated or not.
+    let fresh = || {
+        let mut event = engine_event(
+            TENANT_B,
+            "platform.objects.record-created.v1",
+            "platform.contacts:person",
+            person,
+        );
+        event.occurred_at = created.occurred_at;
+        event
+    };
+    let after = Some(created.occurred_at + chrono::Duration::minutes(1));
+    let before = Some(created.occurred_at - chrono::Duration::minutes(1));
+    // Frozen with no cutover time, or one after the change, and the engine
+    // phase with a cutover after the change: Contacts announced that
+    // change itself, so it is not translated.
+    for (phase, cutover_at) in [("frozen", None), ("frozen", after), ("engine", after)] {
+        harness
+            .set_phase_at(TENANT_B, Some(phase), cutover_at)
+            .await;
+        let event = fresh();
+        assert_eq!(
+            harness.translate(&event).await,
+            BrokerDisposition::Acknowledge
+        );
+        assert!(
+            harness.translated(TENANT_B, event.id).await.is_empty(),
+            "{phase} with {cutover_at:?}"
+        );
+    }
+    // Frozen with the cutover under way (the objects are awake, the
+    // engine phase not yet saved): the engine's change is translated.
+    harness.set_phase_at(TENANT_B, Some("frozen"), before).await;
+    let event = fresh();
+    assert_eq!(
+        harness.translate(&event).await,
+        BrokerDisposition::Acknowledge
+    );
+    assert_eq!(harness.translated(TENANT_B, event.id).await.len(), 1);
 
     // On the engine: the same v1 event Contacts published, caused by the
     // engine's, with its correlation and actor.

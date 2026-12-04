@@ -318,10 +318,7 @@ impl EngineEventsConsumer {
         let migration = crate::repository::engine_migration(transaction, event.tenant_id)
             .await
             .map_err(|_| failure(HandlerFailure::retryable("contacts.engine_database")))?;
-        let served = migration.is_some_and(|state| {
-            state.phase == crate::EngineMigrationPhase::Engine
-                && state.cutover_at.is_some_and(|at| event.occurred_at >= at)
-        });
+        let served = migration.is_some_and(|state| state.engine_announces(event.occurred_at));
         if !served {
             return Ok(());
         }
@@ -395,13 +392,12 @@ async fn record_event(
     }
     let v1_type = translate(&event.event_type, entity)
         .ok_or_else(|| poison("contacts.translator_unknown_event"))?;
-    let phase: Option<String> =
-        sqlx::query_scalar("SELECT phase FROM p_contacts.engine_migration WHERE tenant_id = $1")
-            .bind(event.tenant_id)
-            .fetch_optional(&mut **transaction)
-            .await
-            .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_database")))?;
-    if phase.as_deref() != Some("engine") {
+    // Published by the typed store until the cutover, by this consumer
+    // from then on (ADR 0035 §3).
+    let migration = crate::repository::engine_migration(transaction, event.tenant_id)
+        .await
+        .map_err(|_| failure(HandlerFailure::retryable("contacts.translator_database")))?;
+    if !migration.is_some_and(|state| state.engine_announces(event.occurred_at)) {
         return Ok(());
     }
     let translated = serde_json::to_value(PersonEventPayload {
