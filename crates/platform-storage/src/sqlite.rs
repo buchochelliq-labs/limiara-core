@@ -253,7 +253,9 @@ impl SqliteTenantDatabases {
             .create_if_missing(create)
             .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5));
+            .busy_timeout(Duration::from_secs(5))
+            // Negative: a size in KiB rather than in pages.
+            .pragma("cache_size", format!("-{PAGE_CACHE_KIB}"));
         if let Some(keys) = &self.keys {
             let key = keys
                 .key(tenant_id)
@@ -267,8 +269,12 @@ impl SqliteTenantDatabases {
                 .pragma("key", key.sqlcipher_literal())
                 .disable_statement_logging();
         }
+        // Writes take the file's lock (`BEGIN IMMEDIATE`), so more
+        // connections add little; each keeps up to `PAGE_CACHE_KIB` of
+        // decrypted pages, and one left idle closes, freeing its cache.
         let pool = match SqlitePoolOptions::new()
-            .max_connections(8)
+            .max_connections(MAX_CONNECTIONS)
+            .idle_timeout(IDLE_TIMEOUT)
             .connect_with(options)
             .await
         {
@@ -355,6 +361,20 @@ impl SqliteTenantDatabases {
 
 /// How long [`close_fully`] waits for connections still in use.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Each connection's page cache, in KiB. SQLite's default is 2 MiB; on an
+/// encrypted file every page that leaves the cache is decrypted again when
+/// read, so a search or a sorted query over 10,000 records spent most of
+/// its time decrypting the same pages (#313). The cache fills only as
+/// pages are read.
+const PAGE_CACHE_KIB: i64 = 8 * 1024;
+
+/// Connections open on one workspace's file at most; with
+/// [`PAGE_CACHE_KIB`] this bounds its page cache to 32 MiB.
+const MAX_CONNECTIONS: u32 = 4;
+
+/// How long a connection left unused stays open, keeping its cache.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Closes a pool and returns once none of its connections is open, or once
 /// [`CLOSE_WAIT`] has passed with connections still in use.
@@ -494,6 +514,23 @@ mod tests {
             .await
             .expect("ledger");
         assert_eq!(ledger, 2);
+    }
+
+    #[tokio::test]
+    async fn every_connection_keeps_a_larger_page_cache() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = SqliteTenantDatabases::new(directory.path(), &[WIDGETS]);
+        let pool = databases.create(Uuid::now_v7()).await.expect("create");
+        let mut connections = Vec::new();
+        for _ in 0..2 {
+            let mut connection = pool.acquire().await.expect("connection");
+            let size: i64 = sqlx::query_scalar("PRAGMA cache_size")
+                .fetch_one(&mut *connection)
+                .await
+                .expect("cache size");
+            assert_eq!(size, -PAGE_CACHE_KIB);
+            connections.push(connection);
+        }
     }
 
     #[tokio::test]

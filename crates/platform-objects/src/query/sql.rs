@@ -1,11 +1,15 @@
 //! Renders query plans to SQL for each backend (ADR 0019 §4).
 //!
-//! One renderer serves PostgreSQL and SQLite; the dialect only changes
-//! placeholders. Every value is a bound parameter and every name in the SQL
-//! text is a fixed table, column or generated alias, never query input.
-//! Conditions are `EXISTS` probes on tenant-first pivot indexes, hops are
-//! nested `EXISTS` through `record_references`, and sort or group keys are
-//! `LEFT JOIN`s on single-valued pivots.
+//! One renderer serves PostgreSQL and SQLite; the dialect changes
+//! placeholders and the few shapes each planner needs. Every value is a
+//! bound parameter and every name in the SQL text is a fixed table, column
+//! or generated alias, never query input. Conditions on pivots are `IN`
+//! lists read from tenant-first pivot indexes on SQLite, so a selective
+//! condition drives the query rather than being probed for every record of
+//! the object, and `EXISTS` on PostgreSQL, whose planner turns them into
+//! semi- and anti-joins; hops are nested `EXISTS` through
+//! `record_references`, and sort or group keys are `LEFT JOIN`s on
+//! single-valued pivots.
 
 use super::parse::Aggregate;
 use super::plan::{
@@ -29,15 +33,19 @@ pub struct Rendered {
 
 struct Writer {
     dialect: Dialect,
+    /// Bound in subqueries that would otherwise correlate on the outer
+    /// record's tenant: SQLite runs a correlated list again for every row.
+    tenant_id: Uuid,
     sql: String,
     params: Vec<Param>,
     aliases: usize,
 }
 
 impl Writer {
-    fn new(dialect: Dialect) -> Self {
+    fn new(dialect: Dialect, tenant_id: Uuid) -> Self {
         Self {
             dialect,
+            tenant_id,
             sql: String::new(),
             params: Vec::new(),
             aliases: 0,
@@ -218,10 +226,28 @@ fn test(writer: &mut Writer, alias: &str, test: &Test) {
         }
         Source::Pivot { field_id, kind } => {
             let pivot = writer.alias("i");
-            writer.push(&format!(
-                "EXISTS (SELECT 1 FROM record_index {pivot} WHERE {pivot}.tenant_id = {alias}.tenant_id \
-                 AND {pivot}.record_id = {alias}.id AND {pivot}.field_id = "
-            ));
+            match writer.dialect {
+                // SQLite reads an uncorrelated list once; a correlated
+                // probe per record is what made device lists slow (#313).
+                Dialect::Sqlite => {
+                    let tenant_id = writer.tenant_id;
+                    writer.push(&format!(
+                        "{alias}.id IN (SELECT {pivot}.record_id FROM record_index {pivot} \
+                         WHERE {pivot}.tenant_id = "
+                    ));
+                    writer.bind(Param::Uuid(tenant_id));
+                    writer.push(&format!(" AND {pivot}.field_id = "));
+                }
+                // PostgreSQL turns EXISTS into a semi- or anti-join; it never
+                // does so for NOT IN, which under NOT would be rescanned per
+                // record once the list outgrows work_mem.
+                Dialect::Postgres => {
+                    writer.push(&format!(
+                    "EXISTS (SELECT 1 FROM record_index {pivot} WHERE {pivot}.tenant_id = {alias}.tenant_id \
+                     AND {pivot}.record_id = {alias}.id AND {pivot}.field_id = "
+                ));
+                }
+            }
             writer.bind(Param::Uuid(field_id));
             let expression = format!("{pivot}.{}", pivot_column(kind));
             writer.push(&format!(" AND {expression} IS NOT NULL"));
@@ -439,19 +465,95 @@ fn order_term(expression: &str, descending: bool, nullable: bool) -> String {
 
 /// Records of one object in the plan's order.
 pub fn records(dialect: Dialect, tenant_id: Uuid, plan: &RecordPlan) -> Rendered {
-    let mut writer = Writer::new(dialect);
+    let mut writer = Writer::new(dialect, tenant_id);
     let sources: Vec<Source> = plan.sort.iter().map(|key| key.source).collect();
     let (joins, expressions) = keys(&mut writer, &sources);
     writer.push(&format!("SELECT {RECORD_COLUMNS} FROM records r{joins}"));
     scope(&mut writer, tenant_id, &plan.scope);
+    finish_records(writer, plan, &expressions, None)
+}
+
+/// SQLite's form of [`records`] when the first sort key is a pivot (#312):
+/// the records with a value, walked in the order of that pivot's index, so
+/// a page stops after `fetch` rows instead of sorting every match; and the
+/// records without one, which sort after them in both directions. The store
+/// runs the second only when the first leaves the page short. The first is
+/// `None` when the keyset is already past every record with a value.
+///
+/// SQLite has no statistics on a device and would otherwise read every
+/// record of the object, and on an encrypted database every page it reads
+/// is decrypted. PostgreSQL plans [`records`] from its statistics.
+pub fn records_by_pivot(
+    tenant_id: Uuid,
+    plan: &RecordPlan,
+) -> Option<(Option<Rendered>, Rendered)> {
+    let first = plan.sort.first()?;
+    let Source::Pivot { field_id, kind } = first.source else {
+        return None;
+    };
+    let past_values = plan
+        .after
+        .as_ref()
+        .is_some_and(|after| after.values.first().cloned().flatten().is_none());
+    let with_values = (!past_values).then(|| {
+        let mut writer = Writer::new(Dialect::Sqlite, tenant_id);
+        let pivot = writer.alias("k");
+        let value = format!("{pivot}.{}", pivot_column(kind));
+        let rest: Vec<Source> = plan.sort[1..].iter().map(|key| key.source).collect();
+        let (joins, mut expressions) = keys(&mut writer, &rest);
+        expressions.insert(0, value.clone());
+        // The pivot's index drives; CROSS JOIN keeps SQLite from turning
+        // the loops around.
+        writer.push(&format!(
+            "SELECT {RECORD_COLUMNS} FROM record_index {pivot} CROSS JOIN records r \
+             ON r.tenant_id = {pivot}.tenant_id AND r.id = {pivot}.record_id{joins} \
+             WHERE {pivot}.tenant_id = "
+        ));
+        writer.bind(Param::Uuid(tenant_id));
+        writer.push(&format!(" AND {pivot}.field_id = "));
+        writer.bind(Param::Uuid(field_id));
+        writer.push(&format!(" AND {value} IS NOT NULL AND"));
+        let scoped = writer.capture(|writer| scope(writer, tenant_id, &plan.scope));
+        writer.push(scoped.trim_start().trim_start_matches("WHERE"));
+        finish_records(writer, plan, &expressions, Some(0))
+    });
+    let mut writer = Writer::new(Dialect::Sqlite, tenant_id);
+    let sources: Vec<Source> = plan.sort.iter().map(|key| key.source).collect();
+    let (joins, expressions) = keys(&mut writer, &sources);
+    writer.push(&format!("SELECT {RECORD_COLUMNS} FROM records r{joins}"));
+    scope(&mut writer, tenant_id, &plan.scope);
+    // Exactly the records the first query leaves out: those without a
+    // value, including one whose index row holds another kind's value.
+    writer.push(&format!(" AND {} IS NULL", expressions[0]));
+    Some((
+        with_values,
+        finish_records(writer, plan, &expressions, None),
+    ))
+}
+
+/// The keyset, order and limit of a record query whose keys are
+/// `expressions`; the key at `present`, if any, never lacks a value.
+fn finish_records(
+    mut writer: Writer,
+    plan: &RecordPlan,
+    expressions: &[String],
+    present: Option<usize>,
+) -> Rendered {
     if let Some(after) = &plan.after {
-        keyset(&mut writer, &expressions, plan, after);
+        keyset(&mut writer, expressions, plan, after);
     }
     let mut order: Vec<String> = plan
         .sort
         .iter()
-        .zip(&expressions)
-        .map(|(key, expression)| order_term(expression, key.descending, key.source.nullable()))
+        .zip(expressions)
+        .enumerate()
+        .map(|(index, (key, expression))| {
+            order_term(
+                expression,
+                key.descending,
+                key.source.nullable() && present != Some(index),
+            )
+        })
         .collect();
     order.push("r.id ASC".into());
     writer.push(&format!(" ORDER BY {} LIMIT ", order.join(", ")));
@@ -470,7 +572,7 @@ fn prefix_end(prefix: &str) -> String {
 /// carry the record columns and `score`, best first, at most
 /// `per_object + 1` per object.
 pub fn search(dialect: Dialect, tenant_id: Uuid, plan: &crate::search::SearchPlan) -> Rendered {
-    let mut writer = Writer::new(dialect);
+    let mut writer = Writer::new(dialect, tenant_id);
     writer.push("WITH ");
     for (index, term) in plan.terms.iter().enumerate() {
         if index > 0 {
@@ -502,7 +604,15 @@ pub fn search(dialect: Dialect, tenant_id: Uuid, plan: &crate::search::SearchPla
             " JOIN m{index} ON m{index}.record_id = m0.record_id"
         ));
     }
-    writer.push(" JOIN records r ON r.tenant_id = ");
+    // The matched terms drive: SQLite would otherwise read every record of
+    // the object and probe the terms for each, and a CROSS JOIN is how it is
+    // told the order. PostgreSQL plans the join from its statistics.
+    let join = match dialect {
+        Dialect::Sqlite => " CROSS JOIN",
+        Dialect::Postgres => " JOIN",
+    };
+    writer.push(join);
+    writer.push(" records r ON r.tenant_id = ");
     writer.bind(Param::Uuid(tenant_id));
     writer.push(
         " AND r.id = m0.record_id WHERE r.deleted_at IS NULL \
@@ -547,7 +657,7 @@ fn aggregate_expression(function: Aggregate, expression: Option<&str>) -> String
 
 /// Groups and aggregates over one object's visible rows.
 pub fn aggregate(dialect: Dialect, tenant_id: Uuid, plan: &AggregatePlan) -> Rendered {
-    let mut writer = Writer::new(dialect);
+    let mut writer = Writer::new(dialect, tenant_id);
     let mut sources: Vec<Source> = plan.groups.clone();
     sources.extend(
         plan.aggregates
