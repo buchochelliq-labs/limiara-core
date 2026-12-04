@@ -865,12 +865,25 @@ The first slice's app, as built (#300 part C):
     as metered. Holding syncing is not going offline: signing in, the
     profile watch (so lost permissions still apply) and, every 15 minutes,
     a token refresh still run, since they are small, so a device revoked
-    while it waits is still wiped.
+    while it waits is still wiped. In the background, where that loop does
+    not run, each wake while syncing is held still refreshes the token
+    within the time the platform allows.
+  - Sync only while charging (off by default): syncing also waits for the
+    phone to charge (or be full), on the same terms as mobile data above.
+    Until the phone first reports its power, it counts as on battery.
   - Start in local workspace (off by default): opens the local workspace
     opened last when the app starts with no server session.
+  - Remind me there is no backup (on by default): each time a local
+    workspace opens, the app says it lives only on this device until the
+    member dismisses the reminder.
+  - Your name: the name the form for a new local workspace starts with.
+    A name the form would refuse is not offered. It is the member's own
+    name, kept in the app's settings like the server address, not a
+    secret.
   - About (version and build) and Diagnostics (how many local workspaces,
-    and when a synced workspace last synced): counts and times, never
-    names, ids or anything from a workspace.
+    when a synced workspace last synced, and how much storage the
+    workspaces take): counts, times and sizes, never names, ids or
+    anything from a workspace.
 - **Minimum iOS versions.** The app targets iOS 14 (Tauri's default
   `bundle.iOS.minimumSystemVersion`) and the `device-system` plugin's
   package iOS 13. Every API it uses is older: `NWPathMonitor` (iOS 12),

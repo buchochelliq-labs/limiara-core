@@ -124,12 +124,15 @@ iOS:
   protection classes, so there the class is set but not checked. When the
   phone locks, the local files close and stay closed until it unlocks.
 - Settings → Limiara: Server address (suggested on the sign-in screen),
-  Sync on mobile data, Start in local workspace, About and Diagnostics.
+  Sync on mobile data, Sync only while charging, Start in local workspace,
+  Remind me there is no backup, Your name (for new local workspaces),
+  About, and Diagnostics (local workspaces, last synced, storage used).
   These are preferences only, never secrets or security switches.
 - To try it in the simulator: create a workspace, then lock the simulated
   phone (Device → Lock) and unlock it, and turn Sync on mobile data off in
-  the Settings app. The simulator has no mobile data, so the network
-  setting can only be tested on a phone.
+  the Settings app. The simulator has no mobile data and reports no
+  battery state, so the network and charging settings can only be tested
+  on a phone.
 - Minimum versions: the app targets iOS 14, the `device-system` plugin
   iOS 13; every API it uses is older, so none needs an availability check.
 

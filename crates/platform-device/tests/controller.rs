@@ -441,6 +441,142 @@ async fn a_device_revoked_while_syncing_waits_is_still_wiped() {
     assert_eq!(syncs.load(Ordering::SeqCst), 0, "synced on mobile data");
 }
 
+/// In the background the held loop does not run: a wake while syncing is
+/// held still refreshes the token, so a revoked phone on battery is wiped
+/// at the next push rather than when it is next opened or plugged in.
+#[tokio::test]
+async fn a_held_wake_still_wipes_a_revoked_device() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let revoked = Arc::new(AtomicBool::new(false));
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let (flag, counted) = (revoked.clone(), syncs.clone());
+    let app = axum::Router::new()
+        .route(
+            "/oauth/token",
+            post(move || {
+                let flag = flag.clone();
+                async move {
+                    if flag.load(Ordering::SeqCst) {
+                        (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            axum::Json(serde_json::json!({"error": "invalid_grant", "wipe": true})),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(serde_json::json!({})),
+                        )
+                    }
+                }
+            }),
+        )
+        .fallback(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            }
+        });
+    let address = serve(app).await;
+
+    let directory = tempfile::tempdir().expect("dir");
+    let (controller, vault) = controller_on(
+        directory.path(),
+        stored(format!("http://{address}"), Uuid::now_v7()),
+        "ios",
+    )
+    .await;
+    controller.set_sync_only_while_charging(true);
+    controller.set_power(false);
+    controller.resume().await;
+    // The held loop's first check has run and found the device in order.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(vault.load().await.expect("vault").is_some());
+
+    revoked.store(true, Ordering::SeqCst);
+    assert_eq!(
+        controller.wake(Duration::from_secs(5)).await,
+        Ok(platform_device::app::WakeOutcome::Wiped)
+    );
+    assert!(vault.load().await.expect("vault").is_none());
+    assert_eq!(syncs.load(Ordering::SeqCst), 0, "synced on battery");
+}
+
+/// A held wake's budget bounds how long it waits, never the refresh
+/// itself: a rotation the server has made is kept even when its answer
+/// comes after the budget, so the spent token is never sent again (which
+/// would revoke the device).
+#[tokio::test]
+async fn a_held_wake_keeps_a_rotation_that_outlasts_its_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let workspace = Uuid::now_v7();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let app = axum::Router::new().route(
+        "/oauth/token",
+        post(move || {
+            let counted = counted.clone();
+            async move {
+                let call = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                // The held loop's first check answers at once; the wake's
+                // refresh answers after its budget.
+                if call > 1 {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                }
+                axum::Json(serde_json::json!({
+                    "access_token": format!("access-{call}"),
+                    "refresh_token": format!("refresh-{call}"),
+                    "token_type": "Bearer",
+                    "expires_in": 900,
+                    "workspace_id": workspace,
+                    "device_id": Uuid::now_v7(),
+                    "offline_limit_seconds": 3_600,
+                }))
+            }
+        }),
+    );
+    let address = serve(app).await;
+
+    let directory = tempfile::tempdir().expect("dir");
+    let (controller, vault) = controller_on(
+        directory.path(),
+        stored(format!("http://{address}"), workspace),
+        "ios",
+    )
+    .await;
+    controller.set_sync_only_while_charging(true);
+    controller.set_power(false);
+    controller.resume().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        vault
+            .load()
+            .await
+            .expect("vault")
+            .expect("session")
+            .refresh_token,
+        "refresh-1"
+    );
+
+    assert_eq!(
+        controller.wake(Duration::from_millis(100)).await,
+        Ok(platform_device::app::WakeOutcome::Held)
+    );
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        vault
+            .load()
+            .await
+            .expect("vault")
+            .expect("session")
+            .refresh_token,
+        "refresh-2",
+        "the rotation the server made was dropped"
+    );
+}
+
 async fn serve(app: axum::Router) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -469,5 +605,45 @@ async fn only_mobile_data_with_the_preference_off_holds_syncing() {
     controller.set_network(true);
     assert!(!controller.sync_allowed());
     controller.set_sync_on_mobile_data(true);
+    assert!(controller.sync_allowed());
+}
+
+/// With syncing only while charging, a device on battery holds syncing,
+/// and the status says what it waits for; mobile data is named first.
+#[tokio::test]
+async fn syncing_only_while_charging_waits_for_power() {
+    use platform_device::app::SyncHold;
+    let directory = tempfile::tempdir().expect("dir");
+    let (controller, _) = controller(
+        directory.path(),
+        stored("http://127.0.0.1:1".into(), Uuid::now_v7()),
+    )
+    .await;
+    // Devices that never report power count as charging.
+    controller.set_sync_only_while_charging(true);
+    assert!(controller.sync_allowed());
+    controller.set_power(false);
+    assert!(!controller.sync_allowed());
+    controller.resume().await;
+    let status = controller.status().await;
+    assert!(status.sync_held);
+    assert_eq!(status.sync_held_for, Some(SyncHold::Power));
+
+    controller.set_sync_on_mobile_data(false);
+    controller.set_network(true);
+    assert_eq!(
+        controller.status().await.sync_held_for,
+        Some(SyncHold::MobileData)
+    );
+    controller.set_network(false);
+    controller.set_power(true);
+    assert!(controller.sync_allowed());
+    assert_eq!(controller.status().await.sync_held_for, None);
+    controller.set_power(false);
+    assert_eq!(
+        controller.wake(Duration::from_secs(1)).await,
+        Ok(platform_device::app::WakeOutcome::Held)
+    );
+    controller.set_sync_only_while_charging(false);
     assert!(controller.sync_allowed());
 }

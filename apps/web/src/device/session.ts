@@ -15,13 +15,21 @@ export type DeviceStatus = {
   /** Why the last sync did not finish; the app keeps retrying. */
   syncError: string | null;
   lease: {expiresAt: string | null; locked: boolean} | null;
-  /** Syncing waits for a network other than mobile data, as the member set. */
+  /** Syncing waits, as the member set in the device's settings. */
   syncHeld: boolean;
+  /** What a held sync waits for: another network than mobile data, or power. */
+  syncHeldFor: SyncHold | null;
   /** The workspace address from the device's settings, to offer at sign-in. */
   suggestedAddress: string | null;
+  /** Remind the member there is no backup each time a local workspace opens. */
+  remindNoBackup: boolean;
+  /** The name from the device's settings that a new local workspace starts with. */
+  defaultOwnerName: string | null;
   /** The open local workspace's id. */
   localId: string | null;
 };
+
+export type SyncHold = 'mobile_data' | 'power';
 
 /** A workspace that lives only on this device (ADR 0024, "Standalone workspaces"). */
 export type LocalWorkspace = {
@@ -84,12 +92,14 @@ type ApiStatus = {
   phase?: unknown; notice?: unknown; server?: unknown; workspace?: unknown; member?: unknown;
   last_synced_at?: unknown; sync_error?: unknown;
   lease?: {expires_at?: unknown; locked?: unknown} | null;
-  sync_held?: unknown; suggested_address?: unknown; local_id?: unknown;
+  sync_held?: unknown; sync_held_for?: unknown; suggested_address?: unknown; local_id?: unknown;
+  remind_no_backup?: unknown; default_owner_name?: unknown;
 };
 
 type ApiLocal = {id?: unknown; name?: unknown; owner_name?: unknown; created_at?: unknown; opened_at?: unknown};
 
 const phases: DevicePhase[] = ['signed_out', 'browser', 'syncing', 'ready', 'demo', 'local', 'signing_out'];
+const holds: SyncHold[] = ['mobile_data', 'power'];
 const text = (value: unknown): string | null => typeof value === 'string' ? value : null;
 
 export function statusFromApi(body: ApiStatus): DeviceStatus {
@@ -104,7 +114,11 @@ export function statusFromApi(body: ApiStatus): DeviceStatus {
     syncError: text(body.sync_error),
     lease: body.lease ? {expiresAt: text(body.lease.expires_at), locked: body.lease.locked === true} : null,
     syncHeld: body.sync_held === true,
+    syncHeldFor: holds.find(item => item === body.sync_held_for) ?? null,
     suggestedAddress: text(body.suggested_address),
+    // On unless the device says the member turned it off.
+    remindNoBackup: body.remind_no_backup !== false,
+    defaultOwnerName: text(body.default_owner_name),
     localId: text(body.local_id),
   };
 }

@@ -407,6 +407,16 @@ pub struct LeaseStatus {
     pub locked: bool,
 }
 
+/// What a held sync waits for, from the member's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncHold {
+    /// A network other than mobile data: syncing on mobile data is off.
+    MobileData,
+    /// Power: syncing only while charging is on.
+    Power,
+}
+
 /// What the shell shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Status {
@@ -420,9 +430,11 @@ pub struct Status {
     /// Why the last sync did not finish; the app keeps retrying.
     pub sync_error: Option<String>,
     pub lease: Option<LeaseStatus>,
-    /// Syncing waits for a network other than mobile data, because the
-    /// member turned off syncing on mobile data.
+    /// Syncing waits, because of the member's settings: see
+    /// [`Status::sync_held_for`].
     pub sync_held: bool,
+    /// What syncing waits for, while it is held.
+    pub sync_held_for: Option<SyncHold>,
     /// The open local workspace's id, so the app can offer to delete it.
     pub local_id: Option<Uuid>,
 }
@@ -473,7 +485,10 @@ impl LocalError {
 /// The longest workspace or owner name, in characters.
 pub const LOCAL_NAME_MAX: usize = 80;
 
-fn local_name(name: &str) -> Option<String> {
+/// `name`, trimmed, if it is a valid workspace or owner name: 1 to
+/// [`LOCAL_NAME_MAX`] characters, without control or invisible formatting
+/// characters.
+pub fn local_name(name: &str) -> Option<String> {
     let name = name.trim();
     (!name.is_empty()
         && name.chars().count() <= LOCAL_NAME_MAX
@@ -627,13 +642,17 @@ pub struct Controller {
     local_ids: Mutex<Vec<Uuid>>,
     /// The open local workspace's id and files.
     local_open: tokio::sync::Mutex<Option<(Uuid, Arc<SqliteTenantDatabases>)>>,
-    /// Whether syncing may use the network now: false while the device is
-    /// on mobile data and the member turned syncing on it off.
+    /// Whether syncing may use the network now: false while the member's
+    /// settings hold it (mobile data, or not charging).
     sync_gate: watch::Sender<bool>,
     /// The network is metered (mobile data or a personal hotspot).
     metered: std::sync::atomic::AtomicBool,
     /// The member's preference: sync on mobile data too.
     sync_on_mobile_data: std::sync::atomic::AtomicBool,
+    /// The device is charging, or the platform does not say.
+    charging: std::sync::atomic::AtomicBool,
+    /// The member's preference: sync only while charging.
+    sync_only_while_charging: std::sync::atomic::AtomicBool,
     /// The local workspaces' files: one instance for every open and wipe,
     /// so a wipe also closes what a request still in flight reopened. It
     /// opens only files that exist, and never makes a key.
@@ -656,8 +675,8 @@ pub enum WakeOutcome {
     OutOfTime,
     /// The server asked for the device to be wiped, and it was.
     Wiped,
-    /// The device is on mobile data and the member turned off syncing on
-    /// it: nothing was synced.
+    /// The member's settings hold syncing now (mobile data, or not
+    /// charging): nothing was synced.
     Held,
 }
 
@@ -709,6 +728,8 @@ impl Controller {
             sync_gate: watch::channel(true).0,
             metered: std::sync::atomic::AtomicBool::new(false),
             sync_on_mobile_data: std::sync::atomic::AtomicBool::new(true),
+            charging: std::sync::atomic::AtomicBool::new(true),
+            sync_only_while_charging: std::sync::atomic::AtomicBool::new(false),
             local: LocalServices::with_assistant(
                 crate::feed::ReplicaFeed::default(),
                 crate::route::RouteContext::default(),
@@ -855,14 +876,40 @@ impl Controller {
         self.reopen_sync_gate();
     }
 
+    /// The platform says whether the device is charging. Devices that
+    /// never say count as charging.
+    pub fn set_power(&self, charging: bool) {
+        self.charging.store(charging, Ordering::SeqCst);
+        self.reopen_sync_gate();
+    }
+
+    /// The member's preference, from the platform's settings: sync only
+    /// while the device is charging.
+    pub fn set_sync_only_while_charging(&self, only: bool) {
+        self.sync_only_while_charging.store(only, Ordering::SeqCst);
+        self.reopen_sync_gate();
+    }
+
     /// Whether syncing may use the network now.
     pub fn sync_allowed(&self) -> bool {
         *self.sync_gate.borrow()
     }
 
+    /// What syncing waits for now, if anything.
+    fn sync_hold(&self) -> Option<SyncHold> {
+        if self.metered.load(Ordering::SeqCst) && !self.sync_on_mobile_data.load(Ordering::SeqCst) {
+            Some(SyncHold::MobileData)
+        } else if self.sync_only_while_charging.load(Ordering::SeqCst)
+            && !self.charging.load(Ordering::SeqCst)
+        {
+            Some(SyncHold::Power)
+        } else {
+            None
+        }
+    }
+
     fn reopen_sync_gate(&self) {
-        let allowed =
-            !self.metered.load(Ordering::SeqCst) || self.sync_on_mobile_data.load(Ordering::SeqCst);
+        let allowed = self.sync_hold().is_none();
         self.sync_gate.send_if_modified(|open| {
             let changed = *open != allowed;
             *open = allowed;
@@ -885,8 +932,12 @@ impl Controller {
             .lock()
             .map(|status| status.clone())
             .unwrap_or_default();
-        status.sync_held =
-            matches!(status.phase, Phase::Syncing | Phase::Ready) && !*self.sync_gate.borrow();
+        status.sync_held_for = if matches!(status.phase, Phase::Syncing | Phase::Ready) {
+            self.sync_hold()
+        } else {
+            None
+        };
+        status.sync_held = status.sync_held_for.is_some();
         if status.phase == Phase::Ready {
             let engine = self
                 .active
@@ -1202,8 +1253,8 @@ impl Controller {
             if *stopped.borrow() {
                 return;
             }
-            // On mobile data with syncing on it turned off: wait for
-            // another network, then sync what changed meanwhile.
+            // Held by the member's settings (mobile data, or not
+            // charging): wait, then sync what changed meanwhile.
             let mut gate = self.sync_gate.subscribe();
             if !*gate.borrow_and_update() {
                 loop {
@@ -1457,7 +1508,7 @@ impl Controller {
         // with, so either the wake sees no workspace or it is stopped before
         // the workspace's storage is deleted.
         if !self.sync_allowed() {
-            return Ok(WakeOutcome::Held);
+            return self.held_wake(budget).await;
         }
         let (generation, session, reads, finished) = {
             let mut active = self.active.lock().await;
@@ -1508,6 +1559,34 @@ impl Controller {
                 Err(error) => Err(message(&error)),
             },
             Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// A wake while syncing is held syncs nothing, but still refreshes the
+    /// token within `budget`: a phone revoked while it sits on battery or
+    /// mobile data in the background is wiped, as the held loop does in
+    /// the foreground.
+    async fn held_wake(&self, budget: Duration) -> Result<WakeOutcome, String> {
+        let (generation, session) = {
+            let active = self.active.lock().await;
+            let Some(active) = active.as_ref() else {
+                return Ok(WakeOutcome::NoWorkspace);
+            };
+            (active.generation, active.session.clone())
+        };
+        // The budget bounds the wait, never the refresh: once the server
+        // has rotated the token the new one must be kept, or the spent one
+        // would be sent next and revoke the device. The task runs on after
+        // the budget, and the session stores what it gets.
+        let refresh = tokio::spawn(async move { session.refresh().await });
+        match tokio::time::timeout(budget, refresh).await {
+            Ok(Ok(Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)))) => {
+                self.wipe(generation, WIPED).await;
+                Ok(WakeOutcome::Wiped)
+            }
+            // Refreshed, offline or out of time: nothing else to do until
+            // syncing may run.
+            _ => Ok(WakeOutcome::Held),
         }
     }
 

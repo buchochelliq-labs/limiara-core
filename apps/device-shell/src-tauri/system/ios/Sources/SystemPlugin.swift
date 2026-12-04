@@ -15,6 +15,7 @@ class PathArgs: Decodable {
 class DiagnosticsArgs: Decodable {
     let local_workspaces: Int
     let last_synced_at: String?
+    let storage_bytes: Int64
 }
 
 /// The keys the Settings bundle (`Settings.bundle/Root.plist`) writes and
@@ -23,6 +24,10 @@ private enum Key {
     static let serverAddress = "server_address"
     static let syncOnMobileData = "sync_on_mobile_data"
     static let startInLocalWorkspace = "start_in_local_workspace"
+    static let syncOnlyWhileCharging = "sync_only_while_charging"
+    static let remindNoBackup = "remind_no_backup"
+    static let defaultOwnerName = "default_owner_name"
+    static let storage = "diagnostics_storage"
     static let version = "about_version"
     static let build = "about_build"
     static let localWorkspaces = "diagnostics_local_workspaces"
@@ -38,6 +43,7 @@ class SystemPlugin: Plugin {
     private var waiting: Invoke?
     private let monitor = NWPathMonitor()
     private var metered: Bool?
+    private var charging: Bool?
     private var observers: [NSObjectProtocol] = []
 
     override init() {
@@ -48,6 +54,8 @@ class SystemPlugin: Plugin {
         defaults.register(defaults: [
             Key.syncOnMobileData: true,
             Key.startInLocalWorkspace: false,
+            Key.syncOnlyWhileCharging: false,
+            Key.remindNoBackup: true,
         ])
         let info = Bundle.main.infoDictionary ?? [:]
         defaults.set(info["CFBundleShortVersionString"] as? String ?? "", forKey: Key.version)
@@ -59,6 +67,18 @@ class SystemPlugin: Plugin {
         monitor.start(queue: DispatchQueue(label: "device.system.network"))
 
         let center = NotificationCenter.default
+        // Battery monitoring is the app's to turn on; the state it reports
+        // is all the app reads.
+        DispatchQueue.main.async { [weak self] in
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            self?.power(UIDevice.current.batteryState)
+        }
+        observers.append(
+            center.addObserver(
+                forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.power(UIDevice.current.batteryState)
+            })
         observers.append(
             center.addObserver(
                 forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
@@ -99,6 +119,18 @@ class SystemPlugin: Plugin {
         }
     }
 
+    /// Unknown counts as charging, as on devices that never say.
+    private func power(_ state: UIDevice.BatteryState) {
+        let charging = state != .unplugged
+        lock.lock()
+        let changed = self.charging != charging
+        self.charging = charging
+        lock.unlock()
+        if changed {
+            emit(["kind": "power", "charging": charging])
+        }
+    }
+
     private func emit(_ event: JsonObject) {
         lock.lock()
         if let invoke = waiting {
@@ -116,9 +148,14 @@ class SystemPlugin: Plugin {
         var preferences: JsonObject = [
             "sync_on_mobile_data": defaults.bool(forKey: Key.syncOnMobileData),
             "start_in_local_workspace": defaults.bool(forKey: Key.startInLocalWorkspace),
+            "sync_only_while_charging": defaults.bool(forKey: Key.syncOnlyWhileCharging),
+            "remind_no_backup": defaults.bool(forKey: Key.remindNoBackup),
         ]
         if let address = defaults.string(forKey: Key.serverAddress) {
             preferences["server_address"] = address
+        }
+        if let name = defaults.string(forKey: Key.defaultOwnerName) {
+            preferences["default_owner_name"] = name
         }
         return preferences
     }
@@ -225,12 +262,16 @@ class SystemPlugin: Plugin {
         }
     }
 
-    /// Writes the diagnostics the Settings app shows: a count and a time.
+    /// Writes the diagnostics the Settings app shows: a count, a time and
+    /// a size.
     @objc public func report(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(DiagnosticsArgs.self)
         let defaults = UserDefaults.standard
         defaults.set(String(args.local_workspaces), forKey: Key.localWorkspaces)
         defaults.set(args.last_synced_at ?? "Never", forKey: Key.lastSynced)
+        defaults.set(
+            ByteCountFormatter.string(fromByteCount: args.storage_bytes, countStyle: .file),
+            forKey: Key.storage)
         invoke.resolve()
     }
 }

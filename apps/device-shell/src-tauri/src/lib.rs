@@ -24,7 +24,7 @@ use http::{HeaderValue, Method, Request, Response, StatusCode};
 use platform_device::app::{Controller, SignInError};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub mod app;
@@ -85,7 +85,7 @@ pub struct Shell {
 }
 
 /// What the platform told the shell.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct DeviceState {
     /// The address the member set in the platform's settings, offered on
     /// the sign-in screen. Only a suggestion: signing in still goes
@@ -94,6 +94,76 @@ struct DeviceState {
     /// Why local workspaces cannot be used here, if so: on iOS, when their
     /// directory could not be given complete file protection.
     local_unavailable: Option<String>,
+    /// Remind the member, each time a local workspace opens, that it has
+    /// no backup.
+    remind_no_backup: bool,
+    /// The name the form for a new local workspace starts with.
+    default_owner_name: Option<String>,
+}
+
+impl Default for DeviceState {
+    fn default() -> Self {
+        Self {
+            suggested_address: None,
+            local_unavailable: None,
+            remind_no_backup: true,
+            default_owner_name: None,
+        }
+    }
+}
+
+/// Runs slow work off the calling thread, at most one at a time, folding
+/// the requests made while one waits into it: a burst of changes costs one
+/// more run, not one each.
+pub struct Coalesced {
+    work: Box<dyn Fn() + Send + Sync>,
+    pending: std::sync::atomic::AtomicBool,
+    running: std::sync::Mutex<()>,
+}
+
+impl Coalesced {
+    pub fn new(work: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            work: Box::new(work),
+            pending: std::sync::atomic::AtomicBool::new(false),
+            running: std::sync::Mutex::new(()),
+        })
+    }
+
+    /// Asks for a run; returns at once.
+    pub fn ask(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        // One already waits: it will see what changed.
+        if self.pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let this = self.clone();
+        std::thread::spawn(move || {
+            let _running = this
+                .running
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            this.pending.store(false, Ordering::SeqCst);
+            (this.work)();
+        });
+    }
+}
+
+/// The bytes the files under `directory` take, not following links. What
+/// cannot be read counts as nothing: it is a figure for the member, not a
+/// quota.
+pub fn storage_used(directory: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => storage_used(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map(|meta| meta.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
 }
 
 impl Shell {
@@ -138,6 +208,25 @@ impl Shell {
         }
     }
 
+    /// Whether to remind the member, each time a local workspace opens,
+    /// that it has no backup.
+    pub fn remind_no_backup(&self, remind: bool) {
+        if let Ok(mut device) = self.device.write() {
+            device.remind_no_backup = remind;
+        }
+    }
+
+    /// The name the form for a new local workspace starts with, from the
+    /// platform's settings. Only a suggestion, so one the controller would
+    /// refuse (blank, too long, or with control or invisible formatting
+    /// characters) suggests nothing.
+    pub fn default_owner_name(&self, name: Option<&str>) {
+        let name = name.and_then(platform_device::app::local_name);
+        if let Ok(mut device) = self.device.write() {
+            device.default_owner_name = name;
+        }
+    }
+
     /// Local workspaces cannot be used on this device, for `reason`: they
     /// are listed, but not created, opened or deleted.
     pub fn local_unavailable(&self, reason: impl Into<String>) {
@@ -179,6 +268,7 @@ impl Shell {
                 .ok()
                 .and_then(|device| device.local_unavailable.clone());
             let routes = local::LocalRoutes {
+                shell: self,
                 controller: &self.controller,
                 owner: self.owner.as_ref(),
                 unavailable,
@@ -293,16 +383,25 @@ impl Shell {
             Method::DELETE => controller.sign_out().await,
             _ => return plain(StatusCode::METHOD_NOT_ALLOWED),
         }
-        let mut status = json!(controller.status().await);
-        if let Some(address) = self
-            .device
-            .read()
-            .ok()
-            .and_then(|device| device.suggested_address.clone())
-        {
-            status["suggested_address"] = Value::String(address);
+        json_response(StatusCode::OK, &self.status().await)
+    }
+
+    /// The controller's status with what the shell adds: the suggested
+    /// address and the member's preferences. The session route and the
+    /// local-workspace actions answer it alike, since the app replaces its
+    /// status with whichever it gets.
+    pub(crate) async fn status(&self) -> Value {
+        let mut status = json!(self.controller.status().await);
+        if let Ok(device) = self.device.read() {
+            if let Some(address) = &device.suggested_address {
+                status["suggested_address"] = Value::String(address.clone());
+            }
+            if let Some(name) = &device.default_owner_name {
+                status["default_owner_name"] = Value::String(name.clone());
+            }
+            status["remind_no_backup"] = Value::Bool(device.remind_no_backup);
         }
-        json_response(StatusCode::OK, &status)
+        status
     }
 }
 
