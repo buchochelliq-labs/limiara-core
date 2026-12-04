@@ -131,8 +131,8 @@ pub enum Change<'a> {
     /// came back when the plugin was enabled again (ADR 0033 §2). Its
     /// event is an `object-updated` one; the audit action says which.
     ObjectSuspended(&'a ObjectDefinition, bool),
-    /// A dormant plugin object woken by its plugin (ADR 0035 G11), for good.
-    /// Its event is an `object-updated` one.
+    /// A dormant plugin object woken by its plugin (ADR 0035 G11), until it
+    /// is put back to sleep. Its event is an `object-updated` one.
     ObjectWoken(&'a ObjectDefinition),
     /// A woken plugin object put back to sleep by its plugin, for a
     /// migration rolled back after its cutover (ADR 0035 §2). Its event is
