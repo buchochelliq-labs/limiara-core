@@ -7,10 +7,14 @@
 # 2. Runs the object engine's conformance suite on SQLite and the
 #    platform-device tests inside a booted iOS Simulator: the test binaries
 #    are built for the simulator and started there with `simctl spawn`.
-# 3. Packages the Tauri shell as a simulator app (`cargo tauri ios build`),
+# 3. Measures a local workspace (ADR 0024, "Standalone workspaces") in a
+#    release build on the simulator: 10,000 records saved and read through
+#    the bridge, with disk, memory and processor time, in the job summary
+#    (`scripts/local-workspace-report.py`).
+# 4. Packages the Tauri shell as a simulator app (`cargo tauri ios build`),
 #    installs and launches it, and records its size and cold start in the
 #    job summary against ADR 0024's footprint budget.
-# 4. Delivers a simulated push through the controller's wake (ADR 0030 §5),
+# 5. Delivers a simulated push through the controller's wake (ADR 0030 §5),
 #    and a simulated route through the route probe (ADR 0034 §9): the web
 #    shell's route message reaches the probe's Swift half.
 set -Eeuo pipefail
@@ -47,6 +51,7 @@ runtime_json=$(xcrun simctl list runtimes --json |
   jq '[.runtimes[] | select(.isAvailable and .platform == "iOS")] | sort_by(.version | split(".") | map(tonumber)) | last')
 runtime=$(jq -r '.identifier' <<<"$runtime_json")
 device_type=$(jq -r '[.supportedDeviceTypes[]? | select(.productFamily == "iPhone")] | last | .identifier' <<<"$runtime_json")
+device_name="$(jq -r '[.supportedDeviceTypes[]? | select(.productFamily == "iPhone")] | last | .name' <<<"$runtime_json") ($(jq -r '.name' <<<"$runtime_json"))"
 [[ -n "$runtime" && "$runtime" != null && -n "$device_type" && "$device_type" != null ]] ||
   { echo "no iOS simulator runtime is installed" >&2; exit 1; }
 simulator=$(xcrun simctl create "limiara-ci-$$" "$device_type" "$runtime")
@@ -71,6 +76,42 @@ while IFS= read -r binary; do
   # as the tests' temporary directory.
   SIMCTL_CHILD_TMPDIR="$work_root/tmp" xcrun simctl spawn "$simulator" "$binary"
 done <<<"$tests"
+
+log "measuring a local workspace on the simulator"
+# A release build, as the app ships, filling a local workspace through the
+# bridge the web view calls. Its memory and processor time are sampled
+# from the Mac: a simulator process is one of the Mac's own processes.
+footprint=$(cargo test --locked --release --no-run --target aarch64-apple-ios-sim --message-format=json \
+    -p platform-device --test local_footprint |
+  jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable')
+[[ -n "$footprint" ]] || { echo "the local workspace measurement was not built" >&2; exit 1; }
+footprint_report="$work_root/local-workspace.json"
+footprint_pid="$work_root/local-workspace.pid"
+footprint_samples="$work_root/local-workspace-samples.txt"
+footprint_log="$work_root/local-workspace.log"
+rm -f "$footprint_report" "$footprint_pid" "$footprint_samples"
+SIMCTL_CHILD_TMPDIR="$work_root/tmp" \
+  SIMCTL_CHILD_LIMIARA_FOOTPRINT_RECORDS="${LIMIARA_FOOTPRINT_RECORDS:-10000}" \
+  SIMCTL_CHILD_LIMIARA_FOOTPRINT_REPORT="$footprint_report" \
+  SIMCTL_CHILD_LIMIARA_FOOTPRINT_PID="$footprint_pid" \
+  xcrun simctl spawn "$simulator" "$footprint" --exact \
+    a_local_workspace_on_a_device_costs_what_the_report_says >"$footprint_log" 2>&1 &
+measuring=$!
+while kill -0 "$measuring" 2>/dev/null; do
+  if [[ -s "$footprint_pid" ]]; then
+    ps -o rss=,time= -p "$(cat "$footprint_pid")" >>"$footprint_samples" 2>/dev/null || true
+  fi
+  sleep 0.5
+done
+if ! wait "$measuring"; then
+  tail -n 60 "$footprint_log"
+  echo "the local workspace measurement failed" >&2
+  exit 1
+fi
+[[ -s "$footprint_report" ]] || { echo "the local workspace measurement wrote no report" >&2; exit 1; }
+host_processor="$(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores"
+python3 scripts/local-workspace-report.py "$footprint_report" "$footprint_samples" \
+  "$device_name" "$host_processor" >>"$summary"
 
 log "packaging the app shell for the simulator"
 pnpm --filter web build
