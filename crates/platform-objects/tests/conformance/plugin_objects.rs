@@ -910,6 +910,64 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("still awake after an upgrade");
 
+    // A migration rolled back after its cutover puts it back to sleep
+    // (ADR 0035 §2): out of service, and enabling the plugin again leaves
+    // it so, until it is woken again. Only its installer may.
+    assert!(matches!(
+        admin
+            .sleep_plugin_objects(vault_plugin, &["example.vault:safe"], context())
+            .await,
+        Err(ObjectError::PermissionDenied)
+    ));
+    assert!(matches!(
+        keeper
+            .sleep_plugin_objects(vault_plugin, &[TICKET], context())
+            .await,
+        Err(ObjectError::NotFound)
+    ));
+    assert_eq!(
+        keeper
+            .sleep_plugin_objects(vault_plugin, &["example.vault:safe"], context())
+            .await
+            .expect("sleep"),
+        ["example.vault:safe"]
+    );
+    assert!(matches!(
+        admin.describe("example.vault:safe").await,
+        Err(ObjectError::NotFound)
+    ));
+    assert!(keeper
+        .sleep_plugin_objects(vault_plugin, &["example.vault:safe"], context())
+        .await
+        .expect("asleep already")
+        .is_empty());
+    keeper
+        .suspend_plugin_objects(vault_plugin, context())
+        .await
+        .expect("disable");
+    keeper
+        .resume_plugin_objects(vault_plugin, context())
+        .await
+        .expect("enable again");
+    assert!(
+        matches!(
+            admin.describe("example.vault:safe").await,
+            Err(ObjectError::NotFound)
+        ),
+        "asleep until woken"
+    );
+    assert_eq!(
+        keeper
+            .wake_plugin_objects(vault_plugin, &["example.vault:safe"], context())
+            .await
+            .expect("wake again"),
+        ["example.vault:safe"]
+    );
+    admin
+        .describe("example.vault:safe")
+        .await
+        .expect("awake again, with its records");
+
     Report {
         record_ids: vec![apollo.id, launch.id],
     }

@@ -103,7 +103,10 @@ Delivered:
   brings it into service for good (audited as `objects.object.woken`),
   after which it follows its plugin like any other object. Both stores keep
   the flag (`object_definitions.dormant`). No kernel route wakes objects
-  yet: the Contacts cutover (slice 5) will.
+  yet: the Contacts cutover (slice 5) will. Its counterpart, the
+  installer-only `sleep_plugin_objects` (2026-12-04), makes an awake object
+  dormant again for a rollback after cutover (audited as
+  `objects.object.slept`); its records, fields and shares stay.
 - G4, importing with preserved identity (2026-11-22). A kernel-only
   caller, `ObjectCaller::migrator`, holds no member permissions or roles,
   so every member path refuses it; only `ObjectService::import_records`

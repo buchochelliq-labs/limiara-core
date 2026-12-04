@@ -134,6 +134,10 @@ pub enum Change<'a> {
     /// A dormant plugin object woken by its plugin (ADR 0035 G11), for good.
     /// Its event is an `object-updated` one.
     ObjectWoken(&'a ObjectDefinition),
+    /// A woken plugin object put back to sleep by its plugin, for a
+    /// migration rolled back after its cutover (ADR 0035 §2). Its event is
+    /// an `object-updated` one.
+    ObjectSlept(&'a ObjectDefinition),
     FieldCreated(&'a ObjectDefinition, &'a FieldDefinition),
     FieldUpdated(&'a ObjectDefinition, &'a FieldDefinition),
     FieldDeleted(&'a ObjectDefinition, &'a FieldDefinition),
@@ -242,6 +246,16 @@ impl Change<'_> {
                     "object": object.api_name,
                     "version": object.version,
                     "dormant": false,
+                }),
+            ),
+            Self::ObjectSlept(object) => (
+                OBJECT_UPDATED_V1,
+                "objects.object.slept",
+                object_target(object),
+                json!({
+                    "object": object.api_name,
+                    "version": object.version,
+                    "dormant": true,
                 }),
             ),
             Self::FieldCreated(object, field) => (
@@ -488,6 +502,7 @@ impl Change<'_> {
                 | Self::ObjectDeleted(..)
                 | Self::ObjectSuspended(..)
                 | Self::ObjectWoken(..)
+                | Self::ObjectSlept(..)
                 | Self::FieldCreated(..)
                 | Self::FieldUpdated(..)
                 | Self::FieldDeleted(..)

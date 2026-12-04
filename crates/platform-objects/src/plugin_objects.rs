@@ -708,6 +708,51 @@ impl ObjectService {
         Ok(woken)
     }
 
+    /// Puts woken objects of the caller's plugin back to sleep: each named
+    /// object becomes dormant again and leaves service, keeping its
+    /// definition, records and permissions, and stays out of service when
+    /// the plugin is enabled until it is woken again. It exists for a
+    /// migration rolled back after its cutover (ADR 0035 §2, "Reversal"),
+    /// the one case where waking is undone. Only a plugin installer for
+    /// `plugin_id` may; an object the plugin does not own is refused.
+    /// Objects already dormant are left alone. Returns the objects put to
+    /// sleep.
+    pub async fn sleep_plugin_objects(
+        &self,
+        plugin_id: &str,
+        objects: &[&str],
+        context: MutationContext,
+    ) -> Result<Vec<String>, ObjectError> {
+        self.require_installer(plugin_id)?;
+        let mut tx = self.begin().await?;
+        tx.lock_metadata().await?;
+        let owned = tx.objects_owned_by(plugin_id).await?;
+        let mut slept = Vec::new();
+        for api_name in objects {
+            let existing = owned
+                .iter()
+                .find(|object| object.api_name == *api_name)
+                .ok_or(ObjectError::NotFound)?;
+            if existing.dormant {
+                continue;
+            }
+            let mut object = existing.clone();
+            object.dormant = true;
+            object.suspended = true;
+            object.version += 1;
+            object.updated_at = Utc::now();
+            object.updated_by = Some(self.caller().user_id());
+            if !tx.update_object(&object, existing.version).await? {
+                return Err(ObjectError::VersionConflict);
+            }
+            self.record_change(tx.as_mut(), context, Change::ObjectSlept(&object))
+                .await?;
+            slept.push(object.api_name);
+        }
+        tx.commit().await?;
+        Ok(slept)
+    }
+
     async fn set_plugin_objects_suspended(
         &self,
         plugin_id: &str,
