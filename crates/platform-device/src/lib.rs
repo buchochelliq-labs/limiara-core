@@ -26,6 +26,12 @@
 //! for them. Running a quick action is a record change (ADR 0032 §3), and
 //! the replica lists the actions it took with its definitions.
 //!
+//! A standalone workspace lives only on the device (ADR 0024,
+//! "Standalone workspaces"): its engine is the authority, run for a
+//! device-local owner ([`DeviceHost::standalone`]), and the bridge serves
+//! only the routes on its allow-list, reads included, answering
+//! `403 local.unavailable` for every other request.
+//!
 //! Two shell services sit beside the routes for native plugins (ADR 0034
 //! §9), behind local-only capabilities ([`capabilities`]): the replica
 //! change feed ([`feed`]), which no route serves, and the current-route
@@ -101,8 +107,52 @@ pub struct Workspace {
     pub name: String,
 }
 
+/// How the device holds a workspace, fixed when its host is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A replica of a server workspace: the server is the authority.
+    Replica,
+    /// A workspace that lives only on the device (ADR 0024, "Standalone
+    /// workspaces"): its engine is the authority.
+    Standalone,
+}
+
+impl Mode {
+    /// The mode's name in `/api/v1/workspaces` and the UI contributions.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Replica => "replica",
+            Mode::Standalone => "local",
+        }
+    }
+}
+
+/// The device-local owner of a standalone workspace, made on the device
+/// when the workspace is created.
+#[derive(Debug, Clone)]
+pub struct LocalOwner {
+    pub user_id: Uuid,
+    pub display_name: String,
+    /// The workspace's one role.
+    pub role_id: Uuid,
+}
+
+/// The name of a standalone workspace's one role.
+pub const OWNER_ROLE: &str = "Owner";
+
+/// The system permissions a standalone workspace's owner holds: an
+/// owner's on a server. Only [`DeviceHost::standalone`] gives them.
+const OWNER_PERMISSIONS: [&str; 5] = [
+    platform_objects::OBJECTS_MANAGE_PERMISSION,
+    platform_objects::RECORDS_VIEW_ALL_PERMISSION,
+    platform_objects::RECORDS_MODIFY_ALL_PERMISSION,
+    platform_objects::RECORDS_TRANSFER_PERMISSION,
+    platform_objects::REPORTS_MANAGE_PERMISSION,
+];
+
 #[derive(Clone)]
 struct Inner {
+    mode: Mode,
     engine: ObjectService,
     caller: Caller,
     member: Member,
@@ -111,6 +161,8 @@ struct Inner {
     feed: Option<feed::FeedTap>,
     /// Where the web shell's route messages go.
     routes: Option<route::RouteContext>,
+    /// A standalone workspace's one role.
+    owner_role: Option<Uuid>,
 }
 
 /// An [`ObjectsHost`] over the device's replica: every request gets the
@@ -132,26 +184,78 @@ impl DeviceHost {
             source: MutationSource::device(None),
         };
         Self(Arc::new(Inner {
+            mode: Mode::Replica,
             engine,
             caller,
             member,
             workspace,
             feed: None,
             routes: None,
+            owner_role: None,
         }))
     }
 
+    /// The host of a standalone workspace over `store`, for its owner
+    /// (ADR 0024, "Standalone workspaces"). The engine is the authority, as
+    /// a server's is, so it is not a replica; it assigns record ids from the
+    /// device range (ADR 0031), which a published workspace keeps. The
+    /// owner holds an owner's permissions, given here and nowhere else.
+    pub fn standalone(
+        store: Arc<dyn platform_objects::ObjectStore>,
+        workspace_id: Uuid,
+        owner: LocalOwner,
+        workspace: Workspace,
+    ) -> Self {
+        let permissions: BTreeSet<String> =
+            OWNER_PERMISSIONS.iter().map(|p| (*p).to_owned()).collect();
+        let engine = ObjectService::new(
+            store,
+            platform_objects::ObjectCaller::new(
+                workspace_id,
+                owner.user_id,
+                permissions.clone(),
+                vec![owner.role_id],
+            ),
+        )
+        .with_client_ids();
+        let mut host = Self::new(
+            engine,
+            Member {
+                display_name: owner.display_name,
+                email: None,
+                permissions,
+                roles: BTreeSet::from([OWNER_ROLE.to_owned()]),
+            },
+            workspace,
+        );
+        let inner = Arc::make_mut(&mut host.0);
+        inner.mode = Mode::Standalone;
+        inner.owner_role = Some(owner.role_id);
+        host
+    }
+
+    /// How the device holds this workspace.
+    pub fn mode(&self) -> Mode {
+        self.0.mode
+    }
+
     /// Reports the member's writes through the bridge to the replica change
-    /// feed (ADR 0034 §9).
+    /// feed (ADR 0034 §9). A standalone workspace grants no local
+    /// capability, so it is left without one.
     pub fn with_feed(mut self, tap: feed::FeedTap) -> Self {
-        Arc::make_mut(&mut self.0).feed = Some(tap);
+        if self.0.mode == Mode::Replica {
+            Arc::make_mut(&mut self.0).feed = Some(tap);
+        }
         self
     }
 
     /// Accepts the web shell's route messages into `routes` (ADR 0034 §9),
-    /// and says so in the UI contributions.
+    /// and says so in the UI contributions. Not for a standalone workspace,
+    /// which grants no local capability.
     pub fn with_route_context(mut self, routes: route::RouteContext) -> Self {
-        Arc::make_mut(&mut self.0).routes = Some(routes);
+        if self.0.mode == Mode::Replica {
+            Arc::make_mut(&mut self.0).routes = Some(routes);
+        }
         self
     }
 
@@ -192,6 +296,13 @@ impl DeviceHost {
     /// The members and roles the last sync took (ADR 0024, "Offline
     /// directory"), with the signed-in member always present.
     async fn directory(&self) -> Result<ReplicaDirectory, Response> {
+        // A standalone workspace has one member and one role.
+        if let (Mode::Standalone, Some(role)) = (self.0.mode, self.0.owner_role) {
+            return Ok(ReplicaDirectory {
+                members: self.me(),
+                roles: BTreeMap::from([(role, OWNER_ROLE.to_owned())]),
+            });
+        }
         // A locked replica shows the member nothing, its directory included.
         match self.0.engine.lease().await {
             Ok(lease) if lease.locked => {
@@ -326,6 +437,66 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
     }
 }
 
+/// The names under `objects/` that are routes of their own, not objects.
+const OBJECTS_ROUTES: [&str; 3] = ["draft-settings", "assistant-policy", "changes"];
+
+/// Whether a standalone workspace serves a request (ADR 0024, "Standalone
+/// workspaces"): an allow-list of method and route pairs, reads included,
+/// so a route not listed here (one added later included) is refused. The
+/// first slice serves the shell's own routes, defining objects, fields and
+/// validation rules, and records with their history, related lists and
+/// search.
+fn standalone_serves(method: &Method, path: &str) -> bool {
+    let read = matches!(*method, Method::GET | Method::HEAD);
+    if path == "/api/v1/me" || path == "/api/v1/workspaces" {
+        return read;
+    }
+    let Some(rest) = path
+        .strip_prefix("/api/v1/workspaces/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(_, rest)| rest)
+    else {
+        return false;
+    };
+    let segments: Vec<&str> = rest.split('/').collect();
+    let object = |name: &str| !OBJECTS_ROUTES.contains(&name);
+    let (get, post, patch, delete) = (
+        read,
+        *method == Method::POST,
+        *method == Method::PATCH,
+        *method == Method::DELETE,
+    );
+    match segments.as_slice() {
+        ["ui", "contributions"] | ["users"] | ["roles"] | ["search"] | ["query"] => get,
+        ["objects"] => get || post,
+        ["objects", name] if object(name) => get || patch || delete,
+        ["objects", name, "fields"] if object(name) => post,
+        ["objects", name, "fields", _] if object(name) => patch || delete,
+        ["objects", name, "fields", _, "candidates"] if object(name) => get,
+        ["objects", name, "validation-rules"] if object(name) => get || post,
+        ["objects", name, "validation-rules", _] if object(name) => patch || delete,
+        ["objects", name, "records"] if object(name) => get || post,
+        ["objects", name, "records", _] if object(name) => get || patch || delete,
+        ["objects", name, "records", _, "undelete"] if object(name) => post,
+        ["objects", name, "records", _, "related"]
+        | ["objects", name, "records", _, "related", _, _]
+        | ["objects", name, "records", _, "timeline" | "history" | "activity"]
+            if object(name) =>
+        {
+            get
+        }
+        _ => false,
+    }
+}
+
+fn local_unavailable() -> Response {
+    problem(
+        StatusCode::FORBIDDEN,
+        "local.unavailable",
+        "this is not available in a local workspace",
+    )
+}
+
 fn server_only() -> Response {
     problem(
         StatusCode::FORBIDDEN,
@@ -346,20 +517,29 @@ const SERVER_ONLY_PERMISSIONS: [&str; 2] = [
 /// concealed.
 async fn boundary(State(host): State<DeviceHost>, mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    if path.ends_with("/objects/changes/stream") {
-        return problem(
-            StatusCode::NOT_FOUND,
-            "resource.unavailable",
-            "the requested resource is unavailable",
-        );
-    }
     if let Some(workspace) = path_workspace(path) {
         if Uuid::parse_str(workspace).ok() != Some(host.caller().tenant_id) {
             return workspace_not_found();
         }
     }
-    if !reaches_the_server(request.method(), path) {
-        return server_only();
+    match host.0.mode {
+        Mode::Standalone => {
+            if !standalone_serves(request.method(), path) {
+                return local_unavailable();
+            }
+        }
+        Mode::Replica => {
+            if path.ends_with("/objects/changes/stream") {
+                return problem(
+                    StatusCode::NOT_FOUND,
+                    "resource.unavailable",
+                    "the requested resource is unavailable",
+                );
+            }
+            if !reaches_the_server(request.method(), path) {
+                return server_only();
+            }
+        }
     }
     request.extensions_mut().insert(host.caller().clone());
     next.run(request).await
@@ -416,6 +596,7 @@ async fn workspaces(State(host): State<DeviceHost>) -> Json<Value> {
             "id": host.0.caller.tenant_id,
             "name": host.0.workspace.name,
             "roles": host.0.member.roles,
+            "mode": host.0.mode.as_str(),
         }]
     }))
 }
@@ -426,17 +607,25 @@ async fn workspaces(State(host): State<DeviceHost>) -> Json<Value> {
 async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     let (navigation, mut permissions) =
         platform_objects_http::ui_contributions(&host, host.caller()).await;
-    permissions.retain(|permission| !SERVER_ONLY_PERMISSIONS.contains(&permission.as_str()));
+    match host.0.mode {
+        Mode::Replica => {
+            permissions.retain(|permission| !SERVER_ONLY_PERMISSIONS.contains(&permission.as_str()))
+        }
+        // Reports are not served in a local workspace yet.
+        Mode::Standalone => permissions
+            .retain(|permission| permission != platform_objects::REPORTS_MANAGE_PERMISSION),
+    }
     permissions.sort();
     permissions.dedup();
     let revision = format!(
         "device.{:016x}",
-        stable_hash(&json!([navigation, permissions]).to_string())
+        stable_hash(&json!([navigation, permissions, host.0.mode.as_str()]).to_string())
     );
     let mut contributions = json!({
         "navigation": navigation,
         "permissions": permissions,
         "revision": revision,
+        "mode": host.0.mode.as_str(),
     });
     // Only a host that takes route messages says so; the server's
     // contributions never do, so the web shell sends none there.
