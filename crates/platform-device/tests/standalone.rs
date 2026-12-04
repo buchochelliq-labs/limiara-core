@@ -2,10 +2,14 @@
 //! workspaces"): its owner defines objects and works with records through
 //! the bridge, and every route not on the allow-list is refused.
 
+use platform_device::assistant::errors::AssistantCode;
+use platform_device::assistant::{AssistantRequest, Operation};
+use platform_device::capabilities::{LocalServices, PluginDeclaration};
 use platform_device::{
     device_databases, Bridge, DeviceHost, LocalOwner, MemoryKeys, Mode, Workspace,
 };
 use platform_objects::store::sqlite::SqliteObjectStore;
+use platform_objects::Assistant;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -20,6 +24,11 @@ struct World {
 
 impl World {
     fn new() -> Self {
+        Self::with_services(&LocalServices::default())
+    }
+
+    /// A workspace in a shell whose local services are `services`.
+    fn with_services(services: &LocalServices) -> Self {
         let directory = tempfile::tempdir().expect("dir");
         let files = device_databases(directory.path(), Arc::new(MemoryKeys::new()));
         let workspace = Uuid::now_v7();
@@ -40,8 +49,8 @@ impl World {
         // A standalone workspace takes no local capability, so these
         // leave it as it was.
         let host = host
-            .with_route_context(platform_device::route::RouteContext::new())
-            .with_feed(platform_device::feed::ReplicaFeed::with_capacity(8).open(workspace));
+            .with_route_context(services.routes().clone())
+            .with_feed(services.feed().open(workspace));
         Self {
             _directory: directory,
             files,
@@ -569,5 +578,72 @@ async fn only_the_allow_list_is_served_in_a_standalone_workspace() {
             "{method} {route}: {status} {body} (served: {served})"
         );
     }
+    world.finish().await;
+}
+
+/// A local workspace gives the shell's local capabilities nothing: the
+/// assistant stays signed out, and the change feed and the route context
+/// carry nothing from it, even to a plugin that declared them.
+#[tokio::test]
+async fn a_standalone_workspace_gives_local_capabilities_nothing() {
+    let services = LocalServices::with_assistant(
+        platform_device::feed::ReplicaFeed::default(),
+        platform_device::route::RouteContext::new(),
+        Some(Assistant::Siri),
+        Arc::new(platform_device::assistant::confirm::SystemClock),
+    );
+    let world = World::with_services(&services);
+    let grant = services.grant(
+        &PluginDeclaration::new(
+            "probe",
+            &[
+                "device.assistant",
+                "device.replica_changes",
+                "device.route_context",
+            ],
+        )
+        .expect("declaration"),
+    );
+    let mut changes = grant.replica_changes().expect("declared");
+    while changes.try_next().is_some() {}
+
+    services.assistant().open(&world.bridge, None);
+    let refused = grant
+        .assistant()
+        .expect("declared")
+        .call(AssistantRequest::new(
+            Assistant::Siri,
+            true,
+            Operation::Describe,
+        ))
+        .await
+        .into_result()
+        .expect_err("no assistant in a local workspace");
+    assert_eq!(refused.code, AssistantCode::SignedOut);
+
+    world
+        .ok(
+            "POST",
+            "/objects",
+            Some(json!({"name": "ticket", "label": "Ticket", "plural_label": "Tickets"})),
+        )
+        .await;
+    world
+        .ok(
+            "POST",
+            "/objects/custom:ticket/records",
+            Some(json!({"name": "Printer jam"})),
+        )
+        .await;
+    let (status, _) = world
+        .call(
+            "POST",
+            &world.path("/ui/route"),
+            Some(json!({"path": "/objects/custom:ticket"})),
+        )
+        .await;
+    assert_eq!(status, 403);
+    assert_eq!(changes.try_next(), None);
+    assert_eq!(services.routes().current(), None);
     world.finish().await;
 }

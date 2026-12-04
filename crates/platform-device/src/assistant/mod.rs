@@ -158,8 +158,13 @@ impl AssistantService {
     }
 
     /// Answers from the workspace `bridge` serves, as its member. `pushed`
-    /// asks the sync loop to push after a write.
+    /// asks the sync loop to push after a write. A local workspace has no
+    /// assistant (ADR 0024, "Standalone workspaces"): it stays signed out.
     pub fn open(&self, bridge: &Bridge, pushed: Option<PushNudge>) {
+        if bridge.host().mode() == crate::Mode::Standalone {
+            self.signed_out();
+            return;
+        }
         self.0.confirmations.clear();
         self.set(Availability::Open {
             bridge: bridge.clone(),

@@ -175,7 +175,11 @@ impl LocalServices {
         &self.assistant
     }
 
-    /// The handles a plugin gets: exactly what it declared.
+    /// The handles a plugin gets: exactly what it declared. The shell
+    /// grants them once, when it builds the plugin, so they outlive any one
+    /// workspace. A local workspace gives them nothing: its host feeds no
+    /// changes, reports no route and never opens the assistant (ADR 0024,
+    /// "Standalone workspaces").
     pub fn grant(&self, declaration: &PluginDeclaration) -> PluginGrant {
         let declared = |capability| declaration.capabilities.contains(&capability);
         PluginGrant {
