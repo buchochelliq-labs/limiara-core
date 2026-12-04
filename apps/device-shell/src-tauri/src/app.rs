@@ -228,7 +228,7 @@ fn follow_system(
     system: device_system::System<tauri::Wry>,
     shell: Shell,
     local: String,
-    workspaces: std::path::PathBuf,
+    diagnostics: Arc<crate::Coalesced>,
 ) {
     use device_system::Event;
     let follow = move || {
@@ -240,7 +240,7 @@ fn follow_system(
                 Ok(Event::Power { charging }) => controller.set_power(charging),
                 Ok(Event::ProtectedData { available: false }) => {
                     tauri::async_runtime::block_on(controller.suspend_local());
-                    report_diagnostics(&system, &controller, &workspaces);
+                    diagnostics.ask();
                 }
                 Ok(Event::ProtectedData { available: true }) => {
                     tauri::async_runtime::block_on(controller.resume_local());
@@ -541,21 +541,21 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {
-                        let listener = system.clone();
-                        let controller = opened.controller().clone();
-                        report_diagnostics(&system, &controller, &workspaces);
-                        let reported = workspaces.clone();
+                        // Walking the workspaces takes time: off the main
+                        // thread, and once for a burst of changes.
+                        let diagnostics = {
+                            let system = system.clone();
+                            let controller = opened.controller().clone();
+                            crate::Coalesced::new(move || {
+                                report_diagnostics(&system, &controller, &workspaces)
+                            })
+                        };
+                        diagnostics.ask();
+                        let changed = diagnostics.clone();
                         let opened = opened
                             .with_owner_check(Arc::new(PhoneOwnerCheck(system.clone())))
-                            .on_local_change(Arc::new(move || {
-                                let listener = listener.clone();
-                                let controller = controller.clone();
-                                let reported = reported.clone();
-                                let _ = tauri::async_runtime::spawn_blocking(move || {
-                                    report_diagnostics(&listener, &controller, &reported)
-                                });
-                            }));
-                        follow_system(system, opened.clone(), local_directory, workspaces);
+                            .on_local_change(Arc::new(move || changed.ask()));
+                        follow_system(system, opened.clone(), local_directory, diagnostics);
                         opened
                     }
                     None => opened,

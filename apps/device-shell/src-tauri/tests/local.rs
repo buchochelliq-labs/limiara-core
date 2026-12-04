@@ -340,3 +340,46 @@ fn the_storage_figure_counts_every_file_under_the_workspaces() {
         0
     );
 }
+
+/// The storage figure is computed off the caller's thread, one walk at a
+/// time, and a burst of changes costs one more walk, not one each.
+#[test]
+fn slow_reports_run_aside_and_fold_bursts_together() {
+    use std::time::{Duration, Instant};
+    let runs = Arc::new(AtomicUsize::new(0));
+    let busy = Arc::new(AtomicUsize::new(0));
+    let (counted, overlap) = (runs.clone(), busy.clone());
+    let report = device_shell::Coalesced::new(move || {
+        assert_eq!(
+            overlap.fetch_add(1, Ordering::SeqCst),
+            0,
+            "two walks at once"
+        );
+        std::thread::sleep(Duration::from_millis(150));
+        overlap.fetch_sub(1, Ordering::SeqCst);
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    report.ask();
+    std::thread::sleep(Duration::from_millis(30));
+    for _ in 0..20 {
+        report.ask();
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(120),
+        "asking waited"
+    );
+    let settled = |expected: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while runs.load(Ordering::SeqCst) < expected {
+            assert!(Instant::now() < deadline, "never ran");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(runs.load(Ordering::SeqCst), expected);
+    };
+    // The first walk, then one for the twenty asked during it.
+    settled(2);
+    report.ask();
+    settled(3);
+}

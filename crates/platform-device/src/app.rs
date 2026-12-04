@@ -1508,7 +1508,7 @@ impl Controller {
         // with, so either the wake sees no workspace or it is stopped before
         // the workspace's storage is deleted.
         if !self.sync_allowed() {
-            return Ok(WakeOutcome::Held);
+            return self.held_wake(budget).await;
         }
         let (generation, session, reads, finished) = {
             let mut active = self.active.lock().await;
@@ -1559,6 +1559,29 @@ impl Controller {
                 Err(error) => Err(message(&error)),
             },
             Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// A wake while syncing is held syncs nothing, but still refreshes the
+    /// token within `budget`: a phone revoked while it sits on battery or
+    /// mobile data in the background is wiped, as the held loop does in
+    /// the foreground.
+    async fn held_wake(&self, budget: Duration) -> Result<WakeOutcome, String> {
+        let (generation, session) = {
+            let active = self.active.lock().await;
+            let Some(active) = active.as_ref() else {
+                return Ok(WakeOutcome::NoWorkspace);
+            };
+            (active.generation, active.session.clone())
+        };
+        match tokio::time::timeout(budget, session.refresh()).await {
+            Ok(Err(AuthError::WipeRequired | AuthError::InvalidGrant(_))) => {
+                self.wipe(generation, WIPED).await;
+                Ok(WakeOutcome::Wiped)
+            }
+            // Refreshed, offline or out of time: nothing else to do until
+            // syncing may run.
+            _ => Ok(WakeOutcome::Held),
         }
     }
 

@@ -441,6 +441,67 @@ async fn a_device_revoked_while_syncing_waits_is_still_wiped() {
     assert_eq!(syncs.load(Ordering::SeqCst), 0, "synced on mobile data");
 }
 
+/// In the background the held loop does not run: a wake while syncing is
+/// held still refreshes the token, so a revoked phone on battery is wiped
+/// at the next push rather than when it is next opened or plugged in.
+#[tokio::test]
+async fn a_held_wake_still_wipes_a_revoked_device() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let revoked = Arc::new(AtomicBool::new(false));
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let (flag, counted) = (revoked.clone(), syncs.clone());
+    let app = axum::Router::new()
+        .route(
+            "/oauth/token",
+            post(move || {
+                let flag = flag.clone();
+                async move {
+                    if flag.load(Ordering::SeqCst) {
+                        (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            axum::Json(serde_json::json!({"error": "invalid_grant", "wipe": true})),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(serde_json::json!({})),
+                        )
+                    }
+                }
+            }),
+        )
+        .fallback(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            }
+        });
+    let address = serve(app).await;
+
+    let directory = tempfile::tempdir().expect("dir");
+    let (controller, vault) = controller_on(
+        directory.path(),
+        stored(format!("http://{address}"), Uuid::now_v7()),
+        "ios",
+    )
+    .await;
+    controller.set_sync_only_while_charging(true);
+    controller.set_power(false);
+    controller.resume().await;
+    // The held loop's first check has run and found the device in order.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(vault.load().await.expect("vault").is_some());
+
+    revoked.store(true, Ordering::SeqCst);
+    assert_eq!(
+        controller.wake(Duration::from_secs(5)).await,
+        Ok(platform_device::app::WakeOutcome::Wiped)
+    );
+    assert!(vault.load().await.expect("vault").is_none());
+    assert_eq!(syncs.load(Ordering::SeqCst), 0, "synced on battery");
+}
+
 async fn serve(app: axum::Router) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

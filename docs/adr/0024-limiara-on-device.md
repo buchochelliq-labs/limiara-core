@@ -865,7 +865,9 @@ The first slice's app, as built (#300 part C):
     as metered. Holding syncing is not going offline: signing in, the
     profile watch (so lost permissions still apply) and, every 15 minutes,
     a token refresh still run, since they are small, so a device revoked
-    while it waits is still wiped.
+    while it waits is still wiped. In the background, where that loop does
+    not run, each wake while syncing is held still refreshes the token
+    within the time the platform allows.
   - Sync only while charging (off by default): syncing also waits for the
     phone to charge (or be full), on the same terms as mobile data above.
     Until the phone first reports its power, it counts as on battery.
