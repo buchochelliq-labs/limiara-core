@@ -419,7 +419,10 @@ Delivered:
 - Slice 5, the cutover step (2026-12-04). `cutover` on the
   administrator route and the `api contacts-migration` command hands a
   copied workspace to the engine. It is off unless a deployment sets
-  `platform.migrations.cutover_enabled`. The steps run in order:
+  `platform.migrations.cutover_enabled`, and refused (`409
+  contacts.migration_plugin_disabled`) for a workspace without Contacts
+  enabled, since the wake would bring a disabled plugin's objects into
+  service. The steps run in order:
   1. The phase becomes `frozen` in a commit of its own.
   2. On PostgreSQL, the cutover waits up to 30 seconds until no Contacts
      person or organisation event from the last 24 hours lacks the activity
@@ -433,9 +436,13 @@ Delivered:
      `grant_imported_object_permission`. Roles are read from the
      workspace's role permissions; settings map to `customise` with read on
      both objects.
-  5. The objects are woken as the plugin's installer.
-  6. The phase becomes `engine`, with `cutover_at` and a `rollback_deadline`
-     30 days later.
+  5. `cutover_at` is saved, still `frozen`, and the objects are woken as
+     the plugin's installer. The engine-events consumer announces the v1
+     events of engine changes made at or after `cutover_at` while the
+     phase is `frozen` or `engine`, so none made between the wake and the
+     switch goes unannounced.
+  6. The phase becomes `engine`, keeping `cutover_at`, with a
+     `rollback_deadline` 30 days later.
 
   The copy and every catch-up give the `custom:` fields
   `contacts.people.custom-fields.read` or
@@ -452,7 +459,10 @@ Delivered:
     does not settle (`503 contacts.migration_unsettled`), a failed
     verification (`409 contacts.migration_verification_failed`, with the
     report) and a value the engine refuses (`409
-    contacts.migration_refused`, fixed through the v1 API).
+    contacts.migration_refused`, fixed through the v1 API). If going back
+    fails, that error is the answer and the workspace stays frozen; a
+    rollback (abandon) releases a freeze whose verification has not passed,
+    since nothing has been granted or woken yet.
   - Once verified, the checkpoint records it and the workspace stays
     frozen. Granting, waking and switching can all be repeated, so running
     `cutover` again finishes them without another final pass. That pass
@@ -461,6 +471,10 @@ Delivered:
 
   These are ordered, repeatable steps on both stores rather than one
   transaction on SQLite, since the two stores are separate files there.
+  Contacts migration 0011 lets the activity timeline record deletions and
+  restores: its check allowed only created, updated and archived, so on
+  PostgreSQL those events failed to project for ever and would have held
+  every cutover at the timeline wait.
   Rollback after cutover and the §7 Activities entries come next.
 - Slice 5, the engine's part of cutover (2026-12-03). Two kernel entry
   points, for the migrator only, let a cutover hand roles their access

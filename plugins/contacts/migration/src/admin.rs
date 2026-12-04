@@ -21,6 +21,8 @@ pub const MIGRATION_BLOCKED: &str = "contacts.migration_blocked";
 pub const MIGRATION_REFUSED: &str = "contacts.migration_refused";
 /// Cutover is not turned on for this server.
 pub const MIGRATION_CUTOVER_UNAVAILABLE: &str = "contacts.migration_cutover_unavailable";
+/// Contacts is not enabled for the workspace, so the cutover does not run.
+pub const MIGRATION_PLUGIN_DISABLED: &str = "contacts.migration_plugin_disabled";
 /// The activity timeline was still projecting changes made before the
 /// freeze; writes resumed, and the cutover can run again.
 pub const MIGRATION_ACTIVITY_BEHIND: &str = "contacts.migration_activity_behind";
@@ -49,6 +51,7 @@ impl MigrationError {
             Self::Phase(_) => MIGRATION_PHASE,
             Self::Blocked(_) => MIGRATION_BLOCKED,
             Self::CutoverUnavailable => MIGRATION_CUTOVER_UNAVAILABLE,
+            Self::PluginDisabled => MIGRATION_PLUGIN_DISABLED,
             Self::ActivityBehind(_) => MIGRATION_ACTIVITY_BEHIND,
             Self::Unsettled(_) => MIGRATION_UNSETTLED,
             Self::VerificationFailed(_) => MIGRATION_VERIFICATION_FAILED,
@@ -70,15 +73,21 @@ impl Migration {
     /// to `legacy`, as before the copy. The fields and rules the copy
     /// added stay on the dormant objects, out of service, for a later copy
     /// to use. It can be repeated, so a removal that stops part way is
-    /// finished by asking again; it is refused once writes are frozen or
-    /// the engine serves the workspace. Run no copy or catch-up meanwhile.
+    /// finished by asking again. It is refused once the engine serves the
+    /// workspace, and under a freeze once the cutover's verification
+    /// passed; a freeze whose cutover stopped earlier can be abandoned,
+    /// which lets writes resume. Run no copy or catch-up meanwhile.
     pub async fn abandon(&self) -> Result<AbandonReport, MigrationError> {
         let current = self.state().await?;
         if let Some(state) = &current {
-            if matches!(
-                state.phase,
-                EngineMigrationPhase::Frozen | EngineMigrationPhase::Engine
-            ) {
+            // A freeze whose cutover stopped before its verification
+            // passed has granted and woken nothing: abandoning it is how
+            // writes resume should the cutover not be run again.
+            let stopped_freeze = state.phase == EngineMigrationPhase::Frozen
+                && !crate::cutover::checkpoint_of(state)?.cutover_verified;
+            if state.phase == EngineMigrationPhase::Engine
+                || (state.phase == EngineMigrationPhase::Frozen && !stopped_freeze)
+            {
                 return Err(MigrationError::Phase(state.phase));
             }
         }

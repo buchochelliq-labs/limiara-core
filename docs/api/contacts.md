@@ -223,7 +223,7 @@ caller and answers its report in `data`:
 | `catch_up` | Brings a copied workspace level with Contacts, pass after pass, until a pass changes fewer than 100 records |
 | `verify` | Compares both sides: counts by state, digests, every record's checksum and history, and each custom field's definition |
 | `status` | The same as `GET` |
-| `rollback` | Before cutover, gives up the copy: the engine's copied records are removed and the phase returns to `legacy`; it can be repeated |
+| `rollback` | Before cutover, gives up the copy: the engine's copied records are removed and the phase returns to `legacy`; it can be repeated. It also releases a workspace a stopped cutover left `frozen` before its verification passed |
 | `cutover` | Hands a copied workspace to the engine; see [Cutover](#cutover) |
 
 A step runs within the request, so a large workspace is better moved with the
@@ -237,6 +237,7 @@ which runs the same steps without a request's time limit.
 | `409 contacts.migration_blocked` | The dry run found something to fix; `report` holds it |
 | `409 contacts.migration_refused` | The engine refused a record or field the step wrote; `errors` names it. Fix it through this API and run the step again |
 | `409 contacts.migration_cutover_unavailable` | This server does not turn cutover on |
+| `409 contacts.migration_plugin_disabled` | Contacts is not enabled for the workspace; enable it before `cutover` |
 | `409 contacts.migration_verification_failed` | The verification under the freeze found differences; `report` holds them, and writes resumed |
 | `500 contacts.migration_state` | The state row holds a checkpoint this tool did not write |
 | `503 contacts.migration_activity_behind` | The activity timeline was still recording changes made before the freeze; `pending` says how many. Writes resumed; run `cutover` again |
@@ -246,7 +247,8 @@ which runs the same steps without a request's time limit.
 ### Cutover
 
 `cutover` takes a `copied` workspace, or one a stopped cutover left
-`frozen`, and runs these steps in order:
+`frozen`, in a workspace with Contacts enabled, and runs these steps in
+order:
 
 1. **Freeze.** The phase becomes `frozen` in a commit of its own, so
    Contacts writes answer `503 contacts.migrating` while reads go on.
@@ -268,13 +270,20 @@ which runs the same steps without a request's time limit.
    already carry `contacts.people.custom-fields.read` or
    `contacts.organisations.custom-fields.read` as their read permission
    from the copy, so only members with that permission see their values.
-5. **Bring the objects into service.**
+5. **Bring the objects into service.** The cutover time is saved first.
+   From then on, Contacts' v1 events for people and organisations are
+   announced from the engine's changes, so a change made between this
+   step and the next is not lost.
 6. **Switch to the engine.** The phase becomes `engine`, with
    `cutover_at` and a `rollback_deadline` 30 days later.
 
 If anything fails before the verification passes, the workspace goes back
 to `copied` and writes resume. That includes a value the engine refuses,
-which you fix through this API before running `cutover` again. After the
+which you fix through this API before running `cutover` again. Should
+going back fail too, the response is that failure rather than the one
+before it, and the workspace stays `frozen`: run `cutover` again, or
+`rollback` to give the copy up and resume writes. `rollback` works for such
+a workspace even while cutover is turned off. After the
 verification passes, the workspace stays `frozen` until the cutover
 completes; running `cutover` again finishes the remaining steps, all of
 which can be repeated. The report lists the final pass, the verification,

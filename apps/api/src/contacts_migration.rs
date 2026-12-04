@@ -86,6 +86,14 @@ pub(crate) async fn run(
         Action::Status => status(migration.state().await?),
         Action::Rollback => to_value(migration.abandon().await?),
         Action::Cutover => {
+            // The wake brings Contacts' objects into service: only for a
+            // workspace that has Contacts enabled.
+            let enabled = platform_db::tenant_plugin_enabled(pool, tenant_id, "platform.contacts")
+                .await
+                .map_err(|_| MigrationProblem::Unavailable)?;
+            if !enabled {
+                return Err(MigrationError::PluginDisabled.into());
+            }
             let roles = platform_db::workspace_role_permissions(pool, tenant_id)
                 .await
                 .map_err(|_| MigrationProblem::Unavailable)?;
@@ -140,6 +148,7 @@ impl MigrationProblem {
                 MigrationError::Phase(_)
                 | MigrationError::Blocked(_)
                 | MigrationError::CutoverUnavailable
+                | MigrationError::PluginDisabled
                 | MigrationError::VerificationFailed(_),
             ) => StatusCode::CONFLICT,
             Self::Migration(MigrationError::Engine(
@@ -169,6 +178,10 @@ impl MigrationProblem {
             Self::Migration(MigrationError::CutoverUnavailable) => {
                 ("cutover is not turned on for this server", json!({}))
             }
+            Self::Migration(MigrationError::PluginDisabled) => (
+                "Contacts is not enabled for this workspace; enable it before the cutover",
+                json!({}),
+            ),
             Self::Migration(MigrationError::ActivityBehind(pending)) => (
                 "the activity timeline is still catching up; writes resumed, run cutover again",
                 json!({ "pending": pending }),
@@ -432,6 +445,26 @@ mod tests {
         }
     }
 
+    /// A workspace without Contacts enabled is not cut over: the wake
+    /// would bring its objects into service. Run with
+    /// `bash scripts/test-plugin-runtime.sh`.
+    #[tokio::test]
+    #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+    async fn cutover_against_postgres_needs_contacts_enabled() {
+        let url = std::env::var("PLATFORM_TEST_DATABASE_URL").expect("PLATFORM_TEST_DATABASE_URL");
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .expect("connect");
+        // A workspace nothing is installed for.
+        let refused = run(&pool, Uuid::now_v7(), Uuid::now_v7(), Action::Cutover, true)
+            .await
+            .expect_err("refused");
+        assert_eq!(refused.code(), "contacts.migration_plugin_disabled");
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+    }
+
     #[tokio::test]
     async fn cutover_is_refused_unless_the_server_turns_it_on() {
         // Never connects: the refusal comes before any read.
@@ -471,6 +504,12 @@ mod tests {
         assert_eq!(
             cutover.body()["code"],
             "contacts.migration_cutover_unavailable"
+        );
+        let disabled = MigrationProblem::Migration(MigrationError::PluginDisabled);
+        assert_eq!(disabled.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            disabled.body()["code"],
+            "contacts.migration_plugin_disabled"
         );
         let behind = MigrationProblem::Migration(MigrationError::ActivityBehind(3));
         assert_eq!(behind.status(), StatusCode::SERVICE_UNAVAILABLE);

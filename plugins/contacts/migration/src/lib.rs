@@ -22,8 +22,8 @@ pub mod fields;
 
 pub use admin::{
     AbandonReport, MIGRATION_ACTIVITY_BEHIND, MIGRATION_BLOCKED, MIGRATION_CUTOVER_UNAVAILABLE,
-    MIGRATION_PHASE, MIGRATION_REFUSED, MIGRATION_STATE, MIGRATION_UNAVAILABLE,
-    MIGRATION_UNSETTLED, MIGRATION_VERIFICATION_FAILED,
+    MIGRATION_PHASE, MIGRATION_PLUGIN_DISABLED, MIGRATION_REFUSED, MIGRATION_STATE,
+    MIGRATION_UNAVAILABLE, MIGRATION_UNSETTLED, MIGRATION_VERIFICATION_FAILED,
 };
 pub use cutover::{
     object_access, CutoverReport, Grant, ACTIVITY_LOOKBACK_HOURS, ACTIVITY_WAIT_SECONDS,
@@ -85,6 +85,10 @@ pub enum MigrationError {
     /// Cutover is not turned on for this server.
     #[error("cutover is not turned on")]
     CutoverUnavailable,
+    /// Contacts is not enabled for the workspace: a cutover would bring its
+    /// objects into service for a plugin the workspace turned off.
+    #[error("Contacts is not enabled for the workspace")]
+    PluginDisabled,
     /// The activity timeline had not projected every change made before
     /// the freeze within the wait: the cutover let writes resume, and can
     /// run again. Carries how many were still to project.

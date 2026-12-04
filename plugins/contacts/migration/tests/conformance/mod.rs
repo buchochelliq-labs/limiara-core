@@ -1517,6 +1517,9 @@ async fn custom_fields(
         .expect("organisations")
         .len() as u64;
     assert!(people > 0);
+    // A cutover that stopped under the freeze, before its verification
+    // passed, granted and woke nothing: abandoning it lets writes resume.
+    set_phase(store, tenant, EngineMigrationPhase::Frozen).await;
     let abandoned = migration.abandon().await.expect("abandon");
     assert_eq!(
         abandoned,
@@ -1715,14 +1718,17 @@ async fn custom_fields(
     assert!(tightened.fields_updated.contains(&"badge__c".to_owned()));
     let verified = migration.verify().await.expect("verify");
     assert!(verified.passed, "{:?}", verified.fields);
-    // Frozen writes or a cutover keep the copy.
+    // A cutover whose verification passed under the freeze keeps the copy.
     {
         let state = migration.state().await.expect("state").expect("kept");
+        let mut verified = state.checkpoint.clone();
+        verified["cutover_verified"] = json!(true);
         let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
         tx.save_engine_migration(
             tenant,
             &EngineMigration {
                 phase: EngineMigrationPhase::Frozen,
+                checkpoint: verified,
                 ..state.clone()
             },
             Some(state.version),
@@ -2701,6 +2707,10 @@ pub async fn cutover(
     let mut ada = person("Ada Lovelace", Some(&acme.public_id));
     ada.custom_fields = BTreeMap::from([("badge__c".to_owned(), json!("A-1"))]);
     let ada = service.create_person(ada, context()).await.expect("ada");
+    let bob = service
+        .create_person(person("Bob Binned", None), context())
+        .await
+        .expect("bob");
 
     let (reader, writer, customiser, other) = (
         Uuid::now_v7(),
@@ -2753,6 +2763,11 @@ pub async fn cutover(
         .update_person(&ada.public_id, edit(&ada, "Ada King", None), context())
         .await
         .expect("renamed after the copy");
+    // And a deletion, which the activity timeline records too.
+    service
+        .delete_person(&bob.public_id, bob.version, context())
+        .await
+        .expect("deleted after the copy");
 
     // --- The activity timeline behind: writes resume ---------------------
     if let Some(project) = &project {
@@ -2863,6 +2878,11 @@ pub async fn cutover(
         .expect("ada, in service");
     assert_eq!(served.name, "Ada King");
     assert_eq!(served.version, ada.version);
+    let binned = admin
+        .get_record(PERSON, &bob.public_id, true)
+        .await
+        .expect("bob, in the recycle bin");
+    assert!(binned.deleted_at.is_some(), "{binned:?}");
     let access = |permissions: &[RolePermission], role: Uuid| {
         permissions
             .iter()

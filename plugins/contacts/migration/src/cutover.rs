@@ -144,11 +144,31 @@ impl Migration {
                 Ok((state, report, verification)) => (state, Some(report), Some(verification)),
                 Err(error) => {
                     // Nothing has changed for the workspace's members yet:
-                    // writes resume. Should that fail too, the workspace
-                    // stays frozen and the next cutover tries again.
-                    let _ = self.unfreeze().await;
+                    // writes resume. Should that fail too, its error is the
+                    // answer (the error above would say writes resumed): the
+                    // workspace stays frozen until a cutover or an abandon.
+                    self.unfreeze().await?;
                     return Err(error);
                 }
+            }
+        };
+        // The cutover time is kept before the objects wake: from it on, the
+        // engine's changes are the ones announced as Contacts events, so
+        // none made between the wake and the engine phase goes unannounced.
+        // A resumed cutover keeps the time it saved.
+        let state = match state.cutover_at {
+            Some(_) => state,
+            None => {
+                let next = EngineMigration {
+                    cutover_at: Some(Utc::now()),
+                    ..state.clone()
+                };
+                let mut tx = self.contacts.begin(self.tenant, Actor::System).await?;
+                let saved = tx
+                    .save_engine_migration(self.tenant, &next, Some(state.version))
+                    .await?;
+                tx.commit().await?;
+                saved
             }
         };
         let correlation = MutationContext::new(Uuid::now_v7());
@@ -176,7 +196,7 @@ impl Migration {
         let woken = installer
             .wake_plugin_objects(CONTACTS_PLUGIN, &[ORGANISATION, PERSON], correlation)
             .await?;
-        let cutover_at = Utc::now();
+        let cutover_at = state.cutover_at.unwrap_or_else(Utc::now);
         let rollback_deadline = cutover_at + Days::days(ROLLBACK_WINDOW_DAYS);
         let next = EngineMigration {
             phase: EngineMigrationPhase::Engine,
@@ -277,7 +297,7 @@ impl Migration {
     }
 }
 
-fn checkpoint_of(state: &EngineMigration) -> Result<Checkpoint, MigrationError> {
+pub(crate) fn checkpoint_of(state: &EngineMigration) -> Result<Checkpoint, MigrationError> {
     serde_json::from_value(state.checkpoint.clone()).map_err(|_| MigrationError::State)
 }
 
