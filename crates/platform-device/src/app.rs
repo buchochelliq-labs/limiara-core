@@ -902,7 +902,7 @@ impl Controller {
         let controller = self.clone();
         *attempt = Some(tokio::spawn(async move {
             if let Err(notice) = controller.sign_in(server, workspace).await {
-                controller.sign_in_failed(number, notice);
+                controller.sign_in_failed(number, notice).await;
             }
         }));
         Ok(())
@@ -910,8 +910,11 @@ impl Controller {
 
     /// Back to the sign-in screen with `notice`, only if attempt `number`
     /// is still the one under way: cancelling one does not always stop it
-    /// at once, and what the member did since must stand.
-    fn sign_in_failed(&self, number: u64, notice: String) {
+    /// at once, and what the member did since must stand. The local lock is
+    /// held from the check to the reset, so no local workspace opens in
+    /// between.
+    async fn sign_in_failed(&self, number: u64, notice: String) {
+        let _local = self.local_open.lock().await;
         if self.sign_in_attempt.load(Ordering::SeqCst) == number
             && matches!(self.phase(), Phase::Browser | Phase::Syncing)
         {
@@ -2115,9 +2118,9 @@ mod tests {
             .expect("created");
         // An attempt numbered before the current one, and the current one
         // while no sign-in is under way.
-        controller.sign_in_failed(0, "late".into());
+        controller.sign_in_failed(0, "late".into()).await;
         let current = controller.sign_in_attempt.load(Ordering::SeqCst);
-        controller.sign_in_failed(current, "late".into());
+        controller.sign_in_failed(current, "late".into()).await;
         assert_eq!(controller.phase(), Phase::Local);
         assert!(controller.bridge().is_some());
         assert!(controller.local_open.lock().await.is_some());
