@@ -605,15 +605,19 @@ async fn workspaces(State(host): State<DeviceHost>) -> Json<Value> {
 /// contribution endpoint gives them; plugin pages are server-delivered and
 /// absent offline.
 async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
-    let (navigation, mut permissions) =
+    let (mut navigation, mut permissions) =
         platform_objects_http::ui_contributions(&host, host.caller()).await;
     match host.0.mode {
         Mode::Replica => {
             permissions.retain(|permission| !SERVER_ONLY_PERMISSIONS.contains(&permission.as_str()))
         }
-        // Reports are not served in a local workspace yet.
-        Mode::Standalone => permissions
-            .retain(|permission| permission != platform_objects::REPORTS_MANAGE_PERMISSION),
+        // Reports are not served in a local workspace yet, so neither
+        // their permission nor their navigation entry is offered.
+        Mode::Standalone => {
+            permissions
+                .retain(|permission| permission != platform_objects::REPORTS_MANAGE_PERMISSION);
+            navigation.retain(|entry| entry["id"] != "reports");
+        }
     }
     permissions.sort();
     permissions.dedup();

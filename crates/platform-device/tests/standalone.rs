@@ -157,6 +157,15 @@ async fn the_owner_defines_objects_and_works_with_records() {
         .collect();
     assert!(permissions.contains(&"objects.manage"), "{ui}");
     assert!(!permissions.contains(&"reports.manage"), "{ui}");
+    // Reports are not served here, so they are not in the navigation
+    // either; the object just defined is.
+    let routes: Vec<&str> = ui["navigation"]
+        .as_array()
+        .expect("navigation")
+        .iter()
+        .filter_map(|entry| entry["route"].as_str())
+        .collect();
+    assert_eq!(routes, ["/o/custom:ticket"], "{ui}");
 
     // Records, with the rule and the formula applied by the engine.
     let (status, refused) = world
