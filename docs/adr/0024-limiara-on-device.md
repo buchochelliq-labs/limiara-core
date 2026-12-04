@@ -7,7 +7,8 @@ monolith), ADR 0006 (open core), ADR 0007 (control and data plane),
 ADR 0013 (swappable storage), ADR 0015 (object engine), ADR 0016
 (sharing), ADR 0018 (change data capture), ADR 0022 (automation) and
 ADR 0023 (integration APIs). The work is tracked as an epic with one
-issue per slice in §8.
+issue per slice in §8. Amended 2026-12-04: standalone workspaces
+(#300).
 
 ## Context
 
@@ -671,6 +672,162 @@ Built: every workspace file on a device is encrypted with SQLCipher.
   against code running inside the unlocked app, which holds the key while
   the replica is open. It does not replace the OS's own file protection;
   the shells keep that on too.
+
+## Standalone workspaces (2026-12-04)
+
+Proposed (#300). This section settles how §2's standalone mode is built,
+and its first slice. A local workspace here means a workspace that lives
+only on the phone, with no server or account. It does not mean a server
+run locally that the phone syncs with: that needs no new design, only the
+usual sign-in against that server's address.
+
+### Who the member is
+
+A standalone workspace has a device-local owner:
+
+- When the member creates the workspace, the device makes three ids
+  (UUIDv7): the workspace, its owner, and one Owner role.
+- The engine's caller is that owner, holding the administration
+  permissions an owner holds on a server (`objects.manage`,
+  `reports.manage` and the rest), so definitions, validation rules and
+  formulas are made on the device.
+- The owner's display name is what the member types when creating the
+  workspace. It is kept in the workspace's offline directory, so owner
+  fields and history name it as on a synced device.
+- There is no sign-in and no password. Opening the app opens the
+  workspace, as the phone's own lock screen allows: anyone who can use the
+  unlocked phone can use the workspace, except for the actions below that
+  ask for the phone's owner check again.
+- The owner's permission set is built only by the standalone
+  constructor. No other path gives a caller these permissions on the
+  device.
+- Publishing (§8 slice 7) will re-attribute the local owner to the account
+  the person signs in with on the server, so history and `created_by` keep
+  saying who did what. The server never trusts the local id or display
+  name: a local owner id never becomes a way to sign in, and never
+  matches, merges with or claims an existing server user. The history it
+  brings is marked as asserted by the device. How the link is made is left
+  to the publish design.
+
+### One host, two modes
+
+`DeviceHost` takes a mode instead of a second host type, because every
+route is the same and only the gate differs. The mode is fixed when the
+engine and host are built, and cannot change afterwards:
+
+- **Replica** (today): the engine is built `with_replica`, and the bridge
+  answers `403 sync.server_only` to every change except record changes.
+- **Standalone**: the engine is built without `with_replica`, so it is the
+  authority, as a server's engine is: definitions, validation rules,
+  formulas and history behave as on the server. It is built
+  `with_client_ids` (ADR 0031), so record ids are already the ones a
+  published workspace keeps. The bridge's gate is an allow-list of method
+  and route pairs, reads included. Any request not on it answers
+  `403 local.unavailable` ("not available in a local workspace"),
+  including routes added to the server later. A test lists every route
+  the bridge serves and checks each against the list, so a new route is
+  refused until it is added on purpose.
+- The assistant bridge and the local capabilities are not routes, so the
+  gate does not cover them. In standalone mode the app opens no
+  assistant, and grants no local capability (`device.assistant`,
+  `device.route_context`, `device.replica_changes`): native plugins get
+  empty handles. A test checks both.
+- `/api/v1/workspaces` reports the workspace's mode, and the UI
+  contributions leave out what a local workspace does not serve, so the
+  shell hides those actions instead of failing on them. The shell keeps
+  discovering navigation from the contributions. Hiding is a convenience:
+  the gate is what refuses.
+
+### Storage and keys
+
+- The workspace's file is encrypted with SQLCipher as a synced replica is
+  (ADR 0024, "Encryption at rest"), but local workspaces have their own
+  directory and their own keychain key names, apart from the synced
+  replica's. A server can therefore never open, overwrite or wipe a local
+  workspace, even one that answers with the same workspace id. Sign-in
+  also refuses a workspace whose id matches a local one.
+- Its key is kept in the platform keychain, as a synced replica's is, so
+  the file opens again after a restart. The demonstration workspace keeps
+  its memory-only key.
+- On iOS the files use the complete file protection class, so they cannot
+  be read while the phone is locked. The first slice opens them only while
+  the app is in the foreground; the worker slice revisits this if it runs
+  in the background.
+- The list of local workspaces (id, name, owner id, owner name, created)
+  is its own keychain entry, separate from the stored session. Sign-out
+  and a wipe the server orders never touch it or the local files.
+  Nothing is kept on the device outside the encrypted files and the
+  keychain.
+- Deleting a local workspace is a wipe: it closes its connections,
+  deletes its files and destroys its key (#308). The app asks the member
+  to confirm, says the data cannot be recovered while backup (below) does
+  not exist, and then asks for the phone's own owner check (Face ID, Touch
+  ID or the passcode, through the platform's prompt). That check is the
+  platform's, not an app password, and export and publish will ask for it
+  too.
+
+### First slice
+
+1. **Create, keep, reopen and delete.** The sign-in screen offers
+   "Create a local workspace" (a name and the member's display name)
+   beside signing in and the demonstration, and lists the local
+   workspaces to open. Settings offers "Delete this workspace".
+2. **Define objects on the phone:** workspace objects and their fields,
+   formula fields and validation rules, through the Object manager the
+   web shell already has.
+3. **Records:** create, edit, delete and undelete, list views, record
+   pages, history and search.
+
+Everything else answers `local.unavailable` and is hidden, with a "not
+available in a local workspace" state where a page would otherwise be
+empty:
+
+- automations and quick actions;
+- sharing, object permissions, members and roles (there is one member);
+- reports and dashboards, bulk jobs and imports, archiving;
+- the recycle bin's purge and the bin's page: a deleted record can still
+  be undeleted from its own page, and stays in the bin until the worker
+  slice below runs the purge;
+- plugins, the change stream, the audit log page and the assistant
+  bridge;
+- backup, sync and publish.
+
+The engine still writes audit evidence and outbox events into the file in
+the same transaction as each change, as on a server. Nothing publishes the
+events yet, so the outbox and the audit log grow with each change. The
+worker slice publishes and prunes the outbox and gives the audit log a
+retention period; until then their size is what each change adds, and a
+wipe deletes both with the file.
+
+While the app is signed in to a server, local workspaces stay closed:
+using both side by side is a later slice.
+
+### Later slices
+
+1. Plugins on the device: the first-party plugins that declare the
+   `sqlite` backend (ADR 0013 §5), enabled per workspace on the device,
+   with their objects installed from their manifests as the demonstration
+   does today, and ADR 0040's capability grants kept in the workspace's
+   file.
+2. A worker on the device while the app runs: after-save automations,
+   background and scheduled jobs, the recycle-bin purge and the outbox.
+   Then automations and quick actions are served.
+3. Local and synced workspaces side by side, with switching.
+4. Backup to the member's own cloud ("Backup to the member's own cloud"
+   above). People should not rely on a local workspace for important data
+   before this slice: a lost phone loses the workspace.
+5. Publish (§8 slice 7).
+
+### Validation
+
+The bridge's allow-list against every route, the mode in `/workspaces`
+and the contributions, the absent assistant and capabilities, the separate
+directory and keychain names, the refusal of a matching workspace id at
+sign-in, and create, reopen and delete are tested in `platform-device` on
+Linux. Running
+the app on an iPhone or the iOS simulator needs macOS and Xcode; the steps
+go into the device shell's README with the first slice, and what could not
+be run here is recorded in its PR.
 
 ## Alternatives considered
 
