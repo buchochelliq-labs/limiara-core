@@ -266,7 +266,8 @@ order:
    - `contacts.settings.manage` becomes `customise` with read on both
      objects.
 
-   Grants only ever add to what a role already holds. The `custom:` fields
+   Grants only ever add to what a role already holds, and a later
+   rollback does not take them back. The `custom:` fields
    already carry `contacts.people.custom-fields.read` or
    `contacts.organisations.custom-fields.read` as their read permission
    from the copy, so only members with that permission see their values.
