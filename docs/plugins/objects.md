@@ -385,10 +385,21 @@ other but does not come into service when the plugin is enabled. The
 kernel brings it into service only when the plugin wakes it, as its own
 step (for Contacts, the cutover of a migrated workspace), through the
 engine's `wake_plugin_objects`, which only the plugin's installer may call.
-Waking is for good: from then on the object follows its plugin like any
-other, and an upgrade that still declares it dormant leaves it awake. Only
+From then on the object follows its plugin like any other, until the
+plugin puts it back to sleep (below), and an upgrade that still declares
+it dormant leaves it awake. Only
 a dormant object can be woken; waking an awake one does nothing, and an
 object the plugin does not own is refused.
+
+The installer can also put an awake object back to sleep through
+`sleep_plugin_objects` (for Contacts, a rollback after cutover). The object
+becomes dormant again and leaves service with its records, fields and
+shares kept, stays out of service when the plugin is enabled again, and
+comes back only when it is woken. Putting a dormant object to sleep does
+nothing. The plugin's reports stay listed while the plugin is enabled, but
+none reads a sleeping object's records. Waking brings every object of the
+plugin back into service with the woken ones, so the kernel wakes objects
+only while their plugin is enabled.
 
 Enabling is refused, and the plugin stays as it was, when the workspace
 cannot take the objects:
@@ -408,8 +419,9 @@ with a member's permissions, and leaves the usual audit entry and
 `platform.objects.object-*.v1` or `field-*.v1` event. Their payloads carry
 `"plugin": "<plugin id>"`, and the actor is the member who changed the
 plugin's state. Suspending and resuming are audited as
-`objects.object.suspended` and `objects.object.resumed`, and waking a
-dormant object as `objects.object.woken`.
+`objects.object.suspended` and `objects.object.resumed`, waking a
+dormant object as `objects.object.woken`, and putting one back to sleep
+as `objects.object.slept`.
 
 ## What workspaces may change
 

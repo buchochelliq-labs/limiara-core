@@ -36,8 +36,9 @@
 //! An object the manifest marks `dormant` (ADR 0035 G11) is created
 //! suspended and stays suspended when the plugin is enabled, until the
 //! plugin wakes it ([`ObjectService::wake_plugin_objects`]); from then on it
-//! follows the plugin like any other object. An upgrade never changes
-//! whether an existing object is dormant.
+//! follows the plugin like any other object, until the plugin puts it back
+//! to sleep ([`ObjectService::sleep_plugin_objects`]). An upgrade never
+//! changes whether an existing object is dormant.
 
 use crate::events::Change;
 use crate::service::{MutationContext, ObjectService, OBJECTS_PER_WORKSPACE_MAX};
@@ -662,7 +663,7 @@ impl ObjectService {
     }
 
     /// Wakes dormant objects of the caller's plugin (ADR 0035 G11): each
-    /// named object stops being dormant, for good, and comes into service
+    /// named object stops being dormant, until put back to sleep, and comes into service
     /// with the plugin's other objects. Only a plugin installer for
     /// `plugin_id` may, and the kernel does so only while the plugin is
     /// enabled. Objects already awake are left alone; an object the plugin
@@ -678,7 +679,7 @@ impl ObjectService {
         tx.lock_metadata().await?;
         let owned = tx.objects_owned_by(plugin_id).await?;
         let mut woken = Vec::new();
-        for api_name in objects {
+        for api_name in distinct(objects) {
             let existing = owned
                 .iter()
                 .find(|object| object.api_name == *api_name)
@@ -706,6 +707,51 @@ impl ObjectService {
         }
         tx.commit().await?;
         Ok(woken)
+    }
+
+    /// Puts woken objects of the caller's plugin back to sleep: each named
+    /// object becomes dormant again and leaves service, keeping its
+    /// definition, records and permissions, and stays out of service when
+    /// the plugin is enabled until it is woken again. It exists for a
+    /// migration rolled back after its cutover (ADR 0035 §2, "Reversal"),
+    /// the one case where waking is undone. Only a plugin installer for
+    /// `plugin_id` may; an object the plugin does not own is refused.
+    /// Objects already dormant are left alone. Returns the objects put to
+    /// sleep.
+    pub async fn sleep_plugin_objects(
+        &self,
+        plugin_id: &str,
+        objects: &[&str],
+        context: MutationContext,
+    ) -> Result<Vec<String>, ObjectError> {
+        self.require_installer(plugin_id)?;
+        let mut tx = self.begin().await?;
+        tx.lock_metadata().await?;
+        let owned = tx.objects_owned_by(plugin_id).await?;
+        let mut slept = Vec::new();
+        for api_name in distinct(objects) {
+            let existing = owned
+                .iter()
+                .find(|object| object.api_name == *api_name)
+                .ok_or(ObjectError::NotFound)?;
+            if existing.dormant {
+                continue;
+            }
+            let mut object = existing.clone();
+            object.dormant = true;
+            object.suspended = true;
+            object.version += 1;
+            object.updated_at = Utc::now();
+            object.updated_by = Some(self.caller().user_id());
+            if !tx.update_object(&object, existing.version).await? {
+                return Err(ObjectError::VersionConflict);
+            }
+            self.record_change(tx.as_mut(), context, Change::ObjectSlept(&object))
+                .await?;
+            slept.push(object.api_name);
+        }
+        tx.commit().await?;
+        Ok(slept)
     }
 
     async fn set_plugin_objects_suspended(
@@ -1058,4 +1104,16 @@ fn field_update(
     // exists: the manifest's list is only the starting value, and upgrades
     // never change it (ADR 0033 §2).
     Ok(changed.then_some(update))
+}
+
+/// `names` once each, in their first order: a name asked for twice is
+/// changed once, rather than the second change finding the first's version
+/// stale.
+fn distinct<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    let mut seen = std::collections::BTreeSet::new();
+    names
+        .iter()
+        .copied()
+        .filter(|name| seen.insert(*name))
+        .collect()
 }

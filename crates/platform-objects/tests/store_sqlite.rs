@@ -599,7 +599,15 @@ async fn sqlite_store_passes_the_plugin_object_conformance_suite() {
     .fetch_one(&pool)
     .await
     .expect("woken");
-    assert_eq!(woken, 1, "one dormant object, woken once");
+    assert_eq!(woken, 2, "one dormant object, woken twice");
+    let slept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'objects.object.slept' \
+         AND json_extract(metadata, '$.plugin') = 'example.vault'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("slept");
+    assert_eq!(slept, 1, "put back to sleep once");
     for id in report.record_ids {
         let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM records WHERE id = ?1")
             .bind(id.to_string())
