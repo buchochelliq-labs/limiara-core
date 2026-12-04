@@ -11,8 +11,9 @@
 #    release build on the simulator: 10,000 records saved and read through
 #    the bridge, with disk, memory and processor time, in the job summary
 #    (`scripts/local-workspace-report.py`).
-# 4. Packages the Tauri shell as a simulator app (`cargo tauri ios build`),
-#    installs and launches it, and records its size and cold start in the
+# 4. Packages the Tauri shell as a simulator app (`cargo tauri ios build`)
+#    with its Settings bundle and Face ID usage description, installs and
+#    launches it, and records its size and cold start in the
 #    job summary against ADR 0024's footprint budget.
 # 5. Delivers a simulated push through the controller's wake (ADR 0030 §5),
 #    and a simulated route through the route probe (ADR 0034 §9): the web
@@ -123,12 +124,18 @@ pnpm --filter web build
   entitlements=$(find gen/apple -maxdepth 2 -name '*.entitlements' | head -n 1)
   [[ -n "$entitlements" ]] || { echo "the generated iOS project has no entitlements file" >&2; exit 1; }
   cp Entitlements.ios.plist "$entitlements"
+  bash ../../../scripts/ios-settings-bundle.sh
   cargo tauri ios build --ci --debug --target aarch64-sim
 )
 app=$(find apps/device-shell/src-tauri/gen/apple/build -type d -name '*.app' -path '*sim*' | head -n 1)
 [[ -n "$app" ]] || app=$(find apps/device-shell/src-tauri/gen/apple -type d -name '*.app' | head -n 1)
 [[ -n "$app" ]] || { echo "the simulator app was not built" >&2; exit 1; }
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+# The Settings app shows the app's page from this bundle.
+plutil -lint "$app/Settings.bundle/Root.plist" >/dev/null ||
+  { echo "the app has no Settings bundle" >&2; exit 1; }
+/usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' "$app/Info.plist" >/dev/null ||
+  { echo "the app's Info.plist has no Face ID usage description" >&2; exit 1; }
 
 log "installing and launching $(basename "$app")"
 xcrun simctl install "$simulator" "$app"

@@ -14,6 +14,11 @@
 	     algorithms, not distributed in France), which concluded that no
 	     documentation is needed, and chose to declare that here so builds
 	     are not asked again. Revisit before distributing in France. -->
+	<!-- The owner check before a local workspace is deleted (ADR 0024,
+	     "Standalone workspaces"): Face ID asks for this reason the first
+	     time. Touch ID and the passcode need no usage description. -->
+	<key>NSFaceIDUsageDescription</key>
+	<string>Face ID confirms it is you before a local workspace and everything in it is deleted from this iPhone.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

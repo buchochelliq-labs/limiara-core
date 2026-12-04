@@ -1576,13 +1576,36 @@ changes, archiving, reports, bulk jobs, composite requests, draft settings,
 the assistant policy and the change log are not served.
 
 The app's controller creates, lists, opens, closes and deletes local
-workspaces. This is not part of the HTTP API.
+workspaces. This is not part of the server's HTTP API: the app shell serves
+it to its own web view only, under `/api/device/local`:
+
+- `GET /api/device/local` lists them, `{"workspaces": [{"id", "name",
+  "owner_name", "created_at", "opened_at"}], "can_delete", "unavailable"}`:
+  `can_delete` is false where the device offers the app no owner check, and
+  `unavailable` gives the reason when local workspaces cannot be used on
+  this device (on iOS, when their directory could not be given complete
+  file protection).
+- `POST /api/device/local` with `{"name", "owner_name"}` creates one and
+  opens it; `POST /api/device/local/{id}` opens one. Both answer the app's
+  status, whose `local_id` names the open local workspace.
+- `DELETE /api/device/local/{id}` asks for the device's owner check (Face ID,
+  Touch ID or the passcode on iOS) and deletes the workspace only if it
+  passes, every time: nothing the web view sends can skip the check. It
+  answers `403 device.owner_check_declined` when the person cancels or fails
+  it, and `403 device.owner_check_unavailable` where the device has none (no
+  passcode set, and for now Android and desktop, which keep their local
+  workspaces until they have one).
+- Everything but the list answers `503 device.local_unavailable` while
+  local workspaces cannot be used.
 - **Storage:**
   - each workspace is an encrypted file in a `local` directory of its own;
   - its key is kept under a keychain name of its own, apart from a synced
     replica's;
-  - the list of local workspaces (id, name, owner, created) is its own
-    keychain entry.
+  - the list of local workspaces (id, name, owner, created, last opened)
+    is its own keychain entry;
+  - on iOS the directory has complete file protection, and the open
+    workspace's files are closed when the phone locks and reopened on the
+    next request after it unlocks.
 - **What never touches them:** sign-out and a wipe the server orders.
 - **Sign-in:** a sign-in to an address whose workspace id matches a local
   workspace is refused with `device.workspace_local`.

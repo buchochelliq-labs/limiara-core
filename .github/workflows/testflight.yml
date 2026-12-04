@@ -237,6 +237,8 @@ jobs:
           [[ -n "$entitlements" ]] || { echo "::error::the generated iOS project has no entitlements file"; exit 1; }
           cp Entitlements.ios.plist "$entitlements"
           /usr/libexec/PlistBuddy -c 'Set :aps-environment production' "$entitlements"
+          # The app's page in the Settings app (ADR 0024).
+          bash ../../../scripts/ios-settings-bundle.sh
 
       - name: Build, sign and export the IPA
         env:
@@ -266,6 +268,11 @@ jobs:
           cargo tauri ios build --ci --target aarch64 --export-method app-store-connect --config "$config"
           ipa=$(find gen/apple/build -name '*.ipa' -type f | head -n 1)
           [[ -n "$ipa" ]] || { echo "::error::the build produced no .ipa"; exit 1; }
+          # Listed first: `grep -q` stops at its first match, and under
+          # pipefail the cut-off `unzip` would fail the step.
+          contents=$(unzip -l "$ipa")
+          grep -q 'Payload/[^/]*\.app/Settings\.bundle/Root\.plist$' <<<"$contents" ||
+            { echo "::error::the .ipa has no Settings bundle"; exit 1; }
           echo "IPA_PATH=$PWD/$ipa" >>"$GITHUB_ENV"
 
       - name: Check the release build
