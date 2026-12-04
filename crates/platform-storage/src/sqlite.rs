@@ -253,7 +253,9 @@ impl SqliteTenantDatabases {
             .create_if_missing(create)
             .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5));
+            .busy_timeout(Duration::from_secs(5))
+            // Negative: a size in KiB rather than in pages.
+            .pragma("cache_size", format!("-{PAGE_CACHE_KIB}"));
         if let Some(keys) = &self.keys {
             let key = keys
                 .key(tenant_id)
@@ -355,6 +357,13 @@ impl SqliteTenantDatabases {
 
 /// How long [`close_fully`] waits for connections still in use.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Each connection's page cache, in KiB. SQLite's default is 2 MiB; on an
+/// encrypted file every page that leaves the cache is decrypted again when
+/// read, so a search or a sorted query over 10,000 records spent most of
+/// its time decrypting the same pages (#313). The cache fills only as
+/// pages are read.
+const PAGE_CACHE_KIB: i64 = 8 * 1024;
 
 /// Closes a pool and returns once none of its connections is open, or once
 /// [`CLOSE_WAIT`] has passed with connections still in use.
@@ -494,6 +503,23 @@ mod tests {
             .await
             .expect("ledger");
         assert_eq!(ledger, 2);
+    }
+
+    #[tokio::test]
+    async fn every_connection_keeps_a_larger_page_cache() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = SqliteTenantDatabases::new(directory.path(), &[WIDGETS]);
+        let pool = databases.create(Uuid::now_v7()).await.expect("create");
+        let mut connections = Vec::new();
+        for _ in 0..2 {
+            let mut connection = pool.acquire().await.expect("connection");
+            let size: i64 = sqlx::query_scalar("PRAGMA cache_size")
+                .fetch_one(&mut *connection)
+                .await
+                .expect("cache size");
+            assert_eq!(size, -PAGE_CACHE_KIB);
+            connections.push(connection);
+        }
     }
 
     #[tokio::test]

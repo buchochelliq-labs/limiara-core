@@ -1088,6 +1088,22 @@ ALTER TABLE field_definitions ADD COLUMN plugin_settings TEXT
     AND json_type(plugin_settings) = 'object'));
 "#,
     },
+    // Query plans on a device (#312, #313). The details deleted with a
+    // record are read in id order: with the id in the index, SQLite seeks
+    // them instead of walking every record in id order to skip a sort. A
+    // sort or group key joins its pivot by record and field: with the field
+    // in the index, the join seeks one row instead of reading every pivot
+    // of the record.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0049_device_query_plans",
+        sql: r#"
+DROP INDEX records_deleted_with_idx;
+CREATE INDEX records_deleted_with_idx ON records (tenant_id, deleted_with, id) WHERE deleted_with IS NOT NULL;
+DROP INDEX record_index_record_idx;
+CREATE INDEX record_index_record_idx ON record_index (tenant_id, record_id, field_id);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -2535,12 +2551,14 @@ impl ObjectTx for SqliteObjectTx {
                 .push_bind(term.clone())
                 .push(") > 0");
         }
+        // Each filter is an `IN` list from the pivot index, bound to the
+        // tenant: a selective filter drives the list instead of being
+        // probed for every record of the object (#313).
         for filter in &query.filters {
-            sql.push(
-                " AND EXISTS (SELECT 1 FROM record_index i WHERE i.tenant_id = r.tenant_id \
-                 AND i.record_id = r.id AND i.field_id = ",
-            )
-            .push_bind(filter.field_id.to_string());
+            sql.push(" AND r.id IN (SELECT i.record_id FROM record_index i WHERE i.tenant_id = ")
+                .push_bind(self.tenant.clone())
+                .push(" AND i.field_id = ")
+                .push_bind(filter.field_id.to_string());
             match &filter.value {
                 IndexValue::Text(value) => {
                     sql.push(" AND i.text_value = ").push_bind(value.clone())
@@ -2958,9 +2976,28 @@ impl ObjectTx for SqliteObjectTx {
     }
 
     async fn query_records(&mut self, plan: &RecordPlan) -> Result<Vec<Record>, ObjectError> {
-        let rendered = sql::records(Dialect::Sqlite, self.tenant_id, plan);
-        let rows = self.run_query(&rendered).await?;
-        rows.iter().map(record_from_row).collect()
+        let Some((with_values, without)) = sql::records_by_pivot(self.tenant_id, plan) else {
+            let rendered = sql::records(Dialect::Sqlite, self.tenant_id, plan);
+            let rows = self.run_query(&rendered).await?;
+            return rows.iter().map(record_from_row).collect();
+        };
+        let fetch = usize::try_from(plan.fetch).map_err(|_| ObjectError::Invariant)?;
+        let mut records = Vec::with_capacity(fetch);
+        if let Some(rendered) = with_values {
+            for row in self.run_query(&rendered).await? {
+                records.push(record_from_row(&row)?);
+            }
+        }
+        // Records without a value sort after every record with one.
+        if records.len() < fetch {
+            for row in self.run_query(&without).await? {
+                if records.len() == fetch {
+                    break;
+                }
+                records.push(record_from_row(&row)?);
+            }
+        }
+        Ok(records)
     }
 
     async fn query_aggregate(

@@ -114,12 +114,28 @@ field metadata into a backend-neutral plan (field ids, typed values,
 resolved date ranges and visibility per hop), and only then rendered to SQL
 by a renderer shared by both backends with one dialect switch for
 placeholders. Every value is a bound parameter; no name or literal from the
-query text ever reaches SQL text. Conditions on pivots compile to `EXISTS`
-probes on the tenant-first pivot indexes, relationship hops to nested
+query text ever reaches SQL text. Conditions on pivots compile to `IN` lists
+read from the tenant-first pivot indexes, relationship hops to nested
 `EXISTS` through `record_references`, sort and group keys to `LEFT JOIN`s on
 single-valued pivots. The query runs in the workspace transaction, so
 PostgreSQL row-level security and the per-workspace SQLite file still bound
 it to one workspace.
+
+A device's SQLite file has no planner statistics, so SQLite plans from the
+SQL alone (2026-12-04, #312, #313). Three choices keep its plans from reading
+every record of an object:
+
+- an `IN` list is read once from its index, where an `EXISTS` probe would
+  run once per record;
+- global search joins records to its matched terms with `CROSS JOIN`,
+  SQLite's way of fixing the join order;
+- a record query whose first sort key is a pivot runs as two queries. The
+  first takes the records with a value, walking that pivot's index in order
+  and stopping when the page is full. The second takes the records without a
+  value, and runs only when the page is still short, since those sort last.
+
+PostgreSQL keeps the single query and plans it from its statistics.
+`crates/platform-objects/tests/sqlite_query_plans.rs` pins these plans.
 
 ### 5. Paging and limits
 
