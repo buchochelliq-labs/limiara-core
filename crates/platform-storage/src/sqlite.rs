@@ -122,21 +122,29 @@ impl SqliteTenantDatabases {
 
     /// Deletes a workspace's file, with its write-ahead log, and destroys
     /// its key: what a device does when it signs out or is told to wipe.
+    /// Connections are closed first; one a caller still holds is waited
+    /// for only briefly, so a caller must not hold a connection or a
+    /// transaction across a wipe.
     pub async fn wipe(&self, tenant_id: Uuid) -> Result<(), SqliteStoreError> {
         // Held until the key is gone, so no request reopens the file with
         // the old key while the wipe runs.
         let mut pools = self.pools.lock().await;
         if let Some(pool) = pools.remove(&tenant_id) {
-            pool.close().await;
+            close_fully(&pool).await;
         }
         let path = self.path_for(tenant_id);
+        // Every file is tried, and the key destroyed, even when a delete
+        // fails: whatever is left of the file is unreadable without it.
+        let mut failed = None;
         for suffix in ["", "-wal", "-shm"] {
             let mut file = path.clone().into_os_string();
             file.push(suffix);
             match std::fs::remove_file(&file) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
             }
         }
         if let Some(keys) = &self.keys {
@@ -144,8 +152,22 @@ impl SqliteTenantDatabases {
                 .await
                 .map_err(|_| SqliteStoreError::Key)?;
         }
+        if let Some(error) = failed {
+            return Err(error.into());
+        }
         drop(pools);
         Ok(())
+    }
+
+    /// Closes every workspace's file, waiting until no connection to any of
+    /// them is left open. An app calls it before it exits, so no connection
+    /// is still closing while the process tears down. A workspace used
+    /// afterwards is opened again.
+    pub async fn close_all(&self) {
+        let mut pools = self.pools.lock().await;
+        for (_, pool) in pools.drain() {
+            close_fully(&pool).await;
+        }
     }
 
     /// The path of a workspace's file. Built from the parsed tenant id only,
@@ -196,7 +218,7 @@ impl SqliteTenantDatabases {
                 .execute(&pool)
                 .await
             {
-                pool.close().await;
+                close_fully(&pool).await;
                 return match error {
                     sqlx::Error::Database(_) => Err(SqliteStoreError::Key),
                     other => Err(other.into()),
@@ -264,6 +286,47 @@ impl SqliteTenantDatabases {
         }
         tx.commit().await?;
         Ok(())
+    }
+}
+
+/// How long [`close_fully`] waits for connections still in use.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Closes a pool and returns once none of its connections is open, or once
+/// [`CLOSE_WAIT`] has passed with connections still in use.
+///
+/// sqlx 0.8's `Pool::close` can return while connections are still open:
+/// a connection on its way back to the pool when the close starts is put
+/// among the idle ones after the close has already emptied them, and is
+/// closed only when the last handle to the pool is dropped, on its own
+/// thread; and each idle connection it closes frees a slot twice, so a
+/// later close no longer waits for connections still in use. Closing again
+/// until the pool counts no connection closes the idle ones too. A
+/// connection held elsewhere is closed when its holder gives it back; it is
+/// not waited for past the limit, so a wipe still deletes the files and
+/// destroys the key. Such a connection can still read the deleted file
+/// until then, from inside this process, and when it closes SQLite may
+/// delete the `-wal` and `-shm` files at the same path, which by then may
+/// belong to a workspace created again after the wipe. sqlx 0.9 closes a
+/// pool in one call (docs/roadmap/README.md).
+async fn close_fully(pool: &SqlitePool) {
+    let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
+    // `close` itself waits for every connection in use, so each call is
+    // bounded by what is left of the limit.
+    if tokio::time::timeout_at(deadline, pool.close())
+        .await
+        .is_err()
+    {
+        return;
+    }
+    while pool.size() > 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        if tokio::time::timeout_at(deadline, pool.close())
+            .await
+            .is_err()
+        {
+            return;
+        }
     }
 }
 

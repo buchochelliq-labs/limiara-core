@@ -1,0 +1,141 @@
+//! Closing a workspace's file closes every connection to it before the
+//! call returns, so a wipe never deletes files that a connection still
+//! holds open and a workspace created afterwards at the same path is not
+//! touched when that connection finally closes.
+
+use platform_storage::sqlite::{SqliteTenantDatabases, TenantMigration};
+use std::path::Path;
+use uuid::Uuid;
+
+const NOTES: &[TenantMigration] = &[TenantMigration {
+    owner: "test.notes",
+    id: "0001_notes",
+    sql: "CREATE TABLE notes (tenant_id TEXT NOT NULL, body TEXT NOT NULL)",
+}];
+
+/// How many of this process's open files are inside `directory`. Linux
+/// lists them under `/proc/self/fd`; elsewhere the count is not available
+/// and only the data checks run.
+fn open_files_in(directory: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+        .filter(|target| target.starts_with(directory))
+        .count()
+}
+
+/// Keeps the workspace's connections busy, so that the close below meets
+/// connections on their way back to the pool, until the pool is closed.
+async fn keep_busy(
+    databases: &SqliteTenantDatabases,
+    tenant: Uuid,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let pool = databases.pool(tenant).await.expect("pool");
+    (0..4)
+        .map(|_| {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                while sqlx::query("SELECT count(*) FROM notes")
+                    .execute(&pool)
+                    .await
+                    .is_ok()
+                {}
+            })
+        })
+        .collect()
+}
+
+async fn count_notes(databases: &SqliteTenantDatabases, tenant: Uuid) -> i64 {
+    let pool = databases.pool(tenant).await.expect("pool");
+    sqlx::query_scalar("SELECT count(*) FROM notes")
+        .fetch_one(&pool)
+        .await
+        .expect("count")
+}
+
+async fn write_note(databases: &SqliteTenantDatabases, tenant: Uuid) {
+    let mut tx = databases.begin(tenant).await.expect("transaction");
+    sqlx::query("INSERT INTO notes (tenant_id, body) VALUES (?1, 'note')")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("insert");
+    tx.commit().await.expect("commit");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wipe_leaves_no_connection_open_and_the_next_workspace_intact() {
+    for round in 0..100 {
+        let directory = tempfile::tempdir().expect("dir");
+        let databases = SqliteTenantDatabases::new(directory.path(), NOTES);
+        let tenant = Uuid::now_v7();
+        write_note(&databases, tenant).await;
+        let busy = keep_busy(&databases, tenant).await;
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+
+        databases.wipe(tenant).await.expect("wipe");
+        assert_eq!(
+            open_files_in(directory.path()),
+            0,
+            "round {round}: a connection to the wiped files is still open"
+        );
+        for task in busy {
+            task.await.expect("busy task");
+        }
+
+        // The workspace starts again at the same path and keeps its data.
+        write_note(&databases, tenant).await;
+        databases.close_all().await;
+        assert_eq!(
+            open_files_in(directory.path()),
+            0,
+            "round {round}: still open after close_all"
+        );
+        let reopened = SqliteTenantDatabases::new(directory.path(), NOTES);
+        assert_eq!(count_notes(&reopened, tenant).await, 1, "round {round}");
+        reopened.close_all().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wipe_finishes_while_a_connection_is_held() {
+    let directory = tempfile::tempdir().expect("dir");
+    let databases = SqliteTenantDatabases::new(directory.path(), NOTES);
+    let tenant = Uuid::now_v7();
+    write_note(&databases, tenant).await;
+    let pool = databases.pool(tenant).await.expect("pool");
+    // One connection is held across the wipe, another sits idle.
+    let held = pool.acquire().await.expect("held connection");
+    count_notes(&databases, tenant).await;
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), databases.wipe(tenant))
+        .await
+        .expect("the wipe waited for the held connection forever")
+        .expect("wipe");
+    assert!(!databases.path_for(tenant).exists(), "the file survived");
+    drop(held);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wipe_finishes_while_every_connection_is_in_use() {
+    let directory = tempfile::tempdir().expect("dir");
+    let databases = SqliteTenantDatabases::new(directory.path(), NOTES);
+    let tenant = Uuid::now_v7();
+    // Every open connection is checked out, with none idle beside them.
+    let open = databases.begin(tenant).await.expect("transaction");
+    let pool = databases.pool(tenant).await.expect("pool");
+    let mut held = Vec::new();
+    while pool.num_idle() > 0 {
+        held.push(pool.acquire().await.expect("connection"));
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), databases.wipe(tenant))
+        .await
+        .expect("the wipe waited for the connections in use forever")
+        .expect("wipe");
+    assert!(!databases.path_for(tenant).exists(), "the file survived");
+    drop((open, held));
+}
