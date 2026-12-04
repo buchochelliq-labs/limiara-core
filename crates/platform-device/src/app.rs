@@ -158,6 +158,10 @@ pub struct LocalWorkspace {
     /// The owner's one role, Owner.
     pub role_id: Uuid,
     pub created_at: DateTime<Utc>,
+    /// When it was last opened, so the app can start in the one used
+    /// last. Absent in lists written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<DateTime<Utc>>,
 }
 
 /// The keychain entry that lists the device's local workspaces, apart
@@ -413,6 +417,9 @@ pub struct Status {
     /// Why the last sync did not finish; the app keeps retrying.
     pub sync_error: Option<String>,
     pub lease: Option<LeaseStatus>,
+    /// Syncing waits for a network other than mobile data, because the
+    /// member turned off syncing on mobile data.
+    pub sync_held: bool,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -615,6 +622,13 @@ pub struct Controller {
     local_ids: Mutex<Vec<Uuid>>,
     /// The open local workspace's id and files.
     local_open: tokio::sync::Mutex<Option<(Uuid, Arc<SqliteTenantDatabases>)>>,
+    /// Whether syncing may use the network now: false while the device is
+    /// on mobile data and the member turned syncing on it off.
+    sync_gate: watch::Sender<bool>,
+    /// The network is metered (mobile data or a personal hotspot).
+    metered: std::sync::atomic::AtomicBool,
+    /// The member's preference: sync on mobile data too.
+    sync_on_mobile_data: std::sync::atomic::AtomicBool,
     /// The local workspaces' files: one instance for every open and wipe,
     /// so a wipe also closes what a request still in flight reopened. It
     /// opens only files that exist, and never makes a key.
@@ -637,6 +651,9 @@ pub enum WakeOutcome {
     OutOfTime,
     /// The server asked for the device to be wiped, and it was.
     Wiped,
+    /// The device is on mobile data and the member turned off syncing on
+    /// it: nothing was synced.
+    Held,
 }
 
 fn message(error: &AuthError) -> String {
@@ -684,6 +701,9 @@ impl Controller {
             local_open: tokio::sync::Mutex::new(None),
             local_files,
             sign_in_attempt: AtomicU64::new(0),
+            sync_gate: watch::channel(true).0,
+            metered: std::sync::atomic::AtomicBool::new(false),
+            sync_on_mobile_data: std::sync::atomic::AtomicBool::new(true),
             local: LocalServices::with_assistant(
                 crate::feed::ReplicaFeed::default(),
                 crate::route::RouteContext::default(),
@@ -816,6 +836,35 @@ impl Controller {
         self.bridge.read().ok().and_then(|bridge| bridge.clone())
     }
 
+    /// The platform says whether the network is metered: mobile data or a
+    /// personal hotspot. Desktops never say so.
+    pub fn set_network(&self, metered: bool) {
+        self.metered.store(metered, Ordering::SeqCst);
+        self.reopen_sync_gate();
+    }
+
+    /// The member's preference, from the platform's settings: sync on
+    /// mobile data too, or wait for another network.
+    pub fn set_sync_on_mobile_data(&self, allowed: bool) {
+        self.sync_on_mobile_data.store(allowed, Ordering::SeqCst);
+        self.reopen_sync_gate();
+    }
+
+    /// Whether syncing may use the network now.
+    pub fn sync_allowed(&self) -> bool {
+        *self.sync_gate.borrow()
+    }
+
+    fn reopen_sync_gate(&self) {
+        let allowed =
+            !self.metered.load(Ordering::SeqCst) || self.sync_on_mobile_data.load(Ordering::SeqCst);
+        self.sync_gate.send_if_modified(|open| {
+            let changed = *open != allowed;
+            *open = allowed;
+            changed
+        });
+    }
+
     /// The shell calls this after each write through the bridge, so the
     /// foreground loop pushes it.
     pub fn local_change(&self) {
@@ -831,6 +880,8 @@ impl Controller {
             .lock()
             .map(|status| status.clone())
             .unwrap_or_default();
+        status.sync_held =
+            matches!(status.phase, Phase::Syncing | Phase::Ready) && !*self.sync_gate.borrow();
         if status.phase == Phase::Ready {
             let engine = self
                 .active
@@ -1145,9 +1196,24 @@ impl Controller {
             if *stopped.borrow() {
                 return;
             }
+            // On mobile data with syncing on it turned off: wait for
+            // another network, then sync what changed meanwhile.
+            let mut gate = self.sync_gate.subscribe();
+            if !*gate.borrow_and_update() {
+                tokio::select! {
+                    _ = stopped.wait_for(|stop| *stop) => return,
+                    _ = gate.wait_for(|open| *open) => {}
+                }
+                sync.reconnected();
+                continue;
+            }
             let mut stop = stopped.clone();
             let until_stopped = async move {
-                let _ = stop.wait_for(|stop| *stop).await;
+                // Stopped, or held until the network changes.
+                tokio::select! {
+                    _ = stop.wait_for(|stop| *stop) => {}
+                    _ = gate.wait_for(|open| !*open) => {}
+                }
             };
             let observer = self.clone();
             let reads = reads.clone();
@@ -1161,7 +1227,8 @@ impl Controller {
                 .follow(MutationContext::new(Uuid::now_v7()), until_stopped, observe)
                 .await;
             let failure = match result {
-                Ok(()) => return,
+                // Stopped, or held: the loop's top tells which.
+                Ok(()) => continue,
                 Err(SyncError::WipeRequired) => {
                     self.wipe(generation, WIPED).await;
                     return;
@@ -1231,10 +1298,14 @@ impl Controller {
             if *stopped.borrow() {
                 return;
             }
-            if let Ok(token) = session.access().await {
-                if let Ok(profile) = session.client().profile(&token, session.workspace()).await {
-                    self.apply_profile(generation, &sink, &store, &tap, profile)
-                        .await;
+            // Held with syncing: the stored profile stays in force.
+            if self.sync_allowed() {
+                if let Ok(token) = session.access().await {
+                    if let Ok(profile) = session.client().profile(&token, session.workspace()).await
+                    {
+                        self.apply_profile(generation, &sink, &store, &tap, profile)
+                            .await;
+                    }
                 }
             }
             tokio::select! {
@@ -1367,6 +1438,9 @@ impl Controller {
         // Registered under the lock sign-out and a wipe take the workspace
         // with, so either the wake sees no workspace or it is stopped before
         // the workspace's storage is deleted.
+        if !self.sync_allowed() {
+            return Ok(WakeOutcome::Held);
+        }
         let (generation, session, reads, finished) = {
             let mut active = self.active.lock().await;
             let Some(active) = active.as_mut() else {
@@ -1620,13 +1694,15 @@ impl Controller {
         while replica == Some(id) || workspaces.iter().any(|local| local.id == id) {
             id = Uuid::now_v7();
         }
+        let now = Utc::now();
         let workspace = LocalWorkspace {
             id,
             name,
             owner_id: Uuid::now_v7(),
             owner_name,
             role_id: Uuid::now_v7(),
-            created_at: Utc::now(),
+            created_at: now,
+            opened_at: Some(now),
         };
         // The key first: a workspace in the list always had one made.
         self.services
@@ -1652,13 +1728,48 @@ impl Controller {
     /// Opens the local workspace `id`. Only while no workspace is open.
     pub async fn open_local(&self, id: Uuid) -> Result<(), LocalError> {
         let mut open = self.local_open.lock().await;
-        let workspace = self
-            .read_local_list()
+        let mut workspaces = self.read_local_list().await?;
+        let workspace = workspaces
+            .iter()
+            .find(|local| local.id == id)
+            .cloned()
+            .ok_or(LocalError::NotFound)?;
+        self.open_locked(&mut open, &workspace).await?;
+        // Remembered for starting in the workspace used last. It is only a
+        // hint, so the workspace stays open if the list cannot be saved.
+        let now = Utc::now();
+        for local in workspaces.iter_mut().filter(|local| local.id == id) {
+            local.opened_at = Some(now);
+        }
+        let _ = self.save_local_list(&workspaces).await;
+        Ok(())
+    }
+
+    /// Opens the local workspace opened most recently, as the platform's
+    /// "start in a local workspace" setting asks: `Ok(None)` when there is
+    /// none. Only while no workspace is open.
+    pub async fn open_recent_local(&self) -> Result<Option<Uuid>, LocalError> {
+        let recent = self
+            .local_workspaces()
             .await?
             .into_iter()
-            .find(|local| local.id == id)
-            .ok_or(LocalError::NotFound)?;
-        self.open_locked(&mut open, &workspace).await
+            .max_by_key(|local| local.opened_at.unwrap_or(local.created_at));
+        let Some(recent) = recent else {
+            return Ok(None);
+        };
+        self.open_local(recent.id).await?;
+        Ok(Some(recent.id))
+    }
+
+    /// Closes the open local workspace's file without closing the
+    /// workspace, as when the phone locks and iOS makes files under
+    /// complete protection unreadable. The next request opens the file
+    /// again, once the phone is unlocked.
+    pub async fn suspend_local(&self) {
+        let open = self.local_open.lock().await;
+        if open.is_some() {
+            self.local_files.close_all().await;
+        }
     }
 
     async fn open_locked(

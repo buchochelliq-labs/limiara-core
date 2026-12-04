@@ -339,3 +339,83 @@ async fn the_assistant_bridge_follows_the_signed_in_workspace() {
     );
     desktop.sign_out().await;
 }
+
+/// On mobile data with syncing on it turned off, the sync loop sends
+/// nothing; once the phone is on another network it syncs at once.
+#[tokio::test]
+async fn syncing_waits_for_another_network_when_mobile_data_is_off() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    // Every request is counted; the answer asks for a wipe, so the test
+    // also sees the first sync end.
+    let app = axum::Router::new().route(
+        "/oauth/token",
+        post(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({"error": "invalid_grant", "wipe": true})),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("port");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let directory = tempfile::tempdir().expect("dir");
+    let (controller, vault) = controller_on(
+        directory.path(),
+        stored(format!("http://{address}"), Uuid::now_v7()),
+        "ios",
+    )
+    .await;
+    controller.set_sync_on_mobile_data(false);
+    controller.set_network(true);
+    controller.resume().await;
+    // The replica opens offline; syncing waits.
+    assert!(controller.bridge().is_some());
+    assert!(controller.status().await.sync_held);
+    assert_eq!(
+        controller.wake(Duration::from_secs(5)).await,
+        Ok(platform_device::app::WakeOutcome::Held)
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "synced on mobile data");
+
+    // Wi-Fi: the loop syncs, meets the refusal and wipes.
+    controller.set_network(false);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while vault.load().await.expect("vault").is_some() {
+        assert!(tokio::time::Instant::now() < deadline, "never synced");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(requests.load(Ordering::SeqCst) > 0);
+}
+
+/// Mobile data alone holds nothing while the member allows it, and the
+/// preference alone holds nothing on another network.
+#[tokio::test]
+async fn only_mobile_data_with_the_preference_off_holds_syncing() {
+    let directory = tempfile::tempdir().expect("dir");
+    let (controller, _) = controller(
+        directory.path(),
+        stored("http://127.0.0.1:1".into(), Uuid::now_v7()),
+    )
+    .await;
+    assert!(controller.sync_allowed());
+    controller.set_network(true);
+    assert!(controller.sync_allowed());
+    controller.set_network(false);
+    controller.set_sync_on_mobile_data(false);
+    assert!(controller.sync_allowed());
+    controller.set_network(true);
+    assert!(!controller.sync_allowed());
+    controller.set_sync_on_mobile_data(true);
+    assert!(controller.sync_allowed());
+}

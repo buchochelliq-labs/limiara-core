@@ -650,3 +650,76 @@ async fn a_bridge_kept_past_a_delete_reaches_nothing() {
     assert!(phone.local_files(local.id).is_empty(), "files were left");
     assert!(phone.local_keys.is_empty());
 }
+
+/// The platform's "start in a local workspace" setting opens the one used
+/// last.
+#[tokio::test]
+async fn the_app_can_start_in_the_workspace_opened_last() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    assert_eq!(controller.open_recent_local().await, Ok(None));
+    let first = controller
+        .create_local("First", "Ada")
+        .await
+        .expect("created");
+    controller.close_local().await;
+    let second = controller
+        .create_local("Second", "Ada")
+        .await
+        .expect("created");
+    controller.close_local().await;
+    controller.open_local(first.id).await.expect("opened");
+    controller.close_local().await;
+
+    let controller = phone.launch().await;
+    assert_eq!(controller.open_recent_local().await, Ok(Some(first.id)));
+    assert_eq!(
+        controller.status().await.workspace.as_deref(),
+        Some("First")
+    );
+    // Only while nothing is open.
+    assert_eq!(controller.open_recent_local().await, Err(LocalError::Busy));
+    controller.close_local().await;
+    controller.open_local(second.id).await.expect("opened");
+    controller.close_local().await;
+    assert_eq!(controller.open_recent_local().await, Ok(Some(second.id)));
+    controller.close_local().await;
+}
+
+/// When the phone locks, iOS makes files under complete protection
+/// unreadable: the app closes the file and keeps the workspace open, and
+/// the next request after unlocking opens the file again.
+#[tokio::test]
+async fn a_suspended_workspace_closes_its_file_and_reopens_on_the_next_request() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let record = define_and_save(&controller, local.id).await;
+    let wal = |phone: &Phone| {
+        phone
+            .local_files(local.id)
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with("-wal"))
+    };
+    assert!(wal(&phone), "an open file keeps its write-ahead log");
+
+    controller.suspend_local().await;
+    assert!(!wal(&phone), "the file was left open");
+    assert_eq!(controller.status().await.phase, Phase::Local);
+
+    let (status, body) = call(
+        &controller,
+        "GET",
+        &format!(
+            "/api/v1/workspaces/{}/objects/custom:note/records/{record}",
+            local.id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    controller.close_local().await;
+}
