@@ -132,6 +132,29 @@ async fn a_wipe_deletes_the_files_and_destroys_the_key() {
     databases.close_all().await;
 }
 
+#[tokio::test]
+async fn a_wipe_destroys_the_key_even_when_a_file_cannot_be_deleted() {
+    let directory = tempfile::tempdir().expect("dir");
+    let keys = Arc::new(MemoryKeys::new());
+    let tenant = Uuid::now_v7();
+    keys.set(tenant, DatabaseKey::generate()).await;
+    let databases = SqliteTenantDatabases::new(directory.path(), NOTES).with_keys(keys.clone());
+    // A write-ahead log the wipe cannot delete: a directory that is not empty.
+    let mut wal = databases.path_for(tenant).into_os_string();
+    wal.push("-wal");
+    std::fs::create_dir(&wal).expect("blocking directory");
+    std::fs::write(std::path::Path::new(&wal).join("held"), b"x").expect("file");
+
+    assert!(
+        databases.wipe(tenant).await.is_err(),
+        "the failed delete is reported"
+    );
+    assert!(
+        !keys.holds(tenant).await,
+        "the key survived a failed delete"
+    );
+}
+
 /// A keystore whose `destroy` takes a while, as a platform keystore may.
 struct SlowKeys(MemoryKeys);
 

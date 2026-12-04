@@ -133,19 +133,27 @@ impl SqliteTenantDatabases {
             close_fully(&pool).await;
         }
         let path = self.path_for(tenant_id);
+        // Every file is tried, and the key destroyed, even when a delete
+        // fails: whatever is left of the file is unreadable without it.
+        let mut failed = None;
         for suffix in ["", "-wal", "-shm"] {
             let mut file = path.clone().into_os_string();
             file.push(suffix);
             match std::fs::remove_file(&file) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
             }
         }
         if let Some(keys) = &self.keys {
             keys.destroy(tenant_id)
                 .await
                 .map_err(|_| SqliteStoreError::Key)?;
+        }
+        if let Some(error) = failed {
+            return Err(error.into());
         }
         drop(pools);
         Ok(())
@@ -296,14 +304,29 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// until the pool counts no connection closes the idle ones too. A
 /// connection held elsewhere is closed when its holder gives it back; it is
 /// not waited for past the limit, so a wipe still deletes the files and
-/// destroys the key. sqlx 0.9 closes a pool in one call
-/// (docs/roadmap/README.md).
+/// destroys the key. Such a connection can still read the deleted file
+/// until then, from inside this process, and when it closes SQLite may
+/// delete the `-wal` and `-shm` files at the same path, which by then may
+/// belong to a workspace created again after the wipe. sqlx 0.9 closes a
+/// pool in one call (docs/roadmap/README.md).
 async fn close_fully(pool: &SqlitePool) {
-    pool.close().await;
     let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
+    // `close` itself waits for every connection in use, so each call is
+    // bounded by what is left of the limit.
+    if tokio::time::timeout_at(deadline, pool.close())
+        .await
+        .is_err()
+    {
+        return;
+    }
     while pool.size() > 0 && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
-        pool.close().await;
+        if tokio::time::timeout_at(deadline, pool.close())
+            .await
+            .is_err()
+        {
+            return;
+        }
     }
 }
 

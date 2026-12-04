@@ -118,3 +118,24 @@ async fn a_wipe_finishes_while_a_connection_is_held() {
     assert!(!databases.path_for(tenant).exists(), "the file survived");
     drop(held);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wipe_finishes_while_every_connection_is_in_use() {
+    let directory = tempfile::tempdir().expect("dir");
+    let databases = SqliteTenantDatabases::new(directory.path(), NOTES);
+    let tenant = Uuid::now_v7();
+    // Every open connection is checked out, with none idle beside them.
+    let open = databases.begin(tenant).await.expect("transaction");
+    let pool = databases.pool(tenant).await.expect("pool");
+    let mut held = Vec::new();
+    while pool.num_idle() > 0 {
+        held.push(pool.acquire().await.expect("connection"));
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), databases.wipe(tenant))
+        .await
+        .expect("the wipe waited for the connections in use forever")
+        .expect("wipe");
+    assert!(!databases.path_for(tenant).exists(), "the file survived");
+    drop((open, held));
+}
