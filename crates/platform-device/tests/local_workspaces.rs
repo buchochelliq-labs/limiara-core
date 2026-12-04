@@ -1,0 +1,429 @@
+//! Local workspaces in the controller (ADR 0024, "Standalone workspaces"):
+//! created, listed, reopened after a restart and deleted, in their own
+//! directory with their own keys and list, apart from a synced replica's.
+
+use async_trait::async_trait;
+use platform_device::app::{
+    AppSettings, Browser, Controller, DeviceProfile, LocalError, LocalWorkspace, LocalWorkspaces,
+    LoopbackRedirects, MemoryLocalWorkspaces, MemoryVault, Phase, ProfileMember, ProfileWorkspace,
+    Services, SessionVault, SignInError, StoredSession,
+};
+use platform_device::assistant::errors::AssistantCode;
+use platform_device::assistant::{AssistantRequest, Operation};
+use platform_device::capabilities::PluginDeclaration;
+use platform_device::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+struct NoBrowser;
+
+impl Browser for NoBrowser {
+    fn open(&self, _url: &str) -> Result<(), String> {
+        Err("no browser in tests".into())
+    }
+}
+
+/// Keys that remember which workspaces they hold one for.
+#[derive(Default)]
+struct HeldKeys {
+    inner: MemoryKeys,
+    held: Mutex<BTreeSet<Uuid>>,
+}
+
+impl HeldKeys {
+    fn holds(&self, workspace: Uuid) -> bool {
+        self.held.lock().expect("held").contains(&workspace)
+    }
+
+    fn none(&self) -> bool {
+        self.held.lock().expect("held").is_empty()
+    }
+}
+
+#[async_trait]
+impl DatabaseKeys for HeldKeys {
+    async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
+        self.held.lock().expect("held").insert(tenant_id);
+        self.inner.key(tenant_id).await
+    }
+
+    async fn destroy(&self, tenant_id: Uuid) -> Result<(), KeyError> {
+        self.held.lock().expect("held").remove(&tenant_id);
+        self.inner.destroy(tenant_id).await
+    }
+}
+
+/// What a phone keeps between launches: its files, its keychain entries.
+struct Phone {
+    directory: tempfile::TempDir,
+    vault: Arc<MemoryVault>,
+    keys: Arc<HeldKeys>,
+    local_workspaces: Arc<MemoryLocalWorkspaces>,
+    local_keys: Arc<HeldKeys>,
+}
+
+impl Phone {
+    fn new() -> Self {
+        Self {
+            directory: tempfile::tempdir().expect("dir"),
+            vault: Arc::new(MemoryVault::default()),
+            keys: Arc::new(HeldKeys::default()),
+            local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
+            local_keys: Arc::new(HeldKeys::default()),
+        }
+    }
+
+    /// The app launched: a new controller over what the phone kept.
+    async fn launch(&self) -> Arc<Controller> {
+        let controller = Controller::new(
+            self.directory.path(),
+            AppSettings {
+                redirect_uri: "http://127.0.0.1:47185/callback".into(),
+                device_name: "Test".into(),
+                platform: "ios".into(),
+            },
+            Services {
+                vault: self.vault.clone(),
+                keys: self.keys.clone(),
+                local_workspaces: self.local_workspaces.clone(),
+                local_keys: self.local_keys.clone(),
+                browser: Arc::new(NoBrowser),
+                redirects: Arc::new(
+                    LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
+                ),
+            },
+        );
+        controller.resume().await;
+        controller
+    }
+
+    fn files_in(&self, directory: &Path, workspace: Uuid) -> Vec<PathBuf> {
+        let workspace = workspace.as_hyphenated().to_string();
+        std::fs::read_dir(directory)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_file() && path.to_string_lossy().contains(&workspace))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn local_files(&self, workspace: Uuid) -> Vec<PathBuf> {
+        self.files_in(&self.directory.path().join("local"), workspace)
+    }
+}
+
+async fn call(
+    controller: &Controller,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let bridge = controller.bridge().expect("a workspace is open");
+    let mut request = http::Request::builder().method(method).uri(path);
+    let bytes = match body {
+        Some(body) => {
+            request = request.header("content-type", "application/json");
+            serde_json::to_vec(&body).expect("body")
+        }
+        None => Vec::new(),
+    };
+    let response = bridge.handle(request.body(bytes).expect("request")).await;
+    let status = response.status().as_u16();
+    let value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    (status, value)
+}
+
+async fn define_and_save(controller: &Controller, workspace: Uuid) -> String {
+    let base = format!("/api/v1/workspaces/{workspace}");
+    let (status, body) = call(
+        controller,
+        "POST",
+        &format!("{base}/objects"),
+        Some(json!({"name": "note", "label": "Note", "plural_label": "Notes"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = call(
+        controller,
+        "POST",
+        &format!("{base}/objects/custom:note/records"),
+        Some(json!({"name": "Call the plumber"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    body["id"].as_str().expect("id").to_owned()
+}
+
+fn stored(workspace: Uuid) -> StoredSession {
+    StoredSession {
+        // Never reached: the replica opens offline.
+        server: "http://127.0.0.1:1".into(),
+        refresh_token: "refresh".into(),
+        offline_limit_seconds: 3_600,
+        profile: DeviceProfile {
+            device_id: Uuid::now_v7(),
+            member: ProfileMember {
+                id: Uuid::now_v7(),
+                display_name: "Grace Hopper".into(),
+                email: None,
+                permissions: BTreeSet::new(),
+                roles: BTreeSet::new(),
+                role_ids: Vec::new(),
+            },
+            workspace: ProfileWorkspace {
+                id: workspace,
+                name: "Analytical Engines".into(),
+            },
+        },
+        assistant: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn a_local_workspace_is_created_kept_and_reopened_after_a_restart() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("  My notebook ", "Ada Lovelace")
+        .await
+        .expect("created");
+    assert_eq!(created.name, "My notebook");
+    assert_eq!(created.owner_name, "Ada Lovelace");
+
+    let status = controller.status().await;
+    assert_eq!(status.phase, Phase::Local);
+    assert_eq!(status.workspace.as_deref(), Some("My notebook"));
+    assert_eq!(status.member.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(status.server, None);
+
+    let (_, workspaces) = call(&controller, "GET", "/api/v1/workspaces", None).await;
+    assert_eq!(workspaces["data"][0]["id"], json!(created.id));
+    assert_eq!(workspaces["data"][0]["mode"], "local");
+    let id = define_and_save(&controller, created.id).await;
+
+    // Its own directory and its own keys; nothing in the replica's.
+    assert!(!phone.local_files(created.id).is_empty());
+    assert!(phone
+        .files_in(phone.directory.path(), created.id)
+        .is_empty());
+    assert!(phone.local_keys.holds(created.id));
+    assert!(phone.keys.none(), "the replica's keys were used");
+
+    // The app closes and starts again: the workspace is listed, and its
+    // records are where they were.
+    controller.close_local().await;
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
+    assert!(controller.bridge().is_none());
+    drop(controller);
+    let controller = phone.launch().await;
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
+    assert_eq!(
+        controller.local_workspaces().await.expect("list"),
+        vec![created.clone()]
+    );
+    controller.open_local(created.id).await.expect("opened");
+    let (status, record) = call(
+        &controller,
+        "GET",
+        &format!(
+            "/api/v1/workspaces/{}/objects/custom:note/records/{id}",
+            created.id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{record}");
+    assert_eq!(record["name"], "Call the plumber");
+    assert_eq!(record["owner"]["name"], "Ada Lovelace");
+    controller.close_local().await;
+}
+
+#[tokio::test]
+async fn a_local_workspace_has_no_assistant() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let assistant = controller
+        .grant(&PluginDeclaration::new("siri", &["device.assistant"]).expect("declared"))
+        .assistant()
+        .expect("granted");
+    controller
+        .create_local("My notebook", "Ada Lovelace")
+        .await
+        .expect("created");
+    let refused = assistant
+        .call(AssistantRequest::new(
+            platform_objects::Assistant::Siri,
+            true,
+            Operation::Describe,
+        ))
+        .await
+        .into_result()
+        .expect_err("no assistant in a local workspace");
+    assert_eq!(refused.code, AssistantCode::SignedOut);
+    controller.close_local().await;
+}
+
+#[tokio::test]
+async fn one_workspace_is_open_at_a_time() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let first = controller
+        .create_local("First", "Ada")
+        .await
+        .expect("created");
+    assert_eq!(
+        controller.create_local("Second", "Ada").await,
+        Err(LocalError::Busy)
+    );
+    assert_eq!(controller.open_local(first.id).await, Err(LocalError::Busy));
+    assert_eq!(
+        controller.start_sign_in(&format!(
+            "https://limiara.example/workspaces/{}",
+            Uuid::now_v7()
+        )),
+        Err(SignInError::Busy)
+    );
+    controller.close_local().await;
+    // A synced replica is open: local workspaces stay closed.
+    phone
+        .vault
+        .save(&stored(Uuid::now_v7()))
+        .await
+        .expect("saved");
+    let controller = phone.launch().await;
+    assert_eq!(controller.status().await.phase, Phase::Ready);
+    assert_eq!(controller.open_local(first.id).await, Err(LocalError::Busy));
+    assert_eq!(
+        controller.create_local("Second", "Ada").await,
+        Err(LocalError::Busy)
+    );
+    controller.sign_out().await;
+}
+
+#[tokio::test]
+async fn a_sign_in_refuses_a_local_workspace_id() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("My notebook", "Ada")
+        .await
+        .expect("created");
+    controller.close_local().await;
+    let controller = phone.launch().await;
+    assert_eq!(
+        controller.start_sign_in(&format!("https://limiara.example/workspaces/{}", local.id)),
+        Err(SignInError::LocalWorkspace)
+    );
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
+}
+
+#[tokio::test]
+async fn sign_out_of_a_synced_workspace_leaves_local_workspaces() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("My notebook", "Ada")
+        .await
+        .expect("created");
+    define_and_save(&controller, local.id).await;
+    controller.close_local().await;
+
+    let replica = Uuid::now_v7();
+    phone.vault.save(&stored(replica)).await.expect("saved");
+    let controller = phone.launch().await;
+    assert_eq!(controller.status().await.phase, Phase::Ready);
+    assert!(phone.keys.holds(replica));
+    controller.sign_out().await;
+    assert!(!phone.keys.holds(replica));
+    assert!(phone.vault.load().await.expect("vault").is_none());
+
+    // The local workspace, its key and its files are untouched.
+    assert_eq!(
+        phone.local_workspaces.load().await.expect("list"),
+        vec![local.clone()]
+    );
+    assert!(phone.local_keys.holds(local.id));
+    assert!(!phone.local_files(local.id).is_empty());
+    controller.open_local(local.id).await.expect("opened");
+    controller.close_local().await;
+}
+
+#[tokio::test]
+async fn deleting_a_local_workspace_wipes_it() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let kept = controller
+        .create_local("Kept", "Ada")
+        .await
+        .expect("created");
+    controller.close_local().await;
+    let deleted = controller
+        .create_local("Deleted", "Ada")
+        .await
+        .expect("created");
+    define_and_save(&controller, deleted.id).await;
+
+    // Deleting the open workspace closes it first.
+    controller.delete_local(deleted.id).await.expect("deleted");
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
+    assert!(controller.bridge().is_none());
+    assert!(phone.local_files(deleted.id).is_empty(), "files were left");
+    assert!(!phone.local_keys.holds(deleted.id), "the key was left");
+    let listed: Vec<LocalWorkspace> = controller.local_workspaces().await.expect("list");
+    assert_eq!(listed, vec![kept.clone()]);
+    assert!(phone.local_keys.holds(kept.id));
+    assert_eq!(
+        controller.delete_local(deleted.id).await,
+        Err(LocalError::NotFound)
+    );
+    assert_eq!(
+        controller.open_local(deleted.id).await,
+        Err(LocalError::NotFound)
+    );
+
+    // A closed one is deleted the same way.
+    controller.delete_local(kept.id).await.expect("deleted");
+    assert!(phone.local_files(kept.id).is_empty());
+    assert!(phone.local_keys.none());
+    assert!(controller
+        .local_workspaces()
+        .await
+        .expect("list")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn names_are_checked() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    for name in ["", "   ", "tab\there", &"x".repeat(81)] {
+        assert_eq!(
+            controller.create_local(name, "Ada").await,
+            Err(LocalError::InvalidName),
+            "{name:?}"
+        );
+        assert_eq!(
+            controller.create_local("Notebook", name).await,
+            Err(LocalError::InvalidOwnerName),
+            "{name:?}"
+        );
+    }
+    assert_eq!(LocalError::InvalidName.code(), "local.name_invalid");
+    assert!(controller
+        .local_workspaces()
+        .await
+        .expect("list")
+        .is_empty());
+    let longest = "é".repeat(80);
+    controller
+        .create_local(&longest, &longest)
+        .await
+        .expect("80 characters are allowed");
+    controller.close_local().await;
+}

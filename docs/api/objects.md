@@ -1575,6 +1575,28 @@ Quick actions, automations, object and field permissions, sharing, owner
 changes, archiving, reports, bulk jobs, composite requests, draft settings,
 the assistant policy and the change log are not served.
 
+The app's controller creates, lists, opens, closes and deletes local
+workspaces. This is not part of the HTTP API.
+- **Storage:**
+  - each workspace is an encrypted file in a `local` directory of its own;
+  - its key is kept under a keychain name of its own, apart from a synced
+    replica's;
+  - the list of local workspaces (id, name, owner, created) is its own
+    keychain entry.
+- **What never touches them:** sign-out and a wipe the server orders.
+- **Sign-in:** a sign-in to an address whose workspace id matches a local
+  workspace is refused with `device.workspace_local`.
+- **One at a time:** one workspace is open at a time, whether local, synced
+  or the demonstration.
+- **Deleting:** deleting closes the workspace, deletes its files and
+  destroys its key. The shell confirms with the member and asks for the
+  phone's own owner check first.
+- **Names:** workspace and owner names are 1 to 80 characters, without
+  control characters.
+- **Error codes:** `local.busy`, `local.name_invalid`,
+  `local.owner_name_invalid`, `local.not_found` and
+  `local.storage_unavailable`.
+
 ## Events and audit
 
 Every mutation writes an audit record and a `platform.objects.*.v1` event in
