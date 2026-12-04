@@ -15,16 +15,28 @@
 //!   only the ciphertext is written to the app's private preferences.
 
 use async_trait::async_trait;
-use platform_device::app::{SessionVault, StoredSession, VaultError};
+use platform_device::app::{
+    LocalKeyStore, LocalWorkspace, LocalWorkspaces, SessionVault, StoredSession, VaultError,
+};
 use platform_device::{DatabaseKey, DatabaseKeys, KeyError};
 use uuid::Uuid;
 
 /// The keychain service every entry is filed under.
 pub const SERVICE: &str = "app.limiara.shell";
 const SESSION: &str = "session";
+/// The list of local workspaces (ADR 0024, "Standalone workspaces"): an
+/// entry of its own, which sign-out and a wipe never touch.
+const LOCAL_WORKSPACES: &str = "local-workspaces";
 
 fn key_entry(tenant_id: Uuid) -> String {
     format!("workspace-key-{tenant_id}")
+}
+
+/// A local workspace's key is filed under a name of its own, so a synced
+/// replica's key and a local workspace's never share an entry, even for
+/// the same id.
+fn local_key_entry(tenant_id: Uuid) -> String {
+    format!("local-workspace-key-{tenant_id}")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -193,9 +205,77 @@ impl SessionVault for Keychain {
 }
 
 #[async_trait]
-impl DatabaseKeys for Keychain {
-    async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
-        let user = key_entry(tenant_id);
+impl LocalWorkspaces for Keychain {
+    async fn load(&self) -> Result<Vec<LocalWorkspace>, VaultError> {
+        let Some(text) = self
+            .read(LOCAL_WORKSPACES.into())
+            .await
+            .map_err(VaultError)?
+        else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_str(&text)
+            .map_err(|_| VaultError("the list of local workspaces is unreadable".into()))
+    }
+
+    async fn save(&self, workspaces: &[LocalWorkspace]) -> Result<(), VaultError> {
+        let text =
+            serde_json::to_string(workspaces).map_err(|error| VaultError(error.to_string()))?;
+        self.write(LOCAL_WORKSPACES.into(), text)
+            .await
+            .map_err(VaultError)
+    }
+}
+
+/// Local workspaces' database keys, in the same keychain under their own
+/// names ([`local_key_entry`]). A key is made only when its workspace is
+/// created, never when it is opened.
+#[derive(Debug, Clone)]
+pub struct LocalKeys(pub Keychain);
+
+#[async_trait]
+impl LocalKeyStore for LocalKeys {
+    async fn create(&self, workspace: Uuid) -> Result<(), KeyError> {
+        let user = local_key_entry(workspace);
+        if self
+            .0
+            .read(user.clone())
+            .await
+            .map_err(|_| KeyError::Unavailable)?
+            .is_some()
+        {
+            return Err(KeyError::Unavailable);
+        }
+        self.0
+            .write(user, hex(DatabaseKey::generate().as_bytes()))
+            .await
+            .map_err(|_| KeyError::Unavailable)
+    }
+
+    async fn existing(&self, workspace: Uuid) -> Result<Option<DatabaseKey>, KeyError> {
+        match self
+            .0
+            .read(local_key_entry(workspace))
+            .await
+            .map_err(|_| KeyError::Unavailable)?
+        {
+            Some(text) => unhex(&text)
+                .map(|bytes| Some(DatabaseKey::from_bytes(bytes)))
+                .ok_or(KeyError::Unavailable),
+            None => Ok(None),
+        }
+    }
+
+    async fn destroy(&self, workspace: Uuid) -> Result<(), KeyError> {
+        Keychain::delete(&self.0, local_key_entry(workspace))
+            .await
+            .map_err(|_| KeyError::Unavailable)
+    }
+}
+
+impl Keychain {
+    /// The key filed under `user`, made and stored the first time.
+    async fn key_named(&self, user: String) -> Result<DatabaseKey, KeyError> {
         if let Some(text) = self
             .read(user.clone())
             .await
@@ -210,6 +290,13 @@ impl DatabaseKeys for Keychain {
             .await
             .map_err(|_| KeyError::Unavailable)?;
         Ok(key)
+    }
+}
+
+#[async_trait]
+impl DatabaseKeys for Keychain {
+    async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
+        self.key_named(key_entry(tenant_id)).await
     }
 
     async fn destroy(&self, tenant_id: Uuid) -> Result<(), KeyError> {
@@ -229,5 +316,13 @@ mod tests {
         assert_eq!(unhex(&hex(key.as_bytes())), Some(*key.as_bytes()));
         assert_eq!(unhex("00"), None);
         assert_eq!(unhex(&"zz".repeat(32)), None);
+    }
+
+    #[test]
+    fn local_keys_have_names_of_their_own() {
+        let id = Uuid::now_v7();
+        assert_ne!(key_entry(id), local_key_entry(id));
+        assert!(!local_key_entry(id).starts_with(&key_entry(id)));
+        assert_ne!(LOCAL_WORKSPACES, SESSION);
     }
 }

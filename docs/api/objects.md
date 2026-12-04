@@ -1575,6 +1575,40 @@ Quick actions, automations, object and field permissions, sharing, owner
 changes, archiving, reports, bulk jobs, composite requests, draft settings,
 the assistant policy and the change log are not served.
 
+The app's controller creates, lists, opens, closes and deletes local
+workspaces. This is not part of the HTTP API.
+- **Storage:**
+  - each workspace is an encrypted file in a `local` directory of its own;
+  - its key is kept under a keychain name of its own, apart from a synced
+    replica's;
+  - the list of local workspaces (id, name, owner, created) is its own
+    keychain entry.
+- **What never touches them:** sign-out and a wipe the server orders.
+- **Sign-in:** a sign-in to an address whose workspace id matches a local
+  workspace is refused with `device.workspace_local`.
+- **One at a time:** one workspace is open at a time, whether local, synced
+  or the demonstration.
+- **Deleting:** deleting closes the workspace, deletes its files and
+  destroys its key. The shell confirms with the member and asks for the
+  phone's own owner check first.
+- **Names:** workspace and owner names are 1 to 80 characters, without
+  control characters or invisible formatting characters (zero-width and
+  bidirectional controls), so a name cannot pass for another.
+- **Keys and files:** a workspace's key and file are made only when the
+  workspace is created. Opening one whose file is gone (a phone restored
+  without the app's files keeps its keychain) fails with
+  `local.files_missing`; one whose key is gone fails with
+  `local.storage_unavailable`. Neither starts an empty database in its
+  place, and the workspace can still be deleted.
+- **One at a time:** creating, opening, closing and deleting are
+  serialised. A delete holds the workspace until its files and key are gone,
+  and signing in or opening the demonstration answers `local.busy` while
+  a local workspace is open or changing.
+- **Error codes:** `local.busy`, `local.name_invalid`,
+  `local.owner_name_invalid`, `local.not_found`, `local.files_missing` and
+  `local.storage_unavailable`. A request that reaches a workspace whose
+  file is gone answers `409 storage.workspace_missing`.
+
 ## Events and audit
 
 Every mutation writes an audit record and a `platform.objects.*.v1` event in

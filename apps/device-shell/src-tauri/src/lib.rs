@@ -194,6 +194,13 @@ impl Shell {
                     Err(error @ SignInError::Busy) => {
                         return problem(StatusCode::CONFLICT, "device.busy", &error.to_string())
                     }
+                    Err(error @ SignInError::LocalWorkspace) => {
+                        return problem(
+                            StatusCode::CONFLICT,
+                            "device.workspace_local",
+                            &error.to_string(),
+                        )
+                    }
                 }
             }
             Method::DELETE => controller.sign_out().await,
