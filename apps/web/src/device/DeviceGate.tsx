@@ -4,6 +4,9 @@ import brandMark from '../assets/limiara-mark.svg';
 import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from './session';
 import './device.css';
 
+/** How long after returning to the foreground the local list is read again. */
+export const LOCALS_RECHECK_MS = 2_000;
+
 /** How soon before the offline limit the app starts warning. */
 const LEASE_WARNING_MS = 2 * 24 * 3600 * 1000;
 
@@ -279,7 +282,23 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     if (phase !== 'signed_out' && phase !== 'local') return;
     const controller = new AbortController();
     void readLocals(controller.signal);
-    return () => controller.abort();
+    // Back in the foreground, as after unlocking the phone or setting a
+    // passcode in Settings: what the device allows may have changed. The
+    // shell rechecks protection as the phone unlocks, so the list is read
+    // again a moment later too.
+    let later: number | undefined;
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      void readLocals(controller.signal);
+      window.clearTimeout(later);
+      later = window.setTimeout(() => void readLocals(controller.signal), LOCALS_RECHECK_MS);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearTimeout(later);
+      controller.abort();
+    };
   }, [phase, readLocals]);
 
   // Quick while the browser or the first sync is under way, slow once open.
