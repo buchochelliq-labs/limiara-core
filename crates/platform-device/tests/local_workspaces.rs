@@ -5,8 +5,8 @@
 use async_trait::async_trait;
 use platform_device::app::{
     AppSettings, Browser, Controller, DeviceProfile, LocalError, LocalWorkspace, LocalWorkspaces,
-    LoopbackRedirects, MemoryLocalWorkspaces, MemoryVault, Phase, ProfileMember, ProfileWorkspace,
-    Services, SessionVault, SignInError, StoredSession,
+    LoopbackRedirects, MemoryLocalKeys, MemoryLocalWorkspaces, MemoryVault, Phase, ProfileMember,
+    ProfileWorkspace, Services, SessionVault, SignInError, StoredSession, VaultError,
 };
 use platform_device::assistant::errors::AssistantCode;
 use platform_device::assistant::{AssistantRequest, Operation};
@@ -61,8 +61,31 @@ struct Phone {
     directory: tempfile::TempDir,
     vault: Arc<MemoryVault>,
     keys: Arc<HeldKeys>,
-    local_workspaces: Arc<MemoryLocalWorkspaces>,
-    local_keys: Arc<HeldKeys>,
+    local_workspaces: Arc<FlakyList>,
+    local_keys: Arc<MemoryLocalKeys>,
+}
+
+/// The local list, with saves that can be made to fail.
+#[derive(Default)]
+struct FlakyList {
+    inner: MemoryLocalWorkspaces,
+    refuse_saves: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl LocalWorkspaces for FlakyList {
+    async fn load(&self) -> Result<Vec<LocalWorkspace>, VaultError> {
+        self.inner.load().await
+    }
+
+    async fn save(&self, workspaces: &[LocalWorkspace]) -> Result<(), VaultError> {
+        if self.refuse_saves.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(VaultError("the keychain refused".into()));
+        }
+        // A slow keychain, so concurrent calls overlap.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        self.inner.save(workspaces).await
+    }
 }
 
 impl Phone {
@@ -71,8 +94,8 @@ impl Phone {
             directory: tempfile::tempdir().expect("dir"),
             vault: Arc::new(MemoryVault::default()),
             keys: Arc::new(HeldKeys::default()),
-            local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
-            local_keys: Arc::new(HeldKeys::default()),
+            local_workspaces: Arc::new(FlakyList::default()),
+            local_keys: Arc::new(MemoryLocalKeys::default()),
         }
     }
 
@@ -390,7 +413,7 @@ async fn deleting_a_local_workspace_wipes_it() {
     // A closed one is deleted the same way.
     controller.delete_local(kept.id).await.expect("deleted");
     assert!(phone.local_files(kept.id).is_empty());
-    assert!(phone.local_keys.none());
+    assert!(phone.local_keys.is_empty());
     assert!(controller
         .local_workspaces()
         .await
@@ -426,4 +449,134 @@ async fn names_are_checked() {
         .await
         .expect("80 characters are allowed");
     controller.close_local().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_creates_keep_every_workspace_they_report() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let mut tasks = Vec::new();
+    for index in 0..8 {
+        let controller = controller.clone();
+        tasks.push(tokio::spawn(async move {
+            controller
+                .create_local(&format!("Notebook {index}"), "Ada")
+                .await
+        }));
+    }
+    let mut created = Vec::new();
+    for task in tasks {
+        match task.await.expect("task") {
+            Ok(workspace) => created.push(workspace),
+            Err(error) => assert_eq!(error, LocalError::Busy),
+        }
+    }
+    // One opened; the rest found it open and made nothing.
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!(controller.local_workspaces().await.expect("list"), created);
+    assert!(phone.local_keys.holds(created[0].id));
+    controller.close_local().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_racing_an_open_leaves_nothing_behind() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    for _ in 0..20 {
+        let local = controller
+            .create_local("Racing", "Ada")
+            .await
+            .expect("created");
+        controller.close_local().await;
+        let deleting = controller.clone();
+        let opening = controller.clone();
+        let (deleted, opened) = tokio::join!(
+            async move { deleting.delete_local(local.id).await },
+            async move { opening.open_local(local.id).await },
+        );
+        assert_eq!(deleted, Ok(()));
+        // Opened before the delete, which then closed it, or not found.
+        assert!(
+            matches!(opened, Ok(()) | Err(LocalError::NotFound)),
+            "{opened:?}"
+        );
+        assert_eq!(controller.status().await.phase, Phase::SignedOut);
+        assert!(controller.bridge().is_none());
+        assert!(phone.local_files(local.id).is_empty(), "files were left");
+        assert!(!phone.local_keys.holds(local.id), "a key was left");
+        assert!(controller
+            .local_workspaces()
+            .await
+            .expect("list")
+            .is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_half_finished_delete_cannot_be_reopened_empty() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    define_and_save(&controller, local.id).await;
+    controller.close_local().await;
+
+    // The files and key go, but the list cannot be saved.
+    phone
+        .local_workspaces
+        .refuse_saves
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        controller.delete_local(local.id).await,
+        Err(LocalError::Storage(_))
+    ));
+    assert!(!phone.local_keys.holds(local.id));
+    // Still listed, but it does not open as a new, empty workspace.
+    assert!(matches!(
+        controller.open_local(local.id).await,
+        Err(LocalError::Storage(_))
+    ));
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
+    assert!(!phone.local_keys.holds(local.id), "a key was made again");
+    assert!(
+        phone.local_files(local.id).is_empty(),
+        "a file was made again"
+    );
+
+    // Retried once the keychain works, the delete finishes.
+    phone
+        .local_workspaces
+        .refuse_saves
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    controller.delete_local(local.id).await.expect("deleted");
+    assert!(controller
+        .local_workspaces()
+        .await
+        .expect("list")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn names_cannot_hide_characters() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    for name in [
+        "Notes\u{202E}fdp",
+        "Zero\u{200B}width",
+        "\u{2066}Isolated",
+        "Soft\u{00AD}hyphen",
+    ] {
+        assert_eq!(
+            controller.create_local(name, "Ada").await,
+            Err(LocalError::InvalidName),
+            "{name:?}"
+        );
+    }
+    assert!(controller
+        .local_workspaces()
+        .await
+        .expect("list")
+        .is_empty());
 }

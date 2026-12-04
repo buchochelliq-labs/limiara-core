@@ -16,7 +16,7 @@
 
 use async_trait::async_trait;
 use platform_device::app::{
-    LocalWorkspace, LocalWorkspaces, SessionVault, StoredSession, VaultError,
+    LocalKeyStore, LocalWorkspace, LocalWorkspaces, SessionVault, StoredSession, VaultError,
 };
 use platform_device::{DatabaseKey, DatabaseKeys, KeyError};
 use uuid::Uuid;
@@ -228,18 +228,46 @@ impl LocalWorkspaces for Keychain {
 }
 
 /// Local workspaces' database keys, in the same keychain under their own
-/// names ([`local_key_entry`]).
+/// names ([`local_key_entry`]). A key is made only when its workspace is
+/// created, never when it is opened.
 #[derive(Debug, Clone)]
 pub struct LocalKeys(pub Keychain);
 
 #[async_trait]
-impl DatabaseKeys for LocalKeys {
-    async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
-        self.0.key_named(local_key_entry(tenant_id)).await
+impl LocalKeyStore for LocalKeys {
+    async fn create(&self, workspace: Uuid) -> Result<(), KeyError> {
+        let user = local_key_entry(workspace);
+        if self
+            .0
+            .read(user.clone())
+            .await
+            .map_err(|_| KeyError::Unavailable)?
+            .is_some()
+        {
+            return Err(KeyError::Unavailable);
+        }
+        self.0
+            .write(user, hex(DatabaseKey::generate().as_bytes()))
+            .await
+            .map_err(|_| KeyError::Unavailable)
     }
 
-    async fn destroy(&self, tenant_id: Uuid) -> Result<(), KeyError> {
-        Keychain::delete(&self.0, local_key_entry(tenant_id))
+    async fn existing(&self, workspace: Uuid) -> Result<Option<DatabaseKey>, KeyError> {
+        match self
+            .0
+            .read(local_key_entry(workspace))
+            .await
+            .map_err(|_| KeyError::Unavailable)?
+        {
+            Some(text) => unhex(&text)
+                .map(|bytes| Some(DatabaseKey::from_bytes(bytes)))
+                .ok_or(KeyError::Unavailable),
+            None => Ok(None),
+        }
+    }
+
+    async fn destroy(&self, workspace: Uuid) -> Result<(), KeyError> {
+        Keychain::delete(&self.0, local_key_entry(workspace))
             .await
             .map_err(|_| KeyError::Unavailable)
     }

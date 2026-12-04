@@ -74,7 +74,7 @@ async fn controller_on(
             vault: vault.clone(),
             keys: Arc::new(MemoryKeys::new()),
             local_workspaces: Arc::new(platform_device::app::MemoryLocalWorkspaces::default()),
-            local_keys: Arc::new(MemoryKeys::new()),
+            local_keys: Arc::new(platform_device::app::MemoryLocalKeys::default()),
             browser: Arc::new(NoBrowser),
             redirects: Arc::new(
                 LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),

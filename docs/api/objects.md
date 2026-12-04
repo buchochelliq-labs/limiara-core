@@ -1592,7 +1592,16 @@ workspaces. This is not part of the HTTP API.
   destroys its key. The shell confirms with the member and asks for the
   phone's own owner check first.
 - **Names:** workspace and owner names are 1 to 80 characters, without
-  control characters.
+  control characters or invisible formatting characters (zero-width and
+  bidirectional controls), so a name cannot pass for another.
+- **Keys:** a workspace's key is made only when the workspace is created.
+  Opening a workspace whose key is gone fails with
+  `local.storage_unavailable` and never starts an empty database in its
+  place.
+- **One at a time:** creating, opening, closing and deleting are
+  serialised. A delete holds the workspace until its files and key are gone,
+  and signing in or opening the demonstration answers `local.busy` while
+  a local workspace is open or changing.
 - **Error codes:** `local.busy`, `local.name_invalid`,
   `local.owner_name_invalid`, `local.not_found` and
   `local.storage_unavailable`.

@@ -89,7 +89,7 @@ async fn main() {
             vault: vault.clone(),
             keys: keys.clone(),
             local_workspaces: Arc::new(platform_device::app::MemoryLocalWorkspaces::default()),
-            local_keys: Arc::new(platform_device::MemoryKeys::new()),
+            local_keys: Arc::new(platform_device::app::MemoryLocalKeys::default()),
             browser: Arc::new(Printed),
             redirects: Arc::new(LoopbackRedirects::new(&redirect_uri).expect("loopback")),
         },
