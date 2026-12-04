@@ -379,6 +379,49 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         ["Delta", "beta", "Alpha", "Eta", "Gamma", "Promo 50% off"],
         "missing amounts sort last, then by id"
     );
+    // Whatever the page size, and wherever a page ends against the last
+    // record with an amount, no record is skipped or repeated: a device
+    // reads the records with a value and those without in two steps.
+    for (direction, expected) in [
+        (
+            "DESC",
+            ["Delta", "beta", "Alpha", "Eta", "Gamma", "Promo 50% off"],
+        ),
+        (
+            "ASC",
+            ["Eta", "Alpha", "beta", "Delta", "Gamma", "Promo 50% off"],
+        ),
+    ] {
+        for page_size in 1..=4 {
+            let mut seen = Vec::new();
+            let mut cursor = None;
+            for _ in 0..10 {
+                let page = alice_s
+                    .query(QueryRequest {
+                        q: format!(
+                            "SELECT name FROM custom:opportunity \
+                             ORDER BY custom:amount {direction}, name"
+                        ),
+                        cursor: cursor.clone(),
+                        page_size: Some(page_size),
+                        include_deleted: false,
+                        include_archived: false,
+                    })
+                    .await
+                    .expect("page");
+                seen.extend(
+                    page.rows
+                        .iter()
+                        .map(|row| row["name"].as_str().unwrap_or_default().to_owned()),
+                );
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(seen, expected, "{direction}, {page_size} a page");
+        }
+    }
     let first = alice_s
         .query(QueryRequest {
             q: format!("{q} LIMIT 3"),

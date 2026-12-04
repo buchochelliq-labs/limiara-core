@@ -269,8 +269,12 @@ impl SqliteTenantDatabases {
                 .pragma("key", key.sqlcipher_literal())
                 .disable_statement_logging();
         }
+        // Writes take the file's lock (`BEGIN IMMEDIATE`), so more
+        // connections add little; each keeps up to `PAGE_CACHE_KIB` of
+        // decrypted pages, and one left idle closes, freeing its cache.
         let pool = match SqlitePoolOptions::new()
-            .max_connections(8)
+            .max_connections(MAX_CONNECTIONS)
+            .idle_timeout(IDLE_TIMEOUT)
             .connect_with(options)
             .await
         {
@@ -364,6 +368,13 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// its time decrypting the same pages (#313). The cache fills only as
 /// pages are read.
 const PAGE_CACHE_KIB: i64 = 8 * 1024;
+
+/// Connections open on one workspace's file at most; with
+/// [`PAGE_CACHE_KIB`] this bounds its page cache to 32 MiB.
+const MAX_CONNECTIONS: u32 = 4;
+
+/// How long a connection left unused stays open, keeping its cache.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Closes a pool and returns once none of its connections is open, or once
 /// [`CLOSE_WAIT`] has passed with connections still in use.

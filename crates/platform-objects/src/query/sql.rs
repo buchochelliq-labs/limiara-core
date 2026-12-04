@@ -1,11 +1,13 @@
 //! Renders query plans to SQL for each backend (ADR 0019 §4).
 //!
-//! One renderer serves PostgreSQL and SQLite; the dialect only changes
-//! placeholders. Every value is a bound parameter and every name in the SQL
-//! text is a fixed table, column or generated alias, never query input.
-//! Conditions on pivots are `IN` lists read from tenant-first pivot
-//! indexes, so a selective condition drives the query rather than being
-//! probed for every record of the object; hops are nested `EXISTS` through
+//! One renderer serves PostgreSQL and SQLite; the dialect changes
+//! placeholders and the few shapes each planner needs. Every value is a
+//! bound parameter and every name in the SQL text is a fixed table, column
+//! or generated alias, never query input. Conditions on pivots are `IN`
+//! lists read from tenant-first pivot indexes on SQLite, so a selective
+//! condition drives the query rather than being probed for every record of
+//! the object, and `EXISTS` on PostgreSQL, whose planner turns them into
+//! semi- and anti-joins; hops are nested `EXISTS` through
 //! `record_references`, and sort or group keys are `LEFT JOIN`s on
 //! single-valued pivots.
 
@@ -224,12 +226,28 @@ fn test(writer: &mut Writer, alias: &str, test: &Test) {
         }
         Source::Pivot { field_id, kind } => {
             let pivot = writer.alias("i");
-            let tenant_id = writer.tenant_id;
-            writer.push(&format!(
-                "{alias}.id IN (SELECT {pivot}.record_id FROM record_index {pivot} WHERE {pivot}.tenant_id = "
-            ));
-            writer.bind(Param::Uuid(tenant_id));
-            writer.push(&format!(" AND {pivot}.field_id = "));
+            match writer.dialect {
+                // SQLite reads an uncorrelated list once; a correlated
+                // probe per record is what made device lists slow (#313).
+                Dialect::Sqlite => {
+                    let tenant_id = writer.tenant_id;
+                    writer.push(&format!(
+                        "{alias}.id IN (SELECT {pivot}.record_id FROM record_index {pivot} \
+                         WHERE {pivot}.tenant_id = "
+                    ));
+                    writer.bind(Param::Uuid(tenant_id));
+                    writer.push(&format!(" AND {pivot}.field_id = "));
+                }
+                // PostgreSQL turns EXISTS into a semi- or anti-join; it never
+                // does so for NOT IN, which under NOT would be rescanned per
+                // record once the list outgrows work_mem.
+                Dialect::Postgres => {
+                    writer.push(&format!(
+                    "EXISTS (SELECT 1 FROM record_index {pivot} WHERE {pivot}.tenant_id = {alias}.tenant_id \
+                     AND {pivot}.record_id = {alias}.id AND {pivot}.field_id = "
+                ));
+                }
+            }
             writer.bind(Param::Uuid(field_id));
             let expression = format!("{pivot}.{}", pivot_column(kind));
             writer.push(&format!(" AND {expression} IS NOT NULL"));
@@ -504,11 +522,9 @@ pub fn records_by_pivot(
     let (joins, expressions) = keys(&mut writer, &sources);
     writer.push(&format!("SELECT {RECORD_COLUMNS} FROM records r{joins}"));
     scope(&mut writer, tenant_id, &plan.scope);
-    // The first key's join found no row: the record has no value.
-    let missing = expressions[0]
-        .split_once('.')
-        .map_or_else(String::new, |(alias, _)| alias.to_owned());
-    writer.push(&format!(" AND {missing}.record_id IS NULL"));
+    // Exactly the records the first query leaves out: those without a
+    // value, including one whose index row holds another kind's value.
+    writer.push(&format!(" AND {} IS NULL", expressions[0]));
     Some((
         with_values,
         finish_records(writer, plan, &expressions, None),

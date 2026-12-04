@@ -114,8 +114,9 @@ field metadata into a backend-neutral plan (field ids, typed values,
 resolved date ranges and visibility per hop), and only then rendered to SQL
 by a renderer shared by both backends with one dialect switch for
 placeholders. Every value is a bound parameter; no name or literal from the
-query text ever reaches SQL text. Conditions on pivots compile to `IN` lists
-read from the tenant-first pivot indexes, relationship hops to nested
+query text ever reaches SQL text. Conditions on pivots compile to probes of
+the tenant-first pivot indexes (`EXISTS` on PostgreSQL, `IN` lists on
+SQLite, below), relationship hops to nested
 `EXISTS` through `record_references`, sort and group keys to `LEFT JOIN`s on
 single-valued pivots. The query runs in the workspace transaction, so
 PostgreSQL row-level security and the per-workspace SQLite file still bound
@@ -134,7 +135,11 @@ every record of an object:
   and stopping when the page is full. The second takes the records without a
   value, and runs only when the page is still short, since those sort last.
 
-PostgreSQL keeps the single query and plans it from its statistics.
+PostgreSQL keeps `EXISTS` and the single query and plans them from its
+statistics: it never turns `NOT IN` into an anti-join. On a device each
+workspace file keeps at most four connections with an 8 MiB page cache
+each, so 32 MiB of decrypted pages at most; a connection idle for a minute
+closes and frees its cache.
 `crates/platform-objects/tests/sqlite_query_plans.rs` pins these plans.
 
 ### 5. Paging and limits
