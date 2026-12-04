@@ -695,16 +695,25 @@ A standalone workspace has a device-local owner:
   workspace. It is kept in the workspace's offline directory, so owner
   fields and history name it as on a synced device.
 - There is no sign-in and no password. Opening the app opens the
-  workspace, as the phone's own lock screen allows.
-- Publishing (§8 slice 7) will link the local owner id to the account the
-  person signs in with on the server, so history and `created_by` keep
-  saying who did what. A local owner id never becomes a way to sign in to
-  a server. How the link is made is left to the publish design.
+  workspace, as the phone's own lock screen allows: anyone who can use the
+  unlocked phone can use the workspace, except for the actions below that
+  ask for the phone's owner check again.
+- The owner's permission set is built only by the standalone
+  constructor. No other path gives a caller these permissions on the
+  device.
+- Publishing (§8 slice 7) will re-attribute the local owner to the account
+  the person signs in with on the server, so history and `created_by` keep
+  saying who did what. The server never trusts the local id or display
+  name: a local owner id never becomes a way to sign in, and never
+  matches, merges with or claims an existing server user. The history it
+  brings is marked as asserted by the device. How the link is made is left
+  to the publish design.
 
 ### One host, two modes
 
 `DeviceHost` takes a mode instead of a second host type, because every
-route is the same and only the gate differs:
+route is the same and only the gate differs. The mode is fixed when the
+engine and host are built, and cannot change afterwards:
 
 - **Replica** (today): the engine is built `with_replica`, and the bridge
   answers `403 sync.server_only` to every change except record changes.
@@ -712,29 +721,50 @@ route is the same and only the gate differs:
   authority, as a server's engine is: definitions, validation rules,
   formulas and history behave as on the server. It is built
   `with_client_ids` (ADR 0031), so record ids are already the ones a
-  published workspace keeps. The bridge's gate is a list of what the first
-  slice serves. Every other change answers `403 local.unavailable`
-  ("not available in a local workspace").
+  published workspace keeps. The bridge's gate is an allow-list of method
+  and route pairs, reads included. Any request not on it answers
+  `403 local.unavailable` ("not available in a local workspace"),
+  including routes added to the server later. A test lists every route
+  the bridge serves and checks each against the list, so a new route is
+  refused until it is added on purpose.
+- The assistant bridge and the local capabilities are not routes, so the
+  gate does not cover them. In standalone mode the app opens no
+  assistant, and grants no local capability (`device.assistant`,
+  `device.route_context`, `device.replica_changes`): native plugins get
+  empty handles. A test checks both.
 - `/api/v1/workspaces` reports the workspace's mode, and the UI
   contributions leave out what a local workspace does not serve, so the
   shell hides those actions instead of failing on them. The shell keeps
-  discovering navigation from the contributions.
+  discovering navigation from the contributions. Hiding is a convenience:
+  the gate is what refuses.
 
 ### Storage and keys
 
-- The workspace's file is opened through `device_databases`, encrypted
-  with SQLCipher as a synced replica is (ADR 0024, "Encryption at rest").
+- The workspace's file is encrypted with SQLCipher as a synced replica is
+  (ADR 0024, "Encryption at rest"), but local workspaces have their own
+  directory and their own keychain key names, apart from the synced
+  replica's. A server can therefore never open, overwrite or wipe a local
+  workspace, even one that answers with the same workspace id. Sign-in
+  also refuses a workspace whose id matches a local one.
 - Its key is kept in the platform keychain, as a synced replica's is, so
   the file opens again after a restart. The demonstration workspace keeps
   its memory-only key.
+- On iOS the files use the complete file protection class, so they cannot
+  be read while the phone is locked. The first slice opens them only while
+  the app is in the foreground; the worker slice revisits this if it runs
+  in the background.
 - The list of local workspaces (id, name, owner id, owner name, created)
-  is kept in the keychain-backed store the app already uses for its
-  session. Nothing is kept on the device outside the encrypted file and
-  the keychain.
+  is its own keychain entry, separate from the stored session. Sign-out
+  and a wipe the server orders never touch it or the local files.
+  Nothing is kept on the device outside the encrypted files and the
+  keychain.
 - Deleting a local workspace is a wipe: it closes its connections,
   deletes its files and destroys its key (#308). The app asks the member
-  to confirm, and says the data cannot be recovered while backup (below)
-  does not exist.
+  to confirm, says the data cannot be recovered while backup (below) does
+  not exist, and then asks for the phone's own owner check (Face ID, Touch
+  ID or the passcode, through the platform's prompt). That check is the
+  platform's, not an app password, and export and publish will ask for it
+  too.
 
 ### First slice
 
@@ -764,8 +794,10 @@ empty:
 
 The engine still writes audit evidence and outbox events into the file in
 the same transaction as each change, as on a server. Nothing publishes the
-events yet, so the outbox grows with each change until the worker slice
-handles it.
+events yet, so the outbox and the audit log grow with each change. The
+worker slice publishes and prunes the outbox and gives the audit log a
+retention period; until then their size is what each change adds, and a
+wipe deletes both with the file.
 
 While the app is signed in to a server, local workspaces stay closed:
 using both side by side is a later slice.
@@ -788,8 +820,11 @@ using both side by side is a later slice.
 
 ### Validation
 
-The bridge's gate, the mode in `/workspaces` and the contributions, and
-create, reopen and delete are tested in `platform-device` on Linux. Running
+The bridge's allow-list against every route, the mode in `/workspaces`
+and the contributions, the absent assistant and capabilities, the separate
+directory and keychain names, the refusal of a matching workspace id at
+sign-in, and create, reopen and delete are tested in `platform-device` on
+Linux. Running
 the app on an iPhone or the iOS simulator needs macOS and Xcode; the steps
 go into the device shell's README with the first slice, and what could not
 be run here is recorded in its PR.
