@@ -201,8 +201,9 @@ async fn a_delete_happens_only_after_the_owner_check_passes() {
     assert_eq!(declined.status(), 403);
     assert_eq!(json_body(&declined)["code"], "device.owner_check_declined");
     assert_eq!(owner.asked().len(), 1);
+    // The workspace's name ends the prompt, so it cannot reword it.
     assert!(
-        owner.asked()[0].contains("“Notebook”"),
+        owner.asked()[0].ends_with(": Notebook"),
         "{:?}",
         owner.asked()
     );

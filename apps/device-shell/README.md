@@ -122,8 +122,7 @@ iOS:
   sets it and, on a phone, reads it back; if that fails, local workspaces
   are unavailable rather than unprotected. The simulator does not enforce
   protection classes, so there the class is set but not checked. When the
-  phone locks, the open workspace's files close; they reopen on the next
-  request after unlocking.
+  phone locks, the local files close and stay closed until it unlocks.
 - Settings → Limiara: Server address (suggested on the sign-in screen),
   Sync on mobile data, Start in local workspace, About and Diagnostics.
   These are preferences only, never secrets or security switches.

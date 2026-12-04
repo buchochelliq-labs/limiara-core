@@ -149,9 +149,16 @@ impl crate::local::OwnerCheck for PhoneOwnerCheck {
             Ok(Ok(device_system::OwnerCheck::Unavailable { message })) => {
                 OwnerVerdict::Unavailable(message)
             }
-            // Anything but a pass keeps the workspace.
-            Ok(Err(error)) => OwnerVerdict::Unavailable(error.to_string()),
-            Err(error) => OwnerVerdict::Unavailable(error.to_string()),
+            // Anything but a pass keeps the workspace. The plugin's own
+            // error stays in the log, not on the screen.
+            Ok(Err(error)) => {
+                eprintln!("the owner check could not be asked: {error}");
+                OwnerVerdict::Unavailable("the phone could not ask now".into())
+            }
+            Err(error) => {
+                eprintln!("the owner check could not be asked: {error}");
+                OwnerVerdict::Unavailable("the phone could not ask now".into())
+            }
         }
     }
 }
@@ -176,27 +183,61 @@ fn report_diagnostics(system: &device_system::System<tauri::Wry>, controller: &C
     });
 }
 
-/// Follows what the phone reports: the network (syncing waits on mobile
-/// data when the member turned it off), the phone locking (the open local
-/// workspace's file closes before iOS makes it unreadable) and changed
-/// settings.
+/// The local workspaces' directory gets complete file protection (ADR
+/// 0024, "On the phone"); without it they are not created or opened. The
+/// platform's error goes to the log, not the screen.
 #[cfg(target_os = "ios")]
-fn follow_system(system: device_system::System<tauri::Wry>, shell: Shell) {
+fn protect_local(system: &device_system::System<tauri::Wry>, directory: &str) -> Option<String> {
+    match system.protect(directory) {
+        Ok(()) => None,
+        Err(error) => {
+            eprintln!("the local workspaces' directory could not be protected: {error}");
+            Some("this phone could not protect them; try again after unlocking it".to_owned())
+        }
+    }
+}
+
+/// Follows what the phone reports: the network (syncing waits on mobile
+/// data when the member turned it off), the phone locking (the local
+/// files close before iOS makes them unreadable, and reopen once it
+/// unlocks) and changed settings. An error is logged and the thread waits
+/// and asks again: it must not stop, or locking would leave files open.
+#[cfg(target_os = "ios")]
+fn follow_system(system: device_system::System<tauri::Wry>, shell: Shell, local: String) {
     use device_system::Event;
-    let follow = move || loop {
-        let controller = shell.controller().clone();
-        match system.next() {
-            Ok(Event::Network { metered }) => controller.set_network(metered),
-            Ok(Event::ProtectedData { available: false }) => {
-                tauri::async_runtime::block_on(controller.suspend_local());
-                report_diagnostics(&system, &controller);
+    let follow = move || {
+        let mut delay = std::time::Duration::from_millis(250);
+        loop {
+            let controller = shell.controller().clone();
+            match system.next() {
+                Ok(Event::Network { metered }) => controller.set_network(metered),
+                Ok(Event::ProtectedData { available: false }) => {
+                    tauri::async_runtime::block_on(controller.suspend_local());
+                    report_diagnostics(&system, &controller);
+                }
+                Ok(Event::ProtectedData { available: true }) => {
+                    tauri::async_runtime::block_on(controller.resume_local());
+                    // A launch while the phone was locked could not
+                    // protect the directory: try again now.
+                    if shell.local_is_unavailable() {
+                        match protect_local(&system, &local) {
+                            None => shell.local_available(),
+                            Some(reason) => shell.local_unavailable(reason),
+                        }
+                    }
+                }
+                Ok(Event::Preferences(preferences)) => {
+                    controller.set_sync_on_mobile_data(preferences.sync_on_mobile_data);
+                    shell.suggest_address(preferences.server_address.as_deref());
+                }
+                Err(error) => {
+                    eprintln!("the system plugin's events: {error}");
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(std::time::Duration::from_secs(30));
+                    continue;
+                }
             }
-            Ok(Event::ProtectedData { available: true }) => {}
-            Ok(Event::Preferences(preferences)) => {
-                controller.set_sync_on_mobile_data(preferences.sync_on_mobile_data);
-                shell.suggest_address(preferences.server_address.as_deref());
-            }
-            Err(_) => return,
+            delay = std::time::Duration::from_millis(250);
         }
     };
     let _ = std::thread::Builder::new()
@@ -410,11 +451,14 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 .try_state::<device_system::System<tauri::Wry>>()
                 .map(|system| system.inner().clone());
             #[cfg(target_os = "ios")]
+            let local_directory = directory
+                .join("workspaces")
+                .join("local")
+                .to_string_lossy()
+                .into_owned();
+            #[cfg(target_os = "ios")]
             let local_unavailable = match &system {
-                Some(system) => system
-                    .protect(&directory.join("workspaces").join("local").to_string_lossy())
-                    .err()
-                    .map(|error| format!("this phone could not protect them: {error}")),
+                Some(system) => protect_local(system, &local_directory),
                 None => Some("the app's system plugin did not start".to_owned()),
             };
             let controller = Controller::new(
@@ -440,7 +484,13 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 .and_then(|system| system.preferences().ok())
                 .unwrap_or_default();
             #[cfg(target_os = "ios")]
-            controller.set_sync_on_mobile_data(preferences.sync_on_mobile_data);
+            {
+                controller.set_sync_on_mobile_data(preferences.sync_on_mobile_data);
+                // Metered until the phone reports the network, which it
+                // does as soon as the system plugin follows it: a start on
+                // mobile data does not sync first.
+                controller.set_network(true);
+            }
             // Reopens a signed-in workspace before any network.
             tauri::async_runtime::block_on(controller.resume());
             #[cfg(target_os = "ios")]
@@ -472,7 +522,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                                     report_diagnostics(&listener, &controller)
                                 });
                             }));
-                        follow_system(system, opened.clone());
+                        follow_system(system, opened.clone(), local_directory);
                         opened
                     }
                     None => opened,

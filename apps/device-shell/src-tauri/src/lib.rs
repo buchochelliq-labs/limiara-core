@@ -146,6 +146,22 @@ impl Shell {
         }
     }
 
+    /// Local workspaces can be used again, as once the phone protected
+    /// their directory after all.
+    pub fn local_available(&self) {
+        if let Ok(mut device) = self.device.write() {
+            device.local_unavailable = None;
+        }
+    }
+
+    /// Whether local workspaces cannot be used on this device now.
+    pub fn local_is_unavailable(&self) -> bool {
+        self.device
+            .read()
+            .map(|device| device.local_unavailable.is_some())
+            .unwrap_or(true)
+    }
+
     pub fn controller(&self) -> &Arc<Controller> {
         &self.controller
     }

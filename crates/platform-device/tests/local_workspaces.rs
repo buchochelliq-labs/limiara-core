@@ -692,7 +692,7 @@ async fn the_app_can_start_in_the_workspace_opened_last() {
 /// unreadable: the app closes the file and keeps the workspace open, and
 /// the next request after unlocking opens the file again.
 #[tokio::test]
-async fn a_suspended_workspace_closes_its_file_and_reopens_on_the_next_request() {
+async fn a_suspended_workspace_closes_its_file_and_reopens_once_the_phone_unlocks() {
     let phone = Phone::new();
     let controller = phone.launch().await;
     let local = controller
@@ -712,16 +712,19 @@ async fn a_suspended_workspace_closes_its_file_and_reopens_on_the_next_request()
     assert!(!wal(&phone), "the file was left open");
     assert_eq!(controller.status().await.phase, Phase::Local);
 
-    let (status, body) = call(
-        &controller,
-        "GET",
-        &format!(
-            "/api/v1/workspaces/{}/objects/custom:note/records/{record}",
-            local.id
-        ),
-        None,
-    )
-    .await;
+    let path = format!(
+        "/api/v1/workspaces/{}/objects/custom:note/records/{record}",
+        local.id
+    );
+    // Locking: a request arriving before the files become unreadable does
+    // not open them again.
+    let (status, body) = call(&controller, "GET", &path, None).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["code"], "storage.workspace_locked");
+    assert!(!wal(&phone), "a request reopened a suspended file");
+
+    controller.resume_local().await;
+    let (status, body) = call(&controller, "GET", &path, None).await;
     assert_eq!(status, 200, "{body}");
     controller.close_local().await;
 }

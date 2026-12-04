@@ -15,8 +15,11 @@ set -Eeuo pipefail
   { echo "run from apps/device-shell/src-tauri after \`cargo tauri ios init\`" >&2; exit 1; }
 command -v xcodegen >/dev/null || { echo "xcodegen is not installed" >&2; exit 1; }
 
-sources=$(find gen/apple -mindepth 1 -maxdepth 1 -type d -name '*_iOS' | head -n 1)
-[[ -n "$sources" ]] || { echo "the generated iOS project has no <app>_iOS folder" >&2; exit 1; }
+folders=()
+while IFS= read -r folder; do folders+=("$folder"); done < <(find gen/apple -mindepth 1 -maxdepth 1 -type d -name '*_iOS')
+[[ ${#folders[@]} -eq 1 ]] ||
+  { echo "the generated iOS project should have exactly one <app>_iOS folder, found ${#folders[@]}" >&2; exit 1; }
+sources="${folders[0]}"
 plutil -lint Settings.bundle/Root.plist >/dev/null
 rm -rf "$sources/Settings.bundle"
 cp -R Settings.bundle "$sources/Settings.bundle"

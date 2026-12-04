@@ -157,8 +157,9 @@ impl LocalRoutes<'_> {
         let Some(workspace) = workspaces.iter().find(|local| local.id == id) else {
             return local_problem(&LocalError::NotFound);
         };
+        // The name comes last, so no name can reword what is asked.
         let reason = format!(
-            "Delete the local workspace “{}” and everything in it from this device",
+            "Delete this local workspace and everything in it from this device: {}",
             workspace.name
         );
         match self.owner.verify(&reason).await {

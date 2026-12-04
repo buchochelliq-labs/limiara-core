@@ -192,11 +192,19 @@ class SystemPlugin: Plugin {
         do {
             try manager.createDirectory(
                 atPath: args.path, withIntermediateDirectories: true, attributes: attributes)
-            try manager.setAttributes(attributes, ofItemAtPath: args.path)
+            // Items that already have the class are left alone: while the
+            // phone is locked they cannot be changed, and need not be.
+            func protect(_ item: String) throws {
+                let current = try manager.attributesOfItem(atPath: item)[.protectionKey]
+                    as? FileProtectionType
+                if current != .complete {
+                    try manager.setAttributes(attributes, ofItemAtPath: item)
+                }
+            }
+            try protect(args.path)
             if let contents = manager.enumerator(atPath: args.path) {
                 for case let name as String in contents {
-                    let item = (args.path as NSString).appendingPathComponent(name)
-                    try manager.setAttributes(attributes, ofItemAtPath: item)
+                    try protect((args.path as NSString).appendingPathComponent(name))
                 }
             }
             #if targetEnvironment(simulator)

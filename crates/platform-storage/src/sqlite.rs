@@ -89,6 +89,10 @@ pub enum SqliteStoreError {
     /// files that exist ([`SqliteTenantDatabases::existing_only`]).
     #[error("the workspace file is missing")]
     Missing,
+    /// The files are suspended ([`SqliteTenantDatabases::suspend`]): the
+    /// device is locked and they cannot be read until it unlocks.
+    #[error("the workspace files are closed while the device is locked")]
+    Suspended,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -101,6 +105,9 @@ pub struct SqliteTenantDatabases {
     keys: Option<Arc<dyn DatabaseKeys>>,
     /// Whether [`SqliteTenantDatabases::pool`] makes a missing file.
     create_missing: bool,
+    /// Set by [`SqliteTenantDatabases::suspend`]; read and written only
+    /// while holding `pools`.
+    suspended: std::sync::atomic::AtomicBool,
 }
 
 impl SqliteTenantDatabases {
@@ -115,6 +122,7 @@ impl SqliteTenantDatabases {
             pools: Mutex::new(HashMap::new()),
             keys: None,
             create_missing: true,
+            suspended: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -185,6 +193,27 @@ impl SqliteTenantDatabases {
         }
     }
 
+    /// Closes every file, as [`close_all`](Self::close_all) does, and
+    /// refuses to open any with [`SqliteStoreError::Suspended`] until
+    /// [`resume`](Self::resume): what a device does when it locks and files
+    /// under complete protection become unreadable, so no request reopens
+    /// one in the moments before they do.
+    pub async fn suspend(&self) {
+        let mut pools = self.pools.lock().await;
+        self.suspended
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for (_, pool) in pools.drain() {
+            close_fully(&pool).await;
+        }
+    }
+
+    /// Opens files again on the next request, once the device unlocks.
+    pub async fn resume(&self) {
+        let _pools = self.pools.lock().await;
+        self.suspended
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// The path of a workspace's file. Built from the parsed tenant id only,
     /// so no caller-supplied text reaches the file system.
     pub fn path_for(&self, tenant_id: Uuid) -> PathBuf {
@@ -208,6 +237,10 @@ impl SqliteTenantDatabases {
         let mut pools = self.pools.lock().await;
         if let Some(pool) = pools.get(&tenant_id) {
             return Ok(pool.clone());
+        }
+        // Checked while holding the pools, which `suspend` holds too.
+        if self.suspended.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(SqliteStoreError::Suspended);
         }
         let path = self.path_for(tenant_id);
         // Checked while holding the pools, which a wipe holds too.

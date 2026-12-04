@@ -849,19 +849,23 @@ The first slice's app, as built (#300 part C):
 - **Complete protection, checked.** At start the shell gives the local
   directory and everything in it the complete protection class and, on a
   phone, reads the class back. If either fails, local workspaces are
-  unavailable on that phone rather than kept unprotected. When the phone
-  locks, the open workspace's files are closed before they become
-  unreadable, and reopen on the next request after unlocking.
+  unavailable on that phone rather than kept unprotected, and the shell
+  tries again when the phone next unlocks (a launch while locked cannot
+  change the class). When the phone locks, the local files are closed
+  before they become unreadable, and nothing opens them again until it
+  unlocks: a request in between answers `409 storage.workspace_locked`.
 - **The app's page in the Settings app** holds preferences only, since
   anyone with the unlocked phone can change them; no secret and no security
   switch belongs there:
   - Server address: the address the sign-in screen suggests. Signing in
     still goes through the organisation's identity provider.
-  - Sync on mobile data (on by default): when off, the sync loop and the
-    profile watch wait for a network that is not metered (mobile data or a
-    personal hotspot) and the app says so; signing in, a push wake's
-    refresh of the session and the profile still run, since they are
-    small.
+  - Sync on mobile data (on by default): when off, syncing waits for a
+    network that is not metered (mobile data or a personal hotspot) and
+    the app says so. Until the phone first reports the network, it counts
+    as metered. Holding syncing is not going offline: signing in, the
+    profile watch (so lost permissions still apply) and, every 15 minutes,
+    a token refresh still run, since they are small, so a device revoked
+    while it waits is still wiped.
   - Start in local workspace (off by default): opens the local workspace
     opened last when the app starts with no server session.
   - About (version and build) and Diagnostics (how many local workspaces,

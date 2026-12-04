@@ -1630,7 +1630,8 @@ it to its own web view only, under `/api/device/local`:
 - **Error codes:** `local.busy`, `local.name_invalid`,
   `local.owner_name_invalid`, `local.not_found`, `local.files_missing` and
   `local.storage_unavailable`. A request that reaches a workspace whose
-  file is gone answers `409 storage.workspace_missing`.
+  file is gone answers `409 storage.workspace_missing`, and one that
+  arrives while the phone is locked answers `409 storage.workspace_locked`.
 
 ## Events and audit
 

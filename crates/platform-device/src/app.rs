@@ -66,6 +66,9 @@ const RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 /// How often the app rereads the member's profile, so a change to their
 /// permissions or roles reaches the replica's engine.
 const PROFILE_EVERY: Duration = Duration::from_secs(15 * 60);
+/// How often a sync held on mobile data still refreshes the device's
+/// token, so a device revoked meanwhile is wiped.
+const HELD_CHECK_EVERY: Duration = PROFILE_EVERY;
 /// How long sign-out waits for the server before it wipes anyway.
 const SIGN_OUT_WAIT: Duration = Duration::from_secs(10);
 /// The largest redirect request the loopback listener reads.
@@ -1194,6 +1197,7 @@ impl Controller {
         mut stopped: watch::Receiver<bool>,
     ) {
         let mut delay = RETRY_MIN;
+        let mut checked: Option<tokio::time::Instant> = None;
         loop {
             if *stopped.borrow() {
                 return;
@@ -1202,9 +1206,23 @@ impl Controller {
             // another network, then sync what changed meanwhile.
             let mut gate = self.sync_gate.subscribe();
             if !*gate.borrow_and_update() {
-                tokio::select! {
-                    _ = stopped.wait_for(|stop| *stop) => return,
-                    _ = gate.wait_for(|open| *open) => {}
+                loop {
+                    // Meanwhile a token refresh, small, every so often: a
+                    // device revoked while it waits is still wiped.
+                    if checked.is_none_or(|at| at.elapsed() >= HELD_CHECK_EVERY) {
+                        checked = Some(tokio::time::Instant::now());
+                        if let Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)) =
+                            session.refresh().await
+                        {
+                            self.wipe(generation, WIPED).await;
+                            return;
+                        }
+                    }
+                    tokio::select! {
+                        _ = stopped.wait_for(|stop| *stop) => return,
+                        _ = gate.wait_for(|open| *open) => break,
+                        () = tokio::time::sleep(HELD_CHECK_EVERY) => {}
+                    }
                 }
                 sync.reconnected();
                 continue;
@@ -1300,14 +1318,12 @@ impl Controller {
             if *stopped.borrow() {
                 return;
             }
-            // Held with syncing: the stored profile stays in force.
-            if self.sync_allowed() {
-                if let Ok(token) = session.access().await {
-                    if let Ok(profile) = session.client().profile(&token, session.workspace()).await
-                    {
-                        self.apply_profile(generation, &sink, &store, &tap, profile)
-                            .await;
-                    }
+            // Small, so it runs even while syncing waits for another
+            // network: lost permissions apply without waiting for Wi-Fi.
+            if let Ok(token) = session.access().await {
+                if let Ok(profile) = session.client().profile(&token, session.workspace()).await {
+                    self.apply_profile(generation, &sink, &store, &tap, profile)
+                        .await;
                 }
             }
             tokio::select! {
@@ -1765,13 +1781,20 @@ impl Controller {
 
     /// Closes the open local workspace's file without closing the
     /// workspace, as when the phone locks and iOS makes files under
-    /// complete protection unreadable. The next request opens the file
-    /// again, once the phone is unlocked.
+    /// complete protection unreadable. Until [`resume_local`]
+    /// (Self::resume_local), no request opens a local file again: one
+    /// arriving in the moments before the files become unreadable answers
+    /// `409 storage.workspace_locked` instead of holding a file the phone
+    /// is about to lock.
     pub async fn suspend_local(&self) {
-        let open = self.local_open.lock().await;
-        if open.is_some() {
-            self.local_files.close_all().await;
-        }
+        let _open = self.local_open.lock().await;
+        self.local_files.suspend().await;
+    }
+
+    /// The phone unlocked: the next request opens the local file again.
+    pub async fn resume_local(&self) {
+        let _open = self.local_open.lock().await;
+        self.local_files.resume().await;
     }
 
     async fn open_locked(
