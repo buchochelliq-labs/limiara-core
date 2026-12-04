@@ -420,6 +420,8 @@ pub struct Status {
     /// Syncing waits for a network other than mobile data, because the
     /// member turned off syncing on mobile data.
     pub sync_held: bool,
+    /// The open local workspace's id, so the app can offer to delete it.
+    pub local_id: Option<Uuid>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -1784,6 +1786,7 @@ impl Controller {
             }
             *status = Status {
                 phase: Phase::Local,
+                local_id: Some(workspace.id),
                 workspace: Some(workspace.name.clone()),
                 member: Some(workspace.owner_name.clone()),
                 ..Status::default()

@@ -284,9 +284,17 @@ export type ObjectsErrorReason = 'missing' | 'denied' | 'invalid' | 'conflict' |
 
 export class ObjectsApiError extends Error {
   constructor(readonly reason: ObjectsErrorReason, readonly code = '', readonly issues: ValidationIssue[] = []) {
-    super(messages[reason]);
+    super(code === LOCAL_UNAVAILABLE ? 'Not available in a local workspace.' : messages[reason]);
+  }
+
+  /** The app's local workspace does not serve this (ADR 0024, "Standalone workspaces"). */
+  get localUnavailable(): boolean {
+    return this.code === LOCAL_UNAVAILABLE;
   }
 }
+
+/** What a local workspace on a device answers for anything it does not serve. */
+export const LOCAL_UNAVAILABLE = 'local.unavailable';
 
 const messages: Record<ObjectsErrorReason, string> = {
   missing: 'This item is not available.',

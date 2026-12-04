@@ -233,6 +233,8 @@ async fn a_local_workspace_is_created_kept_and_reopened_after_a_restart() {
     assert_eq!(status.workspace.as_deref(), Some("My notebook"));
     assert_eq!(status.member.as_deref(), Some("Ada Lovelace"));
     assert_eq!(status.server, None);
+    // The app's bar deletes the open workspace by this id.
+    assert_eq!(status.local_id, Some(created.id));
 
     let (_, workspaces) = call(&controller, "GET", "/api/v1/workspaces", None).await;
     assert_eq!(workspaces["data"][0]["id"], json!(created.id));

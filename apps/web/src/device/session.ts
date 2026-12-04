@@ -2,7 +2,7 @@
 // `/api/device/session` rather than by the server. The browser never
 // reaches it: the web signs in with its own session.
 
-export type DevicePhase = 'signed_out' | 'browser' | 'syncing' | 'ready' | 'demo' | 'signing_out';
+export type DevicePhase = 'signed_out' | 'browser' | 'syncing' | 'ready' | 'demo' | 'local' | 'signing_out';
 
 export type DeviceStatus = {
   phase: DevicePhase;
@@ -15,6 +15,29 @@ export type DeviceStatus = {
   /** Why the last sync did not finish; the app keeps retrying. */
   syncError: string | null;
   lease: {expiresAt: string | null; locked: boolean} | null;
+  /** Syncing waits for a network other than mobile data, as the member set. */
+  syncHeld: boolean;
+  /** The workspace address from the device's settings, to offer at sign-in. */
+  suggestedAddress: string | null;
+  /** The open local workspace's id. */
+  localId: string | null;
+};
+
+/** A workspace that lives only on this device (ADR 0024, "Standalone workspaces"). */
+export type LocalWorkspace = {
+  id: string;
+  name: string;
+  ownerName: string;
+  createdAt: string;
+  openedAt: string | null;
+};
+
+export type LocalWorkspaceList = {
+  workspaces: LocalWorkspace[];
+  /** The device can ask for its owner check, which every delete passes first. */
+  canDelete: boolean;
+  /** Why local workspaces cannot be created or opened here, if so. */
+  unavailable: string | null;
 };
 
 export class DeviceSessionError extends Error {
@@ -28,11 +51,17 @@ export type DeviceSessionClient = {
   /** Opens the system browser to sign in to the workspace at `address`. */
   signIn(address: string): Promise<DeviceStatus>;
   openDemo(): Promise<DeviceStatus>;
-  /** Cancels a sign-in, or signs out and deletes the device's copy. */
+  /** Cancels a sign-in, signs out and deletes the device's copy, or closes a local workspace. */
   signOut(): Promise<DeviceStatus>;
+  localWorkspaces(signal?: AbortSignal): Promise<LocalWorkspaceList>;
+  createLocal(name: string, ownerName: string): Promise<DeviceStatus>;
+  openLocal(id: string): Promise<DeviceStatus>;
+  /** Deletes a local workspace after the device's owner check, which the app asks for. */
+  deleteLocal(id: string): Promise<DeviceStatus>;
 };
 
 export const sessionPath = '/api/device/session';
+export const localPath = '/api/device/local';
 
 /** Whether the page runs inside the native device shell's own origin. */
 export function inDeviceShell(location?: Pick<Location, 'protocol' | 'hostname'>): boolean {
@@ -55,9 +84,12 @@ type ApiStatus = {
   phase?: unknown; notice?: unknown; server?: unknown; workspace?: unknown; member?: unknown;
   last_synced_at?: unknown; sync_error?: unknown;
   lease?: {expires_at?: unknown; locked?: unknown} | null;
+  sync_held?: unknown; suggested_address?: unknown; local_id?: unknown;
 };
 
-const phases: DevicePhase[] = ['signed_out', 'browser', 'syncing', 'ready', 'demo', 'signing_out'];
+type ApiLocal = {id?: unknown; name?: unknown; owner_name?: unknown; created_at?: unknown; opened_at?: unknown};
+
+const phases: DevicePhase[] = ['signed_out', 'browser', 'syncing', 'ready', 'demo', 'local', 'signing_out'];
 const text = (value: unknown): string | null => typeof value === 'string' ? value : null;
 
 export function statusFromApi(body: ApiStatus): DeviceStatus {
@@ -71,20 +103,43 @@ export function statusFromApi(body: ApiStatus): DeviceStatus {
     lastSyncedAt: text(body.last_synced_at),
     syncError: text(body.sync_error),
     lease: body.lease ? {expiresAt: text(body.lease.expires_at), locked: body.lease.locked === true} : null,
+    syncHeld: body.sync_held === true,
+    suggestedAddress: text(body.suggested_address),
+    localId: text(body.local_id),
+  };
+}
+
+export function localListFromApi(body: {workspaces?: unknown; can_delete?: unknown; unavailable?: unknown}): LocalWorkspaceList {
+  const workspaces = Array.isArray(body.workspaces) ? body.workspaces as ApiLocal[] : [];
+  return {
+    workspaces: workspaces.flatMap(item => {
+      const id = text(item.id);
+      const name = text(item.name);
+      if (!id || !name) return [];
+      return [{id, name, ownerName: text(item.owner_name) ?? '', createdAt: text(item.created_at) ?? '', openedAt: text(item.opened_at)}];
+    }),
+    canDelete: body.can_delete === true,
+    unavailable: text(body.unavailable),
   };
 }
 
 export function createDeviceSessionClient(fetcher: typeof fetch = fetch): DeviceSessionClient {
-  const send = async (init: RequestInit = {}, signal?: AbortSignal) => {
-    const response = await fetcher(sessionPath, {...init, signal, headers: {Accept: 'application/json', ...(init.body ? {'Content-Type': 'application/json'} : {})}});
-    const body = await response.json().catch(() => ({})) as ApiStatus & {code?: unknown; detail?: unknown};
+  const call = async (path: string, init: RequestInit = {}, signal?: AbortSignal) => {
+    const response = await fetcher(path, {...init, signal, headers: {Accept: 'application/json', ...(init.body ? {'Content-Type': 'application/json'} : {})}});
+    const body = await response.json().catch(() => ({})) as Record<string, unknown>;
     if (!response.ok) throw new DeviceSessionError(text(body.code) ?? 'device.unavailable', text(body.detail) ?? 'The app could not do that. Try again.');
-    return statusFromApi(body);
+    return body;
   };
+  const send = async (init: RequestInit = {}, signal?: AbortSignal) => statusFromApi(await call(sessionPath, init, signal) as ApiStatus);
+  const local = (id: string) => `${localPath}/${encodeURIComponent(id)}`;
   return {
     status: signal => send({}, signal),
     signIn: address => send({method: 'POST', body: JSON.stringify({address})}),
     openDemo: () => send({method: 'POST', body: JSON.stringify({demo: true})}),
     signOut: () => send({method: 'DELETE'}),
+    localWorkspaces: async signal => localListFromApi(await call(localPath, {}, signal)),
+    createLocal: async (name, ownerName) => statusFromApi(await call(localPath, {method: 'POST', body: JSON.stringify({name, owner_name: ownerName})}) as ApiStatus),
+    openLocal: async id => statusFromApi(await call(local(id), {method: 'POST'}) as ApiStatus),
+    deleteLocal: async id => statusFromApi(await call(local(id), {method: 'DELETE'}) as ApiStatus),
   };
 }

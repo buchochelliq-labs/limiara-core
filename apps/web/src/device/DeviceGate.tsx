@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {Alert, Button} from '../components/ui';
 import brandMark from '../assets/limiara-mark.svg';
-import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus} from './session';
+import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from './session';
 import './device.css';
 
 /** How soon before the offline limit the app starts warning. */
@@ -28,13 +28,30 @@ export type DeviceViewProps = {
   onAskSignOut: () => void;
   onKeep: () => void;
   onSignOut: () => void;
+  /** The device's local workspaces; absent until read. */
+  locals?: LocalWorkspaceList;
+  localName?: string;
+  localOwner?: string;
+  /** Why the last local workspace request was refused. */
+  localError?: string;
+  creatingLocal?: boolean;
+  /** The local workspace whose delete is being confirmed. */
+  confirmingDelete?: string;
+  onLocalNameChange?: (name: string) => void;
+  onLocalOwnerChange?: (name: string) => void;
+  onStartCreating?: () => void;
+  onStopCreating?: () => void;
+  onCreateLocal?: () => void;
+  onOpenLocal?: (id: string) => void;
+  onAskDelete?: (id: string) => void;
+  onDeleteLocal?: (id: string) => void;
   children?: ReactNode;
 };
 
 /** The device's sign-in states, and the bar above an open workspace. */
 export function DeviceSessionView(props: DeviceViewProps) {
   const {status} = props;
-  if (status.phase === 'ready' || status.phase === 'demo') {
+  if (status.phase === 'ready' || status.phase === 'demo' || status.phase === 'local') {
     return <div className="device-app">
       <DeviceBar {...props} />
       <div className="device-app__workspace">{props.children}</div>
@@ -44,6 +61,7 @@ export function DeviceSessionView(props: DeviceViewProps) {
     <section className="device-gate__panel" aria-labelledby="device-gate-title">
       <img className="device-gate__mark" src={brandMark} alt="" />
       {status.phase === 'signed_out' && <SignInForm {...props} />}
+      {status.phase === 'signed_out' && <LocalWorkspaces {...props} />}
       {status.phase === 'browser' && <>
         <h1 id="device-gate-title">Finish signing in in your browser</h1>
         <p>Your browser opened the sign-in page{status.server ? ` for ${status.server}` : ''}. Come back here when it says you can close it.</p>
@@ -58,7 +76,9 @@ export function DeviceSessionView(props: DeviceViewProps) {
       {status.phase === 'syncing' && <>
         <h1 id="device-gate-title">Bringing {status.workspace ?? 'your workspace'} to this device</h1>
         <p>Signed in{status.member ? ` as ${status.member}` : ''}. The first sync copies the records you can see, so you can keep working offline.</p>
-        <progress aria-label="First sync in progress" />
+        {status.syncHeld
+          ? <Alert variant="info" title="Waiting for Wi-Fi">Syncing on mobile data is off in this app's settings. The first sync starts on another network.</Alert>
+          : <progress aria-label="First sync in progress" />}
         {status.syncError && <Alert variant="warning" title="The server could not be reached">The app keeps trying. {status.syncError}</Alert>}
       </>}
     </section>
@@ -87,14 +107,93 @@ function SignInForm({status, address, error, busy, onAddressChange, onSignIn, on
   </>;
 }
 
-function DeviceBar({status, busy, confirmingSignOut, now = Date.now(), onAskSignOut, onKeep, onSignOut}: DeviceViewProps) {
+function when_(value: string | null): string | null {
+  return value ? when(value) : null;
+}
+
+/** The sign-in screen's local workspaces: open one, or create one. */
+function LocalWorkspaces({locals, localName = '', localOwner = '', localError, busy, creatingLocal, confirmingDelete,
+  onLocalNameChange, onLocalOwnerChange, onStartCreating, onStopCreating, onCreateLocal, onOpenLocal, onAskDelete, onDeleteLocal, onKeep}: DeviceViewProps) {
+  if (!locals) return null;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    onCreateLocal?.();
+  };
+  const unavailable = locals.unavailable !== null;
+  return <section className="device-gate__local" aria-labelledby="device-local-title">
+    <h2 id="device-local-title">Local workspaces</h2>
+    <p>A local workspace lives only on this device, with no server and no account. There is no backup yet: if this device is lost, so is the workspace.</p>
+    {unavailable && <Alert variant="warning" title="Local workspaces are unavailable on this device">{locals.unavailable}</Alert>}
+    {localError && !creatingLocal && <p className="device-gate__error" role="alert">{localError}</p>}
+    {locals.workspaces.length > 0 && <ul className="device-gate__locals">
+      {locals.workspaces.map(local => <li key={local.id}>
+        <span><strong>{local.name}</strong><br /><span className="device-gate__hint">{local.ownerName}{when_(local.openedAt) ? ` · opened ${when_(local.openedAt)}` : ''}</span></span>
+        {confirmingDelete === local.id
+          ? <DeleteConfirmation name={local.name} busy={busy} onDelete={() => onDeleteLocal?.(local.id)} onKeep={onKeep} />
+          : <span className="device-gate__actions">
+              <Button size="small" variant="secondary" disabled={busy || unavailable} aria-label={`Open ${local.name}`} onClick={() => onOpenLocal?.(local.id)}>Open</Button>
+              {locals.canDelete && <Button size="small" variant="quiet" disabled={busy || unavailable} aria-label={`Delete ${local.name}`} onClick={() => onAskDelete?.(local.id)}>Delete…</Button>}
+            </span>}
+      </li>)}
+    </ul>}
+    {!unavailable && !creatingLocal && <Button variant="secondary" onClick={onStartCreating} disabled={busy}>Create a local workspace</Button>}
+    {!unavailable && creatingLocal && <form className="device-gate__form" onSubmit={submit} noValidate aria-label="Create a local workspace">
+      <label htmlFor="device-local-name">Workspace name</label>
+      <input id="device-local-name" name="name" maxLength={80} required autoComplete="off" value={localName}
+        aria-invalid={localError ? true : undefined} aria-describedby={localError ? 'device-local-error' : undefined}
+        onChange={event => onLocalNameChange?.(event.target.value)} />
+      <label htmlFor="device-local-owner">Your name</label>
+      <input id="device-local-owner" name="owner" maxLength={80} required autoComplete="name" value={localOwner}
+        aria-describedby="device-local-owner-hint" onChange={event => onLocalOwnerChange?.(event.target.value)} />
+      <p id="device-local-owner-hint" className="device-gate__hint">Shown as the owner of what you create. It stays on this device.</p>
+      {localError && <p id="device-local-error" className="device-gate__error" role="alert">{localError}</p>}
+      <Button type="submit" loading={busy}>Create and open</Button>
+      <Button variant="quiet" onClick={onStopCreating} disabled={busy}>Cancel</Button>
+    </form>}
+  </section>;
+}
+
+function DeviceBar(props: DeviceViewProps) {
+  if (props.status.phase === 'local') return <LocalBar {...props} />;
+  return <SyncedBar {...props} />;
+}
+
+/** Asks before a delete, which the device then confirms with its owner check. */
+function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string; busy?: boolean; onDelete: () => void; onKeep: () => void}) {
+  return <div className="device-bar__confirm" role="group" aria-label={`Confirm deleting ${name}`}>
+    <span>Delete “{name}” and everything in it from this device? This cannot be undone, and there is no backup. The device asks for Face ID, Touch ID or its passcode first.</span>
+    <Button size="small" variant="danger" loading={busy} onClick={onDelete}>Delete</Button>
+    <Button size="small" variant="secondary" onClick={onKeep}>Keep</Button>
+  </div>;
+}
+
+/** The bar above a local workspace: close it, or delete it after the device's owner check. */
+function LocalBar({status, busy, locals, localError, confirmingDelete, onKeep, onSignOut, onAskDelete, onDeleteLocal}: DeviceViewProps) {
+  const id = status.localId;
+  return <div className="device-bar" role="region" aria-label="This device">
+    <p className="device-bar__summary"><strong>{status.workspace ?? 'Workspace'}</strong> · local workspace, only on this device</p>
+    {localError && <p className="device-gate__error" role="alert">{localError}</p>}
+    {id && confirmingDelete === id
+      ? <DeleteConfirmation name={status.workspace ?? 'this workspace'} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
+      : <>
+          <Button size="small" variant="secondary" onClick={onSignOut} disabled={busy}>Close</Button>
+          {id && locals?.canDelete
+            ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={busy}>Delete this workspace…</Button>
+            : <span className="device-bar__note">Deleting needs this device's owner check: Face ID, Touch ID or a passcode.</span>}
+        </>}
+  </div>;
+}
+
+function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), onAskSignOut, onKeep, onSignOut}: DeviceViewProps) {
   const lease = status.lease;
   const expires = lease?.expiresAt ? new Date(lease.expiresAt).getTime() : null;
   const demo = status.phase === 'demo';
   return <div className="device-bar" role="region" aria-label="This device">
     <p className="device-bar__summary">
       <strong>{status.workspace ?? 'Workspace'}</strong>
-      {demo ? ' · demonstration, nothing is saved' : status.syncError
+      {demo ? ' · demonstration, nothing is saved' : status.syncHeld
+        ? ' · waiting for Wi-Fi, syncing on mobile data is off in settings'
+        : status.syncError
         ? ' · offline, changes sync when you reconnect'
         : status.lastSyncedAt ? ` · synced ${when(status.lastSyncedAt)}` : ' · syncing'}
     </p>
@@ -110,7 +209,19 @@ function DeviceBar({status, busy, confirmingSignOut, now = Date.now(), onAskSign
   </div>;
 }
 
-const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null};
+/** What the member is told when a local workspace request is refused. */
+function localMessage(error: DeviceSessionError): string {
+  switch (error.code) {
+    case 'device.owner_check_declined': return 'The workspace was kept: the device’s owner check did not pass.';
+    case 'device.owner_check_unavailable': return 'Deleting needs this device’s owner check. Set a passcode in the device’s settings, then try again.';
+    case 'local.files_missing': return 'This workspace’s files are no longer on this device, so it cannot be opened. You can delete it.';
+    case 'local.busy': return 'Close the workspace that is open first.';
+    case 'device.local_unavailable': return 'Local workspaces are unavailable on this device.';
+    default: return error.message.charAt(0).toUpperCase() + error.message.slice(1) + (error.message.endsWith('.') ? '' : '.');
+  }
+}
+
+const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, suggestedAddress: null, localId: null};
 
 /**
  * Shows the app's sign-in until a workspace is open on the device, then the
@@ -124,6 +235,13 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
+  const [locals, setLocals] = useState<LocalWorkspaceList>();
+  const [localName, setLocalName] = useState('');
+  const [localOwner, setLocalOwner] = useState('');
+  const [localError, setLocalError] = useState<string>();
+  const [creatingLocal, setCreatingLocal] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState<string>();
+  const suggested = useRef(false);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -141,10 +259,32 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     return () => controller.abort();
   }, [refresh]);
 
-  // Quick while the browser or the first sync is under way, slow once open.
-  const phase = status?.phase;
+  // The address from the device's settings, offered once.
   useEffect(() => {
-    if (!phase || phase === 'signed_out' || phase === 'demo') return;
+    if (suggested.current || !status) return;
+    suggested.current = true;
+    if (status.suggestedAddress) setAddress(current => current || status.suggestedAddress || '');
+  }, [status]);
+
+  // The local workspaces, read on the sign-in screen and under a local workspace.
+  const phase = status?.phase;
+  const readLocals = useCallback(async (signal?: AbortSignal) => {
+    try {
+      setLocals(await client.localWorkspaces(signal));
+    } catch {
+      if (!signal?.aborted) setLocals(undefined);
+    }
+  }, [client]);
+  useEffect(() => {
+    if (phase !== 'signed_out' && phase !== 'local') return;
+    const controller = new AbortController();
+    void readLocals(controller.signal);
+    return () => controller.abort();
+  }, [phase, readLocals]);
+
+  // Quick while the browser or the first sync is under way, slow once open.
+  useEffect(() => {
+    if (!phase || phase === 'signed_out' || phase === 'demo' || phase === 'local') return;
     const interval = window.setInterval(() => void refresh(), phase === 'ready' ? 30_000 : 1_000);
     return () => window.clearInterval(interval);
   }, [phase, refresh]);
@@ -162,6 +302,21 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     }
   };
 
+  const runLocal = async (action: () => Promise<DeviceStatus>, after?: () => void) => {
+    setBusy(true);
+    setLocalError(undefined);
+    try {
+      setStatus(await action());
+      after?.();
+    } catch (reason) {
+      setLocalError(reason instanceof DeviceSessionError ? localMessage(reason) : 'The app could not do that. Try again.');
+    } finally {
+      setBusy(false);
+      setConfirmingDelete(undefined);
+      void readLocals();
+    }
+  };
+
   if (unavailable) return <main className="device-gate"><section className="device-gate__panel"><Alert variant="danger" title="The app could not start">Close Limiara and open it again.</Alert></section></main>;
   if (!status) return <main className="device-gate" aria-busy="true"><section className="device-gate__panel"><progress aria-label="Opening Limiara" /></section></main>;
   return <DeviceSessionView status={status ?? loadingStatus} address={address} error={error} busy={busy} confirmingSignOut={confirming}
@@ -173,8 +328,24 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     onDemo={() => void run(() => client.openDemo())}
     onCancel={() => void run(() => client.signOut())}
     onAskSignOut={() => setConfirming(true)}
-    onKeep={() => setConfirming(false)}
-    onSignOut={() => void run(() => client.signOut())}>
+    onKeep={() => { setConfirming(false); setConfirmingDelete(undefined); }}
+    onSignOut={() => void run(() => client.signOut())}
+    locals={locals} localName={localName} localOwner={localOwner} localError={localError}
+    creatingLocal={creatingLocal} confirmingDelete={confirmingDelete}
+    onLocalNameChange={setLocalName} onLocalOwnerChange={setLocalOwner}
+    onStartCreating={() => { setLocalError(undefined); setCreatingLocal(true); }}
+    onStopCreating={() => { setLocalError(undefined); setCreatingLocal(false); }}
+    onCreateLocal={() => {
+      if (!localName.trim()) { setLocalError('Enter a name for the workspace.'); return; }
+      if (!localOwner.trim()) { setLocalError('Enter your name.'); return; }
+      void runLocal(() => client.createLocal(localName.trim(), localOwner.trim()), () => {
+        setCreatingLocal(false);
+        setLocalName('');
+      });
+    }}
+    onOpenLocal={id => void runLocal(() => client.openLocal(id))}
+    onAskDelete={id => { setLocalError(undefined); setConfirmingDelete(id); }}
+    onDeleteLocal={id => void runLocal(() => client.deleteLocal(id))}>
     {children}
   </DeviceSessionView>;
 }
