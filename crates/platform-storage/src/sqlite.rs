@@ -122,6 +122,9 @@ impl SqliteTenantDatabases {
 
     /// Deletes a workspace's file, with its write-ahead log, and destroys
     /// its key: what a device does when it signs out or is told to wipe.
+    /// Connections are closed first; one a caller still holds is waited
+    /// for only briefly, so a caller must not hold a connection or a
+    /// transaction across a wipe.
     pub async fn wipe(&self, tenant_id: Uuid) -> Result<(), SqliteStoreError> {
         // Held until the key is gone, so no request reopens the file with
         // the old key while the wipe runs.
@@ -278,20 +281,28 @@ impl SqliteTenantDatabases {
     }
 }
 
-/// Closes a pool and returns only once none of its connections is open.
+/// How long [`close_fully`] waits for connections still in use.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Closes a pool and returns once none of its connections is open, or once
+/// [`CLOSE_WAIT`] has passed with connections still in use.
 ///
-/// sqlx 0.8's `Pool::close` can return while one connection is still open:
+/// sqlx 0.8's `Pool::close` can return while connections are still open:
 /// a connection on its way back to the pool when the close starts is put
 /// among the idle ones after the close has already emptied them, and is
 /// closed only when the last handle to the pool is dropped, on its own
-/// thread. Closing again until the pool counts no connection closes those
-/// too: each later close empties the idle connections first and waits for
-/// them. sqlx 0.9 closes them in one call (docs/roadmap/README.md).
+/// thread; and each idle connection it closes frees a slot twice, so a
+/// later close no longer waits for connections still in use. Closing again
+/// until the pool counts no connection closes the idle ones too. A
+/// connection held elsewhere is closed when its holder gives it back; it is
+/// not waited for past the limit, so a wipe still deletes the files and
+/// destroys the key. sqlx 0.9 closes a pool in one call
+/// (docs/roadmap/README.md).
 async fn close_fully(pool: &SqlitePool) {
     pool.close().await;
-    while pool.size() > 0 {
-        // Lets another task finish a close it is part-way through.
-        tokio::task::yield_now().await;
+    let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
+    while pool.size() > 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
         pool.close().await;
     }
 }

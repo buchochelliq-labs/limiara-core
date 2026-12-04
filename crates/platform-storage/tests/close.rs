@@ -99,3 +99,22 @@ async fn a_wipe_leaves_no_connection_open_and_the_next_workspace_intact() {
         reopened.close_all().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wipe_finishes_while_a_connection_is_held() {
+    let directory = tempfile::tempdir().expect("dir");
+    let databases = SqliteTenantDatabases::new(directory.path(), NOTES);
+    let tenant = Uuid::now_v7();
+    write_note(&databases, tenant).await;
+    let pool = databases.pool(tenant).await.expect("pool");
+    // One connection is held across the wipe, another sits idle.
+    let held = pool.acquire().await.expect("held connection");
+    count_notes(&databases, tenant).await;
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), databases.wipe(tenant))
+        .await
+        .expect("the wipe waited for the held connection forever")
+        .expect("wipe");
+    assert!(!databases.path_for(tenant).exists(), "the file survived");
+    drop(held);
+}
