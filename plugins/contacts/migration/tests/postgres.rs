@@ -27,7 +27,7 @@ async fn postgres_workspace() {
     };
     let app = connect("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = connect("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
-    let tenants = [Uuid::now_v7(), Uuid::now_v7()];
+    let tenants = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
     for tenant in tenants {
         sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Contacts migration')")
             .bind(tenant)
@@ -46,6 +46,14 @@ async fn postgres_workspace() {
         .expect("connect");
     let store: Arc<dyn ContactsStore> = Arc::new(PostgresContactsStore::new(app.clone()));
     let objects: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let project: conformance::Project = Some(Arc::new({
+        let app = app.clone();
+        move |tenant| {
+            let app = app.clone();
+            Box::pin(async move { project(&app, tenant).await })
+        }
+    }));
+    conformance::cutover(store.clone(), objects.clone(), tenants[2], project).await;
     // Activity goes in as the worker's projection writes it: in the
     // workspace and the Contacts execution context.
     let write_activity: conformance::WriteActivity = Arc::new(
@@ -165,4 +173,54 @@ async fn translate(
             Some((event.event_type, event.payload, cause))
         })
         .collect()
+}
+
+/// Runs the workspace's Contacts events the activity timeline has not
+/// projected through its consumer, oldest first, each with its inbox marker
+/// in the workspace and Contacts execution context, as the worker does.
+async fn project(app: &sqlx::PgPool, tenant: Uuid) {
+    use platform_inbox::EventHandler;
+    // Read in the workspace: the inbox shows its markers only there.
+    let mut tx = app.begin().await.expect("begin");
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("context");
+    let pending: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT o.envelope FROM outbox o WHERE o.tenant_id = $1 \
+           AND o.event_type ~ '^platform\\.contacts\\.(person|organisation)-' \
+           AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.tenant_id = o.tenant_id \
+                             AND i.consumer_id = $2 AND i.event_id = o.id) \
+         ORDER BY o.created_at, o.id",
+    )
+    .bind(tenant)
+    .bind(contacts_plugin::worker::ACTIVITY_TIMELINE_CONSUMER_ID)
+    .fetch_all(&mut *tx)
+    .await
+    .expect("pending events");
+    tx.commit().await.expect("commit");
+    let consumer = contacts_plugin::worker::ActivityTimelineConsumer;
+    for envelope in pending {
+        let event: platform_events::EventEnvelope =
+            serde_json::from_value(envelope).expect("an envelope");
+        let mut tx = app.begin().await.expect("begin");
+        sqlx::query(
+            "SELECT set_config('app.tenant_id', $1, true), \
+                    set_config('app.plugin_id', 'platform.contacts', true)",
+        )
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("context");
+        sqlx::query("INSERT INTO inbox (tenant_id, consumer_id, event_id) VALUES ($1, $2, $3)")
+            .bind(tenant)
+            .bind(contacts_plugin::worker::ACTIVITY_TIMELINE_CONSUMER_ID)
+            .bind(event.id)
+            .execute(&mut *tx)
+            .await
+            .expect("marker");
+        consumer.handle(&mut tx, &event).await.expect("projected");
+        tx.commit().await.expect("commit");
+    }
 }

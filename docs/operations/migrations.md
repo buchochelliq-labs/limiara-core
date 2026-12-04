@@ -83,5 +83,19 @@ and is named in the engine's evidence. The report, or the problem with its
 `code`, is printed to standard output as JSON. The exit status is 0 when the
 step ran, 1 when it was refused or failed (the cause goes to standard error),
 and 2 for a usage or actor error. Run one step at a time per workspace: a copy,
-catch-up and rollback should not overlap.
+catch-up, cutover and rollback should not overlap.
+
+`cutover` is refused (`contacts.migration_cutover_unavailable`) unless the
+configuration turns it on, which a deployment does when it is ready to move
+workspaces, one at a time:
+
+```yaml
+platform:
+  migrations:
+    cutover_enabled: true   # or PLATFORM__PLATFORM__MIGRATIONS__CUTOVER_ENABLED=true
+```
+
+On PostgreSQL, the worker must be running so the activity timeline keeps
+up; a cutover waits up to 30 seconds for it and otherwise lets writes resume
+with `contacts.migration_activity_behind`.
 

@@ -455,9 +455,69 @@ pub struct EngineMigration {
     pub updated_at: DateTime<Utc>,
 }
 
+impl EngineMigration {
+    /// Whether the v1 event for an engine change made at `occurred_at` is
+    /// the engine-events consumer's to publish: from the cutover time on,
+    /// once the cutover has set it. The objects come into service before
+    /// the phase becomes `engine`, while writes to the old store are still
+    /// frozen, so a change made in between is announced too; changes the
+    /// migration made before then were the old store's to announce.
+    pub fn engine_announces(&self, occurred_at: DateTime<Utc>) -> bool {
+        matches!(
+            self.phase,
+            EngineMigrationPhase::Frozen | EngineMigrationPhase::Engine
+        ) && self.cutover_at.is_some_and(|at| occurred_at >= at)
+    }
+}
+
 /// One activity entry with the record it belongs to, for the export.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportedActivity {
     pub entity_public_id: String,
     pub entry: ActivityEntry,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn migration(
+        phase: EngineMigrationPhase,
+        cutover_at: Option<DateTime<Utc>>,
+    ) -> EngineMigration {
+        EngineMigration {
+            phase,
+            checkpoint: serde_json::Value::Null,
+            checksums: serde_json::Value::Null,
+            cutover_at,
+            rollback_deadline: None,
+            version: 1,
+            updated_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn the_engine_announces_changes_from_the_cutover_time_on() {
+        let at = Utc::now();
+        let before = at - chrono::Duration::seconds(1);
+        for phase in [EngineMigrationPhase::Frozen, EngineMigrationPhase::Engine] {
+            let state = migration(phase, Some(at));
+            assert!(state.engine_announces(at), "{phase:?} at the cutover");
+            assert!(!state.engine_announces(before), "{phase:?} before it");
+            assert!(
+                !migration(phase, None).engine_announces(at),
+                "{phase:?} unset"
+            );
+        }
+        for phase in [
+            EngineMigrationPhase::Legacy,
+            EngineMigrationPhase::Copying,
+            EngineMigrationPhase::Copied,
+        ] {
+            assert!(
+                !migration(phase, Some(before)).engine_announces(at),
+                "{phase:?}"
+            );
+        }
+    }
 }

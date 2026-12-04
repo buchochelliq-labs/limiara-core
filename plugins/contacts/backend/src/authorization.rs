@@ -8,6 +8,12 @@ pub const PEOPLE_WRITE_PERMISSION: &str = "contacts.people.write";
 pub const ORGANISATIONS_READ_PERMISSION: &str = "contacts.organisations.read";
 pub const ORGANISATIONS_WRITE_PERMISSION: &str = "contacts.organisations.write";
 pub const SETTINGS_MANAGE_PERMISSION: &str = "contacts.settings.manage";
+/// Reading people's custom fields: the read permission of Person's
+/// `custom:` fields once the engine serves the workspace (ADR 0035 §4).
+pub const PEOPLE_CUSTOM_FIELDS_READ_PERMISSION: &str = "contacts.people.custom-fields.read";
+/// Reading organisations' custom fields, likewise for Organisation.
+pub const ORGANISATIONS_CUSTOM_FIELDS_READ_PERMISSION: &str =
+    "contacts.organisations.custom-fields.read";
 
 /// Membership-derived authority for one Contacts workspace.
 ///

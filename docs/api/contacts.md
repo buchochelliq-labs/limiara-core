@@ -200,8 +200,10 @@ reads go on. A retried write is served by the engine once the move is done.
 
 ## Moving to the object engine
 
-**Status:** experimental; cutover arrives with slice 5 of
-[ADR 0035](../adr/0035-contacts-on-the-object-engine.md).
+**Status:** experimental; see slice 5 of
+[ADR 0035](../adr/0035-contacts-on-the-object-engine.md). Cutover is off
+unless the server sets `platform.migrations.cutover_enabled`, and rollback
+after cutover is not available yet.
 
 A plugin administrator moves a workspace's people and organisations to the
 engine objects `platform.contacts:person` and `platform.contacts:organisation`
@@ -221,8 +223,8 @@ caller and answers its report in `data`:
 | `catch_up` | Brings a copied workspace level with Contacts, pass after pass, until a pass changes fewer than 100 records |
 | `verify` | Compares both sides: counts by state, digests, every record's checksum and history, and each custom field's definition |
 | `status` | The same as `GET` |
-| `rollback` | Before cutover, gives up the copy: the engine's copied records are removed and the phase returns to `legacy`; it can be repeated |
-| `cutover` | Refused with `409 contacts.migration_cutover_unavailable` until slice 5 |
+| `rollback` | Before cutover, gives up the copy: the engine's copied records are removed and the phase returns to `legacy`; it can be repeated. It also releases a workspace a stopped cutover left `frozen` before its verification passed |
+| `cutover` | Hands a copied workspace to the engine; see [Cutover](#cutover) |
 
 A step runs within the request, so a large workspace is better moved with the
 `api contacts-migration` command ([database migrations](../operations/migrations.md#moving-contacts-to-the-object-engine)),
@@ -234,9 +236,61 @@ which runs the same steps without a request's time limit.
 | `409 contacts.migration_phase` | The phase (in `phase`) does not allow the step |
 | `409 contacts.migration_blocked` | The dry run found something to fix; `report` holds it |
 | `409 contacts.migration_refused` | The engine refused a record or field the step wrote; `errors` names it. Fix it through this API and run the step again |
-| `409 contacts.migration_cutover_unavailable` | Cutover is not available yet |
+| `409 contacts.migration_cutover_unavailable` | This server does not turn cutover on |
+| `409 contacts.migration_plugin_disabled` | Contacts is not enabled for the workspace; enable it before `cutover` |
+| `409 contacts.migration_verification_failed` | The verification under the freeze found differences; `report` holds them, and writes resumed |
 | `500 contacts.migration_state` | The state row holds a checkpoint this tool did not write |
+| `503 contacts.migration_activity_behind` | The activity timeline was still recording changes made before the freeze; `pending` says how many. Writes resumed; run `cutover` again |
+| `503 contacts.migration_unsettled` | The final pass under the freeze still found changes; `report` holds it. Writes resumed; run `cutover` again |
 | `503 contacts.migration_unavailable` | A store failed; running the step again is safe |
+
+### Cutover
+
+`cutover` takes a `copied` workspace, or one a stopped cutover left
+`frozen`, in a workspace with Contacts enabled, and runs these steps in
+order:
+
+1. **Freeze.** The phase becomes `frozen` in a commit of its own, so
+   Contacts writes answer `503 contacts.migrating` while reads go on.
+2. **Wait for the activity timeline.** It waits up to 30 seconds for the
+   timeline to record every change made before the freeze in the last 24
+   hours, since the copy carries the timeline as history. Workspaces on
+   SQLite have no timeline worker and do not wait.
+3. **Final pass and verification.** Catch-up passes run until one changes
+   nothing, then the verification runs.
+4. **Grant access.** Each role is given the object permissions its Contacts
+   permissions map to (ADR 0035 §4):
+   - `contacts.people.read` and `contacts.organisations.read` become read.
+   - `contacts.people.write` and `contacts.organisations.write` become
+     read, create, edit, delete, view all and modify all.
+   - `contacts.settings.manage` becomes `customise` with read on both
+     objects.
+
+   Grants only ever add to what a role already holds, and a later
+   rollback does not take them back. The `custom:` fields
+   already carry `contacts.people.custom-fields.read` or
+   `contacts.organisations.custom-fields.read` as their read permission
+   from the copy, so only members with that permission see their values.
+5. **Bring the objects into service.** The cutover time is saved first.
+   From then on, Contacts' v1 events for people and organisations are
+   announced from the engine's changes, so a change made between this
+   step and the next is not lost.
+6. **Switch to the engine.** The phase becomes `engine`, with
+   `cutover_at` and a `rollback_deadline` 30 days later.
+
+If anything fails before the verification passes, the workspace goes back
+to `copied` and writes resume. That includes a value the engine refuses,
+which you fix through this API before running `cutover` again. Should
+going back fail too, the response is that failure rather than the one
+before it, and the workspace stays `frozen`: run `cutover` again, or
+`rollback` to give the copy up and resume writes. `rollback` works for such
+a workspace even while cutover is turned off. After the
+verification passes, the workspace stays `frozen` until the cutover
+completes; running `cutover` again finishes the remaining steps, all of
+which can be repeated. The report lists the final pass, the verification,
+the grants, the objects brought into service, `cutover_at` and
+`rollback_deadline`. A workspace already in `engine` answers `409
+contacts.migration_phase`.
 
 ### After cutover
 
