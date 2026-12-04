@@ -1545,6 +1545,35 @@ a device's push `400 assistant.marker_not_accepted` (see
 Changing or deleting what a plugin owns returns `409 objects.plugin_owned`;
 the codes for refused plugin installations are listed in
 [Declaring objects](../plugins/objects.md#enabling-upgrading-and-disabling).
+On a device, a synced workspace refuses changes the server makes with
+`403 sync.server_only`, and a local workspace refuses what it does not serve
+with `403 local.unavailable` (see [Local workspaces on a
+device](#local-workspaces-on-a-device)).
+
+## Local workspaces on a device
+
+A local workspace lives only on the device, with no server or account
+([ADR 0024](../adr/0024-limiara-on-device.md), "Standalone workspaces"). The
+device's command bridge answers the same routes, in the same shapes, for its
+owner, who holds an owner's permissions. `GET /api/v1/workspaces` and the UI
+contributions report `"mode": "local"` (a synced workspace reports
+`"replica"`), and the contributions leave out `reports.manage`.
+
+The first slice serves only these routes, reads included; every other
+request answers `403 local.unavailable`:
+
+- `/me`, `/workspaces`, the UI contributions, `users` and `roles` (the owner
+  and the one Owner role);
+- objects: list, create, read, change and delete; fields: create, change,
+  delete and lookup candidates; validation rules: list, create, change and
+  delete;
+- records: list, create, read, change, delete and undelete, with their
+  related lists, timeline, history and activity;
+- `search` and `query`.
+
+Quick actions, automations, object and field permissions, sharing, owner
+changes, archiving, reports, bulk jobs, composite requests, draft settings,
+the assistant policy and the change log are not served.
 
 ## Events and audit
 

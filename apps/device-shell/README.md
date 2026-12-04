@@ -83,6 +83,27 @@ simulator, runs the object engine's conformance suite and the
 launches the app there. The `ios` workflow runs it on a macOS runner when
 the device code changes.
 
+The same job measures a local workspace (ADR 0024, "Standalone
+workspaces"):
+- A release build of `crates/platform-device/tests/local_footprint.rs`
+  runs in the simulator. It defines an object with eleven fields and a
+  validation rule, then saves 10,000 records one at a time through the
+  bridge, on the encrypted database the app uses.
+- It times opening a record, listing, filtering, search, a query and
+  history, at 1,000 records and at 10,000.
+- It also times edits, the recycle bin, and reopening the workspace, and
+  breaks the disk use down by table.
+- The script samples the process's memory and processor time from the
+  Mac.
+- `scripts/local-workspace-report.py` writes the results into the job
+  summary, against our targets. The summary also explains what the
+  simulator cannot show about a phone.
+- The raw figures are uploaded as the `local-workspace-measurement`
+  artifact.
+
+Set `LIMIARA_FOOTPRINT_RECORDS` to measure another size. In the normal test
+run the same test fills 300 records, so it keeps working.
+
 The `testflight` workflow builds the app in release mode, signs it for App
 Store distribution and uploads it to TestFlight, on a manual run or an
 `ios-v*` tag. Its secrets live in the `testflight` GitHub environment;

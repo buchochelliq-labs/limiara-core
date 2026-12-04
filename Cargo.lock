@@ -2414,6 +2414,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "sqlx",
  "subtle",
  "tempfile",
  "thiserror 1.0.69",
