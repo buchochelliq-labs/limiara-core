@@ -425,7 +425,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         &store,
         caller(tenant, Uuid::now_v7(), &["invoices.total.read"], &[role]),
     );
-    reader
+    let filtered = reader
         .update_field(
             PROJECT,
             "custom:client",
@@ -437,6 +437,19 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         )
         .await
         .expect("a lookup filter on a field its author reads");
+    // Administrators set field permissions, so they may name any field.
+    admin
+        .update_field(
+            PROJECT,
+            "custom:client",
+            parse(json!({
+                "expected_version": filtered.version,
+                "lookup_filter": "custom:total = 'y'",
+            })),
+            context(),
+        )
+        .await
+        .expect("an administrator's lookup filter on a field hidden from them");
 
     // --- Nothing beyond that object, and nothing on records -----------------
     denied(

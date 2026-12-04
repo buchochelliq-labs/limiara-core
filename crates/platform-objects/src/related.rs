@@ -133,9 +133,15 @@ impl ObjectService {
             ));
         }
         // Lookup filters run with every field, as validation rules do, so
-        // the author may name only fields they read: one hidden from them
+        // a customiser may name only fields they read: one hidden from them
         // is unknown here (G5), or the picker would reveal its values.
+        // Administrators set field permissions and may name any field.
         let access = self.access(tx).await?;
+        let access = if self.authoring_held() {
+            access
+        } else {
+            access.with_system_fields()
+        };
         let request = QueryRequest {
             // The shape a filter is enforced in, with the record and the
             // picker's search, so it fits the query's limits when used.

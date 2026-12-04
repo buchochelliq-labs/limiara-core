@@ -265,7 +265,7 @@ impl ObjectService {
     /// `objects.manage` (G10). Administrators set field permissions
     /// themselves, so holding them would protect nothing; a plugin's
     /// installation and the migrator are system context.
-    fn authoring_held(&self) -> bool {
+    pub(crate) fn authoring_held(&self) -> bool {
         let caller = self.caller();
         !(FieldSecurity::for_caller(caller).is_system()
             || caller.is_migrator()
