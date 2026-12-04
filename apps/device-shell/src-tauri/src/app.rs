@@ -123,6 +123,128 @@ fn follow_push(app: &tauri::App<tauri::Wry>, controller: Arc<Controller>) {
         .spawn(follow);
 }
 
+/// The phone's owner check, through the system plugin's `LAContext`.
+#[cfg(target_os = "ios")]
+struct PhoneOwnerCheck(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+#[async_trait::async_trait]
+impl crate::local::OwnerCheck for PhoneOwnerCheck {
+    async fn available(&self) -> bool {
+        let system = self.0.clone();
+        tauri::async_runtime::spawn_blocking(move || system.owner_check_available())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false)
+    }
+
+    async fn verify(&self, reason: &str) -> crate::local::OwnerVerdict {
+        use crate::local::OwnerVerdict;
+        let system = self.0.clone();
+        let reason = reason.to_owned();
+        match tauri::async_runtime::spawn_blocking(move || system.verify_owner(&reason)).await {
+            Ok(Ok(device_system::OwnerCheck::Passed)) => OwnerVerdict::Passed,
+            Ok(Ok(device_system::OwnerCheck::Declined)) => OwnerVerdict::Declined,
+            Ok(Ok(device_system::OwnerCheck::Unavailable { message })) => {
+                OwnerVerdict::Unavailable(message)
+            }
+            // Anything but a pass keeps the workspace. The plugin's own
+            // error stays in the log, not on the screen.
+            Ok(Err(error)) => {
+                eprintln!("the owner check could not be asked: {error}");
+                OwnerVerdict::Unavailable("the phone could not ask now".into())
+            }
+            Err(error) => {
+                eprintln!("the owner check could not be asked: {error}");
+                OwnerVerdict::Unavailable("the phone could not ask now".into())
+            }
+        }
+    }
+}
+
+/// Writes the diagnostics the Settings app shows: how many local
+/// workspaces there are and when a synced one last synced.
+#[cfg(target_os = "ios")]
+fn report_diagnostics(system: &device_system::System<tauri::Wry>, controller: &Controller) {
+    let (count, status) = tauri::async_runtime::block_on(async {
+        (
+            controller
+                .local_workspaces()
+                .await
+                .map(|list| list.len())
+                .unwrap_or(0),
+            controller.status().await,
+        )
+    });
+    let _ = system.report(&device_system::Diagnostics {
+        local_workspaces: count,
+        last_synced_at: status.last_synced_at.map(|at| at.to_rfc3339()),
+    });
+}
+
+/// The local workspaces' directory gets complete file protection (ADR
+/// 0024, "On the phone"); without it they are not created or opened. The
+/// platform's error goes to the log, not the screen.
+#[cfg(target_os = "ios")]
+fn protect_local(system: &device_system::System<tauri::Wry>, directory: &str) -> Option<String> {
+    match system.protect(directory) {
+        Ok(()) => None,
+        Err(error) => {
+            eprintln!("the local workspaces' directory could not be protected: {error}");
+            Some("this phone could not protect them; try again after unlocking it".to_owned())
+        }
+    }
+}
+
+/// Follows what the phone reports: the network (syncing waits on mobile
+/// data when the member turned it off), the phone locking (the local
+/// files close before iOS makes them unreadable, and reopen once it
+/// unlocks) and changed settings. An error is logged and the thread waits
+/// and asks again: it must not stop, or locking would leave files open.
+#[cfg(target_os = "ios")]
+fn follow_system(system: device_system::System<tauri::Wry>, shell: Shell, local: String) {
+    use device_system::Event;
+    let follow = move || {
+        let mut delay = std::time::Duration::from_millis(250);
+        loop {
+            let controller = shell.controller().clone();
+            match system.next() {
+                Ok(Event::Network { metered }) => controller.set_network(metered),
+                Ok(Event::ProtectedData { available: false }) => {
+                    tauri::async_runtime::block_on(controller.suspend_local());
+                    report_diagnostics(&system, &controller);
+                }
+                Ok(Event::ProtectedData { available: true }) => {
+                    tauri::async_runtime::block_on(controller.resume_local());
+                    // A launch while the phone was locked could not
+                    // protect the directory: try again now.
+                    if shell.local_is_unavailable() {
+                        match protect_local(&system, &local) {
+                            None => shell.local_available(),
+                            Some(reason) => shell.local_unavailable(reason),
+                        }
+                    }
+                }
+                Ok(Event::Preferences(preferences)) => {
+                    controller.set_sync_on_mobile_data(preferences.sync_on_mobile_data);
+                    shell.suggest_address(preferences.server_address.as_deref());
+                }
+                Err(error) => {
+                    eprintln!("the system plugin's events: {error}");
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(std::time::Duration::from_secs(30));
+                    continue;
+                }
+            }
+            delay = std::time::Duration::from_millis(250);
+        }
+    };
+    let _ = std::thread::Builder::new()
+        .name("system".into())
+        .spawn(follow);
+}
+
 /// Debug builds: grants the route probe what it declared and hands it each
 /// route change (ADR 0034 §9). On a phone, the probe's native half records
 /// them, and a simulated route can be asked for (see
@@ -276,7 +398,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
     let mut builder = tauri::Builder::default()
         .plugin(device_keystore::init())
         .plugin(device_browser::init())
-        .plugin(device_push::init());
+        .plugin(device_push::init())
+        .plugin(device_system::init());
     // The route probe is a test plugin (ADR 0034 §9): debug builds only.
     if cfg!(debug_assertions) {
         builder = builder.plugin(device_route_probe::init());
@@ -320,6 +443,24 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 keychain
             };
             let keychain = Arc::new(keychain);
+            // Local workspaces' files are unreadable while the phone is
+            // locked (ADR 0024, "Standalone workspaces"). Without that
+            // protection they are not created or opened.
+            #[cfg(target_os = "ios")]
+            let system = app
+                .try_state::<device_system::System<tauri::Wry>>()
+                .map(|system| system.inner().clone());
+            #[cfg(target_os = "ios")]
+            let local_directory = directory
+                .join("workspaces")
+                .join("local")
+                .to_string_lossy()
+                .into_owned();
+            #[cfg(target_os = "ios")]
+            let local_unavailable = match &system {
+                Some(system) => protect_local(system, &local_directory),
+                None => Some("the app's system plugin did not start".to_owned()),
+            };
             let controller = Controller::new(
                 directory.join("workspaces"),
                 AppSettings {
@@ -336,12 +477,57 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     redirects,
                 },
             );
+            // The member's settings apply before any network.
+            #[cfg(target_os = "ios")]
+            let preferences = system
+                .as_ref()
+                .and_then(|system| system.preferences().ok())
+                .unwrap_or_default();
+            #[cfg(target_os = "ios")]
+            {
+                controller.set_sync_on_mobile_data(preferences.sync_on_mobile_data);
+                // Metered until the phone reports the network, which it
+                // does as soon as the system plugin follows it: a start on
+                // mobile data does not sync first.
+                controller.set_network(true);
+            }
             // Reopens a signed-in workspace before any network.
             tauri::async_runtime::block_on(controller.resume());
+            #[cfg(target_os = "ios")]
+            if preferences.start_in_local_workspace && local_unavailable.is_none() {
+                // Opens nothing while signed in, or when there is none.
+                let _ = tauri::async_runtime::block_on(controller.open_recent_local());
+            }
             #[cfg(target_os = "ios")]
             follow_push(app, controller.clone());
             let assets: Arc<dyn Assets> = Arc::new(Embedded(app.handle().clone()));
             let opened = Shell::new(controller, assets, directory.join("demonstration"));
+            #[cfg(target_os = "ios")]
+            let opened = {
+                if let Some(reason) = local_unavailable {
+                    opened.local_unavailable(reason);
+                }
+                opened.suggest_address(preferences.server_address.as_deref());
+                match system {
+                    Some(system) => {
+                        let listener = system.clone();
+                        let controller = opened.controller().clone();
+                        report_diagnostics(&system, &controller);
+                        let opened = opened
+                            .with_owner_check(Arc::new(PhoneOwnerCheck(system.clone())))
+                            .on_local_change(Arc::new(move || {
+                                let listener = listener.clone();
+                                let controller = controller.clone();
+                                let _ = tauri::async_runtime::spawn_blocking(move || {
+                                    report_diagnostics(&listener, &controller)
+                                });
+                            }));
+                        follow_system(system, opened.clone(), local_directory);
+                        opened
+                    }
+                    None => opened,
+                }
+            };
             if cfg!(debug_assertions) {
                 start_route_probe(app, opened.clone());
             }

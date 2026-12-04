@@ -1,9 +1,11 @@
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe, expect, it, vi} from 'vitest';
 import {DeviceSessionView, type DeviceViewProps} from './DeviceGate';
-import {createDeviceSessionClient, DeviceSessionError, inDeviceShell, statusFromApi, workspaceAddress, type DeviceStatus} from './session';
+import {createDeviceSessionClient, DeviceSessionError, inDeviceShell, localListFromApi, statusFromApi, workspaceAddress, type DeviceStatus} from './session';
 
-const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null};
+const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, suggestedAddress: null, localId: null};
+const notebook = {id: 'l1', name: 'Notebook', ownerName: 'Ada', createdAt: '2026-12-01T09:00:00Z', openedAt: '2026-12-03T09:00:00Z'};
+const localOpen: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'};
 const ready: DeviceStatus = {...signedOut, phase: 'ready', server: 'https://limiara.example.com', workspace: 'Engines', member: 'Ada', lastSyncedAt: '2026-11-03T09:00:00Z', lease: {expiresAt: '2026-11-17T09:00:00Z', locked: false}};
 const now = Date.parse('2026-11-03T10:00:00Z');
 
@@ -82,5 +84,72 @@ describe('device sign-in', () => {
     const html = render({...signedOut, phase: 'demo', workspace: 'Demonstration'});
     expect(html).toContain('demonstration, nothing is saved');
     expect(html).toContain('Leave the demonstration');
+  });
+
+  it('offers local workspaces beside signing in', () => {
+    const html = render(signedOut, {locals: {workspaces: [notebook], canDelete: true, unavailable: null}});
+    expect(html).toContain('Local workspaces');
+    expect(html).toContain('lives only on this device');
+    expect(html).toContain('There is no backup yet');
+    expect(html).toContain('aria-label="Open Notebook"');
+    expect(html).toContain('aria-label="Delete Notebook"');
+    expect(html).toContain('Create a local workspace');
+    // No owner check on the device: no delete offered.
+    expect(render(signedOut, {locals: {workspaces: [notebook], canDelete: false, unavailable: null}})).not.toContain('aria-label="Delete Notebook"');
+  });
+
+  it('creates a local workspace with labelled fields and inline errors', () => {
+    const html = render(signedOut, {locals: {workspaces: [], canDelete: true, unavailable: null}, creatingLocal: true, localError: 'Enter a name for the workspace.'});
+    expect(html).toContain('<label for="device-local-name">Workspace name</label>');
+    expect(html).toContain('<label for="device-local-owner">Your name</label>');
+    expect(html).toContain('aria-invalid="true"');
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('Create and open');
+    expect(html).not.toMatch(/type="password"/);
+  });
+
+  it('says when local workspaces are unavailable, and offers nothing to open', () => {
+    const html = render(signedOut, {locals: {workspaces: [notebook], canDelete: true, unavailable: 'this phone could not protect them'}});
+    expect(html).toContain('Local workspaces are unavailable on this device');
+    expect(html).toContain('this phone could not protect them');
+    expect(html).not.toContain('Create a local workspace');
+    expect(html).toMatch(/aria-label="Open Notebook"[^>]*disabled|disabled[^>]*aria-label="Open Notebook"/);
+  });
+
+  it('opens a local workspace under a bar to close or delete it', () => {
+    const html = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, unavailable: null}});
+    expect(html).toContain('workspace content');
+    expect(html).toContain('local workspace, only on this device');
+    expect(html).toContain('>Close<');
+    expect(html).toContain('Delete this workspace…');
+    expect(html).not.toContain('Sign out of this device');
+    const confirming = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, unavailable: null}, confirmingDelete: 'l1'});
+    expect(confirming).toContain('Delete “Notebook” and everything in it');
+    expect(confirming).toContain('cannot be undone, and there is no backup');
+    expect(confirming).toContain('Face ID, Touch ID or its passcode');
+    const noCheck = render(localOpen, {locals: {workspaces: [notebook], canDelete: false, unavailable: null}});
+    expect(noCheck).not.toContain('Delete this workspace…');
+    expect(noCheck).toContain('Deleting needs this device');
+  });
+
+  it('says when syncing waits for Wi-Fi', () => {
+    expect(render({...ready, syncHeld: true})).toContain('waiting for Wi-Fi');
+    expect(render({...signedOut, phase: 'syncing', workspace: 'Engines', syncHeld: true})).toContain('Waiting for Wi-Fi');
+  });
+
+  it('reads and drives local workspaces through the shell', async () => {
+    const list = localListFromApi({workspaces: [{id: 'l1', name: 'Notebook', owner_name: 'Ada', created_at: '2026-12-01T09:00:00Z', opened_at: null}, {id: 7}], can_delete: true, unavailable: null});
+    expect(list).toEqual({workspaces: [{...notebook, openedAt: null}], canDelete: true, unavailable: null});
+    const fetcher = respond(200, {phase: 'local', workspace: 'Notebook', local_id: 'l1', suggested_address: 'https://limiara.example/workspaces/w1'});
+    const client = createDeviceSessionClient(fetcher);
+    const status = await client.createLocal('Notebook', 'Ada');
+    expect(status).toMatchObject({phase: 'local', localId: 'l1', suggestedAddress: 'https://limiara.example/workspaces/w1'});
+    expect(fetcher).toHaveBeenCalledWith('/api/device/local', expect.objectContaining({method: 'POST', body: JSON.stringify({name: 'Notebook', owner_name: 'Ada'})}));
+    await client.openLocal('l1');
+    expect(fetcher).toHaveBeenCalledWith('/api/device/local/l1', expect.objectContaining({method: 'POST'}));
+    await client.deleteLocal('a/b');
+    expect(fetcher).toHaveBeenCalledWith('/api/device/local/a%2Fb', expect.objectContaining({method: 'DELETE'}));
+    await expect(createDeviceSessionClient(respond(403, {code: 'device.owner_check_declined', detail: 'kept'})).deleteLocal('l1'))
+      .rejects.toEqual(new DeviceSessionError('device.owner_check_declined', 'kept'));
   });
 });

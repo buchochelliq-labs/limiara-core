@@ -1,0 +1,215 @@
+//! Local workspaces in the app (ADR 0024, "Standalone workspaces"): the
+//! routes the sign-in screen and the app's bar use to list, create, open
+//! and delete them, and the phone's own owner check that every delete
+//! passes first.
+//!
+//! - `GET /api/device/local`: the list, whether this device can delete
+//!   (it has an owner check), and why local workspaces are unavailable, if
+//!   they are.
+//! - `POST /api/device/local` with `{"name", "owner_name"}`: creates one
+//!   and opens it.
+//! - `POST /api/device/local/{id}`: opens it.
+//! - `DELETE /api/device/local/{id}`: asks for the owner check, then
+//!   deletes it, files and key. The check runs here, natively, on every
+//!   delete: nothing the web view sends can skip it.
+
+use async_trait::async_trait;
+use http::{Method, Request, Response, StatusCode};
+use platform_device::app::{Controller, LocalError};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+/// The routes' path.
+pub const LOCAL_PATH: &str = "/api/device/local";
+
+/// What the phone's owner check answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnerVerdict {
+    /// The owner passed Face ID, Touch ID or the passcode.
+    Passed,
+    /// The person cancelled or failed it.
+    Declined,
+    /// The device has no owner check to ask for (no passcode set, or a
+    /// platform without one), with the platform's reason.
+    Unavailable(String),
+}
+
+/// The platform's own owner check (Face ID, Touch ID or the passcode,
+/// through the platform's prompt). It is never an app password.
+#[async_trait]
+pub trait OwnerCheck: Send + Sync {
+    /// Whether the device can ask for one.
+    async fn available(&self) -> bool;
+    /// Asks the owner, saying `reason`.
+    async fn verify(&self, reason: &str) -> OwnerVerdict;
+}
+
+/// A device without an owner check the app can ask for: deleting is
+/// refused, never allowed without one.
+pub struct NoOwnerCheck;
+
+#[async_trait]
+impl OwnerCheck for NoOwnerCheck {
+    async fn available(&self) -> bool {
+        false
+    }
+
+    async fn verify(&self, _reason: &str) -> OwnerVerdict {
+        OwnerVerdict::Unavailable("this device offers no owner check to the app".into())
+    }
+}
+
+/// The parts of the shell the routes need.
+pub(crate) struct LocalRoutes<'a> {
+    pub controller: &'a Controller,
+    pub owner: &'a dyn OwnerCheck,
+    /// Why local workspaces cannot be used on this device, if so.
+    pub unavailable: Option<String>,
+    /// Told after a create or a delete.
+    pub changed: Option<&'a (dyn Fn() + Send + Sync)>,
+}
+
+impl LocalRoutes<'_> {
+    pub(crate) async fn respond(&self, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+        let path = request.uri().path();
+        let id = match path.strip_prefix(LOCAL_PATH) {
+            Some("") => None,
+            Some(rest) => match rest
+                .strip_prefix('/')
+                .and_then(|id| Uuid::parse_str(id).ok())
+            {
+                Some(id) => Some(id),
+                None => return crate::plain(StatusCode::NOT_FOUND),
+            },
+            None => return crate::plain(StatusCode::NOT_FOUND),
+        };
+        let method = request.method().clone();
+        if method == Method::GET && id.is_none() {
+            return self.list().await;
+        }
+        if let Some(reason) = &self.unavailable {
+            return crate::problem(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "device.local_unavailable",
+                reason,
+            );
+        }
+        let outcome = match (method, id) {
+            (Method::POST, None) => {
+                let body: Value = serde_json::from_slice(request.body()).unwrap_or(Value::Null);
+                let created = self
+                    .controller
+                    .create_local(
+                        body["name"].as_str().unwrap_or_default(),
+                        body["owner_name"].as_str().unwrap_or_default(),
+                    )
+                    .await
+                    .map(|_| ());
+                if created.is_ok() {
+                    self.changed();
+                }
+                created
+            }
+            (Method::POST, Some(id)) => self.controller.open_local(id).await,
+            (Method::DELETE, Some(id)) => return self.delete(id).await,
+            _ => return crate::plain(StatusCode::METHOD_NOT_ALLOWED),
+        };
+        match outcome {
+            Ok(()) => self.status().await,
+            Err(error) => local_problem(&error),
+        }
+    }
+
+    async fn list(&self) -> Response<Vec<u8>> {
+        let workspaces = match self.controller.local_workspaces().await {
+            Ok(workspaces) => workspaces,
+            Err(error) => return local_problem(&error),
+        };
+        let listed: Vec<Value> = workspaces
+            .iter()
+            .map(|local| {
+                json!({
+                    "id": local.id,
+                    "name": local.name,
+                    "owner_name": local.owner_name,
+                    "created_at": local.created_at,
+                    "opened_at": local.opened_at,
+                })
+            })
+            .collect();
+        crate::json_response(
+            StatusCode::OK,
+            &json!({
+                "workspaces": listed,
+                "can_delete": self.owner.available().await,
+                "unavailable": self.unavailable,
+            }),
+        )
+    }
+
+    /// Deletes `id` once the owner passes the check, which runs here on
+    /// every delete.
+    async fn delete(&self, id: Uuid) -> Response<Vec<u8>> {
+        let workspaces = match self.controller.local_workspaces().await {
+            Ok(workspaces) => workspaces,
+            Err(error) => return local_problem(&error),
+        };
+        let Some(workspace) = workspaces.iter().find(|local| local.id == id) else {
+            return local_problem(&LocalError::NotFound);
+        };
+        // The name comes last, so no name can reword what is asked.
+        let reason = format!(
+            "Delete this local workspace and everything in it from this device: {}",
+            workspace.name
+        );
+        match self.owner.verify(&reason).await {
+            OwnerVerdict::Passed => {}
+            OwnerVerdict::Declined => {
+                return crate::problem(
+                    StatusCode::FORBIDDEN,
+                    "device.owner_check_declined",
+                    "the workspace was kept: the owner check did not pass",
+                )
+            }
+            OwnerVerdict::Unavailable(detail) => {
+                return crate::problem(
+                    StatusCode::FORBIDDEN,
+                    "device.owner_check_unavailable",
+                    &format!("deleting needs the device's owner check: {detail}"),
+                )
+            }
+        }
+        match self.controller.delete_local(id).await {
+            Ok(()) => {
+                self.changed();
+                self.status().await
+            }
+            Err(error) => local_problem(&error),
+        }
+    }
+
+    fn changed(&self) {
+        if let Some(changed) = self.changed {
+            changed();
+        }
+    }
+
+    async fn status(&self) -> Response<Vec<u8>> {
+        crate::json_response(StatusCode::OK, &json!(self.controller.status().await))
+    }
+}
+
+fn local_problem(error: &LocalError) -> Response<Vec<u8>> {
+    let status = match error {
+        LocalError::Busy | LocalError::Missing => StatusCode::CONFLICT,
+        LocalError::InvalidName | LocalError::InvalidOwnerName => StatusCode::BAD_REQUEST,
+        LocalError::NotFound => StatusCode::NOT_FOUND,
+        LocalError::Storage(_) => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    let detail = match error {
+        // The storage error can name files; the member needs only this.
+        LocalError::Storage(_) => "the device's storage is unavailable".to_owned(),
+        other => other.to_string(),
+    };
+    crate::problem(status, error.code(), &detail)
+}

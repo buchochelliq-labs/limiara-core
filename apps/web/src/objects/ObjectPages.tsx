@@ -20,9 +20,10 @@ export {editableFields, toApiValue, toDraftValue, type DraftValue} from './formV
 
 type Navigate = (route: string) => void;
 
-export type Load<T> = {status: 'loading'} | {status: 'ready'; value: T} | {status: 'missing'} | {status: 'denied'} | {status: 'unavailable'};
+export type Load<T> = {status: 'loading'} | {status: 'ready'; value: T} | {status: 'missing'} | {status: 'denied'} | {status: 'local'} | {status: 'unavailable'};
 
 export function failed(error: unknown): Load<never> {
+  if (error instanceof ObjectsApiError && error.localUnavailable) return {status: 'local'};
   if (error instanceof ObjectsApiError && error.reason === 'missing') return {status: 'missing'};
   if (error instanceof ObjectsApiError && error.reason === 'denied') return {status: 'denied'};
   return {status: 'unavailable'};
@@ -57,8 +58,14 @@ function LoadState({load, noun, onRetry}: {load: Load<unknown>; noun: string; on
   if (load.status === 'loading') return <Skeleton label={`Loading ${noun}`} lines={4} />;
   if (load.status === 'missing') return <Alert variant="warning" title={`${noun[0]?.toUpperCase() ?? ''}${noun.slice(1)} not available`}>It may have been deleted, or you may not have access to it.</Alert>;
   if (load.status === 'denied') return <Alert variant="warning" title="Permission needed">You do not have permission to open this {noun}. Ask a workspace administrator to review your access.</Alert>;
+  if (load.status === 'local') return <LocalUnavailable />;
   if (load.status === 'unavailable') return <div className="object-page__state"><Alert variant="danger" title="Something went wrong">The {noun} could not be loaded. Try again in a moment.</Alert><Button variant="secondary" onClick={onRetry}>Try again</Button></div>;
   return null;
+}
+
+/** What a page shows for something a local workspace does not serve. */
+export function LocalUnavailable() {
+  return <Alert variant="info" title="Not available in a local workspace">A local workspace keeps objects, records, history and search on this device. This needs a workspace on a server.</Alert>;
 }
 
 /** The recycle bin's retention, stated where its records are listed (ADR 0035 G2). */

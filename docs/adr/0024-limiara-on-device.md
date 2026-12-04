@@ -771,7 +771,9 @@ engine and host are built, and cannot change afterwards:
 1. **Create, keep, reopen and delete.** The sign-in screen offers
    "Create a local workspace" (a name and the member's display name)
    beside signing in and the demonstration, and lists the local
-   workspaces to open. Settings offers "Delete this workspace".
+   workspaces to open. The open workspace's bar offers "Delete this
+   workspace", and the list offers it for each workspace too ("On the
+   phone" below).
 2. **Define objects on the phone:** workspace objects and their fields,
    formula fields and validation rules, through the Object manager the
    web shell already has.
@@ -828,6 +830,53 @@ Linux. Running
 the app on an iPhone or the iOS simulator needs macOS and Xcode; the steps
 go into the device shell's README with the first slice, and what could not
 be run here is recorded in its PR.
+
+### On the phone (2026-12-04)
+
+The first slice's app, as built (#300 part C):
+
+- **Delete from the workspace's bar.** The open local workspace shows a bar
+  that says it lives only on this device, with Close and "Delete this
+  workspace…". The sign-in screen's list offers Delete for each workspace
+  too, so one whose files are gone can still be removed. Either way the app
+  confirms, says there is no backup, and then the shell, natively, asks for
+  the owner check before deleting. The web view cannot skip it: the delete
+  route itself asks, on every delete, and deletes only on a pass.
+- **No owner check, no delete.** Android and desktop do not offer the app an
+  owner check yet, and an iPhone without a passcode cannot give one: there
+  the app keeps local workspaces and says deleting needs the owner check. It
+  never falls back to deleting without one.
+- **Complete protection, checked.** At start the shell gives the local
+  directory and everything in it the complete protection class and, on a
+  phone, reads the class back. If either fails, local workspaces are
+  unavailable on that phone rather than kept unprotected, and the shell
+  tries again when the phone next unlocks (a launch while locked cannot
+  change the class). When the phone locks, the local files are closed
+  before they become unreadable, and nothing opens them again until it
+  unlocks: a request in between answers `409 storage.workspace_locked`.
+- **The app's page in the Settings app** holds preferences only, since
+  anyone with the unlocked phone can change them; no secret and no security
+  switch belongs there:
+  - Server address: the address the sign-in screen suggests. Signing in
+    still goes through the organisation's identity provider.
+  - Sync on mobile data (on by default): when off, syncing waits for a
+    network that is not metered (mobile data or a personal hotspot) and
+    the app says so. Until the phone first reports the network, it counts
+    as metered. Holding syncing is not going offline: signing in, the
+    profile watch (so lost permissions still apply) and, every 15 minutes,
+    a token refresh still run, since they are small, so a device revoked
+    while it waits is still wiped.
+  - Start in local workspace (off by default): opens the local workspace
+    opened last when the app starts with no server session.
+  - About (version and build) and Diagnostics (how many local workspaces,
+    and when a synced workspace last synced): counts and times, never
+    names, ids or anything from a workspace.
+- **Minimum iOS versions.** The app targets iOS 14 (Tauri's default
+  `bundle.iOS.minimumSystemVersion`) and the `device-system` plugin's
+  package iOS 13. Every API it uses is older: `NWPathMonitor` (iOS 12),
+  `LAContext` with `deviceOwnerAuthentication` (iOS 9), the protected-data
+  notifications (iOS 4) and Settings bundles, so no availability check is
+  needed.
 
 ## Alternatives considered
 

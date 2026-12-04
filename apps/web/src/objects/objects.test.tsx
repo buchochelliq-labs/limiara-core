@@ -4,7 +4,7 @@ import {AppShell} from '../shell/AppShell';
 import {shellFixture} from '../shell/data';
 import {createFixtureObjectsClient, createObjectsApiClient, formatValue, sourceFromApi, ObjectsApiError, quickActionFromApi, recordFromApi, type ObjectDescription, type QuickAction} from './api';
 import {AllowlistForm, allowlistChoices, AssistantAccess, AssistantPolicyForm, AssistantSwitch, indexFields, LookupFilterForm, suggestName, ValidationRules} from './ObjectManager';
-import {ArchivedNotice, archiveProblem, describeLookupRestore, RecordForm, RecordModal, RecycleBinNotice, RelatedLists, valuesToSend} from './ObjectPages';
+import {ArchivedNotice, archiveProblem, describeLookupRestore, failed, LocalUnavailable, RecordForm, RecordModal, RecycleBinNotice, RelatedLists, valuesToSend} from './ObjectPages';
 import {creatable, GlobalNew} from './GlobalNew';
 import {SharingPanel} from './SharingPanel';
 import {actionFields, actionTargets, QuickActionForm, QuickActions, targetLabel} from './QuickActions';
@@ -181,6 +181,16 @@ describe('archiving records (ADR 0035 G1)', () => {
     expect(archiveProblem(new ObjectsApiError('conflict', 'records.already_archived'), true)).toContain('changed since it was opened');
     expect(archiveProblem(new ObjectsApiError('conflict', 'records.deleted'), true)).toContain('recycle bin');
     expect(archiveProblem(new ObjectsApiError('denied'), false)).toContain('permission');
+  });
+
+  it('says what a local workspace does not serve, rather than asking for permission', async () => {
+    const refused = new ObjectsApiError('denied', 'local.unavailable');
+    expect(refused.localUnavailable).toBe(true);
+    expect(refused.message).toBe('Not available in a local workspace.');
+    expect(failed(refused)).toEqual({status: 'local'});
+    expect(failed(new ObjectsApiError('denied', 'auth.permission_denied'))).toEqual({status: 'denied'});
+    expect(renderToStaticMarkup(<LocalUnavailable />)).toContain('Not available in a local workspace');
+    await expect(createObjectsApiClient(workspace, respond(403, {code: 'local.unavailable'})).describe('custom:x')).rejects.toMatchObject({reason: 'denied', code: 'local.unavailable'});
     expect(archiveProblem(new Error('offline'), false)).toContain('could not be restored from the archive');
   });
 });

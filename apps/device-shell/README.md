@@ -104,6 +104,35 @@ workspaces"):
 Set `LIMIARA_FOOTPRINT_RECORDS` to measure another size. In the normal test
 run the same test fills 300 records, so it keeps working.
 
+After `cargo tauri ios init`, `bash ../../../scripts/ios-settings-bundle.sh`
+(from `apps/device-shell/src-tauri`) adds the app's page in the Settings app
+(`Settings.bundle`) to the generated project and runs XcodeGen again; the
+`ios` and `testflight` workflows do this and check the bundle is in the app.
+
+### Local workspaces on iOS
+
+ADR 0024, "Standalone workspaces" and "On the phone", has the design; on
+iOS:
+- The sign-in screen lists the phone's local workspaces, creates and opens
+  them. The open one shows a bar with Close and "Delete this workspace…".
+- Deleting asks for Face ID, Touch ID or the passcode every time, through
+  the system's prompt (`NSFaceIDUsageDescription` is in `Info.ios.plist`).
+  A phone without a passcode keeps its local workspaces and says why.
+- The local directory has complete file protection. At start the shell
+  sets it and, on a phone, reads it back; if that fails, local workspaces
+  are unavailable rather than unprotected. The simulator does not enforce
+  protection classes, so there the class is set but not checked. When the
+  phone locks, the local files close and stay closed until it unlocks.
+- Settings → Limiara: Server address (suggested on the sign-in screen),
+  Sync on mobile data, Start in local workspace, About and Diagnostics.
+  These are preferences only, never secrets or security switches.
+- To try it in the simulator: create a workspace, then lock the simulated
+  phone (Device → Lock) and unlock it, and turn Sync on mobile data off in
+  the Settings app. The simulator has no mobile data, so the network
+  setting can only be tested on a phone.
+- Minimum versions: the app targets iOS 14, the `device-system` plugin
+  iOS 13; every API it uses is older, so none needs an availability check.
+
 The `testflight` workflow builds the app in release mode, signs it for App
 Store distribution and uploads it to TestFlight, on a manual run or an
 `ios-v*` tag. Its secrets live in the `testflight` GitHub environment;

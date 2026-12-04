@@ -1111,6 +1111,8 @@ fn storage(error: SqliteStoreError) -> ObjectError {
         SqliteStoreError::Key => ObjectError::Conflict("storage.key_unavailable"),
         // A workspace whose file is gone, opened only if it exists.
         SqliteStoreError::Missing => ObjectError::Conflict("storage.workspace_missing"),
+        // Closed while the device is locked (ADR 0024, "On the phone").
+        SqliteStoreError::Suspended => ObjectError::Conflict("storage.workspace_locked"),
         SqliteStoreError::Io(error) => ObjectError::Database(sqlx::Error::Io(error)),
     }
 }

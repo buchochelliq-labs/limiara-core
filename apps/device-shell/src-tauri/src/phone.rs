@@ -114,7 +114,7 @@ pub fn wake_budget(received_at: f64, now: f64) -> Option<std::time::Duration> {
 pub fn finished(outcome: &Result<WakeOutcome, String>) -> Finished {
     match outcome {
         Ok(WakeOutcome::Synced) => Finished::NewData,
-        Ok(WakeOutcome::NoWorkspace | WakeOutcome::Wiped) => Finished::NoData,
+        Ok(WakeOutcome::NoWorkspace | WakeOutcome::Wiped | WakeOutcome::Held) => Finished::NoData,
         Ok(WakeOutcome::OutOfTime) | Err(_) => Finished::Failed,
     }
 }
