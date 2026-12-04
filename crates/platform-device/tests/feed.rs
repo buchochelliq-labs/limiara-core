@@ -117,6 +117,8 @@ impl AccessToken for Token {
 
 struct World {
     _directories: (tempfile::TempDir, tempfile::TempDir),
+    /// The server's and the device's workspace files.
+    files: [Arc<SqliteTenantDatabases>; 2],
     workspace: Uuid,
     member_id: Uuid,
     colleague: Uuid,
@@ -133,9 +135,11 @@ struct World {
 impl World {
     async fn new(capacity: usize) -> Self {
         let server_directory = tempfile::tempdir().expect("server dir");
-        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(Arc::new(
-            SqliteTenantDatabases::new(server_directory.path(), SQLITE_MIGRATIONS),
-        )));
+        let server_files = Arc::new(SqliteTenantDatabases::new(
+            server_directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(server_files.clone()));
         let workspace = Uuid::now_v7();
         let admin = ObjectService::new(
             store.clone(),
@@ -210,7 +214,7 @@ impl World {
             Arc::new(platform_device::MemoryKeys::new()),
         );
         let engine = ObjectService::new(
-            Arc::new(SqliteObjectStore::new(device_files)),
+            Arc::new(SqliteObjectStore::new(device_files.clone())),
             ObjectCaller::new(workspace, member_id, BTreeSet::new(), vec![role]),
         )
         .with_replica()
@@ -247,6 +251,7 @@ impl World {
         );
         Self {
             _directories: (server_directory, device_directory),
+            files: [server_files, device_files],
             workspace,
             member_id,
             colleague: Uuid::now_v7(),
@@ -262,6 +267,14 @@ impl World {
     }
 
     /// The member's engine on the server.
+    /// Closes every workspace file before the test ends, so no connection
+    /// is still closing on its own thread when the test process exits.
+    async fn finish(self) {
+        for files in &self.files {
+            files.close_all().await;
+        }
+    }
+
     fn member_on_server(&self) -> ObjectService {
         ObjectService::new(
             self.store.clone(),
@@ -500,6 +513,7 @@ async fn pulled_changes_reach_subscribers_by_id() {
     // A sync with nothing new says nothing.
     world.sync().await;
     assert_eq!(changes(&mut feed), Vec::new());
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -578,6 +592,7 @@ async fn the_members_writes_reach_subscribers_before_the_answer() {
             .all(|change| change == &upserted(ACCOUNT, &id)),
         "{pushed:?}"
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -636,6 +651,7 @@ async fn a_delete_that_wins_a_conflict_removes_the_record() {
         changes(&mut feed),
         vec![removed(&made.public_id, RemovalReason::Deleted)]
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -704,6 +720,7 @@ async fn losing_access_on_the_server_removes_records_and_objects() {
         }),
         "{events:?}"
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -731,6 +748,7 @@ async fn definitions_report_their_metadata_version() {
     // The same version again is no change.
     world.sync().await;
     assert_eq!(changes(&mut feed), Vec::new());
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -811,6 +829,7 @@ async fn a_suspended_plugin_takes_its_objects_off_the_replica() {
         "{events:?}"
     );
     assert!(world.engine.describe(TICKET).await.is_err());
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -840,6 +859,7 @@ async fn the_lease_locks_and_the_next_sync_unlocks() {
 
     world.sync().await;
     assert_eq!(changes(&mut feed), vec![ReplicaChange::WorkspaceUnlocked]);
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -889,6 +909,7 @@ async fn a_subscriber_that_falls_behind_rebuilds() {
     let b = keeping_up.try_next().expect("keeping up");
     assert_eq!(a, b);
     assert_eq!(a.change, upserted(ACCOUNT, id));
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1011,6 +1032,7 @@ async fn the_route_context_takes_only_valid_routes_for_the_replica() {
         (status, problem["code"].clone()),
         (404, json!("workspace.not_found"))
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1049,4 +1071,5 @@ async fn a_host_without_a_route_context_takes_no_route_messages() {
         )
         .await;
     assert_eq!(refused.status(), 404);
+    world.finish().await;
 }

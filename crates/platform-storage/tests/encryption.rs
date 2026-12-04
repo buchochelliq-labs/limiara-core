@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use platform_storage::keys::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 use platform_storage::sqlite::{SqliteStoreError, SqliteTenantDatabases, TenantMigration};
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, Row};
+use sqlx::{ConnectOptions, Connection, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -87,13 +87,22 @@ async fn a_workspace_file_is_unreadable_without_its_key() {
         .connect()
         .await;
     let unreadable = match plain {
-        Ok(mut connection) => sqlx::query("SELECT count(*) FROM sqlite_master")
-            .fetch_one(&mut connection)
-            .await
-            .is_err(),
+        Ok(mut connection) => {
+            let failed = sqlx::query("SELECT count(*) FROM sqlite_master")
+                .fetch_one(&mut connection)
+                .await
+                .is_err();
+            connection.close().await.expect("close");
+            failed
+        }
         Err(_) => true,
     };
     assert!(unreadable, "a plain connection read the encrypted file");
+    // Closed before the test ends, so no connection is still closing on
+    // its own thread when the test process exits.
+    for files in [&databases, &reopened, &with_wrong_key] {
+        files.close_all().await;
+    }
 }
 
 #[tokio::test]
@@ -120,6 +129,7 @@ async fn a_wipe_deletes_the_files_and_destroys_the_key() {
         .expect("count");
     assert_eq!(count, 0);
     assert!(keys.holds(tenant).await);
+    databases.close_all().await;
 }
 
 /// A keystore whose `destroy` takes a while, as a platform keystore may.
@@ -166,4 +176,5 @@ async fn a_workspace_opened_during_a_wipe_waits_for_it() {
         .await
         .expect("count");
     assert_eq!(count, 0, "the old workspace survived the wipe");
+    databases.close_all().await;
 }

@@ -127,7 +127,7 @@ impl SqliteTenantDatabases {
         // the old key while the wipe runs.
         let mut pools = self.pools.lock().await;
         if let Some(pool) = pools.remove(&tenant_id) {
-            pool.close().await;
+            close_fully(&pool).await;
         }
         let path = self.path_for(tenant_id);
         for suffix in ["", "-wal", "-shm"] {
@@ -146,6 +146,17 @@ impl SqliteTenantDatabases {
         }
         drop(pools);
         Ok(())
+    }
+
+    /// Closes every workspace's file, waiting until no connection to any of
+    /// them is left open. An app calls it before it exits, so no connection
+    /// is still closing while the process tears down. A workspace used
+    /// afterwards is opened again.
+    pub async fn close_all(&self) {
+        let mut pools = self.pools.lock().await;
+        for (_, pool) in pools.drain() {
+            close_fully(&pool).await;
+        }
     }
 
     /// The path of a workspace's file. Built from the parsed tenant id only,
@@ -196,7 +207,7 @@ impl SqliteTenantDatabases {
                 .execute(&pool)
                 .await
             {
-                pool.close().await;
+                close_fully(&pool).await;
                 return match error {
                     sqlx::Error::Database(_) => Err(SqliteStoreError::Key),
                     other => Err(other.into()),
@@ -264,6 +275,24 @@ impl SqliteTenantDatabases {
         }
         tx.commit().await?;
         Ok(())
+    }
+}
+
+/// Closes a pool and returns only once none of its connections is open.
+///
+/// sqlx 0.8's `Pool::close` can return while one connection is still open:
+/// a connection on its way back to the pool when the close starts is put
+/// among the idle ones after the close has already emptied them, and is
+/// closed only when the last handle to the pool is dropped, on its own
+/// thread. Closing again until the pool counts no connection closes those
+/// too: each later close empties the idle connections first and waits for
+/// them. sqlx 0.9 closes them in one call (docs/roadmap/README.md).
+async fn close_fully(pool: &SqlitePool) {
+    pool.close().await;
+    while pool.size() > 0 {
+        // Lets another task finish a close it is part-way through.
+        tokio::task::yield_now().await;
+        pool.close().await;
     }
 }
 
