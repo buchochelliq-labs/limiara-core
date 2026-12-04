@@ -40,7 +40,7 @@
 			<key>Title</key>
 			<string>Syncing</string>
 			<key>FooterText</key>
-			<string>When off, syncing waits for Wi-Fi or another network that is not mobile data. Signing in still works.</string>
+			<string>Syncing can wait for Wi-Fi or another network that is not mobile data, or for the phone to charge. Signing in still works, and a phone removed from the workspace is still wiped.</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -54,11 +54,21 @@
 		</dict>
 		<dict>
 			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Sync only while charging</string>
+			<key>Key</key>
+			<string>sync_only_while_charging</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
 			<string>Local workspaces</string>
 			<key>FooterText</key>
-			<string>Opens the local workspace you used last when the app starts and no one is signed in to a server.</string>
+			<string>Local workspaces live only on this iPhone, with no backup. Your name is the one a new local workspace starts with; you can change it there.</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -69,6 +79,30 @@
 			<string>start_in_local_workspace</string>
 			<key>DefaultValue</key>
 			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Remind me there is no backup</string>
+			<key>Key</key>
+			<string>remind_no_backup</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTextFieldSpecifier</string>
+			<key>Title</key>
+			<string>Your name</string>
+			<key>Key</key>
+			<string>default_owner_name</string>
+			<key>DefaultValue</key>
+			<string></string>
+			<key>AutocapitalizationType</key>
+			<string>Words</string>
+			<key>AutocorrectionType</key>
+			<string>No</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -102,7 +136,7 @@
 			<key>Title</key>
 			<string>Diagnostics</string>
 			<key>FooterText</key>
-			<string>Counts and times only: nothing from a workspace is shown here.</string>
+			<string>Counts, times and sizes only: nothing from a workspace is shown here.</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -123,6 +157,16 @@
 			<string>diagnostics_last_synced</string>
 			<key>DefaultValue</key>
 			<string>Never</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>Storage used</string>
+			<key>Key</key>
+			<string>diagnostics_storage</string>
+			<key>DefaultValue</key>
+			<string>None</string>
 		</dict>
 	</array>
 </dict>

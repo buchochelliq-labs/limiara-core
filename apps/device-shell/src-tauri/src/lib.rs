@@ -24,7 +24,7 @@ use http::{HeaderValue, Method, Request, Response, StatusCode};
 use platform_device::app::{Controller, SignInError};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub mod app;
@@ -85,7 +85,7 @@ pub struct Shell {
 }
 
 /// What the platform told the shell.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct DeviceState {
     /// The address the member set in the platform's settings, offered on
     /// the sign-in screen. Only a suggestion: signing in still goes
@@ -94,6 +94,39 @@ struct DeviceState {
     /// Why local workspaces cannot be used here, if so: on iOS, when their
     /// directory could not be given complete file protection.
     local_unavailable: Option<String>,
+    /// Remind the member, each time a local workspace opens, that it has
+    /// no backup.
+    remind_no_backup: bool,
+    /// The name the form for a new local workspace starts with.
+    default_owner_name: Option<String>,
+}
+
+impl Default for DeviceState {
+    fn default() -> Self {
+        Self {
+            suggested_address: None,
+            local_unavailable: None,
+            remind_no_backup: true,
+            default_owner_name: None,
+        }
+    }
+}
+
+/// The bytes the files under `directory` take, not following links. What
+/// cannot be read counts as nothing: it is a figure for the member, not a
+/// quota.
+pub fn storage_used(directory: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => storage_used(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map(|meta| meta.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
 }
 
 impl Shell {
@@ -140,6 +173,25 @@ impl Shell {
 
     /// Local workspaces cannot be used on this device, for `reason`: they
     /// are listed, but not created, opened or deleted.
+    /// Whether to remind the member, each time a local workspace opens,
+    /// that it has no backup.
+    pub fn remind_no_backup(&self, remind: bool) {
+        if let Ok(mut device) = self.device.write() {
+            device.remind_no_backup = remind;
+        }
+    }
+
+    /// The name the form for a new local workspace starts with, from the
+    /// platform's settings. Only a suggestion, so one the controller would
+    /// refuse (blank, too long, or with control or invisible formatting
+    /// characters) suggests nothing.
+    pub fn default_owner_name(&self, name: Option<&str>) {
+        let name = name.and_then(platform_device::app::local_name);
+        if let Ok(mut device) = self.device.write() {
+            device.default_owner_name = name;
+        }
+    }
+
     pub fn local_unavailable(&self, reason: impl Into<String>) {
         if let Ok(mut device) = self.device.write() {
             device.local_unavailable = Some(reason.into());
@@ -294,13 +346,14 @@ impl Shell {
             _ => return plain(StatusCode::METHOD_NOT_ALLOWED),
         }
         let mut status = json!(controller.status().await);
-        if let Some(address) = self
-            .device
-            .read()
-            .ok()
-            .and_then(|device| device.suggested_address.clone())
-        {
-            status["suggested_address"] = Value::String(address);
+        if let Ok(device) = self.device.read() {
+            if let Some(address) = &device.suggested_address {
+                status["suggested_address"] = Value::String(address.clone());
+            }
+            if let Some(name) = &device.default_owner_name {
+                status["default_owner_name"] = Value::String(name.clone());
+            }
+            status["remind_no_backup"] = Value::Bool(device.remind_no_backup);
         }
         json_response(StatusCode::OK, &status)
     }

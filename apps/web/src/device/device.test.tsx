@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from 'vitest';
 import {DeviceSessionView, type DeviceViewProps} from './DeviceGate';
 import {createDeviceSessionClient, DeviceSessionError, inDeviceShell, localListFromApi, statusFromApi, workspaceAddress, type DeviceStatus} from './session';
 
-const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, suggestedAddress: null, localId: null};
+const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null};
 const notebook = {id: 'l1', name: 'Notebook', ownerName: 'Ada', createdAt: '2026-12-01T09:00:00Z', openedAt: '2026-12-03T09:00:00Z'};
 const localOpen: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'};
 const ready: DeviceStatus = {...signedOut, phase: 'ready', server: 'https://limiara.example.com', workspace: 'Engines', member: 'Ada', lastSyncedAt: '2026-11-03T09:00:00Z', lease: {expiresAt: '2026-11-17T09:00:00Z', locked: false}};
@@ -135,6 +135,20 @@ describe('device sign-in', () => {
   it('says when syncing waits for Wi-Fi', () => {
     expect(render({...ready, syncHeld: true})).toContain('waiting for Wi-Fi');
     expect(render({...signedOut, phase: 'syncing', workspace: 'Engines', syncHeld: true})).toContain('Waiting for Wi-Fi');
+  });
+
+  it('says when syncing waits for power, and reads the device settings', () => {
+    expect(render({...ready, syncHeld: true, syncHeldFor: 'power'})).toContain('waiting for power');
+    expect(render({...signedOut, phase: 'syncing', workspace: 'Engines', syncHeld: true, syncHeldFor: 'power'})).toContain('Waiting for power');
+    const read = statusFromApi({phase: 'ready', sync_held: true, sync_held_for: 'power', remind_no_backup: false, default_owner_name: 'Ada Lovelace'});
+    expect(read).toMatchObject({syncHeldFor: 'power', remindNoBackup: false, defaultOwnerName: 'Ada Lovelace'});
+    // Unknown holds read as none; the reminder is on unless turned off.
+    expect(statusFromApi({sync_held_for: 'tide'})).toMatchObject({syncHeldFor: null, remindNoBackup: true, defaultOwnerName: null});
+  });
+
+  it('reminds there is no backup when a local workspace opens', () => {
+    expect(render(localOpen, {backupReminder: true})).toContain('There is no backup of this workspace');
+    expect(render(localOpen, {backupReminder: false})).not.toContain('There is no backup of this workspace');
   });
 
   it('reads and drives local workspaces through the shell', async () => {

@@ -471,3 +471,43 @@ async fn only_mobile_data_with_the_preference_off_holds_syncing() {
     controller.set_sync_on_mobile_data(true);
     assert!(controller.sync_allowed());
 }
+
+/// With syncing only while charging, a device on battery holds syncing,
+/// and the status says what it waits for; mobile data is named first.
+#[tokio::test]
+async fn syncing_only_while_charging_waits_for_power() {
+    use platform_device::app::SyncHold;
+    let directory = tempfile::tempdir().expect("dir");
+    let (controller, _) = controller(
+        directory.path(),
+        stored("http://127.0.0.1:1".into(), Uuid::now_v7()),
+    )
+    .await;
+    // Devices that never report power count as charging.
+    controller.set_sync_only_while_charging(true);
+    assert!(controller.sync_allowed());
+    controller.set_power(false);
+    assert!(!controller.sync_allowed());
+    controller.resume().await;
+    let status = controller.status().await;
+    assert!(status.sync_held);
+    assert_eq!(status.sync_held_for, Some(SyncHold::Power));
+
+    controller.set_sync_on_mobile_data(false);
+    controller.set_network(true);
+    assert_eq!(
+        controller.status().await.sync_held_for,
+        Some(SyncHold::MobileData)
+    );
+    controller.set_network(false);
+    controller.set_power(true);
+    assert!(controller.sync_allowed());
+    assert_eq!(controller.status().await.sync_held_for, None);
+    controller.set_power(false);
+    assert_eq!(
+        controller.wake(Duration::from_secs(1)).await,
+        Ok(platform_device::app::WakeOutcome::Held)
+    );
+    controller.set_sync_only_while_charging(false);
+    assert!(controller.sync_allowed());
+}

@@ -40,6 +40,9 @@ export type DeviceViewProps = {
   creatingLocal?: boolean;
   /** The local workspace whose delete is being confirmed. */
   confirmingDelete?: string;
+  /** Show the reminder that a local workspace has no backup. */
+  backupReminder?: boolean;
+  onDismissReminder?: () => void;
   onLocalNameChange?: (name: string) => void;
   onLocalOwnerChange?: (name: string) => void;
   onStartCreating?: () => void;
@@ -80,7 +83,11 @@ export function DeviceSessionView(props: DeviceViewProps) {
         <h1 id="device-gate-title">Bringing {status.workspace ?? 'your workspace'} to this device</h1>
         <p>Signed in{status.member ? ` as ${status.member}` : ''}. The first sync copies the records you can see, so you can keep working offline.</p>
         {status.syncHeld
-          ? <Alert variant="info" title="Waiting for Wi-Fi">Syncing on mobile data is off in this app's settings. The first sync starts on another network.</Alert>
+          ? <Alert variant="info" title={status.syncHeldFor === 'power' ? 'Waiting for power' : 'Waiting for Wi-Fi'}>
+              {status.syncHeldFor === 'power'
+                ? 'Syncing only while charging is on in this app’s settings. The first sync starts once the device is charging.'
+                : 'Syncing on mobile data is off in this app’s settings. The first sync starts on another network.'}
+            </Alert>
           : <progress aria-label="First sync in progress" />}
         {status.syncError && <Alert variant="warning" title="The server could not be reached">The app keeps trying. {status.syncError}</Alert>}
       </>}
@@ -171,10 +178,14 @@ function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string; busy?
 }
 
 /** The bar above a local workspace: close it, or delete it after the device's owner check. */
-function LocalBar({status, busy, locals, localError, confirmingDelete, onKeep, onSignOut, onAskDelete, onDeleteLocal}: DeviceViewProps) {
+function LocalBar({status, busy, locals, localError, confirmingDelete, backupReminder, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder}: DeviceViewProps) {
   const id = status.localId;
   return <div className="device-bar" role="region" aria-label="This device">
     <p className="device-bar__summary"><strong>{status.workspace ?? 'Workspace'}</strong> · local workspace, only on this device</p>
+    {backupReminder && <Alert variant="warning" title="There is no backup of this workspace">
+      It lives only on this device: if the device is lost, reset or replaced, the workspace is gone. You can turn this reminder off in the app’s settings.
+      {' '}<Button size="small" variant="secondary" onClick={onDismissReminder}>OK</Button>
+    </Alert>}
     {localError && <p className="device-gate__error" role="alert">{localError}</p>}
     {id && confirmingDelete === id
       ? <DeleteConfirmation name={status.workspace ?? 'this workspace'} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
@@ -195,7 +206,9 @@ function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), onAskSign
     <p className="device-bar__summary">
       <strong>{status.workspace ?? 'Workspace'}</strong>
       {demo ? ' · demonstration, nothing is saved' : status.syncHeld
-        ? ' · waiting for Wi-Fi, syncing on mobile data is off in settings'
+        ? status.syncHeldFor === 'power'
+          ? ' · waiting for power, syncing only while charging in settings'
+          : ' · waiting for Wi-Fi, syncing on mobile data is off in settings'
         : status.syncError
         ? ' · offline, changes sync when you reconnect'
         : status.lastSyncedAt ? ` · synced ${when(status.lastSyncedAt)}` : ' · syncing'}
@@ -224,7 +237,7 @@ function localMessage(error: DeviceSessionError): string {
   }
 }
 
-const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, suggestedAddress: null, localId: null};
+const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null};
 
 /**
  * Shows the app's sign-in until a workspace is open on the device, then the
@@ -244,6 +257,9 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
   const [localError, setLocalError] = useState<string>();
   const [creatingLocal, setCreatingLocal] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState<string>();
+  // The local workspace whose no-backup reminder was dismissed: each
+  // opening shows it again.
+  const [reminded, setReminded] = useState<string | null>(null);
   const suggested = useRef(false);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -267,10 +283,15 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     if (suggested.current || !status) return;
     suggested.current = true;
     if (status.suggestedAddress) setAddress(current => current || status.suggestedAddress || '');
+    if (status.defaultOwnerName) setLocalOwner(current => current || status.defaultOwnerName || '');
   }, [status]);
 
   // The local workspaces, read on the sign-in screen and under a local workspace.
   const phase = status?.phase;
+  // Closing the workspace forgets the dismissal, so the next opening reminds again.
+  useEffect(() => {
+    if (phase !== 'local') setReminded(null);
+  }, [phase]);
   const readLocals = useCallback(async (signal?: AbortSignal) => {
     try {
       setLocals(await client.localWorkspaces(signal));
@@ -351,6 +372,8 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     onSignOut={() => void run(() => client.signOut())}
     locals={locals} localName={localName} localOwner={localOwner} localError={localError}
     creatingLocal={creatingLocal} confirmingDelete={confirmingDelete}
+    backupReminder={status.phase === 'local' && status.remindNoBackup && reminded !== status.localId}
+    onDismissReminder={() => setReminded(status.localId)}
     onLocalNameChange={setLocalName} onLocalOwnerChange={setLocalOwner}
     onStartCreating={() => { setLocalError(undefined); setCreatingLocal(true); }}
     onStopCreating={() => { setLocalError(undefined); setCreatingLocal(false); }}

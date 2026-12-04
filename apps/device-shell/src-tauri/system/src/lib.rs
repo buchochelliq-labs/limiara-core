@@ -7,8 +7,8 @@
 //! - gives a directory complete file protection, so its files cannot be
 //!   read while the phone is locked;
 //! - reports, through [`System::next`], whether the network is metered,
-//!   when protected files become unreadable and readable again, and when
-//!   the app's settings change;
+//!   whether the phone is charging, when protected files become unreadable
+//!   and readable again, and when the app's settings change;
 //! - reads the app's settings, which the Settings app shows from the
 //!   app's Settings bundle;
 //! - writes the diagnostics the Settings app shows: counts and times,
@@ -48,6 +48,16 @@ pub struct Preferences {
     /// Open the local workspace used last when the app starts.
     #[serde(default)]
     pub start_in_local_workspace: bool,
+    /// Sync only while the phone is charging.
+    #[serde(default)]
+    pub sync_only_while_charging: bool,
+    /// Remind the member, each time a local workspace opens, that it has
+    /// no backup.
+    #[serde(default = "yes")]
+    pub remind_no_backup: bool,
+    /// The name the form for a new local workspace starts with.
+    #[serde(default)]
+    pub default_owner_name: Option<String>,
 }
 
 fn yes() -> bool {
@@ -60,6 +70,9 @@ impl Default for Preferences {
             server_address: None,
             sync_on_mobile_data: true,
             start_in_local_workspace: false,
+            sync_only_while_charging: false,
+            remind_no_backup: true,
+            default_owner_name: None,
         }
     }
 }
@@ -71,6 +84,8 @@ pub enum Event {
     /// The network changed: `metered` is mobile data or a personal
     /// hotspot.
     Network { metered: bool },
+    /// The phone started or stopped charging (charging or full).
+    Power { charging: bool },
     /// Files under complete protection became unreadable (the phone is
     /// locking) or readable again.
     ProtectedData { available: bool },
@@ -98,6 +113,8 @@ pub struct Diagnostics {
     pub local_workspaces: usize,
     /// When a synced workspace last synced, in RFC 3339, if one is open.
     pub last_synced_at: Option<String>,
+    /// The bytes the app's workspaces take on the phone, synced and local.
+    pub storage_bytes: u64,
 }
 
 #[cfg(target_os = "ios")]
@@ -237,6 +254,10 @@ mod tests {
             Some(Event::Network { metered: true })
         );
         assert_eq!(
+            serde_json::from_value::<Event>(json!({"kind": "power", "charging": false})).ok(),
+            Some(Event::Power { charging: false })
+        );
+        assert_eq!(
             serde_json::from_value::<Event>(json!({"kind": "protected_data", "available": false}))
                 .ok(),
             Some(Event::ProtectedData { available: false })
@@ -247,12 +268,18 @@ mod tests {
                 "server_address": "https://limiara.example/workspaces/1",
                 "sync_on_mobile_data": false,
                 "start_in_local_workspace": true,
+                "sync_only_while_charging": true,
+                "remind_no_backup": false,
+                "default_owner_name": "Ada Lovelace",
             }))
             .ok(),
             Some(Event::Preferences(Preferences {
                 server_address: Some("https://limiara.example/workspaces/1".into()),
                 sync_on_mobile_data: false,
                 start_in_local_workspace: true,
+                sync_only_while_charging: true,
+                remind_no_backup: false,
+                default_owner_name: Some("Ada Lovelace".into()),
             }))
         );
     }
@@ -264,6 +291,8 @@ mod tests {
             Some(Preferences::default())
         );
         assert!(Preferences::default().sync_on_mobile_data);
+        assert!(Preferences::default().remind_no_backup);
+        assert!(!Preferences::default().sync_only_while_charging);
     }
 
     #[test]

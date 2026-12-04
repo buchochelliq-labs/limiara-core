@@ -164,9 +164,14 @@ impl crate::local::OwnerCheck for PhoneOwnerCheck {
 }
 
 /// Writes the diagnostics the Settings app shows: how many local
-/// workspaces there are and when a synced one last synced.
+/// workspaces there are, when a synced one last synced, and how much the
+/// workspaces under `workspaces` take on the phone.
 #[cfg(target_os = "ios")]
-fn report_diagnostics(system: &device_system::System<tauri::Wry>, controller: &Controller) {
+fn report_diagnostics(
+    system: &device_system::System<tauri::Wry>,
+    controller: &Controller,
+    workspaces: &std::path::Path,
+) {
     let (count, status) = tauri::async_runtime::block_on(async {
         (
             controller
@@ -180,7 +185,23 @@ fn report_diagnostics(system: &device_system::System<tauri::Wry>, controller: &C
     let _ = system.report(&device_system::Diagnostics {
         local_workspaces: count,
         last_synced_at: status.last_synced_at.map(|at| at.to_rfc3339()),
+        storage_bytes: crate::storage_used(workspaces),
     });
+}
+
+/// The member's settings that the controller applies: when syncing waits.
+#[cfg(target_os = "ios")]
+fn apply_sync_preferences(controller: &Controller, preferences: &device_system::Preferences) {
+    controller.set_sync_on_mobile_data(preferences.sync_on_mobile_data);
+    controller.set_sync_only_while_charging(preferences.sync_only_while_charging);
+}
+
+/// The member's settings that the app's screens show.
+#[cfg(target_os = "ios")]
+fn apply_shell_preferences(shell: &Shell, preferences: &device_system::Preferences) {
+    shell.suggest_address(preferences.server_address.as_deref());
+    shell.remind_no_backup(preferences.remind_no_backup);
+    shell.default_owner_name(preferences.default_owner_name.as_deref());
 }
 
 /// The local workspaces' directory gets complete file protection (ADR
@@ -203,7 +224,12 @@ fn protect_local(system: &device_system::System<tauri::Wry>, directory: &str) ->
 /// unlocks) and changed settings. An error is logged and the thread waits
 /// and asks again: it must not stop, or locking would leave files open.
 #[cfg(target_os = "ios")]
-fn follow_system(system: device_system::System<tauri::Wry>, shell: Shell, local: String) {
+fn follow_system(
+    system: device_system::System<tauri::Wry>,
+    shell: Shell,
+    local: String,
+    workspaces: std::path::PathBuf,
+) {
     use device_system::Event;
     let follow = move || {
         let mut delay = std::time::Duration::from_millis(250);
@@ -211,9 +237,10 @@ fn follow_system(system: device_system::System<tauri::Wry>, shell: Shell, local:
             let controller = shell.controller().clone();
             match system.next() {
                 Ok(Event::Network { metered }) => controller.set_network(metered),
+                Ok(Event::Power { charging }) => controller.set_power(charging),
                 Ok(Event::ProtectedData { available: false }) => {
                     tauri::async_runtime::block_on(controller.suspend_local());
-                    report_diagnostics(&system, &controller);
+                    report_diagnostics(&system, &controller, &workspaces);
                 }
                 Ok(Event::ProtectedData { available: true }) => {
                     tauri::async_runtime::block_on(controller.resume_local());
@@ -227,8 +254,8 @@ fn follow_system(system: device_system::System<tauri::Wry>, shell: Shell, local:
                     }
                 }
                 Ok(Event::Preferences(preferences)) => {
-                    controller.set_sync_on_mobile_data(preferences.sync_on_mobile_data);
-                    shell.suggest_address(preferences.server_address.as_deref());
+                    apply_sync_preferences(&controller, &preferences);
+                    apply_shell_preferences(&shell, &preferences);
                 }
                 Err(error) => {
                     eprintln!("the system plugin's events: {error}");
@@ -485,11 +512,14 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 .unwrap_or_default();
             #[cfg(target_os = "ios")]
             {
-                controller.set_sync_on_mobile_data(preferences.sync_on_mobile_data);
-                // Metered until the phone reports the network, which it
-                // does as soon as the system plugin follows it: a start on
-                // mobile data does not sync first.
+                apply_sync_preferences(&controller, &preferences);
+                // Metered and on battery until the phone reports the
+                // network and power, which it does as soon as the system
+                // plugin follows them: a start on mobile data, or on
+                // battery with syncing only while charging, does not sync
+                // first.
                 controller.set_network(true);
+                controller.set_power(false);
             }
             // Reopens a signed-in workspace before any network.
             tauri::async_runtime::block_on(controller.resume());
@@ -507,22 +537,25 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 if let Some(reason) = local_unavailable {
                     opened.local_unavailable(reason);
                 }
-                opened.suggest_address(preferences.server_address.as_deref());
+                apply_shell_preferences(&opened, &preferences);
+                let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {
                         let listener = system.clone();
                         let controller = opened.controller().clone();
-                        report_diagnostics(&system, &controller);
+                        report_diagnostics(&system, &controller, &workspaces);
+                        let reported = workspaces.clone();
                         let opened = opened
                             .with_owner_check(Arc::new(PhoneOwnerCheck(system.clone())))
                             .on_local_change(Arc::new(move || {
                                 let listener = listener.clone();
                                 let controller = controller.clone();
+                                let reported = reported.clone();
                                 let _ = tauri::async_runtime::spawn_blocking(move || {
-                                    report_diagnostics(&listener, &controller)
+                                    report_diagnostics(&listener, &controller, &reported)
                                 });
                             }));
-                        follow_system(system, opened.clone(), local_directory);
+                        follow_system(system, opened.clone(), local_directory, workspaces);
                         opened
                     }
                     None => opened,
