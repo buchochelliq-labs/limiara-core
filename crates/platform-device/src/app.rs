@@ -37,7 +37,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use platform_objects::store::sqlite::SqliteObjectStore;
 use platform_objects::{MutationContext, ObjectCaller, ObjectService, ObjectStore};
-use platform_storage::sqlite::SqliteTenantDatabases;
+use platform_storage::sqlite::{SqliteStoreError, SqliteTenantDatabases};
 pub use platform_sync::PushProvider;
 use platform_sync::{
     AuthError, DeviceSession, HttpTransport, Registration, SignIn, SyncClient, SyncError,
@@ -438,6 +438,8 @@ pub enum LocalError {
     InvalidOwnerName,
     #[error("there is no such local workspace on this device")]
     NotFound,
+    #[error("this workspace's files are no longer on this device")]
+    Missing,
     #[error("the device's storage is unavailable: {0}")]
     Storage(String),
 }
@@ -450,6 +452,7 @@ impl LocalError {
             Self::InvalidName => "local.name_invalid",
             Self::InvalidOwnerName => "local.owner_name_invalid",
             Self::NotFound => "local.not_found",
+            Self::Missing => "local.files_missing",
             Self::Storage(_) => "local.storage_unavailable",
         }
     }
@@ -612,6 +615,13 @@ pub struct Controller {
     local_ids: Mutex<Vec<Uuid>>,
     /// The open local workspace's id and files.
     local_open: tokio::sync::Mutex<Option<(Uuid, Arc<SqliteTenantDatabases>)>>,
+    /// The local workspaces' files: one instance for every open and wipe,
+    /// so a wipe also closes what a request still in flight reopened. It
+    /// opens only files that exist, and never makes a key.
+    local_files: Arc<SqliteTenantDatabases>,
+    /// Counts sign-in attempts, so a finished or cancelled one cannot
+    /// reset what came after it.
+    sign_in_attempt: AtomicU64,
 }
 
 /// What a background wake did ([`Controller::wake`]).
@@ -650,8 +660,17 @@ impl Controller {
         settings: AppSettings,
         services: Services,
     ) -> Arc<Self> {
+        let directory = directory.into();
+        let local_files = Arc::new(
+            SqliteTenantDatabases::new(
+                directory.join(LOCAL_DIRECTORY),
+                platform_objects::store::sqlite::SQLITE_MIGRATIONS,
+            )
+            .with_keys(Arc::new(ExistingKeys(services.local_keys.clone())))
+            .existing_only(),
+        );
         Arc::new(Self {
-            directory: directory.into(),
+            directory,
             services,
             status: Mutex::new(Status::default()),
             bridge: RwLock::new(None),
@@ -663,6 +682,8 @@ impl Controller {
             push: Mutex::new(None),
             local_ids: Mutex::new(Vec::new()),
             local_open: tokio::sync::Mutex::new(None),
+            local_files,
+            sign_in_attempt: AtomicU64::new(0),
             local: LocalServices::with_assistant(
                 crate::feed::ReplicaFeed::default(),
                 crate::route::RouteContext::default(),
@@ -877,13 +898,25 @@ impl Controller {
                 ..Status::default()
             };
         }
+        let number = self.sign_in_attempt.fetch_add(1, Ordering::SeqCst) + 1;
         let controller = self.clone();
         *attempt = Some(tokio::spawn(async move {
             if let Err(notice) = controller.sign_in(server, workspace).await {
-                controller.signed_out(Some(notice));
+                controller.sign_in_failed(number, notice);
             }
         }));
         Ok(())
+    }
+
+    /// Back to the sign-in screen with `notice`, only if attempt `number`
+    /// is still the one under way: cancelling one does not always stop it
+    /// at once, and what the member did since must stand.
+    fn sign_in_failed(&self, number: u64, notice: String) {
+        if self.sign_in_attempt.load(Ordering::SeqCst) == number
+            && matches!(self.phase(), Phase::Browser | Phase::Syncing)
+        {
+            self.signed_out(Some(notice));
+        }
     }
 
     /// Stops a sign-in that is waiting for the browser.
@@ -891,6 +924,7 @@ impl Controller {
         if !matches!(self.phase(), Phase::Browser) {
             return;
         }
+        self.sign_in_attempt.fetch_add(1, Ordering::SeqCst);
         if let Some(attempt) = self
             .attempt
             .lock()
@@ -940,17 +974,17 @@ impl Controller {
             .map_err(|error| message(&error))?;
         // The list read again, in case it changed while the browser was
         // open: a server never gets a local workspace's id.
-        if self
-            .services
-            .local_workspaces
-            .load()
-            .await
-            .map_err(|error| format!("The device's storage is unavailable ({error})."))?
-            .iter()
-            .any(|local| local.id == workspace || local.id == profile.workspace.id)
-        {
+        let refused = match self.services.local_workspaces.load().await {
+            Ok(locals) => locals
+                .iter()
+                .any(|local| local.id == workspace || local.id == profile.workspace.id)
+                .then(|| SignInError::LocalWorkspace.to_string()),
+            Err(error) => Some(format!("The device's storage is unavailable ({error}).")),
+        };
+        if let Some(notice) = refused {
+            // Nothing is kept, so the server forgets the device too.
             let _ = client.sign_out(&tokens.access_token, workspace).await;
-            return Err(SignInError::LocalWorkspace.to_string());
+            return Err(notice);
         }
         let stored = StoredSession {
             server: server.clone(),
@@ -1445,11 +1479,11 @@ impl Controller {
         self.cancel_sign_in();
         let active = self.active.lock().await.take();
         let Some(mut active) = active else {
-            match self.phase() {
-                Phase::Demo => self.signed_out(None),
-                Phase::Local => self.close_local().await,
-                _ => {}
+            if self.phase() == Phase::Demo {
+                self.signed_out(None);
             }
+            // Whatever the phase says, an open local workspace is closed.
+            self.close_local().await;
             return;
         };
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -1510,10 +1544,7 @@ impl Controller {
     // a list without the other's workspace.
 
     fn local_files(&self) -> Arc<SqliteTenantDatabases> {
-        device_databases(
-            self.directory.join(LOCAL_DIRECTORY),
-            Arc::new(ExistingKeys(self.services.local_keys.clone())),
-        )
+        self.local_files.clone()
     }
 
     fn is_local(&self, workspace: Uuid) -> bool {
@@ -1600,9 +1631,15 @@ impl Controller {
             .create(id)
             .await
             .map_err(|error| LocalError::Storage(error.to_string()))?;
+        // Then its file, the only place one is ever made.
+        let files = self.local_files();
+        if let Err(error) = files.create(id).await {
+            let _ = files.wipe(id).await;
+            return Err(LocalError::Storage(error.to_string()));
+        }
         workspaces.push(workspace.clone());
         if let Err(error) = self.save_local_list(&workspaces).await {
-            let _ = self.services.local_keys.destroy(id).await;
+            let _ = files.wipe(id).await;
             return Err(error);
         }
         self.open_locked(&mut open, &workspace).await?;
@@ -1640,11 +1677,15 @@ impl Controller {
         }
         let files = self.local_files();
         // The file is opened now, so a key or storage problem shows here
-        // rather than on the first page. A missing key is never made.
+        // rather than on the first page. A missing key or file is never
+        // made: an empty workspace must not stand in for the member's.
         if let Err(error) = files.pool(workspace.id).await {
             files.close_all().await;
             self.signed_out(None);
-            return Err(LocalError::Storage(error.to_string()));
+            return Err(match error {
+                SqliteStoreError::Missing => LocalError::Missing,
+                other => LocalError::Storage(other.to_string()),
+            });
         }
         let host = DeviceHost::standalone(
             Arc::new(SqliteObjectStore::new(files.clone())),
@@ -2038,6 +2079,55 @@ mod tests {
         assert!(controller.bridge().is_some(), "the replica opens offline");
         assert!(keys.holds(workspace));
         (controller, keys)
+    }
+
+    /// A signed-out controller with no replica.
+    fn signed_out_controller(directory: &std::path::Path) -> Arc<Controller> {
+        Controller::new(
+            directory,
+            AppSettings {
+                redirect_uri: "http://127.0.0.1:47185/callback".into(),
+                device_name: "Test".into(),
+                platform: "ios".into(),
+            },
+            Services {
+                vault: Arc::new(MemoryVault::default()),
+                keys: Arc::new(HeldKeys::default()),
+                local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
+                local_keys: Arc::new(MemoryLocalKeys::default()),
+                browser: Arc::new(NoBrowser),
+                redirects: Arc::new(
+                    LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
+                ),
+            },
+        )
+    }
+
+    /// A cancelled sign-in can still fail after the member opened a local
+    /// workspace; its failure must not take the workspace's place.
+    #[tokio::test]
+    async fn a_stale_sign_in_cannot_close_a_local_workspace() {
+        let directory = tempfile::tempdir().expect("dir");
+        let controller = signed_out_controller(directory.path());
+        controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        // An attempt numbered before the current one, and the current one
+        // while no sign-in is under way.
+        controller.sign_in_failed(0, "late".into());
+        let current = controller.sign_in_attempt.load(Ordering::SeqCst);
+        controller.sign_in_failed(current, "late".into());
+        assert_eq!(controller.phase(), Phase::Local);
+        assert!(controller.bridge().is_some());
+        assert!(controller.local_open.lock().await.is_some());
+
+        // And should the phase be lost all the same, sign-out still closes
+        // the workspace, so the device is never stuck busy.
+        controller.update(|status| *status = Status::default());
+        controller.sign_out().await;
+        assert!(controller.local_open.lock().await.is_none());
+        assert!(controller.create_local("Another", "Ada").await.is_ok());
     }
 
     /// What of the workspace is left on disk.

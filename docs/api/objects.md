@@ -1594,17 +1594,20 @@ workspaces. This is not part of the HTTP API.
 - **Names:** workspace and owner names are 1 to 80 characters, without
   control characters or invisible formatting characters (zero-width and
   bidirectional controls), so a name cannot pass for another.
-- **Keys:** a workspace's key is made only when the workspace is created.
-  Opening a workspace whose key is gone fails with
-  `local.storage_unavailable` and never starts an empty database in its
-  place.
+- **Keys and files:** a workspace's key and file are made only when the
+  workspace is created. Opening one whose file is gone (a phone restored
+  without the app's files keeps its keychain) fails with
+  `local.files_missing`; one whose key is gone fails with
+  `local.storage_unavailable`. Neither starts an empty database in its
+  place, and the workspace can still be deleted.
 - **One at a time:** creating, opening, closing and deleting are
   serialised. A delete holds the workspace until its files and key are gone,
   and signing in or opening the demonstration answers `local.busy` while
   a local workspace is open or changing.
 - **Error codes:** `local.busy`, `local.name_invalid`,
-  `local.owner_name_invalid`, `local.not_found` and
-  `local.storage_unavailable`.
+  `local.owner_name_invalid`, `local.not_found`, `local.files_missing` and
+  `local.storage_unavailable`. A request that reaches a workspace whose
+  file is gone answers `409 storage.workspace_missing`.
 
 ## Events and audit
 

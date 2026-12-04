@@ -85,6 +85,10 @@ pub enum SqliteStoreError {
     /// The workspace's key could not be had, or does not open its file.
     #[error("the workspace file cannot be opened with its key")]
     Key,
+    /// The workspace's file is not there, and these databases only open
+    /// files that exist ([`SqliteTenantDatabases::existing_only`]).
+    #[error("the workspace file is missing")]
+    Missing,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -95,6 +99,8 @@ pub struct SqliteTenantDatabases {
     migrations: Vec<TenantMigration>,
     pools: Mutex<HashMap<Uuid, SqlitePool>>,
     keys: Option<Arc<dyn DatabaseKeys>>,
+    /// Whether [`SqliteTenantDatabases::pool`] makes a missing file.
+    create_missing: bool,
 }
 
 impl SqliteTenantDatabases {
@@ -108,7 +114,16 @@ impl SqliteTenantDatabases {
             migrations: all,
             pools: Mutex::new(HashMap::new()),
             keys: None,
+            create_missing: true,
         }
+    }
+
+    /// Opens only files that already exist: a missing one fails with
+    /// [`SqliteStoreError::Missing`] rather than starting an empty
+    /// database in its place. [`SqliteTenantDatabases::create`] makes one.
+    pub fn existing_only(mut self) -> Self {
+        self.create_missing = false;
+        self
     }
 
     /// Encrypts every workspace file with SQLCipher, keyed by `keys`
@@ -179,14 +194,30 @@ impl SqliteTenantDatabases {
 
     /// The migrated pool for one workspace.
     pub async fn pool(&self, tenant_id: Uuid) -> Result<SqlitePool, SqliteStoreError> {
+        self.open(tenant_id, self.create_missing).await
+    }
+
+    /// Makes a workspace's file, or opens it if it is already there, and
+    /// returns its migrated pool, whether or not these databases are
+    /// [`existing_only`](SqliteTenantDatabases::existing_only).
+    pub async fn create(&self, tenant_id: Uuid) -> Result<SqlitePool, SqliteStoreError> {
+        self.open(tenant_id, true).await
+    }
+
+    async fn open(&self, tenant_id: Uuid, create: bool) -> Result<SqlitePool, SqliteStoreError> {
         let mut pools = self.pools.lock().await;
         if let Some(pool) = pools.get(&tenant_id) {
             return Ok(pool.clone());
         }
+        let path = self.path_for(tenant_id);
+        // Checked while holding the pools, which a wipe holds too.
+        if !create && !path.is_file() {
+            return Err(SqliteStoreError::Missing);
+        }
         std::fs::create_dir_all(&self.directory).map_err(sqlx::Error::Io)?;
         let mut options = SqliteConnectOptions::from_str("sqlite://")?
-            .filename(self.path_for(tenant_id))
-            .create_if_missing(true)
+            .filename(path)
+            .create_if_missing(create)
             .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5));

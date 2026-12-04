@@ -148,6 +148,15 @@ async fn call(
     body: Option<Value>,
 ) -> (u16, Value) {
     let bridge = controller.bridge().expect("a workspace is open");
+    call_bridge(&bridge, method, path, body).await
+}
+
+async fn call_bridge(
+    bridge: &platform_device::Bridge,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
     let mut request = http::Request::builder().method(method).uri(path);
     let bytes = match body {
         Some(body) => {
@@ -533,10 +542,11 @@ async fn a_half_finished_delete_cannot_be_reopened_empty() {
         Err(LocalError::Storage(_))
     ));
     assert!(!phone.local_keys.holds(local.id));
-    // Still listed, but it does not open as a new, empty workspace.
+    // Still listed, but it does not open as a new, empty workspace: its
+    // file is gone, and so is its key.
     assert!(matches!(
         controller.open_local(local.id).await,
-        Err(LocalError::Storage(_))
+        Err(LocalError::Missing | LocalError::Storage(_))
     ));
     assert_eq!(controller.status().await.phase, Phase::SignedOut);
     assert!(!phone.local_keys.holds(local.id), "a key was made again");
@@ -579,4 +589,64 @@ async fn names_cannot_hide_characters() {
         .await
         .expect("list")
         .is_empty());
+}
+
+/// A phone restored without the app's files keeps its keychain: the list
+/// and the key are there, the file is not. Opening must say so rather than
+/// show an empty workspace under the member's name.
+#[tokio::test]
+async fn a_workspace_whose_files_are_gone_is_not_replaced_by_an_empty_one() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    define_and_save(&controller, local.id).await;
+    controller.close_local().await;
+    for file in phone.local_files(local.id) {
+        std::fs::remove_file(file).expect("removed");
+    }
+
+    let controller = phone.launch().await;
+    assert_eq!(
+        controller.open_local(local.id).await,
+        Err(LocalError::Missing)
+    );
+    assert_eq!(LocalError::Missing.code(), "local.files_missing");
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
+    assert!(controller.bridge().is_none());
+    assert!(phone.local_files(local.id).is_empty(), "a file was made");
+
+    // It can still be deleted, which takes its key.
+    controller.delete_local(local.id).await.expect("deleted");
+    assert!(phone.local_keys.is_empty());
+}
+
+/// A request already holding the bridge when the workspace closes reopens
+/// its file; the delete that follows must still close and remove it, and
+/// that bridge must reach nothing afterwards.
+#[tokio::test]
+async fn a_bridge_kept_past_a_delete_reaches_nothing() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let record = define_and_save(&controller, local.id).await;
+    let kept = controller.bridge().expect("open");
+    let path = format!(
+        "/api/v1/workspaces/{}/objects/custom:note/records/{record}",
+        local.id
+    );
+    controller.close_local().await;
+    let (status, _) = call_bridge(&kept, "GET", &path, None).await;
+    assert_eq!(status, 200, "a closed workspace's file stays readable");
+
+    controller.delete_local(local.id).await.expect("deleted");
+    let (status, body) = call_bridge(&kept, "GET", &path, None).await;
+    assert_ne!(status, 200, "the deleted workspace answered: {body}");
+    assert!(phone.local_files(local.id).is_empty(), "files were left");
+    assert!(phone.local_keys.is_empty());
 }

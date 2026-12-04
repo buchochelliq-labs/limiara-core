@@ -205,8 +205,9 @@ fn storage(error: SqliteStoreError) -> ContactsError {
     match error {
         SqliteStoreError::Database(error) => ContactsError::Database(error),
         SqliteStoreError::MigrationDrift { .. } => ContactsError::Invariant,
-        // Contacts does not run on an encrypted device file yet.
-        SqliteStoreError::Key => ContactsError::Invariant,
+        // Contacts does not run on an encrypted or existing-only device
+        // file yet.
+        SqliteStoreError::Key | SqliteStoreError::Missing => ContactsError::Invariant,
         SqliteStoreError::Io(error) => ContactsError::Database(sqlx::Error::Io(error)),
     }
 }

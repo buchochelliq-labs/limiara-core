@@ -240,7 +240,9 @@ pub(crate) fn issue_message(issue: &Issue, label: &str) -> String {
 pub(crate) fn from_problem(problem: &Problem, label: &dyn Fn(&str) -> String) -> AssistantError {
     let code = match (problem.status, problem.code.as_str()) {
         (_, "sync.lease_expired") => AssistantCode::Locked,
-        (_, "storage.key_unavailable" | "platform.unavailable") => AssistantCode::Unavailable,
+        (_, "storage.key_unavailable" | "storage.workspace_missing" | "platform.unavailable") => {
+            AssistantCode::Unavailable
+        }
         (_, "workspace.not_found") => AssistantCode::SignedOut,
         (_, "assistant.not_allowed") => AssistantCode::NotAllowed,
         (_, "records.version_conflict") => AssistantCode::ConfirmationStale,
@@ -306,6 +308,7 @@ mod tests {
         for (status, code, expected) in [
             (409, "sync.lease_expired", AssistantCode::Locked),
             (409, "storage.key_unavailable", AssistantCode::Unavailable),
+            (409, "storage.workspace_missing", AssistantCode::Unavailable),
             (503, "platform.unavailable", AssistantCode::Unavailable),
             (404, "resource.unavailable", AssistantCode::NotFound),
             (403, "auth.permission_denied", AssistantCode::NotPermitted),

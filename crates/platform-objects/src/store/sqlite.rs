@@ -1109,6 +1109,8 @@ fn storage(error: SqliteStoreError) -> ObjectError {
         // The device keystore is locked or holds another key: the replica
         // cannot be opened until it unlocks (ADR 0024, "Encryption at rest").
         SqliteStoreError::Key => ObjectError::Conflict("storage.key_unavailable"),
+        // A workspace whose file is gone, opened only if it exists.
+        SqliteStoreError::Missing => ObjectError::Conflict("storage.workspace_missing"),
         SqliteStoreError::Io(error) => ObjectError::Database(sqlx::Error::Io(error)),
     }
 }
