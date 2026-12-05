@@ -110,7 +110,8 @@ pub struct AllowlistJoined {
 pub struct ObjectsWoken {
     /// The objects woken; empty when every one was already awake.
     pub objects: Vec<String>,
-    /// The allowlist entries other plugins named for them, joined now.
+    /// Waiting allowlist entries that joined as they came into service:
+    /// those naming them, and any other that now fits.
     pub joined: Vec<AllowlistJoined>,
 }
 
@@ -695,9 +696,9 @@ impl ObjectService {
     /// with the plugin's other objects. Only a plugin installer for
     /// `plugin_id` may, and the kernel does so only while the plugin is
     /// enabled. Objects already awake are left alone; an object the plugin
-    /// does not own is refused. Returns the objects woken and the
-    /// allowlist entries other plugins named for them that joined their
-    /// fields as they came into service (ADR 0035 G18).
+    /// does not own is refused. Returns the objects woken and the waiting
+    /// allowlist entries that joined as they came into service (ADR 0035
+    /// G18), which every waiting entry that fits by then does.
     pub async fn wake_plugin_objects(
         &self,
         plugin_id: &str,

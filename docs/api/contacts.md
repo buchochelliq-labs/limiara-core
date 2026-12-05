@@ -296,8 +296,8 @@ a workspace even while cutover is turned off. After the
 verification passes, the workspace stays `frozen` until the cutover
 completes; running `cutover` again finishes the remaining steps, all of
 which can be repeated. The report lists the final pass, the verification,
-the grants, the objects brought into service, the entries that joined
-other plugins' fields (`joined`, each with the `object`, `field` and
+the grants, the objects brought into service, the waiting allowlist
+entries that joined related-to fields as they did, Activities' among them (`joined`, each with the `object`, `field` and
 `target` API names), `cutover_at` and `rollback_deadline`. A resumed
 cutover whose objects were already in service lists neither. A workspace already in `engine` answers `409
 contacts.migration_phase`.

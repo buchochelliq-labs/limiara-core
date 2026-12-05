@@ -68,10 +68,11 @@ pub struct CutoverReport {
     /// The objects brought into service; empty when a resumed cutover had
     /// already woken them.
     pub woken: Vec<String>,
-    /// Entries other plugins named for Person and Organisation that joined
-    /// their related-to fields as the objects came into service (ADR 0035
-    /// §7): Activities' Who and Related to, for example. Each joins once;
-    /// one an administrator removed stays removed.
+    /// Allowlist entries that joined related-to fields as the objects came
+    /// into service (ADR 0035 §7): those other plugins named for Person and
+    /// Organisation, such as Activities' Who and Related to, and any other
+    /// waiting entry that now fits. Each joins once; one an administrator
+    /// removed stays removed.
     pub joined: Vec<AllowlistJoined>,
     pub cutover_at: DateTime<Utc>,
     pub rollback_deadline: DateTime<Utc>,
