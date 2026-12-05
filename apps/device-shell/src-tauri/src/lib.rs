@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub mod app;
+pub mod energy;
 pub mod extend;
 pub mod fixture;
 pub mod keychain;
@@ -82,6 +83,8 @@ pub struct Shell {
     device: Arc<RwLock<DeviceState>>,
     /// Told after a local workspace is created or deleted.
     local_changed: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The phone's battery reports, where the platform keeps them.
+    energy: Option<Arc<dyn energy::EnergySource>>,
 }
 
 /// What the platform told the shell.
@@ -179,6 +182,7 @@ impl Shell {
             owner: Arc::new(local::NoOwnerCheck),
             device: Arc::new(RwLock::new(DeviceState::default())),
             local_changed: None,
+            energy: None,
         }
     }
 
@@ -193,6 +197,12 @@ impl Shell {
     /// is refused.
     pub fn with_owner_check(mut self, owner: Arc<dyn local::OwnerCheck>) -> Self {
         self.owner = owner;
+        self
+    }
+
+    /// Where `GET /api/device/energy` reads the phone's battery reports.
+    pub fn with_energy(mut self, energy: Arc<dyn energy::EnergySource>) -> Self {
+        self.energy = Some(energy);
         self
     }
 
@@ -276,11 +286,32 @@ impl Shell {
             };
             return secure(no_store(routes.respond(request).await));
         }
+        if path == energy::ENERGY_PATH {
+            // The platform answers on its own thread: off the runtime's.
+            let method = request.method().clone();
+            let source = self.energy.clone();
+            let response =
+                tokio::task::spawn_blocking(move || energy::respond(&method, source.as_deref()))
+                    .await
+                    .unwrap_or_else(|_| {
+                        problem(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "device.energy_unavailable",
+                            "the phone's battery reports could not be read; try again",
+                        )
+                    });
+            return secure(no_store(response));
+        }
         if path == "/api" || path.starts_with("/api/") {
             // The route message (ADR 0034 §9) stays on the device: nothing
             // to push.
             let writes = !matches!(*request.method(), Method::GET | Method::HEAD)
                 && !path.ends_with("/ui/route");
+            // Named by the request's shape only, for the battery reports.
+            let _mark = platform_device::marks::Mark::begin(
+                self.controller.marks(),
+                platform_device::marks::Action::of_request(request.method(), &path),
+            );
             let response = match self.controller.bridge() {
                 Some(bridge) => bridge.handle(request).await,
                 None => problem(
@@ -415,7 +446,7 @@ fn json_response(status: StatusCode, body: &Value) -> Response<Vec<u8>> {
 }
 
 /// A problem answer in the server's shape.
-fn problem(status: StatusCode, code: &str, detail: &str) -> Response<Vec<u8>> {
+pub(crate) fn problem(status: StatusCode, code: &str, detail: &str) -> Response<Vec<u8>> {
     let mut response = json_response(
         status,
         &json!({"type": "about:blank", "status": status.as_u16(), "code": code, "detail": detail}),

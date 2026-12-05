@@ -12,7 +12,11 @@
 //! - reads the app's settings, which the Settings app shows from the
 //!   app's Settings bundle;
 //! - writes the diagnostics the Settings app shows: counts and times,
-//!   never names, ids or anything from a workspace.
+//!   never names, ids or anything from a workspace;
+//! - marks the app's actions with MetricKit signposts ([`signpost`],
+//!   called directly at each action's boundaries), and keeps the reports
+//!   MetricKit delivers, at most once a day, for 30 days on the phone
+//!   ([`EnergyReport`]; `docs/operations/battery.md`).
 //!
 //! Elsewhere the plugin does nothing, and `System` does not exist.
 
@@ -117,9 +121,130 @@ pub struct Diagnostics {
     pub storage_bytes: u64,
 }
 
+/// A report MetricKit delivered and the phone kept: measurements and the
+/// app's version only, never anything from a workspace.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EnergyReport {
+    /// A day's measurements, with each marked action's.
+    Metrics(MetricsReport),
+    /// A day's diagnostics: how many of each kind iOS recorded.
+    Diagnostics(DiagnosticsReport),
+}
+
+/// A day's measurements (MetricKit's `MXMetricPayload`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MetricsReport {
+    /// When the period began and ended, in RFC 3339.
+    pub begin: String,
+    pub end: String,
+    pub app_version: String,
+    pub cpu_seconds: f64,
+    pub gpu_seconds: f64,
+    pub foreground_seconds: f64,
+    pub background_seconds: f64,
+    pub written_bytes: f64,
+    pub wifi_up_bytes: f64,
+    pub wifi_down_bytes: f64,
+    pub cellular_up_bytes: f64,
+    pub cellular_down_bytes: f64,
+    /// Each marked action's totals over the period.
+    pub actions: Vec<ActionReport>,
+}
+
+/// One marked action's totals over a period (MetricKit's signpost
+/// metrics).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ActionReport {
+    /// The action's name (`platform_device::marks::Action::name`).
+    pub name: String,
+    pub count: u64,
+    pub cpu_seconds: f64,
+    pub written_bytes: f64,
+    pub average_memory_bytes: f64,
+    /// The mean duration over every sample, from [`Self::durations`].
+    pub average_seconds: f64,
+    /// The duration histogram as MetricKit gives it. Read from the Swift
+    /// half and averaged into `average_seconds`; not passed on.
+    #[serde(skip_serializing)]
+    pub durations: Vec<DurationBucket>,
+}
+
+/// One bucket of a duration histogram: the range it covers, in seconds,
+/// and how many samples fell in it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DurationBucket {
+    pub start_seconds: f64,
+    pub end_seconds: f64,
+    pub count: u64,
+}
+
+/// The mean of a duration histogram, from its buckets' midpoints weighted
+/// by their samples; 0 without samples.
+pub fn mean_seconds(buckets: &[DurationBucket]) -> f64 {
+    let samples = buckets
+        .iter()
+        .fold(0u64, |samples, bucket| samples.saturating_add(bucket.count));
+    if samples == 0 {
+        return 0.0;
+    }
+    let total: f64 = buckets
+        .iter()
+        .map(|bucket| (bucket.start_seconds + bucket.end_seconds) / 2.0 * bucket.count as f64)
+        .sum();
+    let mean = total / samples as f64;
+    if mean.is_finite() {
+        mean
+    } else {
+        0.0
+    }
+}
+
+/// A day's diagnostics (MetricKit's `MXDiagnosticPayload`, iOS 14 and
+/// later): counts only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DiagnosticsReport {
+    pub begin: String,
+    pub end: String,
+    pub cpu_exceptions: u64,
+    pub disk_write_exceptions: u64,
+    pub hangs: u64,
+    pub crashes: u64,
+}
+
+/// The reports in what the Swift half answers, skipping any this version
+/// does not know.
+pub fn energy_reports_from(answer: &serde_json::Value) -> Vec<EnergyReport> {
+    answer
+        .get("reports")
+        .and_then(serde_json::Value::as_array)
+        .map(|reports| {
+            reports
+                .iter()
+                .filter_map(|report| serde_json::from_value(report.clone()).ok())
+                .map(|report| match report {
+                    EnergyReport::Metrics(mut metrics) => {
+                        for action in &mut metrics.actions {
+                            if !action.durations.is_empty() {
+                                action.average_seconds = mean_seconds(&action.durations);
+                            }
+                        }
+                        EnergyReport::Metrics(metrics)
+                    }
+                    other => other,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(target_os = "ios")]
 mod ios {
-    use super::{Diagnostics, Event, OwnerCheck, Preferences, SystemError};
+    use super::{Diagnostics, EnergyReport, Event, OwnerCheck, Preferences, SystemError};
     use serde::{Deserialize, Serialize};
     use tauri::Runtime;
 
@@ -200,6 +325,14 @@ mod ios {
                 .map_err(failed)
         }
 
+        /// The MetricKit reports the phone keeps, newest first.
+        pub fn energy_reports(&self) -> Result<Vec<EnergyReport>, SystemError> {
+            self.0
+                .run_mobile_plugin::<serde_json::Value>("energyReports", ())
+                .map(|answer| super::energy_reports_from(&answer))
+                .map_err(failed)
+        }
+
         /// Writes the diagnostics the Settings app shows.
         pub fn report(&self, diagnostics: &Diagnostics) -> Result<(), SystemError> {
             self.0
@@ -213,16 +346,39 @@ mod ios {
 #[cfg(target_os = "ios")]
 pub use ios::System;
 
-/// The Swift entry point the iOS half exports. Tauri's binding declares it
-/// through FFI, the crate's only `unsafe`, as in the other plugins.
+/// Begins or ends the MetricKit signpost for `action`, a name from the
+/// platform's fixed list; `id` tells overlapping actions apart. It calls
+/// the Swift half directly, on this thread and at once, since MetricKit
+/// measures between the two calls: through the plugin's queue they would
+/// land when it is delivered, not when the action begins or ends. It is
+/// quick and never blocks.
+#[cfg(target_os = "ios")]
+pub fn signpost(action: &str, begin: bool, id: u64) {
+    ios_binding::signpost(action, begin, id);
+}
+
+/// The Swift entry points the iOS half exports, declared through FFI: the
+/// crate's only `unsafe`, as in the other plugins.
 #[cfg(target_os = "ios")]
 #[allow(unsafe_code)]
 mod ios_binding {
     tauri::ios_plugin_binding!(init_plugin_device_system);
 
+    extern "C" {
+        /// `EnergyReports.swift`: reads `length` bytes from `name` during
+        /// the call and keeps nothing.
+        fn device_system_signpost(name: *const u8, length: usize, begin: bool, id: u64);
+    }
+
     /// The generated binding is private to this module; Tauri calls it.
     pub(super) fn entry_point() -> unsafe fn() -> *const std::ffi::c_void {
         init_plugin_device_system
+    }
+
+    pub(super) fn signpost(action: &str, begin: bool, id: u64) {
+        // SAFETY: the pointer and length describe `action`, which outlives
+        // the call; the Swift half only reads that many bytes, during it.
+        unsafe { device_system_signpost(action.as_ptr(), action.len(), begin, id) }
     }
 }
 
@@ -282,6 +438,76 @@ mod tests {
                 default_owner_name: Some("Ada Lovelace".into()),
             }))
         );
+    }
+
+    #[test]
+    fn the_swift_halfs_reports_read_as_reports() {
+        let answer = json!({"reports": [
+            {
+                "kind": "metrics", "begin": "2026-12-04T00:00:00Z", "end": "2026-12-05T00:00:00Z",
+                "app_version": "0.1.0", "cpu_seconds": 42.5, "cellular_down_bytes": 1048576.0,
+                "actions": [{"name": "sync_push", "count": 12, "cpu_seconds": 0.8,
+                             "written_bytes": 4096.0, "average_memory_bytes": 1.0e7,
+                             "average_seconds": 0.2}],
+            },
+            {"kind": "diagnostics", "begin": "2026-12-04T00:00:00Z", "end": "2026-12-05T00:00:00Z", "hangs": 1},
+            // A kind a later app version adds is skipped, not an error.
+            {"kind": "thermal", "begin": "2026-12-04T00:00:00Z"},
+        ]});
+        let reports = energy_reports_from(&answer);
+        assert_eq!(reports.len(), 2);
+        let EnergyReport::Metrics(metrics) = &reports[0] else {
+            panic!("{reports:?}");
+        };
+        assert_eq!(metrics.cpu_seconds, 42.5);
+        assert_eq!(metrics.wifi_up_bytes, 0.0);
+        assert_eq!(metrics.actions[0].name, "sync_push");
+        assert_eq!(metrics.actions[0].count, 12);
+        assert_eq!(
+            reports[1],
+            EnergyReport::Diagnostics(DiagnosticsReport {
+                begin: "2026-12-04T00:00:00Z".into(),
+                end: "2026-12-05T00:00:00Z".into(),
+                hangs: 1,
+                ..DiagnosticsReport::default()
+            })
+        );
+        assert!(energy_reports_from(&json!({})).is_empty());
+    }
+
+    /// `totalBucketCount` is MetricKit's number of buckets, not of
+    /// samples: the mean divides by the samples in them.
+    #[test]
+    fn a_duration_histogram_averages_over_its_samples() {
+        let bucket = |start_seconds, end_seconds, count| DurationBucket {
+            start_seconds,
+            end_seconds,
+            count,
+        };
+        // One bucket of 100 samples around 0.1 s averages 0.1 s, not 10 s.
+        assert!((mean_seconds(&[bucket(0.05, 0.15, 100)]) - 0.1).abs() < 1e-9);
+        // 3 samples around 0.1 s and 1 around 0.5 s: 0.2 s.
+        assert!((mean_seconds(&[bucket(0.0, 0.2, 3), bucket(0.4, 0.6, 1)]) - 0.2).abs() < 1e-9);
+        assert_eq!(mean_seconds(&[]), 0.0);
+        assert_eq!(mean_seconds(&[bucket(0.0, 1.0, 0)]), 0.0);
+        assert_eq!(mean_seconds(&[bucket(f64::MAX, f64::MAX, 2)]), 0.0);
+        // A count no histogram holds does not overflow.
+        assert!(mean_seconds(&[bucket(0.0, 0.2, u64::MAX), bucket(0.0, 0.2, 1)]).is_finite());
+
+        // As the Swift half sends them: the buckets become the mean, and
+        // only the mean is passed on.
+        let reports = energy_reports_from(&json!({"reports": [{
+            "kind": "metrics", "begin": "2026-12-04T00:00:00Z",
+            "actions": [{"name": "record_read", "count": 100,
+                         "durations": [{"start_seconds": 0.05, "end_seconds": 0.15, "count": 100}]}],
+        }]}));
+        let EnergyReport::Metrics(metrics) = &reports[0] else {
+            panic!("{reports:?}");
+        };
+        assert!((metrics.actions[0].average_seconds - 0.1).abs() < 1e-9);
+        let passed_on = serde_json::to_value(&metrics.actions[0]).expect("json");
+        assert!(passed_on.get("durations").is_none(), "{passed_on}");
+        assert!((passed_on["average_seconds"].as_f64().unwrap_or_default() - 0.1).abs() < 1e-9);
     }
 
     #[test]

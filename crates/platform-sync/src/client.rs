@@ -1,5 +1,6 @@
 //! The sync loop (ADR 0024 §3–4, "Continual sync").
 
+use crate::marks::{Marked, StepMarks, SyncStep};
 use crate::transport::{StreamEvent, SyncTransport};
 use crate::wire::{problem_code, remote_object, remote_record};
 use crate::SyncError;
@@ -11,6 +12,7 @@ use platform_objects::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
 
@@ -96,6 +98,8 @@ pub struct SyncClient<T: SyncTransport> {
     /// pushes the same queued change twice, and the wake's deadline cuts off
     /// only the wake's own requests.
     step: tokio::sync::Mutex<()>,
+    /// Told when each step starts and ends ([`SyncClient::with_marks`]).
+    marks: Option<Arc<dyn StepMarks>>,
 }
 
 impl<T: SyncTransport> SyncClient<T> {
@@ -112,7 +116,18 @@ impl<T: SyncTransport> SyncClient<T> {
             renew_every: RENEW_EVERY,
             deadline: std::sync::Mutex::new(None),
             step: tokio::sync::Mutex::new(()),
+            marks: None,
         }
+    }
+
+    /// Marks each step while it runs, for the device's battery reports.
+    pub fn with_marks(mut self, marks: Arc<dyn StepMarks>) -> Self {
+        self.marks = Some(marks);
+        self
+    }
+
+    fn mark(&self, step: SyncStep) -> Marked {
+        Marked::begin(self.marks.as_ref(), step)
     }
 
     /// How long [`SyncClient::follow`] waits after a local change before it
@@ -155,6 +170,7 @@ impl<T: SyncTransport> SyncClient<T> {
     /// queued changes, then the server's.
     pub async fn sync_once(&self, context: MutationContext) -> Result<SyncReport, SyncError> {
         let _step = self.step.lock().await;
+        let _marked = self.mark(SyncStep::CatchUp);
         self.sync_steps(context).await
     }
 
@@ -230,6 +246,7 @@ impl<T: SyncTransport> SyncClient<T> {
         // Cleared however the sync ends, including when the app drops it,
         // so later syncs run without a budget.
         let _clear = ClearDeadline(self);
+        let _marked = self.mark(SyncStep::Wake);
         self.sync_steps(context).await
     }
 
@@ -321,6 +338,7 @@ impl<T: SyncTransport> SyncClient<T> {
                     () = &mut stop => return Ok(()),
                     () = tokio::time::sleep_until(renew_at) => {
                         let _step = self.step.lock().await;
+                        let _marked = self.mark(SyncStep::Renew);
                         // A stream that stays open says nothing about the
                         // device's token, so contact is confirmed with a
                         // request of its own.
@@ -336,6 +354,7 @@ impl<T: SyncTransport> SyncClient<T> {
                             () = tokio::time::sleep(self.push_pause) => {}
                         }
                         let _step = self.step.lock().await;
+                        let _marked = self.mark(SyncStep::Push);
                         let mut report = SyncReport::default();
                         self.push(&mut report, context).await?;
                         observe(&report);
@@ -351,6 +370,7 @@ impl<T: SyncTransport> SyncClient<T> {
                         Some(Err(error)) => return Err(error),
                         Some(Ok(StreamEvent::Metadata(version))) => {
                             let _step = self.step.lock().await;
+                            let _marked = self.mark(SyncStep::Definitions);
                             if metadata_version.is_none_or(|known| known < version) {
                                 let mut report = SyncReport::default();
                                 self.refresh_definitions(true, &mut report, context).await?;
@@ -367,6 +387,7 @@ impl<T: SyncTransport> SyncClient<T> {
                         }
                         Some(Ok(StreamEvent::Change(entry))) => {
                             let _step = self.step.lock().await;
+                            let _marked = self.mark(SyncStep::PullChange);
                             let mut report = SyncReport::default();
                             self.pull_record(&entry.object, &entry.record, &mut report, context)
                                 .await?;

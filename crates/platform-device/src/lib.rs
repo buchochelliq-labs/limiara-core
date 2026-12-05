@@ -44,6 +44,7 @@ pub mod app;
 pub mod assistant;
 pub mod capabilities;
 pub mod feed;
+pub mod marks;
 pub mod route;
 
 use async_trait::async_trait;

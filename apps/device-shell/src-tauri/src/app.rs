@@ -163,6 +163,17 @@ impl crate::local::OwnerCheck for PhoneOwnerCheck {
     }
 }
 
+/// The battery reports the phone keeps, read through the system plugin.
+#[cfg(target_os = "ios")]
+struct PhoneEnergy(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::energy::EnergySource for PhoneEnergy {
+    fn reports(&self) -> Result<Vec<device_system::EnergyReport>, String> {
+        self.0.energy_reports().map_err(|error| error.to_string())
+    }
+}
+
 /// Writes the diagnostics the Settings app shows: how many local
 /// workspaces there are, when a synced one last synced, and how much the
 /// workspaces under `workspaces` take on the phone.
@@ -521,6 +532,11 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 controller.set_network(true);
                 controller.set_power(false);
             }
+            // Each action is marked for MetricKit's battery reports, from
+            // before the first sync.
+            // MetricKit signposts, at each action's boundaries.
+            #[cfg(target_os = "ios")]
+            controller.set_marks(crate::energy::Signposts::new(device_system::signpost));
             // Reopens a signed-in workspace before any network.
             tauri::async_runtime::block_on(controller.resume());
             #[cfg(target_os = "ios")]
@@ -554,6 +570,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                         let changed = diagnostics.clone();
                         let opened = opened
                             .with_owner_check(Arc::new(PhoneOwnerCheck(system.clone())))
+                            .with_energy(Arc::new(PhoneEnergy(system.clone())))
                             .on_local_change(Arc::new(move || changed.ask()));
                         follow_system(system, opened.clone(), local_directory, diagnostics);
                         opened

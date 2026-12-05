@@ -1,8 +1,10 @@
 import Foundation
 import LocalAuthentication
+import MetricKit
 import Network
 import Tauri
 import UIKit
+import os
 
 class ReasonArgs: Decodable {
     let reason: String
@@ -45,6 +47,9 @@ class SystemPlugin: Plugin {
     private var metered: Bool?
     private var charging: Bool?
     private var observers: [NSObjectProtocol] = []
+    /// MetricKit's daily reports, kept on the phone (ADR 0024,
+    /// `docs/operations/battery.md`).
+    private let energy = EnergyReports()
 
     override init() {
         super.init()
@@ -260,6 +265,12 @@ class SystemPlugin: Plugin {
         } catch {
             invoke.reject(error.localizedDescription)
         }
+    }
+
+    /// The MetricKit reports kept on the phone, newest first: summaries
+    /// only, with measurements and the app's version.
+    @objc public func energyReports(_ invoke: Invoke) {
+        invoke.resolve(["reports": energy.summaries()])
     }
 
     /// Writes the diagnostics the Settings app shows: a count, a time and

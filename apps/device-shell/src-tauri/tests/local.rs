@@ -407,3 +407,48 @@ fn slow_reports_run_aside_and_fold_bursts_together() {
     report.ask();
     settled(3);
 }
+
+/// The marks the shell and the controller give, for the battery reports.
+#[derive(Default)]
+struct Marks(Mutex<Vec<(bool, &'static str)>>);
+
+impl platform_device::marks::ActionMarks for Marks {
+    fn begin(&self, action: platform_device::marks::Action) -> u64 {
+        self.0.lock().expect("marks").push((true, action.name()));
+        1
+    }
+
+    fn end(&self, action: platform_device::marks::Action, _mark: u64) {
+        self.0.lock().expect("marks").push((false, action.name()));
+    }
+}
+
+#[tokio::test]
+async fn requests_are_marked_by_kind_and_the_reports_route_answers() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path());
+    let marks = Arc::new(Marks::default());
+    shell.controller().set_marks(marks.clone());
+    let id = create(&shell, "My notebook").await;
+    let prefix = format!("/api/v1/workspaces/{id}");
+    let listed = send(&shell, "GET", &format!("{prefix}/objects"), None).await;
+    assert_eq!(listed.status(), 200);
+    send(&shell, "GET", &format!("{prefix}/search?q=Lovelace"), None).await;
+    let begun: Vec<&str> = marks
+        .0
+        .lock()
+        .expect("marks")
+        .iter()
+        .filter(|(begin, _)| *begin)
+        .map(|(_, name)| *name)
+        .collect();
+    assert_eq!(begun, vec!["local_create", "other_read", "search"]);
+
+    // Off the phone there are no reports, and the route says so.
+    let reports = send(&shell, "GET", "/api/device/energy", None).await;
+    assert_eq!(reports.status(), 200);
+    assert_eq!(reports.headers()["cache-control"], "no-store");
+    let body = json_body(&reports);
+    assert_eq!(body["available"], false);
+    assert_eq!(body["reports"], json!([]));
+}
