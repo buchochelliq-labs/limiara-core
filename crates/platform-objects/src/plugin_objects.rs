@@ -94,6 +94,27 @@ impl PluginObjectsInstalled {
     }
 }
 
+/// An optional dependency's object that joined a related-to field's
+/// allowlist once it came into service (ADR 0035 G18), by API name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AllowlistJoined {
+    /// The object holding the field.
+    pub object: String,
+    pub field: String,
+    /// The object that joined the field's allowlist.
+    pub target: String,
+}
+
+/// What waking a plugin's dormant objects did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ObjectsWoken {
+    /// The objects woken; empty when every one was already awake.
+    pub objects: Vec<String>,
+    /// Waiting allowlist entries that joined as they came into service:
+    /// those naming them, and any other that now fits.
+    pub joined: Vec<AllowlistJoined>,
+}
+
 /// What one installation has done so far, across its objects.
 struct InstallProgress {
     /// Key prefixes the workspace's objects use, the new ones included.
@@ -371,15 +392,18 @@ impl ObjectService {
     /// in service to its related-to field, once, through the same change as
     /// an administrator's allowlist edit, which offers the field's related
     /// actions to it. An entry that cannot be added yet, because the field
-    /// is gone or its allowlist is full, keeps waiting.
+    /// is gone or its allowlist is full, keeps waiting. Returns the entries
+    /// added; one an administrator had already added is marked offered
+    /// without being returned.
     pub(crate) async fn offer_waiting_allowlists(
         &self,
         tx: &mut dyn ObjectTx,
         context: MutationContext,
-    ) -> Result<(), ObjectError> {
+    ) -> Result<Vec<AllowlistJoined>, ObjectError> {
         let waiting = tx.pending_allowlist_offers().await?;
+        let mut joined = Vec::new();
         if waiting.is_empty() {
-            return Ok(());
+            return Ok(joined);
         }
         for (object_id, field_id, name) in waiting {
             let active = tx
@@ -409,8 +433,13 @@ impl ObjectService {
                     "reference_objects": names,
                 }))
                 .map_err(|_| ObjectError::Invariant)?;
+                let (object_name, field_name) = (object.api_name.clone(), field.api_name.clone());
                 match Box::pin(self.change_field_in(tx, &object, field, change, context)).await {
-                    Ok(_) => {}
+                    Ok(_) => joined.push(AllowlistJoined {
+                        object: object_name,
+                        field: field_name,
+                        target: name.clone(),
+                    }),
                     // A full allowlist: it waits for room.
                     Err(ObjectError::Validation(_)) => continue,
                     Err(other) => return Err(other),
@@ -419,7 +448,7 @@ impl ObjectService {
             tx.mark_allowlist_offered(field_id, &name, Utc::now())
                 .await?;
         }
-        Ok(())
+        Ok(joined)
     }
 
     async fn put_plugin_object(
@@ -667,13 +696,15 @@ impl ObjectService {
     /// with the plugin's other objects. Only a plugin installer for
     /// `plugin_id` may, and the kernel does so only while the plugin is
     /// enabled. Objects already awake are left alone; an object the plugin
-    /// does not own is refused. Returns the objects woken.
+    /// does not own is refused. Returns the objects woken and the waiting
+    /// allowlist entries that joined as they came into service (ADR 0035
+    /// G18), which every waiting entry that fits by then does.
     pub async fn wake_plugin_objects(
         &self,
         plugin_id: &str,
         objects: &[&str],
         context: MutationContext,
-    ) -> Result<Vec<String>, ObjectError> {
+    ) -> Result<ObjectsWoken, ObjectError> {
         self.require_installer(plugin_id)?;
         let mut tx = self.begin().await?;
         tx.lock_metadata().await?;
@@ -701,12 +732,16 @@ impl ObjectService {
         }
         // Woken objects come into service in the same transaction, so a
         // failure leaves them dormant and waking can be repeated.
+        let mut joined = Vec::new();
         if !woken.is_empty() {
-            self.set_suspended_in(tx.as_mut(), plugin_id, false, context)
+            self.set_suspended_in(tx.as_mut(), plugin_id, false, &mut joined, context)
                 .await?;
         }
         tx.commit().await?;
-        Ok(woken)
+        Ok(ObjectsWoken {
+            objects: woken,
+            joined,
+        })
     }
 
     /// Puts woken objects of the caller's plugin back to sleep: each named
@@ -764,19 +799,21 @@ impl ObjectService {
         let mut tx = self.begin().await?;
         tx.lock_metadata().await?;
         let changed = self
-            .set_suspended_in(tx.as_mut(), plugin_id, suspended, context)
+            .set_suspended_in(tx.as_mut(), plugin_id, suspended, &mut Vec::new(), context)
             .await?;
         tx.commit().await?;
         Ok(changed)
     }
 
     /// [`Self::set_plugin_objects_suspended`] inside a transaction already
-    /// open, with the metadata lock held.
+    /// open, with the metadata lock held. Adds the allowlist entries that
+    /// joined to `joined`.
     async fn set_suspended_in(
         &self,
         tx: &mut dyn ObjectTx,
         plugin_id: &str,
         suspended: bool,
+        joined: &mut Vec<AllowlistJoined>,
         context: MutationContext,
     ) -> Result<Vec<String>, ObjectError> {
         let mut changed = Vec::new();
@@ -807,7 +844,7 @@ impl ObjectService {
         if !suspended {
             // Optional allowlist entries naming objects that just came into
             // service join their fields (ADR 0035 G18).
-            self.offer_waiting_allowlists(tx, context).await?;
+            joined.extend(self.offer_waiting_allowlists(tx, context).await?);
             // Objects that entered a related-to allowlist while the plugin
             // was not enabled, or that a new declaration names, are offered
             // its related actions now (ADR 0033 §3).

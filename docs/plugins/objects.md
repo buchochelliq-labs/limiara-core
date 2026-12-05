@@ -389,7 +389,10 @@ From then on the object follows its plugin like any other, until the
 plugin puts it back to sleep (below), and an upgrade that still declares
 it dormant leaves it awake. Only
 a dormant object can be woken; waking an awake one does nothing, and an
-object the plugin does not own is refused.
+object the plugin does not own is refused. Waking returns the objects woken
+and the waiting optional allowlist entries that joined related-to fields as
+they came into service (`joined`): those naming the woken objects, and any
+other that fits by then. The plugin can report them.
 
 The installer can also put an awake object back to sleep through
 `sleep_plugin_objects` (for Contacts, a rollback after cutover). The object

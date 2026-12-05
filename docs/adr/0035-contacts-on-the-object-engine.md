@@ -495,8 +495,7 @@ Delivered:
   restores: its check allowed only created, updated and archived, so on
   PostgreSQL those events failed to project for ever and would have held
   every cutover at the timeline wait.
-  Rollback after cutover follows (below); the §7 Activities entries come
-  next.
+  Rollback after cutover and the §7 Activities entries follow (below).
 - Slice 5, rollback after cutover (2026-12-04). `rollback` on an `engine`
   workspace, before its `rollback_deadline`, hands it back to Contacts as
   the Reversal below describes (`409 contacts.migration_rollback_closed`
@@ -544,6 +543,21 @@ Delivered:
   own write permission (Contacts has none per field), and stricter read
   permissions an administrator set on the engine are reset to the
   per-object one if the workspace migrates again.
+- Slice 5, Activities entries at cutover (2026-12-05). Activities
+  declares Contacts as an optional dependency and names
+  `platform.contacts:person` in tasks' and events' *Who* and both Contacts
+  objects in their *Related to*. Installing it records the entries as
+  waiting (G18), since Contacts' objects are dormant; waking them at
+  cutover brings them into service in one transaction with the waiting
+  entries joining, so Log a call and the Activity timeline reach people and
+  organisations at the moment they are engine objects. The kernel's
+  `wake_plugin_objects` now returns the entries that joined with the
+  objects woken (`ObjectsWoken`), and the cutover report lists them
+  (`joined`); a resumed cutover whose objects were already awake lists
+  none, as for `woken`. Each entry joins once: a rollback puts the objects
+  back to sleep and leaves the entries in the allowlists, where they read
+  as a disabled plugin's objects do, and a later cutover adds nothing, so
+  an entry an administrator removed stays removed.
 - Slice 5, the engine's part of cutover (2026-12-03). Two kernel entry
   points, for the migrator only, let a cutover hand roles their access
   before the objects enter service. `grant_imported_object_permission`

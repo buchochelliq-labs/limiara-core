@@ -163,7 +163,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let mut woken = contacts_installer
         .wake_plugin_objects(PLUGIN, &[PERSON, ORGANISATION], context())
         .await
-        .expect("wake");
+        .expect("wake")
+        .objects;
     woken.sort();
     assert_eq!(woken, [ORGANISATION, PERSON]);
 

@@ -68,7 +68,7 @@ pub use drafts::{
 };
 pub use field_security::{FieldAccess, FieldSecurity, FIELD_NOT_WRITABLE};
 pub use model::*;
-pub use plugin_objects::PluginObjectsInstalled;
+pub use plugin_objects::{AllowlistJoined, ObjectsWoken, PluginObjectsInstalled};
 pub use push::{PushAnswer, PushBatch, PushOperation, PushReport};
 pub use query::{QueryColumn, QueryRequest, QueryResult};
 pub use recycle_bin::{

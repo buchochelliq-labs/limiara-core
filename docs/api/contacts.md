@@ -276,7 +276,13 @@ order:
 5. **Bring the objects into service.** The cutover time is saved first.
    From then on, Contacts' v1 events for people and organisations are
    announced from the engine's changes, so a change made between this
-   step and the next is not lost.
+   step and the next is not lost. As the objects come into service, the
+   entries other plugins named for them join their related-to fields:
+   with Activities installed, Person joins tasks' and events' *Who*, and
+   Person and Organisation their *Related to*, which brings Log a call and
+   the Activity timeline to people and organisations. Each entry joins
+   once; one an administrator removes stays removed, through a rollback
+   and a later cutover.
 6. **Switch to the engine.** The phase becomes `engine`, with
    `cutover_at` and a `rollback_deadline` 30 days later.
 
@@ -290,8 +296,10 @@ a workspace even while cutover is turned off. After the
 verification passes, the workspace stays `frozen` until the cutover
 completes; running `cutover` again finishes the remaining steps, all of
 which can be repeated. The report lists the final pass, the verification,
-the grants, the objects brought into service, `cutover_at` and
-`rollback_deadline`. A workspace already in `engine` answers `409
+the grants, the objects brought into service, the waiting allowlist
+entries that joined related-to fields as they did, Activities' among them (`joined`, each with the `object`, `field` and
+`target` API names), `cutover_at` and `rollback_deadline`. A resumed
+cutover whose objects were already in service lists neither. A workspace already in `engine` answers `409
 contacts.migration_phase`.
 
 ### Rollback after cutover
