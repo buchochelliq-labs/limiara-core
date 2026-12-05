@@ -5,9 +5,11 @@
 //!   so marking never blocks or slows an action. When the queue is full a
 //!   mark is dropped rather than waited for.
 //! - `GET /api/device/energy` answers the reports the phone keeps: daily
-//!   measurements and diagnostics from MetricKit, with each marked
+//!   measurements and diagnostic counts from MetricKit, with each marked
 //!   action's totals. They hold measurements and the app's version only,
-//!   and never leave the phone from here.
+//!   and never leave the phone from here. They are the device's, not a
+//!   member's: like the list of local workspaces, the route answers
+//!   whoever uses the app, signed in or not.
 
 use device_system::EnergyReport;
 use http::{Method, Response, StatusCode};
@@ -92,7 +94,14 @@ pub fn respond(method: &Method, source: Option<&dyn EnergySource>) -> Response<V
             }
         },
     };
-    let mut response = Response::new(serde_json::to_vec(&body).unwrap_or_default());
+    let Ok(bytes) = serde_json::to_vec(&body) else {
+        return crate::problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "device.energy_unavailable",
+            "the phone's battery reports could not be read; try again",
+        );
+    };
+    let mut response = Response::new(bytes);
     response.headers_mut().insert(
         http::header::CONTENT_TYPE,
         http::HeaderValue::from_static("application/json"),

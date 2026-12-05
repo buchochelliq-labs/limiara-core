@@ -127,9 +127,14 @@ storage writes, Wi-Fi and mobile data sent and received, and, for each
 marked action, its count, processor time, writes, average memory and
 average duration. iOS 14 and later also deliver diagnostics: CPU and
 disk-write exceptions, hangs and crashes. The app keeps each report for 30
-days in its own container (Application Support, `energy/`): a summary,
-and the payload as iOS sent it. `GET /api/device/energy` in the app shell
-answers the summaries. Reports arrive only on a real phone, and only from
+days in its own container (Application Support, `energy/`, excluded from
+iCloud and computer backups), at most 200 files. A day's metrics are kept
+as a summary and the payload as iOS sent it, which adds the phone's model
+and iOS version. Diagnostics are kept as counts only: their payloads can
+carry exception messages and call stacks, so they are not stored.
+`GET /api/device/energy` in the app shell answers the summaries. They are
+the device's, not a member's: like the list of local workspaces, they
+answer whoever uses the app. Reports arrive only on a real phone, and only from
 the day after it starts measuring. In development, Xcode's **Debug →
 Simulate MetricKit Payloads** delivers a sample.
 

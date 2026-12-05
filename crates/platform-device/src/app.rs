@@ -1849,8 +1849,8 @@ impl Controller {
 
     /// Opens the local workspace `id`. Only while no workspace is open.
     pub async fn open_local(&self, id: Uuid) -> Result<(), LocalError> {
-        let _mark = self.mark(crate::marks::Action::LocalOpen);
         let mut open = self.local_open.lock().await;
+        let _mark = self.mark(crate::marks::Action::LocalOpen);
         let mut workspaces = self.read_local_list().await?;
         let workspace = workspaces
             .iter()
@@ -1892,15 +1892,15 @@ impl Controller {
     /// `409 storage.workspace_locked` instead of holding a file the phone
     /// is about to lock.
     pub async fn suspend_local(&self) {
-        let _mark = self.mark(crate::marks::Action::Lock);
         let _open = self.local_open.lock().await;
+        let _mark = self.mark(crate::marks::Action::Lock);
         self.local_files.suspend().await;
     }
 
     /// The phone unlocked: the next request opens the local file again.
     pub async fn resume_local(&self) {
-        let _mark = self.mark(crate::marks::Action::Unlock);
         let _open = self.local_open.lock().await;
+        let _mark = self.mark(crate::marks::Action::Unlock);
         self.local_files.resume().await;
     }
 
@@ -1973,8 +1973,8 @@ impl Controller {
     /// list. It cannot be undone. The shell confirms with the member and
     /// asks for the phone's own owner check before it calls this.
     pub async fn delete_local(&self, id: Uuid) -> Result<(), LocalError> {
-        let _mark = self.mark(crate::marks::Action::LocalDelete);
         let mut open = self.local_open.lock().await;
+        let _mark = self.mark(crate::marks::Action::LocalDelete);
         let workspaces = self.read_local_list().await?;
         if !workspaces.iter().any(|local| local.id == id) {
             return Err(LocalError::NotFound);

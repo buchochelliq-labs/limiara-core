@@ -36,15 +36,20 @@ func signpostName(_ action: String) -> StaticString? {
 }
 
 /// Keeps the MetricKit reports iOS delivers, at most once a day, for 30
-/// days in the app's own container. Each file holds a summary the app
-/// shows and the payload as iOS sent it, for export. Nothing here leaves
-/// the phone; sharing them is the member's choice, elsewhere.
+/// days in the app's own container, excluded from iCloud and computer
+/// backups. Nothing here leaves the phone; sharing them is the member's
+/// choice, elsewhere.
 ///
-/// The reports hold measurements and the app's version only: no workspace,
-/// record or person. Diagnostic payloads (iOS 14 and later) can hold call
-/// stacks of the app's own code.
+/// A daily metrics file holds the summary the app shows and the payload as
+/// iOS sent it, for export: measurements, the app's version and the
+/// phone's model and iOS version, never a workspace, record or person.
+/// Diagnostics (iOS 14 and later) are kept as counts only: their payloads
+/// can carry exception messages and call stacks, which are not stored.
 final class EnergyReports: NSObject, MXMetricManagerSubscriber {
     static let keepDays = 30
+    /// More files than a month of reports, so a burst of simulated
+    /// payloads in development cannot grow without bound.
+    static let keepFiles = 200
     private let directory: URL?
     private let queue = DispatchQueue(label: "device.system.energy")
 
@@ -52,9 +57,14 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         directory = support?.appendingPathComponent("energy", isDirectory: true)
         super.init()
-        if let directory = directory {
+        if var directory = directory {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            // Set on every launch: a restore can lose it.
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? directory.setResourceValues(values)
         }
+        queue.async { [weak self] in self?.prune() }
         MXMetricManager.shared.add(self)
     }
 
@@ -75,18 +85,19 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
     @available(iOS 14.0, *)
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         let stored = payloads.map { payload in
-            (summary: Self.summary(payload), raw: payload.jsonRepresentation(), begin: payload.timeStampBegin)
+            (summary: Self.summary(payload), begin: payload.timeStampBegin)
         }
         queue.async { [weak self] in
-            stored.forEach { self?.store(kind: "diagnostics", summary: $0.summary, raw: $0.raw, begin: $0.begin) }
+            stored.forEach { self?.store(kind: "diagnostics", summary: $0.summary, raw: nil, begin: $0.begin) }
             self?.prune()
         }
     }
 
     /// The summaries kept, newest first.
     func summaries() -> [[String: Any]] {
-        queue.sync {
-            files().compactMap { url -> [String: Any]? in
+        queue.sync { () -> [[String: Any]] in
+            prune()
+            return files().compactMap { url -> [String: Any]? in
                 guard let data = try? Data(contentsOf: url),
                     let file = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                     let summary = file["summary"] as? [String: Any]
@@ -104,35 +115,59 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
         return names.filter { $0.pathExtension == "json" }
     }
 
-    private func store(kind: String, summary: [String: Any], raw: Data, begin: Date) {
+    private func store(kind: String, summary: [String: Any], raw: Data?, begin: Date) {
         guard let directory = directory else { return }
-        let rawObject: Any = (try? JSONSerialization.jsonObject(with: raw)) ?? [String: Any]()
-        let file: [String: Any] = ["summary": summary, "raw": rawObject]
+        var file: [String: Any] = ["summary": summary]
+        if let raw = raw, let object = try? JSONSerialization.jsonObject(with: raw) {
+            file["raw"] = object
+        }
         guard JSONSerialization.isValidJSONObject(file),
             let data = try? JSONSerialization.data(withJSONObject: file)
         else { return }
-        let name = "\(kind)-\(Int(begin.timeIntervalSince1970))-\(UUID().uuidString).json"
+        let seconds = Int(exactly: begin.timeIntervalSince1970.rounded(.down)) ?? 0
+        let name = "\(kind)-\(seconds)-\(UUID().uuidString).json"
         try? data.write(to: directory.appendingPathComponent(name), options: .atomic)
     }
 
+    /// When a file's period began, from its name (`kind-seconds-uuid`):
+    /// unlike its creation date, a restore does not reset it.
+    private static func began(_ url: URL) -> Date? {
+        let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-")
+        guard parts.count > 2, let seconds = Double(parts[1]) else { return nil }
+        return Date(timeIntervalSince1970: seconds)
+    }
+
+    /// Removes files older than `keepDays`, or not named as this class
+    /// names them, and the oldest beyond `keepFiles`. On `queue`.
     private func prune() {
         let cutoff = Date().addingTimeInterval(-Double(Self.keepDays) * 86_400)
+        var kept: [(URL, Date)] = []
         for url in files() {
-            let created = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
-            if let created = created, created < cutoff {
+            guard let began = Self.began(url), began >= cutoff else {
                 try? FileManager.default.removeItem(at: url)
+                continue
             }
+            kept.append((url, began))
+        }
+        if kept.count > Self.keepFiles {
+            kept.sort { $0.1 > $1.1 }
+            kept[Self.keepFiles...].forEach { try? FileManager.default.removeItem(at: $0.0) }
         }
     }
 
     private static let iso = ISO8601DateFormatter()
 
+    /// JSON cannot hold infinities or NaN: they read as 0.
+    private static func finite(_ value: Double) -> Double {
+        value.isFinite ? value : 0
+    }
+
     private static func seconds(_ value: Measurement<UnitDuration>?) -> Double {
-        value?.converted(to: .seconds).value ?? 0
+        finite(value?.converted(to: .seconds).value ?? 0)
     }
 
     private static func bytes(_ value: Measurement<UnitInformationStorage>?) -> Double {
-        value?.converted(to: .bytes).value ?? 0
+        finite(value?.converted(to: .bytes).value ?? 0)
     }
 
     /// The mean of a duration histogram, from its buckets' midpoints.
@@ -143,7 +178,7 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
             let middle = (seconds(bucket.bucketStart) + seconds(bucket.bucketEnd)) / 2
             total += middle * Double(bucket.bucketCount)
         }
-        return total / Double(histogram.totalBucketCount)
+        return finite(total / Double(histogram.totalBucketCount))
     }
 
     static func summary(_ payload: MXMetricPayload) -> [String: Any] {
