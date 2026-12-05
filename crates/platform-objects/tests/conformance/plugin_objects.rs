@@ -863,7 +863,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
                 context()
             )
             .await
-            .expect("wake"),
+            .expect("wake")
+            .objects,
         ["example.vault:safe"],
         "only dormant objects are woken"
     );
@@ -875,6 +876,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .wake_plugin_objects(vault_plugin, &["example.vault:safe"], context())
         .await
         .expect("waking again")
+        .objects
         .is_empty());
     assert_eq!(
         admin
@@ -969,7 +971,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
                 context()
             )
             .await
-            .expect("wake again"),
+            .expect("wake again")
+            .objects,
         ["example.vault:safe"]
     );
     admin

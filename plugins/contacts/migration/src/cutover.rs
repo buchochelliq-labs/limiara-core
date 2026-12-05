@@ -23,7 +23,9 @@ use contacts_plugin::{
     ORGANISATIONS_WRITE_PERMISSION, PEOPLE_READ_PERMISSION, PEOPLE_WRITE_PERMISSION,
     SETTINGS_MANAGE_PERMISSION,
 };
-use platform_objects::{AccessFlags, MutationContext, ObjectCaller, ObjectService};
+use platform_objects::{
+    AccessFlags, AllowlistJoined, MutationContext, ObjectCaller, ObjectService,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -66,6 +68,11 @@ pub struct CutoverReport {
     /// The objects brought into service; empty when a resumed cutover had
     /// already woken them.
     pub woken: Vec<String>,
+    /// Entries other plugins named for Person and Organisation that joined
+    /// their related-to fields as the objects came into service (ADR 0035
+    /// §7): Activities' Who and Related to, for example. Each joins once;
+    /// one an administrator removed stays removed.
+    pub joined: Vec<AllowlistJoined>,
     pub cutover_at: DateTime<Utc>,
     pub rollback_deadline: DateTime<Utc>,
 }
@@ -229,7 +236,8 @@ impl Migration {
             final_pass,
             verification,
             grants,
-            woken,
+            woken: woken.objects,
+            joined: woken.joined,
             cutover_at,
             rollback_deadline,
         })

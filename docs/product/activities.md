@@ -71,8 +71,12 @@ types and options belong to the plugin. Upgrading the plugin never changes
 the workspace's list.
 
 Point *Who* at the objects that hold people in your workspace, such as a
-Contact object. Contacts' Person will join once Contacts moves onto the
-object engine.
+Contact object. When a workspace's Contacts moves onto the object engine,
+Contacts' Person joins *Who*, and Person and Organisation join *Related
+to*, on tasks and events alike, so people and organisations get Log a call
+and the Activity timeline. They join once; an administrator who takes one
+out keeps it out. If the move is rolled back, they stay in the lists while
+Contacts' objects are out of service, as for a disabled plugin's objects.
 
 Taking an object out of a list keeps the values that already point at its
 records, but no new ones can be set.

@@ -94,6 +94,57 @@ async fn install(objects: &Arc<dyn ObjectStore>, tenant: Uuid, member: Uuid) {
         .expect("enable");
 }
 
+/// Installs and enables Activities, which names Person in Who and both
+/// Contacts objects in Related to once they are in service (ADR 0035 §7).
+async fn install_activities(objects: &Arc<dyn ObjectStore>, tenant: Uuid, member: Uuid) {
+    let manifest = Manifest::parse_toml(include_str!("../../../../activities/plugin.toml"))
+        .expect("the Activities manifest");
+    let installer = ObjectService::new(
+        objects.clone(),
+        ObjectCaller::plugin_installer(tenant, member, "platform.activities"),
+    );
+    installer
+        .install_plugin_objects(&manifest, MutationContext::new(Uuid::now_v7()))
+        .await
+        .expect("install Activities");
+    installer
+        .resume_plugin_objects("platform.activities", MutationContext::new(Uuid::now_v7()))
+        .await
+        .expect("enable Activities");
+}
+
+/// The entries Activities' manifest names for Person and Organisation, as
+/// `(object, field, target)`.
+fn activities_entries() -> Vec<(String, String, String)> {
+    let mut entries = Vec::new();
+    for object in ["platform.activities:event", "platform.activities:task"] {
+        for (field, target) in [
+            ("platform.activities:related_to", ORGANISATION),
+            ("platform.activities:related_to", PERSON),
+            ("platform.activities:who", PERSON),
+        ] {
+            entries.push((object.to_owned(), field.to_owned(), target.to_owned()));
+        }
+    }
+    entries
+}
+
+fn joined(report: &CutoverReport) -> Vec<(String, String, String)> {
+    let mut joined: Vec<_> = report
+        .joined
+        .iter()
+        .map(|entry| {
+            (
+                entry.object.clone(),
+                entry.field.clone(),
+                entry.target.clone(),
+            )
+        })
+        .collect();
+    joined.sort();
+    joined
+}
+
 /// Runs Contacts' engine-events consumer over the engine events a workspace
 /// published so far, as the worker does, and returns the v1 custom-field
 /// definition events it published: `(event type, payload, causation)`.
@@ -2698,6 +2749,7 @@ pub async fn cutover(
 ) {
     let member = Uuid::now_v7();
     install(&objects, tenant, member).await;
+    install_activities(&objects, tenant, member).await;
     let service = contacts(&store, tenant, member);
     service
         .create_definition(
@@ -2847,6 +2899,9 @@ pub async fn cutover(
         report.woken,
         vec![ORGANISATION.to_owned(), PERSON.to_owned()]
     );
+    // Activities' entries for people and organisations joined its fields
+    // as the objects came into service (ADR 0035 §7).
+    assert_eq!(joined(&report), activities_entries());
 
     let state = migration.state().await.expect("state").expect("kept");
     assert_eq!(state.phase, EngineMigrationPhase::Engine);
@@ -2890,6 +2945,21 @@ pub async fn cutover(
         .expect("ada, in service");
     assert_eq!(served.name, "Ada King");
     assert_eq!(served.version, ada.version);
+    // A call can be logged with her and her organisation.
+    admin
+        .create_record(
+            "platform.activities:task",
+            json!({
+                "name": "Call Ada",
+                "platform.activities:who": ada.public_id,
+                "platform.activities:related_to": acme.public_id,
+            })
+            .as_object()
+            .expect("an object"),
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("a task about a migrated person and organisation");
     let binned = admin
         .get_record(PERSON, &bob.public_id, true)
         .await
@@ -3057,6 +3127,7 @@ pub async fn rollback(
 ) {
     let member = Uuid::now_v7();
     install(&objects, tenant, member).await;
+    install_activities(&objects, tenant, member).await;
     let service = contacts(&store, tenant, member);
     service
         .create_definition(
@@ -3105,7 +3176,8 @@ pub async fn rollback(
         project(tenant).await;
     }
     migration.copy().await.expect("copy");
-    migration.cutover(&BTreeMap::new()).await.expect("cutover");
+    let first = migration.cutover(&BTreeMap::new()).await.expect("cutover");
+    assert_eq!(joined(&first), activities_entries());
 
     // --- The engine serves the workspace and changes it ------------------
     let admin = ObjectService::new(
@@ -3125,6 +3197,26 @@ pub async fn rollback(
         ),
     );
     let edit = MutationContext::new(Uuid::now_v7());
+    // An administrator takes people out of tasks' Who: a later cutover
+    // does not put them back.
+    let who = admin
+        .describe("platform.activities:task")
+        .await
+        .expect("task")
+        .0
+        .field("platform.activities:who")
+        .expect("who")
+        .version;
+    admin
+        .update_field(
+            "platform.activities:task",
+            "platform.activities:who",
+            serde_json::from_value(json!({"expected_version": who, "reference_objects": []}))
+                .expect("a change"),
+            edit,
+        )
+        .await
+        .expect("removed");
     admin
         .create_field(PERSON, engine_field("nickname", FieldType::Text), edit)
         .await
@@ -3446,10 +3538,20 @@ pub async fn rollback(
         project(tenant).await;
     }
     migration.copy().await.expect("copied again");
-    migration
+    let again = migration
         .cutover(&BTreeMap::new())
         .await
         .expect("cut over again");
+    assert!(again.joined.is_empty(), "joined once: {:?}", again.joined);
+    let (task, _) = admin
+        .describe("platform.activities:task")
+        .await
+        .expect("task");
+    assert!(
+        task.field("platform.activities:who")
+            .is_some_and(|field| field.reference_objects.is_empty()),
+        "a removed entry stays removed"
+    );
     let mut tx = store.begin(tenant, Actor::System).await.expect("begin");
     let state = tx
         .engine_migration(tenant)

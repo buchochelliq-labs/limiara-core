@@ -22,6 +22,14 @@ version = ">=0.1.0"
 reasons = ["composition"]
 description = "Leads and opportunities in Related to and Who"
 
+# Contacts' people and organisations join likewise once a workspace's
+# Contacts objects come into service, when it moves to the object engine
+# (ADR 0035 §7): Person in Who, both in Related to.
+[optional_dependencies."platform.contacts"]
+version = ">=0.1.0"
+reasons = ["composition"]
+description = "People in Who, and people and organisations in Related to"
+
 [supply_chain]
 distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
@@ -109,20 +117,26 @@ label = "Description"
 field_type = "long_text"
 
 # What the task is about. Each workspace's administrators choose the objects
-# (ADR 0033 §2); Sales' opportunities join once Sales is enabled.
+# (ADR 0033 §2); Sales' opportunities join once Sales is enabled, and
+# Contacts' people and organisations once they are engine objects.
 [[objects.fields]]
 name = "related_to"
 label = "Related to"
 field_type = "related_to"
-reference_objects = ["platform.sales:opportunity"]
+reference_objects = [
+  "platform.sales:opportunity",
+  "platform.contacts:person",
+  "platform.contacts:organisation",
+]
 
 # Who the task involved. Administrators point it at person-like objects;
-# Sales' leads join once Sales is enabled.
+# Sales' leads join once Sales is enabled, and Contacts' people once they
+# are engine objects.
 [[objects.fields]]
 name = "who"
 label = "Who"
 field_type = "related_to"
-reference_objects = ["platform.sales:lead"]
+reference_objects = ["platform.sales:lead", "platform.contacts:person"]
 
 # Every object that enters Related to's allowlist gets a Log a call action
 # that records a completed call about the current record.
@@ -179,13 +193,17 @@ field_type = "long_text"
 name = "related_to"
 label = "Related to"
 field_type = "related_to"
-reference_objects = ["platform.sales:opportunity"]
+reference_objects = [
+  "platform.sales:opportunity",
+  "platform.contacts:person",
+  "platform.contacts:organisation",
+]
 
 [[objects.fields]]
 name = "who"
 label = "Who"
 field_type = "related_to"
-reference_objects = ["platform.sales:lead"]
+reference_objects = ["platform.sales:lead", "platform.contacts:person"]
 
 # Events appear on the same timelines, upcoming until the day they start.
 [objects.timeline]
