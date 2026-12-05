@@ -207,6 +207,8 @@ expect 200 "$(call "$member_cookie" PUT "$contacts/people/$ada" "{
 check '.version == 2' "ada version"
 expect 200 "$(call "$member_cookie" DELETE "$contacts/people/$linus?expected_version=1")" "delete linus"
 [[ -z "$(header Deprecation)" ]] || fail "a legacy workspace carries no Deprecation header"
+expect 200 "$(call "$member_cookie" GET "$workspace/ui/contributions")" "legacy navigation"
+[[ "$(jq -r '.navigation[] | select(.id == "contacts") | .route' "$body")" == /contacts ]] || fail "legacy People open the Contacts pages: $(cat "$body")"
 expect 200 "$(call "$member_cookie" GET "$contacts/people?limit=1&sort=name&direction=asc")" "legacy list page"
 legacy_cursor=$(field '.next_cursor')
 [[ "$legacy_cursor" != null ]] || fail "legacy list has a next page: $(cat "$body")"
@@ -267,6 +269,14 @@ expect 200 "$(call "$member_cookie" GET "$contacts/people/$ada")" "read ada on t
 [[ -n "$(header Sunset)" ]] || fail "Sunset header: $(cat "$headers")"
 expect 400 "$(call "$member_cookie" GET "$contacts/people?limit=1&sort=name&direction=asc&cursor=$legacy_cursor")" "a cursor from before cutover"
 [[ "$(field '.code')" == contacts.cursor_invalid ]] || fail "cursor code: $(cat "$body")"
+
+log "legacy navigation opened the Contacts pages; the engine opens the generic ones"
+nav_route() { jq -r --arg id "$1" '.navigation[] | select(.id == $id) | .route' "$body"; }
+expect 200 "$(call "$member_cookie" GET "$workspace/ui/contributions")" "navigation on the engine"
+[[ "$(nav_route contacts)" == /o/platform.contacts:person && "$(nav_route contacts-organisations)" == /o/platform.contacts:organisation ]] ||
+  fail "People and Organisations open the engine pages: $(cat "$body")"
+[[ "$(field '.revision')" == *.engine-pages ]] || fail "the revision moves with the pages: $(cat "$body")"
+[[ "$(jq -r '.navigation[] | select(.id == "contacts") | .label' "$body")" == People ]] || fail "the entry keeps its label"
 
 log "engine: the same records through the engine's own routes"
 expect 200 "$(call "$member_cookie" GET "$workspace/objects/platform.contacts:person/records/$ada")" "engine read"
@@ -381,12 +391,26 @@ check "[.data[].id] == [\"$mary\"]" "the other workspace lists only its own pers
 expect 404 "$(call "$viewer_cookie" GET "$other/contacts/people/$ada")" "a non-member"
 [[ "$(field '.code')" == workspace.not_found ]] || fail "non-member concealed: $(cat "$body")"
 
+log "a workspace that arranged the Contacts pages keeps them"
+expect 200 "$(call "$member_cookie" PUT "$workspace/extensions/layout?resource=platform.contacts.person" \
+  '{"expected_revision":0,"arranged":[],"placements":[]}')" "save a person layout"
+expect 200 "$(call "$member_cookie" GET "$workspace/ui/contributions")" "navigation with a layout"
+[[ "$(nav_route contacts)" == /contacts && "$(nav_route contacts-organisations)" == /contacts/organisations ]] ||
+  fail "an arranged workspace keeps the Contacts pages: $(cat "$body")"
+# The other workspace arranged nothing.
+expect 200 "$(call "$member_cookie" GET "$other/ui/contributions")" "the other workspace's navigation"
+[[ "$(nav_route contacts)" == /o/platform.contacts:person ]] || fail "the other workspace opens the engine pages: $(cat "$body")"
+
 log "rollback hands the workspace back to Contacts' store"
 expect 200 "$(call "$member_cookie" POST "$migration" '{"action":"rollback"}')" "rollback"
 expect 200 "$(call "$member_cookie" GET "$migration")" "status after rollback"
 [[ "$(field '.data.phase')" == legacy ]] || fail "legacy again: $(cat "$body")"
 expect 200 "$(call "$member_cookie" GET "$contacts/people/$katherine")" "a person created on the engine"
 [[ -z "$(header Deprecation)" ]] || fail "no Deprecation header after rollback"
+check_contacts_navigation() {
+  expect 200 "$(call "$member_cookie" GET "$workspace/ui/contributions")" "navigation after rollback"
+  [[ "$(nav_route contacts)" == /contacts && "$(field '.revision')" != *.engine-pages ]] || fail "Contacts pages again: $(cat "$body")"
+}
 check ".full_name == \"Katherine Johnson\" and .version == 1 and .custom_fields.tier__c == \"bronze\"" "person copied back"
 expect 200 "$(call "$member_cookie" GET "$contacts/people/$ada")" "ada after rollback"
 check '.full_name == "Augusta Ada King" and .version == 3' "update copied back"
@@ -400,5 +424,7 @@ expect 200 "$(call "$member_cookie" PUT "$contacts/people/$katherine" "{
 # Contacts links people to active organisations only, and this one was
 # archived on the engine.
 check '.version == 2 and .organisation_id == null' "versions continue"
+
+check_contacts_navigation
 
 log "contacts migration acceptance passed"

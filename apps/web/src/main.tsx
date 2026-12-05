@@ -131,11 +131,12 @@ function LimiaraApp() {
     return () => window.removeEventListener('popstate', syncRoute);
   }, []);
 
-  const navigate = (nextRoute: string) => {
+  const navigate = (nextRoute: string, options?: {replace?: boolean}) => {
     const next = new URL(nextRoute, window.location.origin);
     const current = `${window.location.pathname}${window.location.search}`;
     if (`${next.pathname}${next.search}` === current) return;
-    window.history.pushState({}, '', nextRoute);
+    if (options?.replace) window.history.replaceState({}, '', nextRoute);
+    else window.history.pushState({}, '', nextRoute);
     setRoute(next.pathname || '/');
     setSearch(next.search);
   };

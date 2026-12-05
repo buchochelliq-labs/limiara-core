@@ -362,6 +362,16 @@ be removed for that workspace). Clients should move to the objects API
 (`/objects/platform.contacts:person/...`) before the sunset. Workspaces
 still served by Contacts' own store get neither header.
 
+The workspace's navigation (`GET .../ui/contributions`) then opens People
+and Organisations on the generic object pages: the `contacts` and
+`contacts-organisations` entries keep their ids and labels and route to
+`/o/platform.contacts:person` and `/o/platform.contacts:organisation`. A
+workspace that published customisations of the Contacts pages, or saved a
+field layout for `platform.contacts.person` or
+`platform.contacts.organisation`, keeps the Contacts pages until engine
+record layouts exist. The web shell sends links to the Contacts pages on to
+the same record on the generic pages.
+
 Once a workspace is in the `engine` phase, the v1 reads keep their shapes
 and codes but are served by the engine as the caller: object permissions,
 sharing and field permissions apply as on any engine read. Two things
