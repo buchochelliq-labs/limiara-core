@@ -106,8 +106,10 @@ run the same test fills 300 records, so it keeps working.
 
 After `cargo tauri ios init`, `bash ../../../scripts/ios-settings-bundle.sh`
 (from `apps/device-shell/src-tauri`) adds the app's page in the Settings app
-(`Settings.bundle`) to the generated project and runs XcodeGen again; the
-`ios` and `testflight` workflows do this and check the bundle is in the app.
+(`Settings.bundle`) to the generated project and runs XcodeGen again,
+keeping the project's entitlements file as it was (XcodeGen would otherwise
+rewrite it without `aps-environment`); the `ios` and `testflight` workflows
+do this and check the bundle is in the app.
 
 ### Local workspaces on iOS
 

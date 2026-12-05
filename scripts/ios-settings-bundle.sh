@@ -8,6 +8,11 @@
 # copied there and XcodeGen run again. `cargo tauri ios build` does not
 # regenerate the project, so the bundle stays.
 #
+# XcodeGen also rewrites the project's `.entitlements` file from
+# project.yml, where Tauri declares none: that would drop the entitlements
+# the workflows copied in (`aps-environment`, so a TestFlight build has no
+# push). The file is kept as it was before XcodeGen ran.
+#
 # Run from apps/device-shell/src-tauri, after `cargo tauri ios init`.
 set -Eeuo pipefail
 
@@ -23,5 +28,15 @@ sources="${folders[0]}"
 plutil -lint Settings.bundle/Root.plist >/dev/null
 rm -rf "$sources/Settings.bundle"
 cp -R Settings.bundle "$sources/Settings.bundle"
+kept=$(mktemp -d)
+trap 'rm -rf "$kept"' EXIT
+entitlements=()
+while IFS= read -r file; do entitlements+=("$file"); done < <(find gen/apple -maxdepth 2 -name '*.entitlements' -type f)
+for ((i = 0; i < ${#entitlements[@]}; i++)); do cp "${entitlements[$i]}" "$kept/$i"; done
 # As `cargo tauri ios init` runs it: the project lands beside the spec.
 xcodegen generate --spec gen/apple/project.yml
+for ((i = 0; i < ${#entitlements[@]}; i++)); do
+  cp "$kept/$i" "${entitlements[$i]}"
+  cmp -s "$kept/$i" "${entitlements[$i]}" ||
+    { echo "could not keep ${entitlements[$i]} across XcodeGen" >&2; exit 1; }
+done
