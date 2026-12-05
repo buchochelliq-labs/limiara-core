@@ -1455,7 +1455,7 @@ delete_behaviour = "restrict""#,
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["platform.sales"]
+            ["platform.contacts", "platform.sales"]
         );
         assert_eq!(
             manifest.supply_chain.distribution,
@@ -1475,13 +1475,18 @@ delete_behaviour = "restrict""#,
                     .expect("related-to field");
                 assert_eq!(declared.field_type, ObjectFieldType::RelatedTo);
                 // Administrators choose the targets; Sales' objects join
-                // once Sales is enabled (ADR 0035 G18).
-                let sales = if field == "who" {
-                    "platform.sales:lead"
+                // once Sales is enabled (ADR 0035 G18), and Contacts' once
+                // they are engine objects (ADR 0035 §7).
+                let expected: &[&str] = if field == "who" {
+                    &["platform.sales:lead", "platform.contacts:person"]
                 } else {
-                    "platform.sales:opportunity"
+                    &[
+                        "platform.sales:opportunity",
+                        "platform.contacts:person",
+                        "platform.contacts:organisation",
+                    ]
                 };
-                assert_eq!(declared.reference_objects, [sales]);
+                assert_eq!(declared.reference_objects, expected);
             }
         }
         let status = task
