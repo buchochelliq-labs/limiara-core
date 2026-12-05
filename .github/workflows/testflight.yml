@@ -239,6 +239,11 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Set :aps-environment production' "$entitlements"
           # The app's page in the Settings app (ADR 0024).
           bash ../../../scripts/ios-settings-bundle.sh
+          # Checked here, before the build: the release check after it
+          # finds a missing push entitlement only once the IPA exists.
+          aps=$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$entitlements" 2>/dev/null || true)
+          [[ "$aps" == production ]] ||
+            { echo "::error::the project's entitlements have aps-environment '$aps', expected production"; exit 1; }
 
       - name: Build, sign and export the IPA
         env:
