@@ -47,14 +47,17 @@ pub struct Route {
     pub record_id: Option<String>,
 }
 
+/// What a call that answers nothing reads as. The native half's
+/// `invoke.resolve()` with no value arrives as `null`, which an empty
+/// struct refuses, so a call that succeeded would read as failed.
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+type Done = serde::de::IgnoredAny;
+
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile {
-    use super::{ProbeError, Route};
+    use super::{Done, ProbeError, Route};
     use serde::Deserialize;
     use tauri::Runtime;
-
-    #[derive(Deserialize)]
-    struct Done {}
 
     #[derive(Deserialize)]
     struct Directory {
@@ -177,6 +180,14 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use super::*;
+
+    /// The native half answers a call that returns nothing with `null`
+    /// (Swift's `invoke.resolve()`), or `{}`: both are success.
+    #[test]
+    fn an_empty_answer_reads_as_done() {
+        assert!(serde_json::from_value::<Done>(serde_json::Value::Null).is_ok());
+        assert!(serde_json::from_value::<Done>(serde_json::json!({})).is_ok());
+    }
 
     #[test]
     fn the_desktop_probe_keeps_what_it_received() {

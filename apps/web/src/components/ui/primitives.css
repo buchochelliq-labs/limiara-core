@@ -76,7 +76,7 @@
 .ui-avatar--palette-2 { background: #b9c9d8; }
 .ui-avatar--palette-3 { background: #d8c8ce; }
 
-.ui-alert { display: grid; grid-template-columns: auto 1fr; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border-default); border-left-width: 3px; border-radius: var(--radius-md); color: var(--text-primary); background: var(--surface-subtle); line-height: var(--leading-body); }
+.ui-alert { display: grid; grid-template-columns: auto minmax(0, 1fr); overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border-default); border-left-width: 3px; border-radius: var(--radius-md); color: var(--text-primary); background: var(--surface-subtle); line-height: var(--leading-body); }
 .ui-alert__icon { width: 1.25rem; height: 1.25rem; margin-top: .1rem; color: var(--text-link); }
 .ui-alert__body { margin-top: var(--space-1); color: var(--text-secondary); font-size: var(--text-sm); }
 .ui-alert--success { border-color: #8bad94; background: var(--surface-success); }

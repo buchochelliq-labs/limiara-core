@@ -242,9 +242,15 @@ pub fn energy_reports_from(answer: &serde_json::Value) -> Vec<EnergyReport> {
         .unwrap_or_default()
 }
 
+/// What a call that answers nothing reads as. The native half's
+/// `invoke.resolve()` with no value arrives as `null`, which an empty
+/// struct refuses, so a call that succeeded would read as failed.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+type Done = serde::de::IgnoredAny;
+
 #[cfg(target_os = "ios")]
 mod ios {
-    use super::{Diagnostics, EnergyReport, Event, OwnerCheck, Preferences, SystemError};
+    use super::{Diagnostics, Done, EnergyReport, Event, OwnerCheck, Preferences, SystemError};
     use serde::{Deserialize, Serialize};
     use tauri::Runtime;
 
@@ -262,9 +268,6 @@ mod ios {
     struct Available {
         available: bool,
     }
-
-    #[derive(Deserialize)]
-    struct Done {}
 
     /// The plugin's handle. Calls block until the platform answers, so the
     /// app calls them from a thread of its own or a blocking task.
@@ -402,6 +405,14 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The native half answers a call that returns nothing with `null`
+    /// (Swift's `invoke.resolve()`), or `{}`: both are success.
+    #[test]
+    fn an_empty_answer_reads_as_done() {
+        assert!(serde_json::from_value::<Done>(serde_json::Value::Null).is_ok());
+        assert!(serde_json::from_value::<Done>(serde_json::json!({})).is_ok());
+    }
 
     #[test]
     fn the_swift_halfs_events_read_as_events() {
