@@ -270,6 +270,68 @@ pub trait ContactsTx: Send {
         expected_version: Option<i64>,
     ) -> Result<EngineMigration, ContactsError>;
 
+    // --- Rolling a workspace back from the engine (ADR 0035 §2) ---------
+
+    /// Writes a person as the engine holds it, by internal id: creates the
+    /// row or replaces every column, the version and stamps included. The
+    /// organisation is found by its public id in any state, and is left
+    /// empty when the store has none. Writes no evidence: a rollback
+    /// re-emits no events.
+    async fn restore_person(
+        &mut self,
+        tenant_id: Uuid,
+        person: &Person,
+    ) -> Result<(), ContactsError>;
+    /// Writes an organisation as the engine holds it, likewise.
+    async fn restore_organisation(
+        &mut self,
+        tenant_id: Uuid,
+        organisation: &Organisation,
+    ) -> Result<(), ContactsError>;
+    /// Deletes for good the records of `target` among `ids`, the ones the
+    /// engine purged, as the recycle-bin purge does: people lose a link to
+    /// a deleted organisation first. Returns how many went.
+    async fn remove_purged(
+        &mut self,
+        tenant_id: Uuid,
+        target: ContactCustomFieldTarget,
+        ids: &[Uuid],
+    ) -> Result<u64, ContactsError>;
+    /// Deletes a definition for good, by id: one whose field the engine
+    /// deleted, so its name stays the engine's. Writes no evidence; the
+    /// caller has already removed its values. Returns whether it was there.
+    async fn remove_definition(&mut self, tenant_id: Uuid, id: Uuid)
+        -> Result<bool, ContactsError>;
+    /// Writes a definition as the engine holds it, by id: creates it or
+    /// replaces every column. Writes no evidence.
+    async fn restore_definition(
+        &mut self,
+        tenant_id: Uuid,
+        definition: &ContactCustomFieldDefinition,
+    ) -> Result<(), ContactsError>;
+    /// Raises the last public-id sequence issued for `construct` to at
+    /// least `at_least`, so ids the engine handed out are never issued
+    /// again. A counter already past it is left alone.
+    async fn raise_public_id_counter(
+        &mut self,
+        tenant_id: Uuid,
+        construct: &str,
+        at_least: i64,
+    ) -> Result<(), ContactsError>;
+
+    /// The workspace's migration state, locked until the transaction ends
+    /// so no other step changes it meanwhile: on PostgreSQL the row is
+    /// locked for update; on SQLite the transaction already holds the
+    /// workspace's write lock.
+    async fn lock_engine_migration(
+        &mut self,
+        tenant_id: Uuid,
+    ) -> Result<Option<EngineMigration>, ContactsError>;
+
+    /// Appends an audit entry with no event, for a step that announces
+    /// nothing, such as a rollback.
+    async fn append_audit(&mut self, audit: &AuditEvent) -> Result<(), ContactsError>;
+
     /// Admits a write to the old store in this transaction, or answers
     /// `Migrating` when the workspace's writes are frozen or the engine
     /// serves it. On PostgreSQL the state row stays share-locked until the

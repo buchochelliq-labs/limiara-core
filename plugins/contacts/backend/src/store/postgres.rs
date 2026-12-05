@@ -408,6 +408,68 @@ impl ContactsTx for PostgresContactsTx {
         repository::engine_migration(&mut self.tx, tenant_id).await
     }
 
+    async fn restore_person(
+        &mut self,
+        tenant_id: Uuid,
+        person: &Person,
+    ) -> Result<(), ContactsError> {
+        repository::restore_person(&mut self.tx, tenant_id, person).await
+    }
+
+    async fn restore_organisation(
+        &mut self,
+        tenant_id: Uuid,
+        organisation: &Organisation,
+    ) -> Result<(), ContactsError> {
+        repository::restore_organisation(&mut self.tx, tenant_id, organisation).await
+    }
+
+    async fn remove_purged(
+        &mut self,
+        tenant_id: Uuid,
+        target: ContactCustomFieldTarget,
+        ids: &[Uuid],
+    ) -> Result<u64, ContactsError> {
+        repository::remove_purged(&mut self.tx, tenant_id, target, ids).await
+    }
+
+    async fn lock_engine_migration(
+        &mut self,
+        tenant_id: Uuid,
+    ) -> Result<Option<EngineMigration>, ContactsError> {
+        repository::lock_engine_migration(&mut self.tx, tenant_id).await
+    }
+
+    async fn append_audit(&mut self, audit: &AuditEvent) -> Result<(), ContactsError> {
+        platform_audit::append_in_transaction(&mut self.tx, audit).await?;
+        Ok(())
+    }
+
+    async fn remove_definition(
+        &mut self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<bool, ContactsError> {
+        repository::remove_definition(&mut self.tx, tenant_id, id).await
+    }
+
+    async fn restore_definition(
+        &mut self,
+        tenant_id: Uuid,
+        definition: &ContactCustomFieldDefinition,
+    ) -> Result<(), ContactsError> {
+        repository::restore_definition(&mut self.tx, tenant_id, definition).await
+    }
+
+    async fn raise_public_id_counter(
+        &mut self,
+        tenant_id: Uuid,
+        construct: &str,
+        at_least: i64,
+    ) -> Result<(), ContactsError> {
+        repository::raise_public_id_counter(&mut self.tx, tenant_id, construct, at_least).await
+    }
+
     async fn admit_write(&mut self, tenant_id: Uuid) -> Result<(), ContactsError> {
         repository::admit_write(&mut self.tx, tenant_id).await
     }

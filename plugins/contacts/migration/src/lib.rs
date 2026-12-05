@@ -19,15 +19,22 @@ pub mod admin;
 pub mod catch_up;
 pub mod cutover;
 pub mod fields;
+pub mod rollback;
 
 pub use admin::{
     AbandonReport, MIGRATION_ACTIVITY_BEHIND, MIGRATION_BLOCKED, MIGRATION_CUTOVER_UNAVAILABLE,
-    MIGRATION_PHASE, MIGRATION_PLUGIN_DISABLED, MIGRATION_REFUSED, MIGRATION_STATE,
-    MIGRATION_UNAVAILABLE, MIGRATION_UNSETTLED, MIGRATION_VERIFICATION_FAILED,
+    MIGRATION_PHASE, MIGRATION_PLUGIN_DISABLED, MIGRATION_REFUSED, MIGRATION_ROLLBACK_CLOSED,
+    MIGRATION_ROLLBACK_LOSSY, MIGRATION_STATE, MIGRATION_UNAVAILABLE, MIGRATION_UNSETTLED,
+    MIGRATION_VERIFICATION_FAILED,
 };
 pub use cutover::{
     object_access, CutoverReport, Grant, ACTIVITY_LOOKBACK_HOURS, ACTIVITY_WAIT_SECONDS,
     ROLLBACK_WINDOW_DAYS,
+};
+
+pub use rollback::{
+    Loss, ReversalReport, RollbackOutcome, LOSS_NO_DEFINITION, LOSS_REPLACED, LOSS_RESTRICTED,
+    ROLLED_BACK_ACTION,
 };
 
 pub use catch_up::{
@@ -102,6 +109,13 @@ pub enum MigrationError {
     /// let writes resume; its report says what differs.
     #[error("the verification failed")]
     VerificationFailed(Box<Verification>),
+    /// The rollback window after cutover has passed.
+    #[error("the rollback window has passed")]
+    RollbackClosed,
+    /// Rolling back would lose these values; it runs only once the
+    /// administrator accepts them.
+    #[error("the rollback would lose values")]
+    RollbackLossy(Vec<Loss>),
 }
 
 /// Splits a Contacts `full_name` into first and last name by ADR 0035 §1;
@@ -248,6 +262,12 @@ struct Checkpoint {
     /// a resumed cutover goes on from there, and the workspace no longer
     /// goes back to `copied` on a failure.
     cutover_verified: bool,
+    /// A rollback after cutover froze the workspace (ADR 0035 §2,
+    /// "Reversal"); the engine objects may be asleep.
+    rolling_back: bool,
+    /// The rollback began writing the Contacts store back: only finishing
+    /// it leaves the freeze.
+    rollback_writing: bool,
 }
 
 fn time(at: DateTime<Utc>) -> String {
@@ -726,6 +746,19 @@ impl Migration {
                 pages.push((object, page));
             }
         }
+        // Records the engine already holds, from an interrupted copy or a
+        // workspace rolled back after cutover, are not copied again: the
+        // catch-up brings them level, checking them as it replaces them.
+        let mut held: BTreeMap<&str, BTreeSet<Uuid>> = BTreeMap::new();
+        for object in [ORGANISATION, PERSON] {
+            match self.engine.imported_record_ids(object).await {
+                Ok(ids) => {
+                    held.insert(object, ids.into_iter().collect());
+                }
+                Err(ObjectError::NotFound) => {}
+                Err(other) => return Err(other.into()),
+            }
+        }
         // Organisations go in first, so people's lookups find them. Both
         // objects must be installed, whether or not there is anything to
         // move.
@@ -805,7 +838,16 @@ impl Migration {
                     count(target, record);
                 }
                 target.normalised.extend(page.normalised);
-                let refused = match check.check(object, page.records).await {
+                let fresh: Vec<ImportedRecord> = page
+                    .records
+                    .into_iter()
+                    .filter(|record| {
+                        !held
+                            .get(object)
+                            .is_some_and(|held| held.contains(&record.id))
+                    })
+                    .collect();
+                let refused = match check.check(object, fresh).await {
                     Ok(refused) => refused,
                     Err(ObjectError::NotFound) => {
                         report.blockers.push(Blocker {

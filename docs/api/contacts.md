@@ -202,8 +202,8 @@ reads go on. A retried write is served by the engine once the move is done.
 
 **Status:** experimental; see slice 5 of
 [ADR 0035](../adr/0035-contacts-on-the-object-engine.md). Cutover is off
-unless the server sets `platform.migrations.cutover_enabled`, and rollback
-after cutover is not available yet.
+unless the server sets `platform.migrations.cutover_enabled`; rollback is
+always available.
 
 A plugin administrator moves a workspace's people and organisations to the
 engine objects `platform.contacts:person` and `platform.contacts:organisation`
@@ -223,7 +223,7 @@ caller and answers its report in `data`:
 | `catch_up` | Brings a copied workspace level with Contacts, pass after pass, until a pass changes fewer than 100 records |
 | `verify` | Compares both sides: counts by state, digests, every record's checksum and history, and each custom field's definition |
 | `status` | The same as `GET` |
-| `rollback` | Before cutover, gives up the copy: the engine's copied records are removed and the phase returns to `legacy`; it can be repeated. It also releases a workspace a stopped cutover left `frozen` before its verification passed |
+| `rollback` | Before cutover, gives up the copy: the engine's copied records are removed and the phase returns to `legacy`; it can be repeated. It also releases a workspace a stopped cutover left `frozen` before its verification passed. After cutover, within 30 days, it hands the workspace back to Contacts; see [Rollback after cutover](#rollback-after-cutover). `{"action": "rollback", "accept_losses": true}` accepts the losses a refusal listed |
 | `cutover` | Hands a copied workspace to the engine; see [Cutover](#cutover) |
 
 A step runs within the request, so a large workspace is better moved with the
@@ -238,6 +238,8 @@ which runs the same steps without a request's time limit.
 | `409 contacts.migration_refused` | The engine refused a record or field the step wrote; `errors` names it. Fix it through this API and run the step again |
 | `409 contacts.migration_cutover_unavailable` | This server does not turn cutover on |
 | `409 contacts.migration_plugin_disabled` | Contacts is not enabled for the workspace; enable it before `cutover` |
+| `409 contacts.migration_rollback_closed` | The workspace was cut over more than 30 days ago (`rollback_deadline` has passed) |
+| `409 contacts.migration_rollback_lossy` | A rollback after cutover would lose values; `losses` lists them. Run it again with `accept_losses` to go on |
 | `409 contacts.migration_verification_failed` | The verification under the freeze found differences; `report` holds them, and writes resumed |
 | `500 contacts.migration_state` | The state row holds a checkpoint this tool did not write |
 | `503 contacts.migration_activity_behind` | The activity timeline was still recording changes made before the freeze; `pending` says how many. Writes resumed; run `cutover` again |
@@ -291,6 +293,56 @@ which can be repeated. The report lists the final pass, the verification,
 the grants, the objects brought into service, `cutover_at` and
 `rollback_deadline`. A workspace already in `engine` answers `409
 contacts.migration_phase`.
+
+### Rollback after cutover
+
+Until the workspace's `rollback_deadline`, 30 days after cutover, `rollback`
+hands an `engine` workspace back to Contacts' own store:
+
+1. **Work out the losses.** Values Contacts cannot hold, or cannot hide as
+   the engine does, are listed: those in an engine custom field whose type
+   has no Contacts counterpart or which was deleted on the engine
+   (`no_definition`); those in a field that replaced a Contacts definition
+   of the same name after cutover (`replaced`); and those in a field with a
+   read permission other than the one every Contacts custom field shares
+   (`restricted`), since Contacts would show them to everyone who reads
+   custom fields. Each loss names the object, the field and how many
+   records hold a value in it, whether or not they changed since cutover. With any, the rollback
+   answers `409 contacts.migration_rollback_lossy` and changes nothing,
+   unless the request sets `accept_losses`.
+2. **Freeze.** Writes answer `503 contacts.migrating` and the engine objects
+   go back to sleep, so neither side changes. The losses are worked out
+   again, since the engine served writes until then; should there be new
+   ones not accepted, the rollback stops before writing anything and answers
+   the same `409`. The workspace stays `frozen`: run `rollback` again with
+   `accept_losses`, or `cutover` to return it to the engine.
+3. **Copy back.** By internal id, and without events: the custom field
+   definitions as the engine holds them, with those whose field the engine
+   deleted removed (the engine keeps a deleted field's name, so a later
+   migration could not copy it again); every record the engine changed
+   since cutover, organisations first, with its version and stamps; every
+   other record still holding a lost value, without it, so none stays
+   readable in Contacts' store; the
+   deletion for good of Contacts records the engine purged (they are not
+   put in the recycle bin, where they could be restored); and the public-id
+   counters past every id the engine issued, purged records' included, so
+   none is issued twice.
+4. The phase returns to `legacy`, writes resume on Contacts' store, and a
+   `contacts.migration.rolled_back` audit entry records who rolled back,
+   whether losses were accepted, which, and what was written.
+
+The report (`"kind": "reversed"`) counts the organisations, people and
+definitions written back or removed and the records purged, with the losses accepted
+and the objects put to sleep. Once copying back has started, `cutover`
+answers `409 contacts.migration_phase` and `rollback` finishes it, whatever
+the deadline; a rollback that stopped before then is not resumed after the
+deadline, and `cutover` returns the workspace to the engine. Every write
+holds the migration state locked and checks it is the rollback's own, so a
+second rollback or a cutover cannot interleave with one. While the rollback
+runs, reads answer from Contacts' store as it stood at cutover and as far
+as the copy has come. Engine records, their history, owners and shares stay
+with the sleeping objects, so moving the workspace again later copies only
+what differs.
 
 ### After cutover
 

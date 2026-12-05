@@ -73,8 +73,11 @@ request's time limit:
 
 ```bash
 api contacts-migration <dry-run|start|catch-up|verify|status|rollback|cutover> \
-  --workspace <workspace id> --actor <administrator's user id>
+  --workspace <workspace id> --actor <administrator's user id> [--accept-losses]
 ```
+
+`--accept-losses` is for `rollback` only: after cutover it accepts the losses
+a `contacts.migration_rollback_lossy` refusal listed.
 
 It reads the API's configuration, connects as the application role, so forced
 row-level security applies as it does for requests, and works on one workspace.
@@ -85,7 +88,8 @@ step ran, 1 when it was refused or failed (the cause goes to standard error),
 and 2 for a usage or actor error. Run one step at a time per workspace: a copy,
 catch-up, cutover and rollback should not overlap.
 
-`cutover` is refused (`contacts.migration_cutover_unavailable`) unless the
+`rollback` needs no setting, so a workspace can always be handed back within
+its window. `cutover` is refused (`contacts.migration_cutover_unavailable`) unless the
 configuration turns it on, which a deployment does when it is ready to move
 workspaces, one at a time:
 

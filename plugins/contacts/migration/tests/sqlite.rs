@@ -31,6 +31,48 @@ fn a_sqlite_workspace_cuts_over_to_the_engine() {
 }
 
 #[test]
+fn a_sqlite_workspace_rolls_back_after_cutover() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let files = Arc::new(SqliteTenantDatabases::new(
+            directory.path().join("contacts"),
+            contacts_plugin::store::sqlite::SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ContactsStore> = Arc::new(SqliteContactsStore::new(files.clone()));
+        let objects: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(Arc::new(
+            SqliteTenantDatabases::new(
+                directory.path().join("engine"),
+                platform_objects::store::sqlite::SQLITE_MIGRATIONS,
+            ),
+        )));
+        let audits: conformance::Audits = Arc::new(move |tenant, action| {
+            let files = files.clone();
+            Box::pin(async move {
+                let pool = files.pool(tenant).await.expect("workspace file");
+                let rows: Vec<(Option<String>, String)> = sqlx::query_as(
+                    "SELECT actor_id, metadata FROM audit_log \
+                     WHERE tenant_id = ?1 AND action = ?2 ORDER BY occurred_at",
+                )
+                .bind(tenant.to_string())
+                .bind(action)
+                .fetch_all(&pool)
+                .await
+                .expect("audit");
+                rows.into_iter()
+                    .map(|(actor, metadata)| {
+                        (
+                            actor.map(|actor| actor.parse().expect("actor id")),
+                            serde_json::from_str(&metadata).expect("metadata"),
+                        )
+                    })
+                    .collect()
+            })
+        });
+        conformance::rollback(store, objects, uuid::Uuid::now_v7(), None, audits).await;
+    });
+}
+
+#[test]
 fn a_sqlite_workspace_moves_to_the_engine() {
     conformance::on_large_stack(sqlite_workspace);
 }

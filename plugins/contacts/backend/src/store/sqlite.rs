@@ -1433,6 +1433,231 @@ impl ContactsTx for SqliteContactsTx {
         row.as_ref().map(engine_migration_from_row).transpose()
     }
 
+    async fn restore_person(
+        &mut self,
+        tenant_id: Uuid,
+        person: &Person,
+    ) -> Result<(), ContactsError> {
+        sqlx::query(
+            "INSERT INTO p_contacts_people (tenant_id, id, public_id, full_name, name_key, email, \
+               email_key, telephone, organisation_id, tags, custom_fields, extensions, version, \
+               archived_at, created_at, updated_at, created_by, updated_by, touched_at, deleted_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+               (SELECT id FROM p_contacts_organisations WHERE tenant_id = ?1 AND public_id = ?9), \
+               ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20) \
+             ON CONFLICT (tenant_id, id) DO UPDATE SET public_id = excluded.public_id, \
+               full_name = excluded.full_name, name_key = excluded.name_key, email = excluded.email, \
+               email_key = excluded.email_key, telephone = excluded.telephone, \
+               organisation_id = excluded.organisation_id, tags = excluded.tags, \
+               custom_fields = excluded.custom_fields, extensions = excluded.extensions, \
+               version = excluded.version, archived_at = excluded.archived_at, \
+               created_at = excluded.created_at, updated_at = excluded.updated_at, \
+               created_by = excluded.created_by, updated_by = excluded.updated_by, \
+               touched_at = excluded.touched_at, deleted_at = excluded.deleted_at",
+        )
+        .bind(tenant_id.to_string())
+        .bind(person.id.to_string())
+        .bind(&person.public_id)
+        .bind(person.full_name.trim())
+        .bind(key(&person.full_name))
+        .bind(trimmed(person.email.as_deref()))
+        .bind(optional_key(person.email.as_deref()))
+        .bind(trimmed(person.telephone.as_deref()))
+        .bind(person.organisation_public_id.as_deref())
+        .bind(encode(&person.tags)?)
+        .bind(encode(&person.custom_fields)?)
+        .bind(encode(&person.extensions)?)
+        .bind(person.version)
+        .bind(person.archived_at.map(timestamp))
+        .bind(timestamp(person.created_at))
+        .bind(timestamp(person.updated_at))
+        .bind(person.created_by.map(|id| id.to_string()))
+        .bind(person.updated_by.map(|id| id.to_string()))
+        .bind(timestamp(person.touched_at))
+        .bind(person.deleted_at.map(timestamp))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn restore_organisation(
+        &mut self,
+        tenant_id: Uuid,
+        organisation: &Organisation,
+    ) -> Result<(), ContactsError> {
+        sqlx::query(
+            "INSERT INTO p_contacts_organisations (tenant_id, id, public_id, name, name_key, email, \
+               email_key, telephone, custom_fields, extensions, version, archived_at, created_at, \
+               updated_at, created_by, updated_by, touched_at, deleted_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18) \
+             ON CONFLICT (tenant_id, id) DO UPDATE SET public_id = excluded.public_id, \
+               name = excluded.name, name_key = excluded.name_key, email = excluded.email, \
+               email_key = excluded.email_key, telephone = excluded.telephone, \
+               custom_fields = excluded.custom_fields, extensions = excluded.extensions, \
+               version = excluded.version, archived_at = excluded.archived_at, \
+               created_at = excluded.created_at, updated_at = excluded.updated_at, \
+               created_by = excluded.created_by, updated_by = excluded.updated_by, \
+               touched_at = excluded.touched_at, deleted_at = excluded.deleted_at",
+        )
+        .bind(tenant_id.to_string())
+        .bind(organisation.id.to_string())
+        .bind(&organisation.public_id)
+        .bind(organisation.name.trim())
+        .bind(key(&organisation.name))
+        .bind(trimmed(organisation.email.as_deref()))
+        .bind(optional_key(organisation.email.as_deref()))
+        .bind(trimmed(organisation.telephone.as_deref()))
+        .bind(encode(&organisation.custom_fields)?)
+        .bind(encode(&organisation.extensions)?)
+        .bind(organisation.version)
+        .bind(organisation.archived_at.map(timestamp))
+        .bind(timestamp(organisation.created_at))
+        .bind(timestamp(organisation.updated_at))
+        .bind(organisation.created_by.map(|id| id.to_string()))
+        .bind(organisation.updated_by.map(|id| id.to_string()))
+        .bind(timestamp(organisation.touched_at))
+        .bind(organisation.deleted_at.map(timestamp))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn remove_purged(
+        &mut self,
+        tenant_id: Uuid,
+        target: ContactCustomFieldTarget,
+        ids: &[Uuid],
+    ) -> Result<u64, ContactsError> {
+        let mut removed = 0;
+        for id in ids {
+            if target == ContactCustomFieldTarget::Organisation {
+                sqlx::query(
+                    "UPDATE p_contacts_people SET organisation_id = NULL \
+                     WHERE tenant_id = ?1 AND organisation_id = ?2",
+                )
+                .bind(tenant_id.to_string())
+                .bind(id.to_string())
+                .execute(&mut *self.tx)
+                .await?;
+            }
+            let table = match target {
+                ContactCustomFieldTarget::Person => "p_contacts_people",
+                ContactCustomFieldTarget::Organisation => "p_contacts_organisations",
+            };
+            removed += sqlx::query(&format!(
+                "DELETE FROM {table} WHERE tenant_id = ?1 AND id = ?2"
+            ))
+            .bind(tenant_id.to_string())
+            .bind(id.to_string())
+            .execute(&mut *self.tx)
+            .await?
+            .rows_affected();
+        }
+        Ok(removed)
+    }
+
+    async fn lock_engine_migration(
+        &mut self,
+        tenant_id: Uuid,
+    ) -> Result<Option<EngineMigration>, ContactsError> {
+        // BEGIN IMMEDIATE already holds the workspace file's write lock.
+        self.engine_migration(tenant_id).await
+    }
+
+    async fn append_audit(&mut self, audit: &AuditEvent) -> Result<(), ContactsError> {
+        append_audit(&mut self.tx, audit).await?;
+        Ok(())
+    }
+
+    async fn remove_definition(
+        &mut self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<bool, ContactsError> {
+        Ok(sqlx::query(
+            "DELETE FROM p_contacts_custom_field_definitions WHERE tenant_id = ?1 AND id = ?2",
+        )
+        .bind(tenant_id.to_string())
+        .bind(id.to_string())
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected()
+            > 0)
+    }
+
+    async fn restore_definition(
+        &mut self,
+        tenant_id: Uuid,
+        definition: &ContactCustomFieldDefinition,
+    ) -> Result<(), ContactsError> {
+        sqlx::query(
+            "INSERT INTO p_contacts_custom_field_definitions (tenant_id, id, applies_to, api_name, \
+               label, description, field_type, required, unique_per_tenant, indexed, options, \
+               validation_schema, data_classification, purpose, retention_days, encrypted, \
+               version, disabled_at, archived_at, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+               ?18, ?19, ?20, ?21) \
+             ON CONFLICT (tenant_id, id) DO UPDATE SET applies_to = excluded.applies_to, \
+               api_name = excluded.api_name, label = excluded.label, \
+               description = excluded.description, field_type = excluded.field_type, \
+               required = excluded.required, unique_per_tenant = excluded.unique_per_tenant, \
+               indexed = excluded.indexed, options = excluded.options, \
+               validation_schema = excluded.validation_schema, \
+               data_classification = excluded.data_classification, purpose = excluded.purpose, \
+               retention_days = excluded.retention_days, encrypted = excluded.encrypted, \
+               version = excluded.version, disabled_at = excluded.disabled_at, \
+               archived_at = excluded.archived_at, created_at = excluded.created_at, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(tenant_id.to_string())
+        .bind(definition.id.to_string())
+        .bind(definition.applies_to.as_str())
+        .bind(&definition.api_name)
+        .bind(&definition.label)
+        .bind(definition.description.as_deref())
+        .bind(definition.field_type.as_str())
+        .bind(definition.required)
+        .bind(definition.unique_per_tenant)
+        .bind(definition.indexed)
+        .bind(encode(&definition.options)?)
+        .bind(encode(&definition.validation_schema)?)
+        .bind(definition.data_classification.as_str())
+        .bind(definition.purpose.as_deref())
+        .bind(definition.retention_days.map(i64::from))
+        .bind(definition.encrypted)
+        .bind(definition.version)
+        .bind(definition.disabled_at.map(timestamp))
+        .bind(definition.archived_at.map(timestamp))
+        .bind(timestamp(definition.created_at))
+        .bind(timestamp(definition.updated_at))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn raise_public_id_counter(
+        &mut self,
+        tenant_id: Uuid,
+        construct: &str,
+        at_least: i64,
+    ) -> Result<(), ContactsError> {
+        if at_least < 1 {
+            return Ok(());
+        }
+        sqlx::query(
+            "INSERT INTO p_contacts_public_id_counters (tenant_id, construct, next_value) \
+             VALUES (?1, ?2, ?3) \
+             ON CONFLICT (tenant_id, construct) DO UPDATE \
+               SET next_value = max(next_value, excluded.next_value)",
+        )
+        .bind(tenant_id.to_string())
+        .bind(construct)
+        .bind(at_least)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
     async fn admit_write(&mut self, tenant_id: Uuid) -> Result<(), ContactsError> {
         // BEGIN IMMEDIATE holds the workspace file's write lock, so the
         // phase cannot change before this transaction ends.

@@ -42,7 +42,7 @@ pub const ROLLBACK_WINDOW_DAYS: i64 = 30;
 const ACTIVITY_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// The plugin whose objects the cutover brings into service.
-const CONTACTS_PLUGIN: &str = "platform.contacts";
+pub(crate) const CONTACTS_PLUGIN: &str = "platform.contacts";
 
 /// One role's access to one object, as the cutover granted it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -132,7 +132,24 @@ impl Migration {
                 self.with_phase(&state, EngineMigrationPhase::Frozen, |_| {})
                     .await?
             }
-            Some(state) if state.phase == EngineMigrationPhase::Frozen => state,
+            Some(state) if state.phase == EngineMigrationPhase::Frozen => {
+                let checkpoint = checkpoint_of(&state)?;
+                if checkpoint.rollback_writing {
+                    // The Contacts store is part written back: only the
+                    // rollback finishes it.
+                    return Err(MigrationError::Phase(state.phase));
+                }
+                if checkpoint.rolling_back {
+                    // A rollback that stopped before writing anything:
+                    // the cutover hands the workspace back to the engine.
+                    self.with_phase(&state, EngineMigrationPhase::Frozen, |checkpoint| {
+                        checkpoint.rolling_back = false;
+                    })
+                    .await?
+                } else {
+                    state
+                }
+            }
             Some(state) => return Err(MigrationError::Phase(state.phase)),
             None => return Err(MigrationError::Phase(EngineMigrationPhase::Legacy)),
         };
@@ -285,7 +302,7 @@ impl Migration {
     }
 
     /// Saves `state` in `phase`, with its checkpoint changed by `change`.
-    async fn with_phase(
+    pub(crate) async fn with_phase(
         &self,
         state: &EngineMigration,
         phase: EngineMigrationPhase,

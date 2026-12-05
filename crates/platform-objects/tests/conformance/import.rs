@@ -272,6 +272,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         later.record_sequence, 901,
         "never lowered, and reported as stored"
     );
+    assert_eq!(
+        migrator
+            .imported_record_sequence(PERSON)
+            .await
+            .expect("sequence"),
+        901,
+        "read as stored"
+    );
     let read = admin
         .get_record(PERSON, &ada.public_id, false)
         .await

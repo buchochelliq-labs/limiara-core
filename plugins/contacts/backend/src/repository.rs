@@ -1402,6 +1402,22 @@ pub(crate) async fn engine_migration(
     row.map(engine_migration_from_row).transpose()
 }
 
+/// The workspace's migration state, locked for update until the
+/// transaction ends.
+pub(crate) async fn lock_engine_migration(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> Result<Option<EngineMigration>, ContactsError> {
+    let row: Option<EngineMigrationRow> = sqlx::query_as(
+        "SELECT phase, checkpoint, checksums, cutover_at, rollback_deadline, version, updated_at \
+         FROM p_contacts.engine_migration WHERE tenant_id = $1 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    row.map(engine_migration_from_row).transpose()
+}
+
 /// Share-locks the workspace's migration state row for the rest of the
 /// transaction and answers its phase, so the phase cannot change before the
 /// transaction ends. `None` means the migration has not started.
@@ -1418,6 +1434,241 @@ pub(crate) async fn locked_phase(
     phase
         .map(|phase| EngineMigrationPhase::parse(&phase).ok_or(ContactsError::Invariant))
         .transpose()
+}
+
+fn json_value<T: serde::Serialize>(value: &T) -> Result<Value, ContactsError> {
+    serde_json::to_value(value).map_err(|_| ContactsError::Invariant)
+}
+
+/// Writes a person as the engine holds it (ADR 0035 §2, "Reversal").
+pub(crate) async fn restore_person(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    person: &Person,
+) -> Result<(), ContactsError> {
+    sqlx::query(
+        r#"
+        INSERT INTO p_contacts.people (
+          tenant_id, id, public_id, full_name, email, telephone, organisation_id, tags,
+          custom_fields, extensions, name_key, email_key, version, archived_at, created_at,
+          updated_at, created_by, updated_by, touched_at, deleted_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6,
+          (SELECT id FROM p_contacts.organisations WHERE tenant_id = $1 AND public_id = $7),
+          $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+        )
+        ON CONFLICT (tenant_id, id) DO UPDATE SET
+          public_id = excluded.public_id, full_name = excluded.full_name,
+          email = excluded.email, telephone = excluded.telephone,
+          organisation_id = excluded.organisation_id, tags = excluded.tags,
+          custom_fields = excluded.custom_fields, extensions = excluded.extensions,
+          name_key = excluded.name_key, email_key = excluded.email_key,
+          version = excluded.version, archived_at = excluded.archived_at,
+          created_at = excluded.created_at, updated_at = excluded.updated_at,
+          created_by = excluded.created_by, updated_by = excluded.updated_by,
+          touched_at = excluded.touched_at, deleted_at = excluded.deleted_at
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(person.id)
+    .bind(&person.public_id)
+    .bind(person.full_name.trim())
+    .bind(person.email.as_deref().map(str::trim))
+    .bind(person.telephone.as_deref().map(str::trim))
+    .bind(person.organisation_public_id.as_deref())
+    .bind(&person.tags)
+    .bind(json_value(&person.custom_fields)?)
+    .bind(json_value(&person.extensions)?)
+    .bind(search_key(&person.full_name))
+    .bind(normalize_optional(person.email.as_deref()))
+    .bind(person.version)
+    .bind(person.archived_at)
+    .bind(person.created_at)
+    .bind(person.updated_at)
+    .bind(person.created_by)
+    .bind(person.updated_by)
+    .bind(person.touched_at)
+    .bind(person.deleted_at)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Writes an organisation as the engine holds it.
+pub(crate) async fn restore_organisation(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    organisation: &Organisation,
+) -> Result<(), ContactsError> {
+    sqlx::query(
+        r#"
+        INSERT INTO p_contacts.organisations (
+          tenant_id, id, public_id, name, email, telephone, custom_fields, extensions,
+          name_key, email_key, version, archived_at, created_at, updated_at, created_by,
+          updated_by, touched_at, deleted_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+        ON CONFLICT (tenant_id, id) DO UPDATE SET
+          public_id = excluded.public_id, name = excluded.name, email = excluded.email,
+          telephone = excluded.telephone, custom_fields = excluded.custom_fields,
+          extensions = excluded.extensions, name_key = excluded.name_key,
+          email_key = excluded.email_key, version = excluded.version,
+          archived_at = excluded.archived_at, created_at = excluded.created_at,
+          updated_at = excluded.updated_at, created_by = excluded.created_by,
+          updated_by = excluded.updated_by, touched_at = excluded.touched_at,
+          deleted_at = excluded.deleted_at
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(organisation.id)
+    .bind(&organisation.public_id)
+    .bind(organisation.name.trim())
+    .bind(organisation.email.as_deref().map(str::trim))
+    .bind(organisation.telephone.as_deref().map(str::trim))
+    .bind(json_value(&organisation.custom_fields)?)
+    .bind(json_value(&organisation.extensions)?)
+    .bind(search_key(&organisation.name))
+    .bind(normalize_optional(organisation.email.as_deref()))
+    .bind(organisation.version)
+    .bind(organisation.archived_at)
+    .bind(organisation.created_at)
+    .bind(organisation.updated_at)
+    .bind(organisation.created_by)
+    .bind(organisation.updated_by)
+    .bind(organisation.touched_at)
+    .bind(organisation.deleted_at)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Deletes for good the records the engine purged, unlinking people
+/// from a deleted organisation first, as the recycle-bin purge does.
+pub(crate) async fn remove_purged(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    target: ContactCustomFieldTarget,
+    ids: &[Uuid],
+) -> Result<u64, ContactsError> {
+    let sql = match target {
+        ContactCustomFieldTarget::Person => {
+            "DELETE FROM p_contacts.people WHERE tenant_id = $1 AND id = ANY($2)"
+        }
+        ContactCustomFieldTarget::Organisation => {
+            sqlx::query(
+                "UPDATE p_contacts.people SET organisation_id = NULL \
+                 WHERE tenant_id = $1 AND organisation_id = ANY($2)",
+            )
+            .bind(tenant_id)
+            .bind(ids)
+            .execute(&mut **tx)
+            .await?;
+            "DELETE FROM p_contacts.organisations WHERE tenant_id = $1 AND id = ANY($2)"
+        }
+    };
+    Ok(sqlx::query(sql)
+        .bind(tenant_id)
+        .bind(ids)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected())
+}
+
+/// Deletes a definition for good.
+pub(crate) async fn remove_definition(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<bool, ContactsError> {
+    Ok(sqlx::query(
+        "DELETE FROM p_contacts.custom_field_definitions WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+/// Writes a definition as the engine holds it.
+pub(crate) async fn restore_definition(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    definition: &ContactCustomFieldDefinition,
+) -> Result<(), ContactsError> {
+    sqlx::query(
+        r#"
+        INSERT INTO p_contacts.custom_field_definitions (
+          tenant_id, id, applies_to, api_name, label, description, field_type, required,
+          unique_per_tenant, indexed, options, validation_schema, data_classification, purpose,
+          retention_days, encrypted, version, disabled_at, archived_at, created_at, updated_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+          $19, $20, $21
+        )
+        ON CONFLICT (tenant_id, id) DO UPDATE SET
+          applies_to = excluded.applies_to, api_name = excluded.api_name,
+          label = excluded.label, description = excluded.description,
+          field_type = excluded.field_type, required = excluded.required,
+          unique_per_tenant = excluded.unique_per_tenant, indexed = excluded.indexed,
+          options = excluded.options, validation_schema = excluded.validation_schema,
+          data_classification = excluded.data_classification, purpose = excluded.purpose,
+          retention_days = excluded.retention_days, encrypted = excluded.encrypted,
+          version = excluded.version, disabled_at = excluded.disabled_at,
+          archived_at = excluded.archived_at, created_at = excluded.created_at,
+          updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(definition.id)
+    .bind(definition.applies_to.as_str())
+    .bind(&definition.api_name)
+    .bind(&definition.label)
+    .bind(definition.description.as_deref())
+    .bind(definition.field_type.as_str())
+    .bind(definition.required)
+    .bind(definition.unique_per_tenant)
+    .bind(definition.indexed)
+    .bind(json_value(&definition.options)?)
+    .bind(&definition.validation_schema)
+    .bind(definition.data_classification.as_str())
+    .bind(definition.purpose.as_deref())
+    .bind(definition.retention_days.map(i64::from))
+    .bind(definition.encrypted)
+    .bind(definition.version)
+    .bind(definition.disabled_at)
+    .bind(definition.archived_at)
+    .bind(definition.created_at)
+    .bind(definition.updated_at)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Raises a public-id counter to at least `at_least`.
+pub(crate) async fn raise_public_id_counter(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    construct: &str,
+    at_least: i64,
+) -> Result<(), ContactsError> {
+    if at_least < 1 {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"
+        INSERT INTO p_contacts.public_id_counters (tenant_id, construct, next_value)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (tenant_id, construct) DO UPDATE
+          SET next_value = GREATEST(p_contacts.public_id_counters.next_value, excluded.next_value)
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(construct)
+    .bind(at_least)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Admits a write to the old store for the rest of the transaction, or

@@ -37,8 +37,9 @@ pub(crate) enum Action {
     Verify,
     /// Where the migration stands.
     Status,
-    /// Before cutover, gives up the copy; after it, the 30-day rollback of
-    /// slice 5.
+    /// Before cutover, gives up the copy; after it, within 30 days, hands
+    /// the workspace back to the Contacts store, refusing with the values
+    /// it would lose unless `accept_losses` is set.
     Rollback,
     /// Freezes Contacts writes, runs the final pass and verification, gives
     /// roles their object permissions, and switches the workspace to the
@@ -55,15 +56,22 @@ impl Action {
 #[derive(Deserialize)]
 pub(crate) struct ActionInput {
     action: Action,
+    /// For `rollback` after cutover: the losses its refusal listed are
+    /// accepted.
+    #[serde(default)]
+    accept_losses: bool,
 }
 
 /// Runs one step for `tenant_id` as `actor` and answers its report.
-/// `cutover_enabled` is the server's `platform.migrations.cutover_enabled`.
+/// `accept_losses` lets a rollback after cutover lose the values its
+/// refusal listed. `cutover_enabled` is the server's
+/// `platform.migrations.cutover_enabled`.
 pub(crate) async fn run(
     pool: &sqlx::PgPool,
     tenant_id: Uuid,
     actor: Uuid,
     action: Action,
+    accept_losses: bool,
     cutover_enabled: bool,
 ) -> Result<Value, MigrationProblem> {
     if action == Action::Cutover && !cutover_enabled {
@@ -84,7 +92,7 @@ pub(crate) async fn run(
         Action::CatchUp => to_value(migration.catch_up().await?),
         Action::Verify => to_value(migration.verify().await?),
         Action::Status => status(migration.state().await?),
-        Action::Rollback => to_value(migration.abandon().await?),
+        Action::Rollback => to_value(migration.rollback(accept_losses).await?),
         Action::Cutover => {
             // The wake brings Contacts' objects into service: only for a
             // workspace that has Contacts enabled.
@@ -149,7 +157,9 @@ impl MigrationProblem {
                 | MigrationError::Blocked(_)
                 | MigrationError::CutoverUnavailable
                 | MigrationError::PluginDisabled
-                | MigrationError::VerificationFailed(_),
+                | MigrationError::VerificationFailed(_)
+                | MigrationError::RollbackClosed
+                | MigrationError::RollbackLossy(_),
             ) => StatusCode::CONFLICT,
             Self::Migration(MigrationError::Engine(
                 ObjectError::Validation(_)
@@ -211,6 +221,14 @@ impl MigrationProblem {
             Self::Migration(MigrationError::State) => {
                 ("the migration state is unreadable", json!({}))
             }
+            Self::Migration(MigrationError::RollbackClosed) => (
+                "the 30 days for rolling back after cutover have passed",
+                json!({}),
+            ),
+            Self::Migration(MigrationError::RollbackLossy(losses)) => (
+                "rolling back would lose these values; run rollback again accepting them",
+                json!({ "losses": to_value(losses) }),
+            ),
             Self::Migration(_) | Self::Unavailable => (
                 "the migration is temporarily unavailable; run the step again",
                 json!({}),
@@ -243,7 +261,7 @@ impl IntoResponse for MigrationProblem {
 /// --actor <id>`.
 pub(crate) const COMMAND: &str = "contacts-migration";
 
-const USAGE: &str = "usage: api contacts-migration <dry-run|start|catch-up|verify|status|rollback|cutover> --workspace <workspace id> --actor <administrator's user id>";
+const USAGE: &str = "usage: api contacts-migration <dry-run|start|catch-up|verify|status|rollback|cutover> --workspace <workspace id> --actor <administrator's user id> [--accept-losses]";
 
 /// What the command was asked.
 #[derive(Debug, PartialEq, Eq)]
@@ -251,25 +269,34 @@ pub(crate) struct Invocation {
     action: Action,
     workspace: Uuid,
     actor: Uuid,
+    /// `--accept-losses`, for a rollback after cutover.
+    accept_losses: bool,
 }
 
 pub(crate) fn parse_command(arguments: &[String]) -> Option<Invocation> {
     let mut action = None;
     let mut workspace = None;
     let mut actor = None;
+    let mut accept_losses = false;
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
             "--workspace" => workspace = Uuid::parse_str(rest.next()?).ok(),
             "--actor" => actor = Uuid::parse_str(rest.next()?).ok(),
+            "--accept-losses" => accept_losses = true,
             other if action.is_none() => action = Some(Action::parse(other)?),
             _ => return None,
         }
     }
+    let action = action?;
+    if accept_losses && action != Action::Rollback {
+        return None;
+    }
     Some(Invocation {
-        action: action?,
+        action,
         workspace: workspace?,
         actor: actor?,
+        accept_losses,
     })
 }
 
@@ -304,6 +331,7 @@ pub(crate) async fn command(
         invocation.workspace,
         invocation.actor,
         invocation.action,
+        invocation.accept_losses,
         cutover_enabled,
     )
     .await
@@ -350,6 +378,7 @@ pub(crate) async fn get(
             principal.session.user.id,
             Action::Status,
             false,
+            false,
         )
         .await,
     )
@@ -384,6 +413,7 @@ pub(crate) async fn post(
             principal.workspace.tenant_id,
             principal.session.user.id,
             input.action,
+            input.accept_losses,
             state.settings.platform.migrations.cutover_enabled,
         )
         .await,
@@ -417,7 +447,8 @@ mod tests {
             Some(Invocation {
                 action: Action::CatchUp,
                 workspace,
-                actor
+                actor,
+                accept_losses: false,
             })
         );
         assert_eq!(
@@ -427,7 +458,19 @@ mod tests {
             Some(Invocation {
                 action: Action::Status,
                 workspace,
-                actor
+                actor,
+                accept_losses: false,
+            })
+        );
+        assert_eq!(
+            parse_command(&arguments(format!(
+                "rollback --workspace {workspace} --actor {actor} --accept-losses"
+            ))),
+            Some(Invocation {
+                action: Action::Rollback,
+                workspace,
+                actor,
+                accept_losses: true,
             })
         );
         for refused in [
@@ -436,6 +479,8 @@ mod tests {
             format!("start --workspace nope --actor {actor}"),
             format!("start stop --workspace {workspace} --actor {actor}"),
             format!("purge --workspace {workspace} --actor {actor}"),
+            // Losses are accepted for a rollback only.
+            format!("cutover --workspace {workspace} --actor {actor} --accept-losses"),
         ] {
             assert_eq!(
                 parse_command(&arguments(refused.clone())),
@@ -458,9 +503,16 @@ mod tests {
             .await
             .expect("connect");
         // A workspace nothing is installed for.
-        let refused = run(&pool, Uuid::now_v7(), Uuid::now_v7(), Action::Cutover, true)
-            .await
-            .expect_err("refused");
+        let refused = run(
+            &pool,
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Action::Cutover,
+            false,
+            true,
+        )
+        .await
+        .expect_err("refused");
         assert_eq!(refused.code(), "contacts.migration_plugin_disabled");
         assert_eq!(refused.status(), StatusCode::CONFLICT);
     }
@@ -476,6 +528,7 @@ mod tests {
             Uuid::now_v7(),
             Uuid::now_v7(),
             Action::Cutover,
+            false,
             false,
         )
         .await
@@ -515,6 +568,21 @@ mod tests {
         assert_eq!(behind.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(behind.body()["code"], "contacts.migration_activity_behind");
         assert_eq!(behind.body()["pending"], 3);
+        let closed = MigrationProblem::Migration(MigrationError::RollbackClosed);
+        assert_eq!(closed.status(), StatusCode::CONFLICT);
+        assert_eq!(closed.body()["code"], "contacts.migration_rollback_closed");
+        let lossy = MigrationProblem::Migration(MigrationError::RollbackLossy(vec![
+            contacts_engine_migration::Loss {
+                object: contacts_engine_migration::PERSON,
+                field: "custom:manager".into(),
+                reason: contacts_engine_migration::LOSS_NO_DEFINITION,
+                records: 2,
+            },
+        ]));
+        assert_eq!(lossy.status(), StatusCode::CONFLICT);
+        assert_eq!(lossy.body()["code"], "contacts.migration_rollback_lossy");
+        assert_eq!(lossy.body()["losses"][0]["field"], "custom:manager");
+        assert_eq!(lossy.body()["losses"][0]["records"], 2);
         let unsettled = MigrationProblem::Migration(MigrationError::Unsettled(Box::default()));
         assert_eq!(unsettled.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(unsettled.body()["code"], "contacts.migration_unsettled");
