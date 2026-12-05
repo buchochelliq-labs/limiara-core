@@ -36,3 +36,4 @@ apps/docs/test-results/
 /playwright-report/
 /test-results/
 *.tsbuildinfo
+__pycache__/

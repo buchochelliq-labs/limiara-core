@@ -1,0 +1,41 @@
+{
+  "about": "The power model the iOS job uses to turn what the simulator measures into an estimate of a phone's battery use. Every figure is an assumption, to be replaced by readings from Power Profiler traces on real phones (docs/operations/battery.md).",
+  "battery": {
+    "milliamp_hours": 3300,
+    "volts": 3.85,
+    "note": "A typical recent iPhone battery, about 12.7 Wh."
+  },
+  "power": {
+    "processor_watts": 1.0,
+    "processor_note": "Average power while the app keeps a processor core busy: efficiency cores draw a few hundred milliwatts and performance cores a few watts at full speed.",
+    "millijoules_per_wakeup": 0.2,
+    "wakeup_note": "Bringing the processor out of idle and back, beyond the work done while awake.",
+    "millijoules_per_mib_written": 2.0,
+    "storage_note": "Flash storage energy to write data, including the controller's overhead."
+  },
+  "day": {
+    "running": ["reopen", "lock_and_unlock", "idle_second"],
+    "running_note": "What keeping a local workspace running costs, whatever the person does in it: opening the app on it, each lock and unlock (the encrypted file is closed on lock and opened again after), and an hour open on a screen. While the phone is locked or the app is in the background the file is closed and the app suspended, so it should cost nothing; the Power Profiler background scenario checks that on a phone.",
+    "note": "A busy working day with the app, for the daily estimate. The screen and the radio are left out: they are the same whatever the app does, and sync is measured separately.",
+    "actions": {
+      "create": 40,
+      "edit": 120,
+      "delete_and_restore": 5,
+      "read_one": 300,
+      "list_page_50": 200,
+      "filtered_page_50": 60,
+      "search": 80,
+      "query_50": 20,
+      "history": 40,
+      "reopen": 30,
+      "lock_and_unlock": 60,
+      "idle_second": 3600
+    }
+  },
+  "budgets": {
+    "day_percent": 1.0,
+    "running_day_percent": 0.5,
+    "idle_hour_percent": 0.5,
+    "note": "The app's own processing on a busy day should stay under 1% of the battery, of which keeping the workspace running under 0.5%, and an idle open app under 0.5% an hour."
+  }
+}

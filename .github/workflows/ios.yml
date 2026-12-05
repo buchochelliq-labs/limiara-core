@@ -16,6 +16,10 @@ on:
       - scripts/test-device-ios.sh
       - scripts/ios-settings-bundle.sh
       - scripts/local-workspace-report.py
+      - scripts/local-workspace-energy.py
+      - scripts/rusage-sampler.py
+      - scripts/battery-model.json
+      - scripts/test_local_workspace_energy.py
       - .github/workflows/ios.yml
   push:
     branches: [main]
@@ -31,6 +35,10 @@ on:
       - scripts/test-device-ios.sh
       - scripts/ios-settings-bundle.sh
       - scripts/local-workspace-report.py
+      - scripts/local-workspace-energy.py
+      - scripts/rusage-sampler.py
+      - scripts/battery-model.json
+      - scripts/test_local_workspace_energy.py
       - .github/workflows/ios.yml
   workflow_dispatch:
 jobs:
@@ -47,6 +55,7 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: cargo install tauri-cli --version "^2.9" --locked
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - run: bash scripts/test-device-ios.sh
       # The local workspace measurement, for comparing runs over time.
       - uses: actions/upload-artifact@v4
@@ -57,4 +66,7 @@ jobs:
             target/ios/local-workspace.json
             target/ios/local-workspace-samples.txt
             target/ios/local-workspace.log
+            target/ios/local-workspace-marks.txt
+            target/ios/local-workspace-rusage.jsonl
+            target/ios/local-workspace-energy.json
           if-no-files-found: ignore

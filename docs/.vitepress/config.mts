@@ -191,6 +191,7 @@ export default {
             { text: "Backup and restore", link: "/operations/backup-restore" },
             { text: "Documentation publishing", link: "/operations/docs-publishing" },
             { text: "iOS builds for TestFlight", link: "/operations/testflight" },
+            { text: "Battery use on iOS", link: "/operations/battery" },
             { text: "iOS on Windows with pippwin", link: "/operations/ios-from-windows" }
           ]
         }
