@@ -534,15 +534,9 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
             }
             // Each action is marked for MetricKit's battery reports, from
             // before the first sync.
+            // MetricKit signposts, at each action's boundaries.
             #[cfg(target_os = "ios")]
-            if let Some(system) = &system {
-                let marking = system.clone();
-                controller.set_marks(crate::energy::QueuedMarks::new(move |action, begin, id| {
-                    // Best effort: an unmarked action is only missing
-                    // from the reports.
-                    let _ = marking.mark(action, begin, id);
-                }));
-            }
+            controller.set_marks(crate::energy::Signposts::new(device_system::signpost));
             // Reopens a signed-in workspace before any network.
             tauri::async_runtime::block_on(controller.resume());
             #[cfg(target_os = "ios")]

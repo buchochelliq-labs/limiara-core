@@ -35,6 +35,22 @@ func signpostName(_ action: String) -> StaticString? {
     }
 }
 
+/// Begins or ends the signpost for one of the app's actions, so MetricKit
+/// reports what it cost. The Rust half calls it directly, on the action's
+/// own thread, at the moment the action begins and ends: MetricKit measures
+/// between the two calls, so they cannot wait in a queue. `os_signpost` is
+/// cheap and safe from any thread. `name` is `length` bytes of UTF-8, read
+/// during the call only; an unknown name is not marked. `id` tells
+/// overlapping actions apart.
+@_cdecl("device_system_signpost")
+public func deviceSystemSignpost(_ name: UnsafePointer<UInt8>?, _ length: UInt, _ begin: Bool, _ id: UInt64) {
+    // Every action name is short; anything longer is not one.
+    guard let name = name, length > 0, length <= 64 else { return }
+    let action = String(decoding: UnsafeBufferPointer(start: name, count: Int(length)), as: UTF8.self)
+    guard let signpost = signpostName(action) else { return }
+    mxSignpost(begin ? .begin : .end, log: actionLog, name: signpost, signpostID: OSSignpostID(id == 0 ? 1 : id))
+}
+
 /// Keeps the MetricKit reports iOS delivers, at most once a day, for 30
 /// days in the app's own container, excluded from iCloud and computer
 /// backups. Nothing here leaves the phone; sharing them is the member's
@@ -170,15 +186,20 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
         finite(value?.converted(to: .bytes).value ?? 0)
     }
 
-    /// The mean of a duration histogram, from its buckets' midpoints.
-    private static func averageSeconds(_ histogram: MXHistogram<UnitDuration>?) -> Double {
-        guard let histogram = histogram, histogram.totalBucketCount > 0 else { return 0 }
-        var total = 0.0
+    /// A duration histogram's buckets as they are: where each begins and
+    /// ends, in seconds, and how many samples it holds. The Rust half
+    /// averages them (`device_system::ActionReport`).
+    private static func durations(_ histogram: MXHistogram<UnitDuration>?) -> [[String: Any]] {
+        guard let histogram = histogram else { return [] }
+        var buckets: [[String: Any]] = []
         for case let bucket as MXHistogramBucket<UnitDuration> in histogram.bucketEnumerator {
-            let middle = (seconds(bucket.bucketStart) + seconds(bucket.bucketEnd)) / 2
-            total += middle * Double(bucket.bucketCount)
+            buckets.append([
+                "start_seconds": seconds(bucket.bucketStart),
+                "end_seconds": seconds(bucket.bucketEnd),
+                "count": max(bucket.bucketCount, 0),
+            ])
         }
-        return finite(total / Double(histogram.totalBucketCount))
+        return buckets
     }
 
     static func summary(_ payload: MXMetricPayload) -> [String: Any] {
@@ -191,7 +212,7 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
                 "cpu_seconds": seconds(interval?.cumulativeCPUTime),
                 "written_bytes": bytes(interval?.cumulativeLogicalWrites),
                 "average_memory_bytes": bytes(interval?.averageMemory?.averageMeasurement),
-                "average_seconds": averageSeconds(interval?.histogrammedSignpostDuration),
+                "durations": durations(interval?.histogrammedSignpostDuration),
             ])
         }
         let network = payload.networkTransferMetrics

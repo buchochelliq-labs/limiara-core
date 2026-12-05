@@ -1,9 +1,10 @@
 //! The app's battery reports (ADR 0024; `docs/operations/battery.md`).
 //!
-//! - [`QueuedMarks`] hands the controller's and the bridge's action marks
-//!   to the platform (MetricKit signposts on iOS) from a thread of its own,
-//!   so marking never blocks or slows an action. When the queue is full a
-//!   mark is dropped rather than waited for.
+//! - [`Signposts`] hands the controller's and the bridge's action marks to
+//!   the platform (MetricKit signposts on iOS) on the action's own thread,
+//!   at the moment it begins and ends: MetricKit measures what the process
+//!   does between the two, so a mark that waited in a queue would measure
+//!   the wrong interval. The platform's call is quick and never blocks.
 //! - `GET /api/device/energy` answers the reports the phone keeps: daily
 //!   measurements and diagnostic counts from MetricKit, with each marked
 //!   action's totals. They hold measurements and the app's version only,
@@ -16,61 +17,46 @@ use http::{Method, Response, StatusCode};
 use platform_device::marks::{Action, ActionMarks};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::Arc;
 
 /// The shell route for the reports.
 pub const ENERGY_PATH: &str = "/api/device/energy";
 /// How long the phone keeps them.
 pub const KEEP_DAYS: u32 = 30;
-/// Marks waiting for the platform before new ones are dropped.
-const QUEUE: usize = 1024;
 
 /// Where the reports come from: the phone's system plugin on iOS.
 pub trait EnergySource: Send + Sync {
     fn reports(&self) -> Result<Vec<EnergyReport>, String>;
 }
 
-/// Marks handed to `deliver` on a thread of its own.
-pub struct QueuedMarks {
+/// Marks handed to `signpost` as each action begins and ends.
+pub struct Signposts {
     next: AtomicU64,
-    queue: SyncSender<(&'static str, bool, u64)>,
+    signpost: Box<dyn Fn(&'static str, bool, u64) + Send + Sync>,
 }
 
-impl QueuedMarks {
-    /// `deliver` gets each mark's action name, whether it begins, and its
-    /// id. Its errors are the platform's to log; marks are best effort.
-    pub fn new(deliver: impl Fn(&'static str, bool, u64) + Send + 'static) -> Arc<Self> {
-        let (queue, marks) = sync_channel::<(&'static str, bool, u64)>(QUEUE);
-        let _ = std::thread::Builder::new()
-            .name("marks".into())
-            .spawn(move || {
-                for (action, begin, id) in marks {
-                    deliver(action, begin, id);
-                }
-            });
+impl Signposts {
+    /// `signpost` gets each mark's action name, whether it begins, and its
+    /// id, on the action's own thread; it must be quick and must not
+    /// block. Marks are best effort: an unmarked action is only missing
+    /// from the reports.
+    pub fn new(signpost: impl Fn(&'static str, bool, u64) + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             next: AtomicU64::new(1),
-            queue,
+            signpost: Box::new(signpost),
         })
-    }
-
-    fn send(&self, action: Action, begin: bool, id: u64) {
-        match self.queue.try_send((action.name(), begin, id)) {
-            Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
-        }
     }
 }
 
-impl ActionMarks for QueuedMarks {
+impl ActionMarks for Signposts {
     fn begin(&self, action: Action) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.send(action, true, id);
+        (self.signpost)(action.name(), true, id);
         id
     }
 
     fn end(&self, action: Action, mark: u64) {
-        self.send(action, false, mark);
+        (self.signpost)(action.name(), false, mark);
     }
 }
 
@@ -120,53 +106,41 @@ mod tests {
     use super::*;
     use device_system::{ActionReport, MetricsReport};
     use std::sync::Mutex;
-    use std::time::Duration;
 
+    /// MetricKit measures between the two signposts, so each must reach
+    /// the platform as the action begins and ends, on its own thread, not
+    /// later from a queue.
     #[test]
-    fn marks_reach_the_platform_in_order_with_their_ids() {
+    fn marks_reach_the_platform_at_the_actions_boundaries() {
         let delivered = Arc::new(Mutex::new(Vec::new()));
         let seen = delivered.clone();
-        let marks = QueuedMarks::new(move |action, begin, id| {
-            seen.lock().expect("marks").push((action, begin, id));
+        let marks = Signposts::new(move |action, begin, id| {
+            seen.lock()
+                .expect("marks")
+                .push((action, begin, id, std::thread::current().id()));
         });
+        let here = std::thread::current().id();
         let first = marks.begin(Action::RecordSave);
+        assert_eq!(
+            *delivered.lock().expect("marks"),
+            vec![("record_save", true, first, here)],
+            "the begin mark reached the platform before the action went on"
+        );
         let second = marks.begin(Action::Search);
         marks.end(Action::Search, second);
+        assert_eq!(delivered.lock().expect("marks").len(), 3);
         marks.end(Action::RecordSave, first);
         assert_ne!(first, second);
         assert_ne!(first, 0, "0 is the platform's null signpost id");
-        for _ in 0..100 {
-            if delivered.lock().expect("marks").len() == 4 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
         assert_eq!(
             *delivered.lock().expect("marks"),
             vec![
-                ("record_save", true, first),
-                ("search", true, second),
-                ("search", false, second),
-                ("record_save", false, first),
+                ("record_save", true, first, here),
+                ("search", true, second, here),
+                ("search", false, second, here),
+                ("record_save", false, first, here),
             ]
         );
-    }
-
-    #[test]
-    fn a_full_queue_drops_marks_rather_than_waiting() {
-        let (release, wait) = std::sync::mpsc::channel::<()>();
-        let wait = Mutex::new(wait);
-        let marks = QueuedMarks::new(move |_, _, _| {
-            // The platform is stuck on the first mark.
-            let _ = wait.lock().map(|wait| wait.recv());
-        });
-        let started = std::time::Instant::now();
-        for _ in 0..(QUEUE * 3) {
-            let id = marks.begin(Action::RecordRead);
-            marks.end(Action::RecordRead, id);
-        }
-        assert!(started.elapsed() < Duration::from_secs(2));
-        let _ = release.send(());
     }
 
     struct Reports(Result<Vec<EnergyReport>, String>);

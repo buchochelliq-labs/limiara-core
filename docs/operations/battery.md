@@ -117,15 +117,19 @@ signpost, under the category `actions`:
 A mark carries the action's name and nothing else: never a workspace, an
 object, a record or a search term. The names are a fixed list
 (`platform_device::marks::Action`). The Swift half can only signpost
-names it lists, and a test checks that the two lists match. Marks reach
-the platform from a thread of their own, through a bounded queue that
-drops a mark rather than wait, so marking never slows an action.
+names it lists, and a test checks that the two lists match. Each mark
+reaches the platform on the action's own thread, as the action begins and
+ends, through a direct call to the Swift half rather than the plugin's
+queue: MetricKit measures what the app does between the two signposts, so
+a mark that waited would measure the wrong interval. `os_signpost` is
+quick and never blocks.
 
 **Reports.** iOS delivers a report at most once a day. It covers the app's
 processor and graphics time, time in the foreground and background,
 storage writes, Wi-Fi and mobile data sent and received, and, for each
 marked action, its count, processor time, writes, average memory and
-average duration. iOS 14 and later also deliver diagnostics: CPU and
+average duration (the mean over every sample in MetricKit's duration
+histogram). iOS 14 and later also deliver diagnostics: CPU and
 disk-write exceptions, hangs and crashes. The app keeps each report for 30
 days in its own container (Application Support, `energy/`, excluded from
 iCloud and computer backups), at most 200 files. A day's metrics are kept
