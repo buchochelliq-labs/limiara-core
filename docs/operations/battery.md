@@ -1,0 +1,119 @@
+# Battery use on iOS
+
+How much battery the iOS app uses for each thing a person does, and how to
+check it. There are three sources, from quickest to most exact:
+
+| Source | Where | What it gives | Exact? |
+| --- | --- | --- | --- |
+| The simulator estimate | Every `ios` workflow run | Each local-workspace action's processor time, wake-ups and writes, and an estimate of its battery use | An estimate from a power model |
+| Power Profiler | A phone on iOS 26 or later | Measured power by subsystem over a recorded session | Measured on the phone |
+| Device reports (planned) | Every phone running the app | Daily MetricKit reports per action, in Diagnostics | Measured by iOS |
+
+The battery percentage itself is too coarse to show one action: a save costs
+a tiny fraction of a percent. Each source therefore measures the work an
+action causes, not the battery level.
+
+## The simulator estimate in CI
+
+`scripts/test-device-ios.sh` fills a 10,000-record local workspace in an iOS
+Simulator (see ADR 0024, "Measured footprint") and, while it runs:
+
+- the measurement (`crates/platform-device/tests/local_footprint.rs`) writes
+  when each kind of action ran: saves, edits, the bin, opening records,
+  lists, searches, queries, history, reopening the app, 20 locks and
+  unlocks (the encrypted file is closed on lock and opened again after),
+  and 30 seconds open with nothing to do;
+- `scripts/rusage-sampler.py` reads the process's processor time, processor
+  wake-ups and bytes written every 50 ms (`proc_pid_rusage`: a simulator
+  process is one of the Mac's own processes);
+- `scripts/local-workspace-energy.py` shares those out among the actions and
+  turns them into energy with the power model in
+  `scripts/battery-model.json`.
+
+The job summary's **Battery (estimated)** section shows each action's cost
+and, in two parts, what a day with a local workspace costs:
+
+- **Running a local workspace:** what keeping it running costs whatever
+  the person does in it: opening the app on it, each lock and unlock, and
+  an hour open with nothing to do, in the model's `day.running` list. An
+  hour open is budgeted at 0.5% of the battery and a day's running cost
+  (30 opens, 60 locks and an hour open) at 0.5%. The idle hour is where a
+  timer or a polling loop shows up, as wake-ups a second. While the phone
+  is locked or the app is in the background the file is closed and the app
+  suspended, so nothing should run; the Power Profiler background scenario
+  below checks that on a phone.
+- **Using it:** the day's saves, edits, reads, searches and queries on top
+  of that. With the running cost, a busy day is budgeted at 1% of the
+  battery for the app's own processing.
+
+A check over budget is marked ⚠️ but does not fail the job: the model is not
+yet calibrated against phones. The figures are uploaded with the
+`local-workspace-measurement` artifact (`local-workspace-energy.json`), so a
+change can be compared with earlier runs.
+
+**What the estimate leaves out.** The screen, the radio and sync are not
+in it, and the simulator runs on the Mac's processor, which is faster than
+most phones'. Use it to compare changes and to catch an action whose cost
+jumps, not as a phone's battery figure.
+
+To try it on Linux, run the measurement with
+`LIMIARA_FOOTPRINT_MARKS`, `LIMIARA_FOOTPRINT_PID` and
+`LIMIARA_FOOTPRINT_IDLE_SECONDS` set and the sampler running. The sampler
+reads `/proc` there, with context switches standing in for wake-ups, so the
+figures are not comparable with the macOS ones.
+
+## Measuring on a phone with Power Profiler
+
+Power Profiler records a phone's power use by subsystem (processor,
+display, networking) while it is used normally, without a Mac attached. It
+needs iOS 26 or later.
+
+1. Turn on Developer Mode on the phone, and install a TestFlight or
+   development build of the app.
+2. In **Settings → Developer → Performance Trace**, choose the **Power
+   Profiler** mode.
+3. Unplug the phone: power reads as zero while it charges.
+4. Start the trace from Control Center, run one of the scenarios below, and
+   stop it from Control Center. A trace can run for up to 10 hours.
+5. Share the trace to a Mac and open it in Instruments. Note the time each
+   step started so you can line it up with the trace.
+
+Run each scenario on the same phone, with the same brightness and network,
+and compare it with the previous build's trace:
+
+| Scenario | Steps |
+| --- | --- |
+| Local workspace, busy | Open a local workspace with 10,000 records; save 50 new records, edit 50, search 50 times, over 15 minutes. |
+| Local workspace, idle | Leave a local workspace open on a list for 30 minutes with the screen on. |
+| Lock and unlock | Lock and unlock the phone 20 times with a local workspace open. |
+| Sync on Wi-Fi | Sign in to a synced workspace and let a first sync of 10,000 records finish. |
+| Sync on mobile data | As above, with mobile sync allowed in Settings. |
+| Background | Lock the phone with a synced workspace and leave it for an hour while changes arrive on the server. |
+
+Record the processor and networking energy for each scenario, with the
+build, iOS version and phone model, in the pull request that changes them.
+Those readings are also how `scripts/battery-model.json` gets calibrated:
+when a phone's reading and the simulator's estimate for the same scenario
+differ, adjust the model's figures and say so in the pull request.
+
+Xcode's Energy Impact gauge (in the debug navigator, with the phone
+attached) gives a quicker, rougher view while developing.
+
+## Planned: device reports and opt-in sharing
+
+- **Device reports.** The app marks each action (sync, opening and saving
+  in a local workspace, search, background wakes, the file protection on
+  lock) with MetricKit signposts. iOS then sends a daily report with each
+  action's processor time, writes and duration, and the app keeps the last
+  30 days under Settings → Diagnostics, where the member can export them.
+- **Opt-in sharing.** A per-device setting, off by default, sends those
+  daily reports to the workspace's server, with no record data in them, so
+  administrators can compare devices.
+
+Both are on the roadmap under ADR 0024.
+
+## Sources
+
+- [Measuring your app's power use with Power Profiler](https://developer.apple.com/documentation/xcode/measuring-your-app-s-power-use-with-power-profiler)
+- [Profile and optimize power usage in your app (WWDC25)](https://developer.apple.com/videos/play/wwdc2025/226)
+- [Analyzing your app's battery use](https://developer.apple.com/documentation/xcode/analyzing-your-app-s-battery-use)

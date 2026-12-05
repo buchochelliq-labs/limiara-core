@@ -10,7 +10,8 @@
 # 3. Measures a local workspace (ADR 0024, "Standalone workspaces") in a
 #    release build on the simulator: 10,000 records saved and read through
 #    the bridge, with disk, memory and processor time, in the job summary
-#    (`scripts/local-workspace-report.py`).
+#    (`scripts/local-workspace-report.py`), and an estimate of the battery
+#    each action uses on a phone (`scripts/local-workspace-energy.py`).
 # 4. Packages the Tauri shell as a simulator app (`cargo tauri ios build`)
 #    with its Settings bundle and Face ID usage description, installs and
 #    launches it, and records its size and cold start in the
@@ -29,10 +30,12 @@ summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 work_root="$repository_root/target/ios"
 mkdir -p "$work_root/tmp"
 simulator=""
+sampling=""
 
 log() { printf '== %s\n' "$*"; }
 cleanup() {
   status=$?
+  [[ -n "$sampling" ]] && { kill "$sampling" 2>/dev/null || true; }
   [[ -n "$simulator" ]] && { xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true; xcrun simctl delete "$simulator" >/dev/null 2>&1 || true; }
   exit "$status"
 }
@@ -90,11 +93,19 @@ footprint_report="$work_root/local-workspace.json"
 footprint_pid="$work_root/local-workspace.pid"
 footprint_samples="$work_root/local-workspace-samples.txt"
 footprint_log="$work_root/local-workspace.log"
-rm -f "$footprint_report" "$footprint_pid" "$footprint_samples"
+footprint_marks="$work_root/local-workspace-marks.txt"
+footprint_rusage="$work_root/local-workspace-rusage.jsonl"
+footprint_energy="$work_root/local-workspace-energy.json"
+rm -f "$footprint_report" "$footprint_pid" "$footprint_samples" "$footprint_marks" "$footprint_rusage" "$footprint_energy"
+# Processor time, wake-ups and writes every 50 ms, for the battery estimate.
+python3 scripts/rusage-sampler.py "$footprint_pid" "$footprint_rusage" 0.05 &
+sampling=$!
 SIMCTL_CHILD_TMPDIR="$work_root/tmp" \
   SIMCTL_CHILD_LIMIARA_FOOTPRINT_RECORDS="${LIMIARA_FOOTPRINT_RECORDS:-10000}" \
   SIMCTL_CHILD_LIMIARA_FOOTPRINT_REPORT="$footprint_report" \
   SIMCTL_CHILD_LIMIARA_FOOTPRINT_PID="$footprint_pid" \
+  SIMCTL_CHILD_LIMIARA_FOOTPRINT_MARKS="$footprint_marks" \
+  SIMCTL_CHILD_LIMIARA_FOOTPRINT_IDLE_SECONDS="${LIMIARA_FOOTPRINT_IDLE_SECONDS:-30}" \
   xcrun simctl spawn "$simulator" "$footprint" --exact \
     a_local_workspace_on_a_device_costs_what_the_report_says >"$footprint_log" 2>&1 &
 measuring=$!
@@ -105,6 +116,7 @@ while kill -0 "$measuring" 2>/dev/null; do
   sleep 0.5
 done
 if ! wait "$measuring"; then
+  kill "$sampling" 2>/dev/null || true
   tail -n 60 "$footprint_log"
   echo "the local workspace measurement failed" >&2
   exit 1
@@ -113,6 +125,10 @@ fi
 host_processor="$(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores"
 python3 scripts/local-workspace-report.py "$footprint_report" "$footprint_samples" \
   "$device_name" "$host_processor" >>"$summary"
+# The sampler stops once the process has ended.
+wait "$sampling" || true
+python3 scripts/local-workspace-energy.py "$footprint_marks" "$footprint_rusage" \
+  scripts/battery-model.json "$footprint_energy" >>"$summary"
 
 log "packaging the app shell for the simulator"
 pnpm --filter web build

@@ -10,21 +10,29 @@
 //! - `LIMIARA_FOOTPRINT_RECORDS`: how many records to create (default 300);
 //! - `LIMIARA_FOOTPRINT_REPORT`: where to write the JSON report;
 //! - `LIMIARA_FOOTPRINT_PID`: where to write this process's id, so the
-//!   script can sample its memory and CPU time from outside.
+//!   script can sample its memory and CPU time from outside;
+//! - `LIMIARA_FOOTPRINT_MARKS`: where to write when each action ran, one
+//!   `action count begin_ns end_ns` line per stretch of it, so the battery
+//!   estimate (`scripts/local-workspace-energy.py`) can cost each action;
+//! - `LIMIARA_FOOTPRINT_IDLE_SECONDS`: how long to keep the workspace open
+//!   with nothing to do, to measure what an idle open app costs (default 0).
 
 use platform_device::{device_databases, Bridge, DeviceHost, LocalOwner, MemoryKeys, Workspace};
 use platform_objects::store::sqlite::SqliteObjectStore;
 use platform_storage::sqlite::SqliteTenantDatabases;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 const OBJECT: &str = "custom:client";
 /// Samples per read measurement.
 const READS: usize = 100;
+/// Lock and unlock cycles measured with the workspace open.
+const LOCKS: usize = 20;
 /// The record count at which reads are measured first, before the full
 /// size, to show how they grow.
 const FIRST_CHECKPOINT: usize = 1_000;
@@ -157,6 +165,47 @@ impl Samples {
 
 fn millis(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 1_000_000.0).round() / 1_000.0
+}
+
+/// When each action ran, for the battery estimate: the sampler outside the
+/// process records the processor time, wake-ups and writes, and the
+/// estimate shares them out by these stretches of time.
+struct Marks(Option<std::fs::File>);
+
+impl Marks {
+    fn from_env() -> Self {
+        Self(
+            std::env::var("LIMIARA_FOOTPRINT_MARKS")
+                .ok()
+                .map(|path| std::fs::File::create(path).expect("marks")),
+        )
+    }
+
+    fn now() -> u128 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    }
+
+    /// Runs `count` repetitions of an action as one stretch.
+    async fn run<T>(
+        &mut self,
+        action: &str,
+        count: usize,
+        work: impl std::future::Future<Output = T>,
+    ) -> T {
+        let begun = Self::now();
+        let value = work.await;
+        self.record(action, count, begun);
+        value
+    }
+
+    fn record(&mut self, action: &str, count: usize, begun: u128) {
+        let ended = Self::now();
+        if let Some(file) = self.0.as_mut() {
+            writeln!(file, "{action} {count} {begun} {ended}").expect("mark");
+        }
+    }
 }
 
 struct Device {
@@ -319,78 +368,123 @@ async fn define(opened: &Opened) {
         .await;
 }
 
-/// What a person does after opening the app, at the current size.
-async fn reads(opened: &Opened, ids: &[String], sequence: &mut Sequence) -> Value {
+/// What a person does after opening the app, at the current size. Each
+/// kind of read runs as its own batch, so the battery estimate can cost it.
+async fn reads(
+    opened: &Opened,
+    ids: &[String],
+    sequence: &mut Sequence,
+    marks: &mut Marks,
+) -> Value {
+    let picks: Vec<String> = (0..READS)
+        .map(|_| ids[sequence.below(ids.len())].clone())
+        .collect();
+
     let mut by_id = Samples::default();
+    marks
+        .run("read_one", READS, async {
+            for id in &picks {
+                let started = Instant::now();
+                let record = opened
+                    .call("GET", &format!("/objects/{OBJECT}/records/{id}"), None)
+                    .await;
+                by_id.time(started, ());
+                assert_eq!(record["id"], json!(id));
+            }
+        })
+        .await;
+
     let mut list = Samples::default();
+    marks
+        .run("list_page_50", READS, async {
+            for _ in 0..READS {
+                let started = Instant::now();
+                let page = opened
+                    .call(
+                        "GET",
+                        &format!("/objects/{OBJECT}/records?sort=name&limit=50"),
+                        None,
+                    )
+                    .await;
+                list.time(started, ());
+                assert!(!page["data"].as_array().expect("page").is_empty(), "{page}");
+            }
+        })
+        .await;
+
+    let cities: Vec<&str> = (0..READS).map(|_| sequence.pick(CITIES)).collect();
     let mut filtered = Samples::default();
+    marks
+        .run("filtered_page_50", READS, async {
+            for city in &cities {
+                let started = Instant::now();
+                opened
+                    .call(
+                        "GET",
+                        &format!("/objects/{OBJECT}/records?filter[custom:city]={city}&limit=50"),
+                        None,
+                    )
+                    .await;
+                filtered.time(started, ());
+            }
+        })
+        .await;
+
+    let terms: Vec<&str> = (0..READS).map(|_| sequence.pick(LAST_NAMES)).collect();
     let mut search = Samples::default();
+    marks
+        .run("search", READS, async {
+            for term in &terms {
+                let started = Instant::now();
+                opened.call("GET", &format!("/search?q={term}"), None).await;
+                search.time(started, ());
+            }
+        })
+        .await;
+
+    let stages: Vec<&str> = (0..READS).map(|_| sequence.pick(STAGES)).collect();
     let mut query = Samples::default();
+    marks
+        .run("query_50", READS, async {
+            for stage in &stages {
+                let statement = format!(
+                    "SELECT name, custom:value FROM {OBJECT} WHERE custom:stage = '{stage}' \
+                     ORDER BY custom:value DESC LIMIT 50"
+                );
+                let started = Instant::now();
+                opened
+                    .call(
+                        "GET",
+                        &format!(
+                            "/query?q={}",
+                            url::form_urlencoded::byte_serialize(statement.as_bytes())
+                                .collect::<String>()
+                        ),
+                        None,
+                    )
+                    .await;
+                query.time(started, ());
+            }
+        })
+        .await;
+
     let mut timeline = Samples::default();
-    for _ in 0..READS {
-        let id = &ids[sequence.below(ids.len())];
-        let started = Instant::now();
-        let record = opened
-            .call("GET", &format!("/objects/{OBJECT}/records/{id}"), None)
-            .await;
-        by_id.time(started, ());
-        assert_eq!(record["id"], json!(id));
+    marks
+        .run("history", READS, async {
+            for id in &picks {
+                let started = Instant::now();
+                opened
+                    .call(
+                        "GET",
+                        &format!("/objects/{OBJECT}/records/{id}/history"),
+                        None,
+                    )
+                    .await;
+                timeline.time(started, ());
+            }
+        })
+        .await;
 
-        let started = Instant::now();
-        let page = opened
-            .call(
-                "GET",
-                &format!("/objects/{OBJECT}/records?sort=name&limit=50"),
-                None,
-            )
-            .await;
-        list.time(started, ());
-        assert!(!page["data"].as_array().expect("page").is_empty(), "{page}");
-
-        let city = sequence.pick(CITIES);
-        let started = Instant::now();
-        opened
-            .call(
-                "GET",
-                &format!("/objects/{OBJECT}/records?filter[custom:city]={city}&limit=50"),
-                None,
-            )
-            .await;
-        filtered.time(started, ());
-
-        let term = sequence.pick(LAST_NAMES);
-        let started = Instant::now();
-        opened.call("GET", &format!("/search?q={term}"), None).await;
-        search.time(started, ());
-
-        let stage = sequence.pick(STAGES);
-        let statement = format!(
-            "SELECT name, custom:value FROM {OBJECT} WHERE custom:stage = '{stage}' \
-             ORDER BY custom:value DESC LIMIT 50"
-        );
-        let started = Instant::now();
-        opened
-            .call(
-                "GET",
-                &format!(
-                    "/query?q={}",
-                    url::form_urlencoded::byte_serialize(statement.as_bytes()).collect::<String>()
-                ),
-                None,
-            )
-            .await;
-        query.time(started, ());
-
-        let started = Instant::now();
-        opened
-            .call(
-                "GET",
-                &format!("/objects/{OBJECT}/records/{id}/history"),
-                None,
-            )
-            .await;
-        timeline.time(started, ());
-    }
     json!({
         "records": ids.len(),
         "read_one": by_id.report(),
@@ -477,6 +571,16 @@ async fn a_local_workspace_on_a_device_costs_what_the_report_says() {
     if let Ok(path) = std::env::var("LIMIARA_FOOTPRINT_PID") {
         std::fs::write(path, std::process::id().to_string()).expect("pid");
     }
+    let mut marks = Marks::from_env();
+    if marks.0.is_some() {
+        // The sampler polls for the process id: give it time to start
+        // before the first action, so that action is sampled too.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let idle_seconds: u64 = std::env::var("LIMIARA_FOOTPRINT_IDLE_SECONDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
     let mut sequence = Sequence(0x5eed_1a5e_d00d_f00d);
     let device = Device::new();
     let mut phases: Vec<(String, f64)> = Vec::new();
@@ -485,13 +589,15 @@ async fn a_local_workspace_on_a_device_costs_what_the_report_says() {
 
     // A new workspace: its key, its encrypted database and its tables.
     let started = Instant::now();
+    let workspace_begun = Marks::now();
     let opened = device.open();
     opened.call("GET", "/objects", None).await;
+    marks.record("create_workspace", 1, workspace_begun);
     let created_ms = millis(started.elapsed());
     phase("create the workspace", started);
 
     let started = Instant::now();
-    define(&opened).await;
+    marks.run("define", 1, define(&opened)).await;
     phase("define an object with 11 fields and a rule", started);
 
     // Records one at a time, each in its own transaction, as a person
@@ -501,6 +607,8 @@ async fn a_local_workspace_on_a_device_costs_what_the_report_says() {
     let mut versions = BTreeMap::new();
     let mut checkpoints = Vec::new();
     let started = Instant::now();
+    let mut stretch_begun = Marks::now();
+    let mut stretch = 0;
     for index in 0..size {
         let body = client(&mut sequence, index);
         let begun = Instant::now();
@@ -511,17 +619,23 @@ async fn a_local_workspace_on_a_device_costs_what_the_report_says() {
         let id = record["id"].as_str().expect("id").to_owned();
         versions.insert(id.clone(), record["version"].as_i64().expect("version"));
         ids.push(id);
+        stretch += 1;
         if ids.len() == FIRST_CHECKPOINT && size > FIRST_CHECKPOINT {
-            checkpoints.push(reads(&opened, &ids, &mut sequence).await);
+            marks.record("create", stretch, stretch_begun);
+            checkpoints.push(reads(&opened, &ids, &mut sequence, &mut marks).await);
+            stretch_begun = Marks::now();
+            stretch = 0;
         }
     }
+    marks.record("create", stretch, stretch_begun);
     phase(&format!("create {size} records"), started);
-    checkpoints.push(reads(&opened, &ids, &mut sequence).await);
+    checkpoints.push(reads(&opened, &ids, &mut sequence, &mut marks).await);
 
     // Changes: edits, then records moved to the recycle bin and back.
     let changes = (size / 10).clamp(10, 500);
     let mut updates = Samples::default();
     let started = Instant::now();
+    let edits_begun = Marks::now();
     for _ in 0..changes {
         let id = ids[sequence.below(ids.len())].clone();
         let version = versions[&id];
@@ -540,11 +654,13 @@ async fn a_local_workspace_on_a_device_costs_what_the_report_says() {
         updates.time(begun, ());
         versions.insert(id, record["version"].as_i64().expect("version"));
     }
+    marks.record("edit", changes, edits_begun);
     phase(&format!("edit {changes} records"), started);
     let removals = (size / 50).clamp(5, 100);
     let mut deletes = Samples::default();
     let mut undeletes = Samples::default();
     let started = Instant::now();
+    let removals_begun = Marks::now();
     for id in ids.iter().take(removals) {
         let version = versions[id];
         let begun = Instant::now();
@@ -569,6 +685,7 @@ async fn a_local_workspace_on_a_device_costs_what_the_report_says() {
             .await;
         undeletes.time(begun, ());
     }
+    marks.record("delete_and_restore", removals, removals_begun);
     phase(&format!("delete and restore {removals} records"), started);
     let on_disk = disk(&device, &opened).await;
 
@@ -577,6 +694,7 @@ async fn a_local_workspace_on_a_device_costs_what_the_report_says() {
     opened.files.close_all().await;
     drop(opened);
     let started = Instant::now();
+    let reopen_begun = Marks::now();
     let reopened = device.open();
     reopened.call("GET", "/ui/contributions", None).await;
     reopened
@@ -587,7 +705,44 @@ async fn a_local_workspace_on_a_device_costs_what_the_report_says() {
         )
         .await;
     let reopen_ms = millis(started.elapsed());
+    marks.record("reopen", 1, reopen_begun);
     phase("reopen and load the first list", started);
+
+    // The phone locked and unlocked with the workspace open: on lock the
+    // app closes the encrypted file, as iOS makes it unreadable, and the
+    // first request after unlocking opens it again (ADR 0024, "On the
+    // phone").
+    let started = Instant::now();
+    marks
+        .run("lock_and_unlock", LOCKS, async {
+            for _ in 0..LOCKS {
+                reopened.files.suspend().await;
+                reopened.files.resume().await;
+                reopened
+                    .call(
+                        "GET",
+                        &format!("/objects/{OBJECT}/records?sort=name&limit=50"),
+                        None,
+                    )
+                    .await;
+            }
+        })
+        .await;
+    phase(&format!("lock and unlock {LOCKS} times"), started);
+
+    // The app open on the first list with nothing to do: whatever runs now
+    // (timers, pools, the runtime) costs battery for as long as it is open.
+    if idle_seconds > 0 {
+        let started = Instant::now();
+        marks
+            .run(
+                "idle_second",
+                usize::try_from(idle_seconds).unwrap_or(usize::MAX),
+                tokio::time::sleep(Duration::from_secs(idle_seconds)),
+            )
+            .await;
+        phase(&format!("stay open for {idle_seconds} s"), started);
+    }
     let on_disk_after_close = disk(&device, &reopened).await;
     reopened.files.close_all().await;
 
@@ -597,6 +752,7 @@ async fn a_local_workspace_on_a_device_costs_what_the_report_says() {
         "target": format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         "create_workspace_ms": created_ms,
         "reopen_ms": reopen_ms,
+        "idle_seconds": idle_seconds,
         "phases": phases.into_iter().map(|(name, ms)| json!({"name": name, "ms": ms})).collect::<Vec<_>>(),
         "writes": {
             "create": creates.report(),

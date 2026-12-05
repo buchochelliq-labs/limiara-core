@@ -224,8 +224,8 @@ def main():
         say("")
         say(
             "Memory includes the test harness and the measurement's own bookkeeping, "
-            "so the app's figure is lower. Processor time is the best proxy here for "
-            "battery use."
+            "so the app's figure is lower. The battery estimate below costs each "
+            "action from its processor time, wake-ups and writes."
         )
     else:
         say("Memory and processor time were not sampled.")
