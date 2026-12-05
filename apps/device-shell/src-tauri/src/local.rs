@@ -22,6 +22,24 @@ use uuid::Uuid;
 /// The routes' path.
 pub const LOCAL_PATH: &str = "/api/device/local";
 
+/// Why local workspaces are unavailable when the phone could not give
+/// their directory complete file protection. The platform's answer is a
+/// short code (the step that failed, and on a phone the protection classes
+/// it found), shown so a member can report it; only the code's own
+/// characters are kept, at most 80 of them.
+pub fn unprotected_reason(platform: &str) -> String {
+    let code: String = platform
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '=' | ',' | ':' | '-'))
+        .take(80)
+        .collect();
+    if code.is_empty() {
+        "this phone could not protect them; try again after unlocking it".to_owned()
+    } else {
+        format!("this phone could not protect them ({code}); try again after unlocking it")
+    }
+}
+
 /// What the phone's owner check answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnerVerdict {

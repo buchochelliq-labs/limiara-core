@@ -452,3 +452,29 @@ async fn requests_are_marked_by_kind_and_the_reports_route_answers() {
     assert_eq!(body["available"], false);
     assert_eq!(body["reports"], json!([]));
 }
+
+/// The platform's code for why protection failed reaches the screen, so a
+/// member can report it; anything else in its answer does not.
+#[test]
+fn the_platforms_protection_code_is_shown_and_nothing_else() {
+    use device_shell::local::unprotected_reason;
+    assert_eq!(
+        unprotected_reason("not_applied:folder=unreported,file=after_first_unlock"),
+        "this phone could not protect them (not_applied:folder=unreported,file=after_first_unlock); try again after unlocking it"
+    );
+    // A path or a sentence from the system is reduced to the code's
+    // characters, and kept short.
+    let reason = unprotected_reason("set_failed /var/mobile/Containers/Data/x \"<b>\"");
+    assert!(!reason.contains('/'), "{reason}");
+    assert!(
+        reason.contains("(set_failedvarmobileContainersDatax"),
+        "{reason}"
+    );
+    assert!(!reason.contains('<'), "{reason}");
+    let long = unprotected_reason(&"a".repeat(500));
+    assert!(long.len() < 200, "{long}");
+    assert_eq!(
+        unprotected_reason(""),
+        "this phone could not protect them; try again after unlocking it"
+    );
+}

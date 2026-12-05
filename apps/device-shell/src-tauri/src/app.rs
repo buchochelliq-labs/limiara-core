@@ -216,15 +216,14 @@ fn apply_shell_preferences(shell: &Shell, preferences: &device_system::Preferenc
 }
 
 /// The local workspaces' directory gets complete file protection (ADR
-/// 0024, "On the phone"); without it they are not created or opened. The
-/// platform's error goes to the log, not the screen.
+/// 0024, "On the phone"); without it they are not created or opened.
 #[cfg(target_os = "ios")]
 fn protect_local(system: &device_system::System<tauri::Wry>, directory: &str) -> Option<String> {
     match system.protect(directory) {
         Ok(()) => None,
         Err(error) => {
             eprintln!("the local workspaces' directory could not be protected: {error}");
-            Some("this phone could not protect them; try again after unlocking it".to_owned())
+            Some(crate::local::unprotected_reason(&error.to_string()))
         }
     }
 }
