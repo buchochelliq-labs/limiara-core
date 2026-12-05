@@ -572,8 +572,8 @@ Delivered:
   the deprecation headers, concealment from members without read access,
   and the translated v1 event with its correlation and causation), and
   finally a rollback that brings the engine-era records, updates,
-  undeletes and new select option back to Contacts' store, where versions
-  continue. Throughout, a member without a role is refused every migration
+  restored deletions and new select option back to Contacts' store, where
+  versions continue. Throughout, a member without a role is refused every migration
   step, and a record's identifier answers as unknown through another
   workspace's paths, v1 and engine alike, even for a member of both. It
   runs in CI with the other acceptance journeys.
