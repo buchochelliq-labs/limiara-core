@@ -1,8 +1,10 @@
 import Foundation
 import LocalAuthentication
+import MetricKit
 import Network
 import Tauri
 import UIKit
+import os
 
 class ReasonArgs: Decodable {
     let reason: String
@@ -10,6 +12,12 @@ class ReasonArgs: Decodable {
 
 class PathArgs: Decodable {
     let path: String
+}
+
+class MarkArgs: Decodable {
+    let action: String
+    let begin: Bool
+    let id: UInt64
 }
 
 class DiagnosticsArgs: Decodable {
@@ -45,6 +53,9 @@ class SystemPlugin: Plugin {
     private var metered: Bool?
     private var charging: Bool?
     private var observers: [NSObjectProtocol] = []
+    /// MetricKit's daily reports, kept on the phone (ADR 0024,
+    /// `docs/operations/battery.md`).
+    private let energy = EnergyReports()
 
     override init() {
         super.init()
@@ -260,6 +271,26 @@ class SystemPlugin: Plugin {
         } catch {
             invoke.reject(error.localizedDescription)
         }
+    }
+
+    /// Begins or ends a signpost for one of the app's actions, so MetricKit
+    /// reports what it cost. `id` tells overlapping actions apart. Unknown
+    /// names are refused and not marked.
+    @objc public func mark(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(MarkArgs.self)
+        guard let name = signpostName(args.action) else {
+            invoke.reject("unknown action")
+            return
+        }
+        let id = OSSignpostID(args.id == 0 ? 1 : args.id)
+        mxSignpost(args.begin ? .begin : .end, log: actionLog, name: name, signpostID: id)
+        invoke.resolve()
+    }
+
+    /// The MetricKit reports kept on the phone, newest first: summaries
+    /// only, with measurements and the app's version.
+    @objc public func energyReports(_ invoke: Invoke) {
+        invoke.resolve(["reports": energy.summaries()])
     }
 
     /// Writes the diagnostics the Settings app shows: a count, a time and

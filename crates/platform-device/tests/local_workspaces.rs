@@ -728,3 +728,56 @@ async fn a_suspended_workspace_closes_its_file_and_reopens_once_the_phone_unlock
     assert_eq!(status, 200, "{body}");
     controller.close_local().await;
 }
+
+/// The marks a controller gives, for the battery reports.
+#[derive(Default)]
+struct Marks(Mutex<Vec<(bool, &'static str)>>);
+
+impl platform_device::marks::ActionMarks for Marks {
+    fn begin(&self, action: platform_device::marks::Action) -> u64 {
+        self.0.lock().expect("marks").push((true, action.name()));
+        0
+    }
+
+    fn end(&self, action: platform_device::marks::Action, _mark: u64) {
+        self.0.lock().expect("marks").push((false, action.name()));
+    }
+}
+
+#[tokio::test]
+async fn local_workspace_actions_and_locking_are_marked() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let marks = Arc::new(Marks::default());
+    controller.set_marks(marks.clone());
+    let created = controller
+        .create_local("My notebook", "Ada")
+        .await
+        .expect("created");
+    controller.suspend_local().await;
+    controller.resume_local().await;
+    controller.close_local().await;
+    controller.open_local(created.id).await.expect("opened");
+    controller.delete_local(created.id).await.expect("deleted");
+    let marks = marks.0.lock().expect("marks").clone();
+    let begun: Vec<&str> = marks
+        .iter()
+        .filter(|(begin, _)| *begin)
+        .map(|(_, name)| *name)
+        .collect();
+    assert_eq!(
+        begun,
+        vec![
+            "local_create",
+            "lock",
+            "unlock",
+            "local_open",
+            "local_delete"
+        ],
+        "{marks:?}"
+    );
+    // Each ended, and nothing names the workspace.
+    for name in &begun {
+        assert!(marks.contains(&(false, name)), "{name} was not ended");
+    }
+}

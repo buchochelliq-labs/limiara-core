@@ -21,6 +21,7 @@ pub mod auth;
 pub mod client;
 pub mod error;
 pub mod http;
+pub mod marks;
 pub mod transport;
 pub mod wire;
 
@@ -31,6 +32,7 @@ pub use auth::{
 pub use client::{PendingConflict, SyncClient, SyncReport};
 pub use error::SyncError;
 pub use http::{AccessToken, HttpTransport};
+pub use marks::{StepMarks, SyncStep};
 pub use transport::{
     ChangeEntry, ChangesPage, CompositeResult, EventStream, RecordsPage, StreamEvent, SyncTransport,
 };

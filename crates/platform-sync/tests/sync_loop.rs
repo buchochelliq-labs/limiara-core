@@ -1700,3 +1700,86 @@ async fn every_sync_takes_the_member_directory() {
         Err(ObjectError::PermissionDenied)
     ));
 }
+
+/// Records the marks a client gives, for the battery reports.
+#[derive(Default)]
+struct Marks(std::sync::Mutex<Vec<(bool, &'static str, u64)>>);
+
+impl StepMarks for Marks {
+    fn begin(&self, step: SyncStep) -> u64 {
+        let mut marks = self.0.lock().expect("marks");
+        let id = marks.len() as u64;
+        marks.push((true, step.name(), id));
+        id
+    }
+
+    fn end(&self, step: SyncStep, mark: u64) {
+        self.0
+            .lock()
+            .expect("marks")
+            .push((false, step.name(), mark));
+    }
+}
+
+impl Marks {
+    /// Each step's name, once per begin that was ended with its id.
+    fn completed(&self) -> Vec<&'static str> {
+        let marks = self.0.lock().expect("marks");
+        marks
+            .iter()
+            .filter(|(begin, _, _)| *begin)
+            .filter(|(_, name, id)| {
+                marks
+                    .iter()
+                    .any(|(begin, ended, mark)| !begin && ended == name && mark == id)
+            })
+            .map(|(_, name, _)| *name)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn each_sync_step_is_marked_while_it_runs() {
+    let marks = Arc::new(Marks::default());
+    let given: Arc<dyn StepMarks> = marks.clone();
+    let world = World::build(move |client| client.with_marks(given)).await;
+    world.sync().await;
+    assert_eq!(marks.completed(), vec!["sync_catch_up"]);
+
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    following(&world, async {
+        eventually("the stream opens", || async {
+            world.client.transport().streams.load(Ordering::Relaxed) == 1
+        })
+        .await;
+        world
+            .edit(
+                world.device(),
+                ACCOUNT,
+                &acme.public_id,
+                json!({"custom:tier": "gold"}),
+            )
+            .await;
+        world.client.local_change();
+        eventually("the edit reaches the server", || async {
+            tier(&world.on_server(ACCOUNT, &acme.public_id).await) == Some("gold")
+        })
+        .await;
+    })
+    .await;
+    let completed = marks.completed();
+    assert!(completed.contains(&"sync_push"), "{completed:?}");
+
+    world
+        .client
+        .wake(context(), std::time::Duration::from_secs(10))
+        .await
+        .expect("wake");
+    assert_eq!(marks.completed().last(), Some(&"sync_wake"));
+    // Every mark begun was ended.
+    let all = marks.0.lock().expect("marks");
+    let begun = all.iter().filter(|(begin, _, _)| *begin).count();
+    assert_eq!(begun * 2, all.len(), "{all:?}");
+}

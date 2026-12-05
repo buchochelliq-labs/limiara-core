@@ -12,7 +12,10 @@
 //! - reads the app's settings, which the Settings app shows from the
 //!   app's Settings bundle;
 //! - writes the diagnostics the Settings app shows: counts and times,
-//!   never names, ids or anything from a workspace.
+//!   never names, ids or anything from a workspace;
+//! - marks the app's actions with MetricKit signposts, and keeps the
+//!   reports MetricKit delivers, at most once a day, for 30 days on the
+//!   phone ([`EnergyReport`]; `docs/operations/battery.md`).
 //!
 //! Elsewhere the plugin does nothing, and `System` does not exist.
 
@@ -117,9 +120,83 @@ pub struct Diagnostics {
     pub storage_bytes: u64,
 }
 
+/// A report MetricKit delivered and the phone kept: measurements and the
+/// app's version only, never anything from a workspace.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EnergyReport {
+    /// A day's measurements, with each marked action's.
+    Metrics(MetricsReport),
+    /// A day's diagnostics: how many of each kind iOS recorded.
+    Diagnostics(DiagnosticsReport),
+}
+
+/// A day's measurements (MetricKit's `MXMetricPayload`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MetricsReport {
+    /// When the period began and ended, in RFC 3339.
+    pub begin: String,
+    pub end: String,
+    pub app_version: String,
+    pub cpu_seconds: f64,
+    pub gpu_seconds: f64,
+    pub foreground_seconds: f64,
+    pub background_seconds: f64,
+    pub written_bytes: f64,
+    pub wifi_up_bytes: f64,
+    pub wifi_down_bytes: f64,
+    pub cellular_up_bytes: f64,
+    pub cellular_down_bytes: f64,
+    /// Each marked action's totals over the period.
+    pub actions: Vec<ActionReport>,
+}
+
+/// One marked action's totals over a period (MetricKit's signpost
+/// metrics).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ActionReport {
+    /// The action's name (`platform_device::marks::Action::name`).
+    pub name: String,
+    pub count: u64,
+    pub cpu_seconds: f64,
+    pub written_bytes: f64,
+    pub average_memory_bytes: f64,
+    pub average_seconds: f64,
+}
+
+/// A day's diagnostics (MetricKit's `MXDiagnosticPayload`, iOS 14 and
+/// later): counts only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DiagnosticsReport {
+    pub begin: String,
+    pub end: String,
+    pub cpu_exceptions: u64,
+    pub disk_write_exceptions: u64,
+    pub hangs: u64,
+    pub crashes: u64,
+}
+
+/// The reports in what the Swift half answers, skipping any this version
+/// does not know.
+pub fn energy_reports_from(answer: &serde_json::Value) -> Vec<EnergyReport> {
+    answer
+        .get("reports")
+        .and_then(serde_json::Value::as_array)
+        .map(|reports| {
+            reports
+                .iter()
+                .filter_map(|report| serde_json::from_value(report.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(target_os = "ios")]
 mod ios {
-    use super::{Diagnostics, Event, OwnerCheck, Preferences, SystemError};
+    use super::{Diagnostics, EnergyReport, Event, OwnerCheck, Preferences, SystemError};
     use serde::{Deserialize, Serialize};
     use tauri::Runtime;
 
@@ -140,6 +217,13 @@ mod ios {
 
     #[derive(Deserialize)]
     struct Done {}
+
+    #[derive(Serialize)]
+    struct Mark<'a> {
+        action: &'a str,
+        begin: bool,
+        id: u64,
+    }
 
     /// The plugin's handle. Calls block until the platform answers, so the
     /// app calls them from a thread of its own or a blocking task.
@@ -197,6 +281,23 @@ mod ios {
             self.0
                 .run_mobile_plugin::<Done>("protect", Path { path })
                 .map(|_| ())
+                .map_err(failed)
+        }
+
+        /// Begins or ends the signpost for `action`, a name from the
+        /// platform's fixed list.
+        pub fn mark(&self, action: &str, begin: bool, id: u64) -> Result<(), SystemError> {
+            self.0
+                .run_mobile_plugin::<Done>("mark", Mark { action, begin, id })
+                .map(|_| ())
+                .map_err(failed)
+        }
+
+        /// The MetricKit reports the phone keeps, newest first.
+        pub fn energy_reports(&self) -> Result<Vec<EnergyReport>, SystemError> {
+            self.0
+                .run_mobile_plugin::<serde_json::Value>("energyReports", ())
+                .map(|answer| super::energy_reports_from(&answer))
                 .map_err(failed)
         }
 
@@ -282,6 +383,41 @@ mod tests {
                 default_owner_name: Some("Ada Lovelace".into()),
             }))
         );
+    }
+
+    #[test]
+    fn the_swift_halfs_reports_read_as_reports() {
+        let answer = json!({"reports": [
+            {
+                "kind": "metrics", "begin": "2026-12-04T00:00:00Z", "end": "2026-12-05T00:00:00Z",
+                "app_version": "0.1.0", "cpu_seconds": 42.5, "cellular_down_bytes": 1048576.0,
+                "actions": [{"name": "sync_push", "count": 12, "cpu_seconds": 0.8,
+                             "written_bytes": 4096.0, "average_memory_bytes": 1.0e7,
+                             "average_seconds": 0.2}],
+            },
+            {"kind": "diagnostics", "begin": "2026-12-04T00:00:00Z", "end": "2026-12-05T00:00:00Z", "hangs": 1},
+            // A kind a later app version adds is skipped, not an error.
+            {"kind": "thermal", "begin": "2026-12-04T00:00:00Z"},
+        ]});
+        let reports = energy_reports_from(&answer);
+        assert_eq!(reports.len(), 2);
+        let EnergyReport::Metrics(metrics) = &reports[0] else {
+            panic!("{reports:?}");
+        };
+        assert_eq!(metrics.cpu_seconds, 42.5);
+        assert_eq!(metrics.wifi_up_bytes, 0.0);
+        assert_eq!(metrics.actions[0].name, "sync_push");
+        assert_eq!(metrics.actions[0].count, 12);
+        assert_eq!(
+            reports[1],
+            EnergyReport::Diagnostics(DiagnosticsReport {
+                begin: "2026-12-04T00:00:00Z".into(),
+                end: "2026-12-05T00:00:00Z".into(),
+                hangs: 1,
+                ..DiagnosticsReport::default()
+            })
+        );
+        assert!(energy_reports_from(&json!({})).is_empty());
     }
 
     #[test]

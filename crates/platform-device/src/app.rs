@@ -660,6 +660,9 @@ pub struct Controller {
     /// Counts sign-in attempts, so a finished or cancelled one cannot
     /// reset what came after it.
     sign_in_attempt: AtomicU64,
+    /// Told when each action starts and ends, for the platform's battery
+    /// reports ([`Controller::set_marks`]).
+    marks: std::sync::OnceLock<Arc<dyn crate::marks::ActionMarks>>,
 }
 
 /// What a background wake did ([`Controller::wake`]).
@@ -725,6 +728,7 @@ impl Controller {
             local_open: tokio::sync::Mutex::new(None),
             local_files,
             sign_in_attempt: AtomicU64::new(0),
+            marks: std::sync::OnceLock::new(),
             sync_gate: watch::channel(true).0,
             metered: std::sync::atomic::AtomicBool::new(false),
             sync_on_mobile_data: std::sync::atomic::AtomicBool::new(true),
@@ -742,6 +746,22 @@ impl Controller {
             ),
             settings,
         })
+    }
+
+    /// Marks each sync step and local workspace action from now on, for the
+    /// platform's battery reports. Set once, before [`Controller::resume`]:
+    /// a workspace already syncing keeps its client unmarked.
+    pub fn set_marks(&self, marks: Arc<dyn crate::marks::ActionMarks>) {
+        let _ = self.marks.set(marks);
+    }
+
+    /// The marks, if the app set them.
+    pub fn marks(&self) -> Option<&Arc<dyn crate::marks::ActionMarks>> {
+        self.marks.get()
+    }
+
+    fn mark(&self, action: crate::marks::Action) -> crate::marks::Mark {
+        crate::marks::Mark::begin(self.marks.get(), action)
     }
 
     /// The change feed and the route context the open workspace reports to.
@@ -1155,7 +1175,11 @@ impl Controller {
         });
         let transport = HttpTransport::new(stored.server.clone(), workspace, session.clone())
             .map_err(|error| error.to_string())?;
-        let sync = Arc::new(SyncClient::new(engine.clone(), transport));
+        let mut sync = SyncClient::new(engine.clone(), transport);
+        if let Some(marks) = self.marks.get() {
+            sync = sync.with_marks(Arc::new(crate::marks::SyncMarks(marks.clone())));
+        }
+        let sync = Arc::new(sync);
         let bridge = bridge_for(engine.clone(), &profile, &tap, &self.local);
         if let Ok(mut prepared) = self.prepared.lock() {
             *prepared = Some(bridge.clone());
@@ -1770,6 +1794,7 @@ impl Controller {
         name: &str,
         owner_name: &str,
     ) -> Result<LocalWorkspace, LocalError> {
+        let _mark = self.mark(crate::marks::Action::LocalCreate);
         let name = local_name(name).ok_or(LocalError::InvalidName)?;
         let owner_name = local_name(owner_name).ok_or(LocalError::InvalidOwnerName)?;
         let mut open = self.local_open.lock().await;
@@ -1824,6 +1849,7 @@ impl Controller {
 
     /// Opens the local workspace `id`. Only while no workspace is open.
     pub async fn open_local(&self, id: Uuid) -> Result<(), LocalError> {
+        let _mark = self.mark(crate::marks::Action::LocalOpen);
         let mut open = self.local_open.lock().await;
         let mut workspaces = self.read_local_list().await?;
         let workspace = workspaces
@@ -1866,12 +1892,14 @@ impl Controller {
     /// `409 storage.workspace_locked` instead of holding a file the phone
     /// is about to lock.
     pub async fn suspend_local(&self) {
+        let _mark = self.mark(crate::marks::Action::Lock);
         let _open = self.local_open.lock().await;
         self.local_files.suspend().await;
     }
 
     /// The phone unlocked: the next request opens the local file again.
     pub async fn resume_local(&self) {
+        let _mark = self.mark(crate::marks::Action::Unlock);
         let _open = self.local_open.lock().await;
         self.local_files.resume().await;
     }
@@ -1945,6 +1973,7 @@ impl Controller {
     /// list. It cannot be undone. The shell confirms with the member and
     /// asks for the phone's own owner check before it calls this.
     pub async fn delete_local(&self, id: Uuid) -> Result<(), LocalError> {
+        let _mark = self.mark(crate::marks::Action::LocalDelete);
         let mut open = self.local_open.lock().await;
         let workspaces = self.read_local_list().await?;
         if !workspaces.iter().any(|local| local.id == id) {
