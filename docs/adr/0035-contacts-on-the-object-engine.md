@@ -558,6 +558,25 @@ Delivered:
   back to sleep and leaves the entries in the allowlists, where they read
   as a disabled plugin's objects do, and a later cutover adds nothing, so
   an entry an administrator removed stays removed.
+- Slices 3 to 5, acceptance on a legacy and a migrated workspace
+  (2026-12-05). `scripts/test-contacts-migration-acceptance.sh` runs the
+  production `api` and `worker` binaries against PostgreSQL and JetStream
+  and drives one workspace through v1 and the administrator route: v1
+  writes on Contacts' own store, the dry run, the copy, a write while
+  copied, catch-up, verification and cutover (with the Activities entries
+  joining), then the same records read back unchanged through v1 and
+  through the engine's routes, the v1 journey again on the engine (typed
+  and unique values, optimistic versions, paging, a pre-cutover cursor
+  refused, the recycle bin across the move, an archived organisation kept
+  on a person, `/activity`, a definition change reaching the engine field,
+  the deprecation headers, concealment from members without read access,
+  and the translated v1 event with its correlation and causation), and
+  finally a rollback that brings the engine-era records, updates,
+  undeletes and new select option back to Contacts' store, where versions
+  continue. Throughout, a member without a role is refused every migration
+  step, and a record's identifier answers as unknown through another
+  workspace's paths, v1 and engine alike, even for a member of both. It
+  runs in CI with the other acceptance journeys.
 - Slice 5, the engine's part of cutover (2026-12-03). Two kernel entry
   points, for the migrator only, let a cutover hand roles their access
   before the objects enter service. `grant_imported_object_permission`
@@ -766,7 +785,9 @@ carry engine objects only, so no Contacts data is synced today.
 `scripts/test-plugin-lifecycle-acceptance.sh`,
 `apps/worker/tests/contacts_worker_postgres.rs`,
 `tests/security/tenant_isolation.sql` and `tests/contacts-metadata` cover
-the API, extensions, lifecycle, worker and isolation.
+the API, extensions, lifecycle, worker and isolation, and
+`scripts/test-contacts-migration-acceptance.sh` runs the v1 journey on a
+workspace before and after it moves to the engine, and after a rollback.
 
 **Found while investigating.** PostgreSQL migration 0004 limits
 `p_contacts.activity.action` to `created`, `updated` and `archived`, but

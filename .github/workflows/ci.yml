@@ -142,6 +142,7 @@ jobs:
       - run: bash scripts/test-plugin-lifecycle-acceptance.sh
       - run: bash scripts/test-plugin-extensions-acceptance.sh
       - run: bash scripts/test-objects-acceptance.sh
+      - run: bash scripts/test-contacts-migration-acceptance.sh
   metadata-ui-conformance:
     runs-on: ubuntu-latest
     steps:
