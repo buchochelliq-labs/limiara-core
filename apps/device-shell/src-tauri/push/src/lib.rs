@@ -56,10 +56,16 @@ pub enum Finished {
     Failed,
 }
 
+/// What a call that answers nothing reads as. The native half's
+/// `invoke.resolve()` with no value arrives as `null`, which an empty
+/// struct refuses, so a call that succeeded would read as failed.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+type Done = serde::de::IgnoredAny;
+
 #[cfg(target_os = "ios")]
 mod ios {
-    use super::{Event, Finished, PushError};
-    use serde::{Deserialize, Serialize};
+    use super::{Done, Event, Finished, PushError};
+    use serde::Serialize;
     use tauri::Runtime;
 
     #[derive(Serialize)]
@@ -67,9 +73,6 @@ mod ios {
         id: u64,
         result: Finished,
     }
-
-    #[derive(Deserialize)]
-    struct Done {}
 
     /// The plugin's handle. Calls block until the platform answers, so the
     /// app calls them from a thread of its own.
@@ -135,4 +138,20 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             Ok(())
         })
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The native half answers a call that returns nothing with `null`
+    /// (Swift's `invoke.resolve()`), or `{}`: both are success.
+    #[test]
+    fn an_empty_answer_reads_as_done() {
+        use serde::de::IntoDeserializer;
+        use serde::Deserialize;
+        let null: serde::de::value::UnitDeserializer<serde::de::value::Error> =
+            ().into_deserializer();
+        assert!(Done::deserialize(null).is_ok());
+    }
 }
