@@ -26,7 +26,7 @@ import type {PeopleDirectoryState} from '../contacts/people-directory-metadata';
 import type {PersonDetailState} from '../contacts/person-detail-metadata';
 import brandMark from '../assets/limiara-mark.svg';
 import {AppLauncher} from './AppLauncher';
-import {activeContributionFor} from './navigation';
+import {activeContributionFor, movedRoute} from './navigation';
 export {activeContributionFor} from './navigation';
 import {ObjectGlyph, ObjectTile} from './ObjectIcon';
 import type {NavigationContribution, ShellViewModel} from './types';
@@ -55,7 +55,8 @@ type AppShellProps = {
   route: string;
   search?: string;
   announcement?: string;
-  onNavigate: (route: string) => void;
+  /** `replace` swaps the current history entry instead of adding one, for redirects. */
+  onNavigate: (route: string, options?: {replace?: boolean}) => void;
   onWorkspaceChange: (workspaceId: string) => void;
   onRetry: () => void;
   /** Contacts data access for the active workspace; resolved from the workspace when omitted. */
@@ -331,6 +332,13 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const focusedWorkspaceRef = useRef(model.activeWorkspaceId);
   const activeWorkspace = model.workspaces.find(item => item.id === model.activeWorkspaceId);
+  // A link saved before the workspace moved to the engine opens the same
+  // record on the generic pages (ADR 0035 §3), without a history entry to
+  // bounce back through.
+  const moved = model.status === 'ready' ? movedRoute(model.navigation, route) : undefined;
+  useEffect(() => {
+    if (moved) onNavigate(moved, {replace: true});
+  }, [moved, onNavigate]);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -383,7 +391,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     {drawerOpen && <div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" aria-label="Close navigation" onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /><div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label="Navigation menu"><div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>Limiara</span></a><IconButton label="Close navigation" variant="quiet" icon={<X aria-hidden="true" />} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /></div><WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} /><ShellNavigation mobile model={model} route={route} onNavigate={navigate} /></div></div>}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {model.status === 'ready' ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} objectsClient={objectsClient} /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 tabIndex={-1}>{model.status === 'loading' ? 'Loading workspace' : 'Workspace features'}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {model.status === 'ready' ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} objectsClient={objectsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 tabIndex={-1}>{model.status === 'loading' ? 'Loading workspace' : 'Workspace features'}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
   </div></DraftsContext.Provider>;
 }

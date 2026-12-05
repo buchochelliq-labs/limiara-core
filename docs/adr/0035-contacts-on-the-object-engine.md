@@ -21,8 +21,9 @@ lookup pickers and related lists (see `docs/api/objects.md`, "Archiving").
 Archiving on a synced device offline is not part of it: the bridge answers
 `sync.server_only`. G2 to G11, G17 and G18 are delivered too (below), which completes slice 1's engine gaps,
 and so is slice 2 (below). Slice 3 is delivered, in five parts
-(below). Slice 4 is in progress: its first two parts are delivered (below);
-slices 5 to 7 are still to do.
+(below). Slices 4 and 5 are delivered (below), and slice 6 is in
+progress: the generic pages open for migrated workspaces without page
+customisations. Slice 7 is still to do.
 
 Decided in review (2026-11-10):
 
@@ -558,6 +559,23 @@ Delivered:
   back to sleep and leaves the entries in the allowlists, where they read
   as a disabled plugin's objects do, and a later cutover adds nothing, so
   an entry an administrator removed stays removed.
+- Slice 6, the generic pages (2026-12-05). The workspace's navigation
+  decides which pages People and Organisations open. For a workspace on
+  the engine, the server points Contacts' two navigation entries at the
+  generic object pages (`/o/platform.contacts:person` and
+  `/o/platform.contacts:organisation`), keeping their ids, labels, icons,
+  order and permissions, and marks the navigation revision so shells
+  reload it. A workspace that published patches on any Contacts page, or
+  saved a field layout for either Contacts resource (G16), keeps the
+  Contacts pages over the compatibility API until engine record layouts
+  exist, and so does a workspace on Contacts' store, before cutover or
+  after a rollback. A lookup that fails keeps the Contacts pages, which
+  work on either store. The shell sends a Contacts link saved before the
+  move to the same record on the generic pages (ids are kept), or to the
+  object's home for a directory or a new record, replacing the history
+  entry so Back does not return to it. Still to come in slice 6: listing
+  the G16 customisations in the dry run, and removing the Contacts pages
+  and the shell's direct imports of them once no workspace needs them.
 - Slices 3 to 5, acceptance on a legacy and a migrated workspace
   (2026-12-05). `scripts/test-contacts-migration-acceptance.sh` runs the
   production `api` and `worker` binaries against PostgreSQL and JetStream

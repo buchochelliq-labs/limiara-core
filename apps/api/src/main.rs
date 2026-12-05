@@ -20,6 +20,7 @@ mod auth;
 mod contacts;
 mod contacts_deprecation;
 mod contacts_migration;
+mod contacts_pages;
 mod devices;
 mod drafts;
 mod extensions;
@@ -479,6 +480,13 @@ async fn ui(
         .into_iter()
         .filter_map(|item| serde_json::to_value(item).ok())
         .collect();
+    // A workspace on the engine opens People and Organisations on the
+    // generic pages unless its customisations need Contacts' (ADR 0035 §3).
+    let engine_pages = principal.activation.is_active("platform.contacts")
+        && contacts_pages::engine_pages(&state, principal.workspace.tenant_id).await;
+    if engine_pages {
+        contacts_pages::route_to_engine(&mut navigation);
+    }
     let (objects, mut object_permissions) =
         platform_objects_http::ui_contributions(&state, &caller).await;
     // Where record drafts are kept and for how long (ADR 0036 §3): in this
@@ -494,7 +502,7 @@ async fn ui(
     }
     // Object metadata changes navigation without changing plugin
     // activation, so it is part of the revision the shell revalidates.
-    let revision = if objects.is_empty() && object_permissions.is_empty() && drafts.is_none() {
+    let mut revision = if objects.is_empty() && object_permissions.is_empty() && drafts.is_none() {
         principal.activation.revision().to_owned()
     } else {
         format!(
@@ -503,6 +511,10 @@ async fn ui(
             stable_hash(&json!([objects, object_permissions, drafts]).to_string())
         )
     };
+    // So do the pages People and Organisations open.
+    if engine_pages {
+        revision.push_str(".engine-pages");
+    }
     navigation.extend(objects);
     let mut permissions = principal.activation.permissions();
     permissions.extend(object_permissions);

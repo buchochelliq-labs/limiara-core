@@ -61,7 +61,7 @@ pub(crate) fn headers(cutover: DateTime<Utc>) -> Option<[(HeaderName, HeaderValu
 
 /// When the workspace's people and organisations moved to the engine, if
 /// they have.
-async fn cutover(state: &AppState, tenant_id: Uuid) -> Option<DateTime<Utc>> {
+pub(crate) async fn cutover(state: &AppState, tenant_id: Uuid) -> Option<DateTime<Utc>> {
     let pool = state.pool.as_ref()?;
     let store = PostgresContactsStore::new(pool.clone());
     let mut tx = store.begin(tenant_id, Actor::System).await.ok()?;

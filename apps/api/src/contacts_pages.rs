@@ -1,0 +1,155 @@
+//! Which pages People and Organisations open (ADR 0035 §3, slice 6).
+//!
+//! Once a workspace's people and organisations are served by the object
+//! engine, its navigation opens the generic engine pages for them, which
+//! give the person page sharing, history, related lists, quick actions and
+//! the Activity timeline. A workspace that published customisations of the
+//! Contacts pages, or arranged the fields other plugins add to people or
+//! organisations (G16), keeps the Contacts pages, served through the v1
+//! compatibility API, until engine record layouts exist: moving it would
+//! silently drop what its administrators arranged. A workspace still on
+//! Contacts' own store keeps them too.
+//!
+//! Only the navigation entries change. The Contacts routes keep working
+//! for links saved earlier, through the compatibility API.
+
+use crate::AppState;
+use serde_json::Value;
+use uuid::Uuid;
+
+/// The page ids Contacts contributes, all under this prefix.
+const CONTACTS_PAGE_PREFIX: &str = "platform.contacts.";
+/// The ADR 0012 resources Contacts' objects serve, whose field layouts
+/// arrange other plugins' fields on the Contacts pages.
+const CONTACTS_RESOURCES: [&str; 2] =
+    ["platform.contacts.person", "platform.contacts.organisation"];
+/// Contacts' navigation routes and the engine pages that replace them.
+const ENGINE_ROUTES: [(&str, &str); 2] = [
+    ("/contacts", "/o/platform.contacts:person"),
+    (
+        "/contacts/organisations",
+        "/o/platform.contacts:organisation",
+    ),
+];
+
+/// Whether a workspace's People and Organisations open the engine pages:
+/// it is on the engine and nothing it arranged needs the Contacts pages.
+pub(crate) fn opens_engine_pages(on_engine: bool, customised: bool) -> bool {
+    on_engine && !customised
+}
+
+/// Whether published patches or a saved field layout customise the
+/// Contacts pages: `pages` are each page's id with its count of published
+/// patches, `layouts` whether each Contacts resource has a saved layout.
+pub(crate) fn customised<'a>(
+    pages: impl IntoIterator<Item = (&'a str, usize)>,
+    layouts: impl IntoIterator<Item = bool>,
+) -> bool {
+    pages
+        .into_iter()
+        .any(|(page, patches)| page.starts_with(CONTACTS_PAGE_PREFIX) && patches > 0)
+        || layouts.into_iter().any(|saved| saved)
+}
+
+/// Points Contacts' navigation entries at the engine pages, keeping their
+/// ids, labels, icons, order and permissions.
+pub(crate) fn route_to_engine(navigation: &mut [Value]) {
+    for item in navigation {
+        let Some(route) = item.get("route").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some((_, engine)) = ENGINE_ROUTES.iter().find(|(from, _)| *from == route) {
+            item["route"] = Value::from(*engine);
+        }
+    }
+}
+
+/// Whether `tenant_id`'s People and Organisations open the engine pages. A
+/// failed lookup keeps the Contacts pages, which work on either store.
+pub(crate) async fn engine_pages(state: &AppState, tenant_id: Uuid) -> bool {
+    let Some(pool) = state.pool.as_ref() else {
+        return false;
+    };
+    if crate::contacts_deprecation::cutover(state, tenant_id)
+        .await
+        .is_none()
+    {
+        return false;
+    }
+    let Ok(pages) = platform_db::list_ui_metadata_page_states(pool, tenant_id).await else {
+        tracing::warn!("Contacts page customisations unavailable");
+        return false;
+    };
+    let mut layouts = Vec::with_capacity(CONTACTS_RESOURCES.len());
+    for resource in CONTACTS_RESOURCES {
+        match platform_db::get_field_layout(pool, tenant_id, resource).await {
+            Ok(layout) => layouts.push(layout.is_some()),
+            Err(_) => {
+                tracing::warn!("Contacts field layouts unavailable");
+                return false;
+            }
+        }
+    }
+    let customised = customised(
+        pages
+            .iter()
+            .map(|page| (page.page_id.as_str(), page.published_patches().len())),
+        layouts,
+    );
+    opens_engine_pages(true, customised)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_an_uncustomised_workspace_on_the_engine_opens_the_engine_pages() {
+        assert!(opens_engine_pages(true, false));
+        assert!(!opens_engine_pages(true, true));
+        assert!(!opens_engine_pages(false, false));
+        assert!(!opens_engine_pages(false, true));
+    }
+
+    #[test]
+    fn published_contacts_patches_and_saved_layouts_are_customisations() {
+        assert!(!customised([], [false, false]));
+        // Pages published with nothing on them, and other plugins' pages,
+        // change nothing for Contacts.
+        assert!(!customised(
+            [
+                ("platform.contacts.person-detail", 0),
+                ("example.loyalty.home", 3)
+            ],
+            [false, false]
+        ));
+        assert!(customised(
+            [("platform.contacts.people-directory", 1)],
+            [false, false]
+        ));
+        assert!(customised([], [false, true]));
+        assert!(customised([], [true, false]));
+    }
+
+    #[test]
+    fn contacts_navigation_points_at_the_engine_pages() {
+        let mut navigation = vec![
+            json!({"id": "contacts", "label": "People", "route": "/contacts", "icon": "people", "order": 100, "permission": "contacts.people.read"}),
+            json!({"id": "contacts-organisations", "label": "Organisations", "route": "/contacts/organisations", "order": 110}),
+            json!({"id": "objects.custom:project", "label": "Projects", "route": "/o/custom:project", "order": 1000}),
+            json!({"id": "reports", "label": "Reports", "route": "/reports"}),
+            json!({"id": "broken"}),
+        ];
+        route_to_engine(&mut navigation);
+        assert_eq!(
+            navigation[0],
+            json!({"id": "contacts", "label": "People", "route": "/o/platform.contacts:person", "icon": "people", "order": 100, "permission": "contacts.people.read"})
+        );
+        assert_eq!(navigation[1]["route"], "/o/platform.contacts:organisation");
+        assert_eq!(navigation[1]["label"], "Organisations");
+        assert_eq!(navigation[2]["route"], "/o/custom:project");
+        assert_eq!(navigation[3]["route"], "/reports");
+        assert_eq!(navigation[4], json!({"id": "broken"}));
+    }
+}
