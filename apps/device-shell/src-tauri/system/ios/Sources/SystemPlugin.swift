@@ -20,6 +20,21 @@ class DiagnosticsArgs: Decodable {
     let storage_bytes: Int64
 }
 
+/// Short names for file protection classes, for the codes `protect`
+/// answers.
+enum Protection {
+    static func code(_ type: FileProtectionType?) -> String {
+        guard let type = type else { return "unreported" }
+        switch type {
+        case .complete: return "complete"
+        case .completeUnlessOpen: return "unless_open"
+        case .completeUntilFirstUserAuthentication: return "after_first_unlock"
+        case FileProtectionType.none: return "none"
+        default: return "other"
+        }
+    }
+}
+
 /// The keys the Settings bundle (`Settings.bundle/Root.plist`) writes and
 /// shows. Preferences only: no secret and no security switch.
 private enum Key {
@@ -231,40 +246,74 @@ class SystemPlugin: Plugin {
         let args = try invoke.parseArgs(PathArgs.self)
         let manager = FileManager.default
         let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
+        // Each failure answers a stable code (`Protection.code`), never the
+        // system's text, which can carry the container's path.
         do {
             try manager.createDirectory(
                 atPath: args.path, withIntermediateDirectories: true, attributes: attributes)
-            // Items that already have the class are left alone: while the
-            // phone is locked they cannot be changed, and need not be.
-            func protect(_ item: String) throws {
-                let current = try manager.attributesOfItem(atPath: item)[.protectionKey]
-                    as? FileProtectionType
-                if current != .complete {
-                    try manager.setAttributes(attributes, ofItemAtPath: item)
-                }
+        } catch {
+            Self.log("create_failed", error)
+            invoke.reject("create_failed")
+            return
+        }
+        // Items that already have the class are left alone: while the
+        // phone is locked they cannot be changed, and need not be.
+        func protect(_ item: String) throws {
+            let current = try manager.attributesOfItem(atPath: item)[.protectionKey]
+                as? FileProtectionType
+            if current != .complete {
+                try manager.setAttributes(attributes, ofItemAtPath: item)
             }
+        }
+        do {
             try protect(args.path)
             if let contents = manager.enumerator(atPath: args.path) {
                 for case let name as String in contents {
                     try protect((args.path as NSString).appendingPathComponent(name))
                 }
             }
-            #if targetEnvironment(simulator)
-                // The simulator does not enforce protection classes, so the
-                // class is set but not checked there.
-                invoke.resolve()
-            #else
-                let applied = try manager.attributesOfItem(atPath: args.path)[.protectionKey]
-                    as? FileProtectionType
-                if applied == .complete {
-                    invoke.resolve()
-                } else {
-                    invoke.reject("the directory did not take complete protection")
-                }
-            #endif
         } catch {
-            invoke.reject(error.localizedDescription)
+            Self.log("set_failed", error)
+            invoke.reject("set_failed")
+            return
         }
+        #if targetEnvironment(simulator)
+            // The simulator does not enforce protection classes, so the
+            // class is set but not checked there.
+            invoke.resolve()
+        #else
+            // What must hold is that the files the workspaces create here
+            // (the database, its journal) take complete protection: a new
+            // file inherits the directory's class. A directory's own class
+            // need not read back, so a new file is what is checked.
+            let probe = (args.path as NSString).appendingPathComponent(".protection-check")
+            try? manager.removeItem(atPath: probe)
+            // Created as SQLite creates its files, with a plain `open`:
+            // `createFile` writes through a temporary file and a rename.
+            let descriptor = Darwin.open(probe, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            guard descriptor >= 0 else {
+                NSLog("device-system protect: check_failed errno %d", errno)
+                invoke.reject("check_failed")
+                return
+            }
+            Darwin.close(descriptor)
+            let file = (try? manager.attributesOfItem(atPath: probe))?[.protectionKey] as? FileProtectionType
+            try? manager.removeItem(atPath: probe)
+            if file == .complete {
+                invoke.resolve()
+            } else {
+                let folder = (try? manager.attributesOfItem(atPath: args.path))?[.protectionKey]
+                    as? FileProtectionType
+                invoke.reject("not_applied:folder=\(Protection.code(folder)),file=\(Protection.code(file))")
+            }
+        #endif
+    }
+
+    /// The system's error for a failed step, for the device's log: its
+    /// domain and code, which carry no path.
+    private static func log(_ step: String, _ error: Error) {
+        let error = error as NSError
+        NSLog("device-system protect: %@ %@ %ld", step, error.domain, error.code)
     }
 
     /// The MetricKit reports kept on the phone, newest first: summaries
