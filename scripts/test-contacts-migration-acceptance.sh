@@ -92,10 +92,11 @@ sql --command="
     'contacts.people.custom-fields.read', 'contacts.organisations.custom-fields.read',
     'contacts.settings.manage', 'platform.plugins.manage')
   ON CONFLICT DO NOTHING;
-  INSERT INTO roles (tenant_id, id, name) VALUES ('$other_tenant', '$other_role', 'Contacts reader');
+  INSERT INTO roles (tenant_id, id, name) VALUES ('$other_tenant', '$other_role', 'Contacts editor');
   INSERT INTO role_permissions (tenant_id, role_id, permission_id)
   SELECT '$other_tenant', '$other_role', id FROM permissions
-  WHERE id IN ('contacts.people.read', 'contacts.organisations.read', 'platform.plugins.manage');
+  WHERE id IN ('contacts.people.read', 'contacts.people.write',
+    'contacts.organisations.read', 'contacts.organisations.write', 'platform.plugins.manage');
   INSERT INTO memberships (tenant_id, user_id) VALUES ('$other_tenant', '$member') ON CONFLICT DO NOTHING;
   INSERT INTO user_roles (tenant_id, user_id, role_id) VALUES ('$other_tenant', '$member', '$other_role');
   INSERT INTO users (id, display_name) VALUES ('$viewer', 'Viewer');
@@ -351,14 +352,33 @@ wait_until 30 "the person-created v1 event" v1_event_announced \
   "018f2901-0000-7000-8000-000000000001" platform.contacts.person-created.v1 "$katherine"
 
 log "records stay in their own workspace"
-# The member also reads Contacts in the other workspace, which holds none of
-# these records: the identifier answers as unknown there, on either store.
-status=$(call "$member_cookie" POST "$api_base/api/v1/workspaces/$other_tenant/plugins/platform.contacts/enable")
+# The member also works in a second workspace, moved to the engine too, with
+# a person of its own. Public ids are numbered per workspace, so that person
+# shares Ada's id and the same id reads that workspace's own record, while an
+# id it has not issued answers as unknown, through v1 and the engine alike.
+other="$api_base/api/v1/workspaces/$other_tenant"
+status=$(call "$member_cookie" POST "$other/plugins/platform.contacts/enable")
 [[ "$status" == 200 || "$status" == 409 ]] || fail "enable Contacts in the other workspace: HTTP $status: $(cat "$body")"
-expect 404 "$(call "$member_cookie" GET "$api_base/api/v1/workspaces/$other_tenant/contacts/people/$ada")" "another workspace's path"
-[[ "$(field '.code')" == contacts.record_not_found ]] || fail "unknown there: $(cat "$body")"
-expect 404 "$(call "$member_cookie" GET "$api_base/api/v1/workspaces/$other_tenant/objects/platform.contacts:person/records/$ada")" "another workspace's engine path"
-expect 404 "$(call "$viewer_cookie" GET "$api_base/api/v1/workspaces/$other_tenant/contacts/people/$ada")" "a non-member"
+expect 201 "$(call "$member_cookie" POST "$other/contacts/people" '{"full_name":"Mary Jackson","custom_fields":{}}')" "a person in the other workspace"
+mary=$(field '.id')
+for action in dry_run start cutover; do
+  expect 200 "$(call "$member_cookie" POST "$other/contacts/migration" "{\"action\":\"$action\"}")" "other workspace $action"
+done
+expect 200 "$(call "$member_cookie" GET "$other/contacts/migration")" "other workspace status"
+[[ "$(field '.data.phase')" == engine ]] || fail "the other workspace is on the engine: $(cat "$body")"
+expect 200 "$(call "$member_cookie" GET "$other/objects/platform.contacts:person/records/$mary")" "its own person on the engine"
+[[ "$(field '.name')" == "Mary Jackson" ]] || fail "own engine record: $(cat "$body")"
+[[ "$mary" == "$ada" ]] || fail "public ids are numbered per workspace: $mary, $ada"
+expect 200 "$(call "$member_cookie" GET "$other/contacts/people/$mary")" "its own person through v1"
+[[ "$(field '.full_name')" == "Mary Jackson" ]] || fail "own v1 record: $(cat "$body")"
+[[ -n "$(header Deprecation)" ]] || fail "the other workspace's v1 is served by the engine"
+expect 404 "$(call "$member_cookie" GET "$other/objects/platform.contacts:person/records/$katherine")" "another workspace's engine path"
+[[ "$(field '.code')" == records.not_found || "$(field '.code')" == resource.unavailable ]] || fail "unknown on the engine path: $(cat "$body")"
+expect 404 "$(call "$member_cookie" GET "$other/contacts/people/$katherine")" "another workspace's v1 path"
+[[ "$(field '.code')" == contacts.record_not_found ]] || fail "unknown through v1: $(cat "$body")"
+expect 200 "$(call "$member_cookie" GET "$other/contacts/people")" "the other workspace's list"
+check "[.data[].id] == [\"$mary\"]" "the other workspace lists only its own person"
+expect 404 "$(call "$viewer_cookie" GET "$other/contacts/people/$ada")" "a non-member"
 [[ "$(field '.code')" == workspace.not_found ]] || fail "non-member concealed: $(cat "$body")"
 
 log "rollback hands the workspace back to Contacts' store"
