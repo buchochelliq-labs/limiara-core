@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 /// The routes' path.
 pub const LOCAL_PATH: &str = "/api/device/local";
+/// The open local workspace's plugins.
+pub const PLUGINS_PATH: &str = "/api/device/local/plugins";
 
 /// Why local workspaces are unavailable when the phone could not give
 /// their directory complete file protection. The platform's answer is a
@@ -92,6 +94,9 @@ pub(crate) struct LocalRoutes<'a> {
 impl LocalRoutes<'_> {
     pub(crate) async fn respond(&self, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         let path = request.uri().path();
+        if path == PLUGINS_PATH {
+            return self.plugins(request).await;
+        }
         let id = match path.strip_prefix(LOCAL_PATH) {
             Some("") => None,
             Some(rest) => match rest
@@ -117,11 +122,26 @@ impl LocalRoutes<'_> {
         let outcome = match (method, id) {
             (Method::POST, None) => {
                 let body: Value = serde_json::from_slice(request.body()).unwrap_or(Value::Null);
+                // Without a choice, the workspace starts with every plugin the
+                // app carries, like the demonstration; `[]` starts it empty.
+                let plugins: Vec<String> = match &body["plugins"] {
+                    Value::Null => platform_device::plugins::bundled_ids(),
+                    Value::Array(plugins) => match plugins
+                        .iter()
+                        .map(|plugin| plugin.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<String>>>()
+                    {
+                        Some(plugins) => plugins,
+                        None => return local_problem(&LocalError::UnknownPlugin),
+                    },
+                    _ => return local_problem(&LocalError::UnknownPlugin),
+                };
                 let created = self
                     .controller
-                    .create_local(
+                    .create_local_with(
                         body["name"].as_str().unwrap_or_default(),
                         body["owner_name"].as_str().unwrap_or_default(),
+                        &plugins,
                     )
                     .await
                     .map(|_| ());
@@ -136,6 +156,50 @@ impl LocalRoutes<'_> {
         };
         match outcome {
             Ok(()) => self.status().await,
+            Err(error) => local_problem(&error),
+        }
+    }
+
+    /// `GET .../local/plugins` lists the plugins the app carries, with
+    /// whether the open local workspace has each (`open: false` and none
+    /// enabled while no workspace is open); `PUT` with
+    /// `{"enabled": {"<plugin id>": true | false, ...}}` changes them.
+    async fn plugins(&self, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+        if let Some(reason) = &self.unavailable {
+            return crate::problem(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "device.local_unavailable",
+                reason,
+            );
+        }
+        if request.method() == Method::PUT {
+            let body: Value = serde_json::from_slice(request.body()).unwrap_or(Value::Null);
+            let Some(enabled) = body["enabled"].as_object() else {
+                return local_problem(&LocalError::UnknownPlugin);
+            };
+            let mut changes = Vec::new();
+            for (plugin, value) in enabled {
+                let Some(value) = value.as_bool() else {
+                    return local_problem(&LocalError::UnknownPlugin);
+                };
+                changes.push((plugin.clone(), value));
+            }
+            if let Err(error) = self.controller.set_local_plugins(&changes).await {
+                return local_problem(&error);
+            }
+        } else if request.method() != Method::GET {
+            return crate::plain(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        match self.controller.local_plugins().await {
+            Ok(plugins) => {
+                crate::json_response(StatusCode::OK, &json!({"plugins": plugins, "open": true}))
+            }
+            // What a new workspace can start with, for the form that
+            // creates one.
+            Err(LocalError::NotOpen) => crate::json_response(
+                StatusCode::OK,
+                &json!({"plugins": platform_device::plugins::carried(), "open": false}),
+            ),
             Err(error) => local_problem(&error),
         }
     }
@@ -225,6 +289,9 @@ fn local_problem(error: &LocalError) -> Response<Vec<u8>> {
         LocalError::InvalidName | LocalError::InvalidOwnerName => StatusCode::BAD_REQUEST,
         LocalError::NotFound => StatusCode::NOT_FOUND,
         LocalError::Storage(_) => StatusCode::SERVICE_UNAVAILABLE,
+        LocalError::UnknownPlugin => StatusCode::BAD_REQUEST,
+        LocalError::PluginRefused => StatusCode::UNPROCESSABLE_ENTITY,
+        LocalError::NotOpen => StatusCode::CONFLICT,
     };
     let detail = match error {
         // The storage error can name files; the member needs only this.

@@ -3128,6 +3128,7 @@ dependencies = [
  "platform-objects-http",
  "platform-storage",
  "platform-sync",
+ "plugin-contract",
  "ring",
  "serde",
  "serde_json",

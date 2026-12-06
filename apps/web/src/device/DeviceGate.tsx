@@ -1,11 +1,14 @@
 import React, {useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {Alert, Button} from '../components/ui';
 import brandMark from '../assets/limiara-mark.svg';
-import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from './session';
+import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalPlugin, type LocalPluginList, type LocalWorkspaceList} from './session';
 import './device.css';
 
 /** How long after returning to the foreground the local list is read again. */
 export const LOCALS_RECHECK_MS = 2_000;
+
+/** Sent on the window when the open workspace's features change, so the shell reads its navigation again. */
+export const FEATURES_CHANGED_EVENT = 'limiara:features-changed';
 
 /** How soon before the offline limit the app starts warning. */
 const LEASE_WARNING_MS = 2 * 24 * 3600 * 1000;
@@ -51,6 +54,17 @@ export type DeviceViewProps = {
   onOpenLocal?: (id: string) => void;
   onAskDelete?: (id: string) => void;
   onDeleteLocal?: (id: string) => void;
+  /** The plugins the app carries, and which are on in the open local workspace. */
+  plugins?: LocalPluginList;
+  /** The plugins a new local workspace starts with. */
+  chosenPlugins?: string[];
+  onChoosePlugin?: (id: string, chosen: boolean) => void;
+  /** The open local workspace's features are shown. */
+  showingFeatures?: boolean;
+  /** Why the last change to the features was refused. */
+  featuresError?: string;
+  onShowFeatures?: (showing: boolean) => void;
+  onSetPlugin?: (id: string, enabled: boolean) => void;
   children?: ReactNode;
 };
 
@@ -122,7 +136,7 @@ function when_(value: string | null): string | null {
 }
 
 /** The sign-in screen's local workspaces: open one, or create one. */
-function LocalWorkspaces({locals, localName = '', localOwner = '', localError, busy, creatingLocal, confirmingDelete,
+function LocalWorkspaces({locals, localName = '', localOwner = '', localError, busy, creatingLocal, confirmingDelete, plugins, chosenPlugins, onChoosePlugin,
   onLocalNameChange, onLocalOwnerChange, onStartCreating, onStopCreating, onCreateLocal, onOpenLocal, onAskDelete, onDeleteLocal, onKeep}: DeviceViewProps) {
   if (!locals) return null;
   const submit = (event: FormEvent) => {
@@ -156,10 +170,43 @@ function LocalWorkspaces({locals, localName = '', localOwner = '', localError, b
       <input id="device-local-owner" name="owner" maxLength={80} required autoComplete="name" value={localOwner}
         aria-describedby="device-local-owner-hint" onChange={event => onLocalOwnerChange?.(event.target.value)} />
       <p id="device-local-owner-hint" className="device-gate__hint">Shown as the owner of what you create. It stays on this device.</p>
+      {plugins && plugins.plugins.length > 0 && <fieldset className="device-gate__plugins">
+        <legend>Start with</legend>
+        {plugins.plugins.map(plugin => <PluginChoice key={plugin.id} plugin={plugin} name="device-local-plugin" disabled={busy}
+          checked={chosenPlugins?.includes(plugin.id) ?? true} onChange={chosen => onChoosePlugin?.(plugin.id, chosen)} />)}
+        <p className="device-gate__hint">You can turn these on or off later from the workspace’s Features.</p>
+      </fieldset>}
       {localError && <p id="device-local-error" className="device-gate__error" role="alert">{localError}</p>}
       <Button type="submit" loading={busy}>Create and open</Button>
       <Button variant="quiet" onClick={onStopCreating} disabled={busy}>Cancel</Button>
     </form>}
+  </section>;
+}
+
+/** One plugin as a labelled checkbox, with what it adds. */
+function PluginChoice({plugin, name, checked, disabled, onChange}: {plugin: LocalPlugin; name: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void}) {
+  const id = `${name}-${plugin.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+  return <div className="device-gate__plugin">
+    <input id={id} type="checkbox" name={name} value={plugin.id} checked={checked} disabled={disabled}
+      aria-describedby={plugin.description ? `${id}-description` : undefined} onChange={event => onChange(event.target.checked)} />
+    <label htmlFor={id}>{plugin.name}</label>
+    {plugin.description && <p id={`${id}-description`} className="device-gate__hint">{plugin.description}</p>}
+  </div>;
+}
+
+/** The open local workspace's features: the plugins the app carries, each on or off. */
+function LocalFeatures({plugins, busy, featuresError, onShowFeatures, onSetPlugin}: DeviceViewProps) {
+  return <section className="device-bar__features" aria-labelledby="device-features-title">
+    <h2 id="device-features-title">Features</h2>
+    {!plugins
+      ? <progress aria-label="Reading the features" />
+      : <>
+          <p className="device-gate__hint">Turning a feature off hides its pages and keeps its records, ready for when it is turned on again.</p>
+          {plugins.plugins.map(plugin => <PluginChoice key={plugin.id} plugin={plugin} name="device-feature" disabled={busy || !plugins.open}
+            checked={plugin.enabled} onChange={enabled => onSetPlugin?.(plugin.id, enabled)} />)}
+        </>}
+    {featuresError && <p className="device-gate__error" role="alert">{featuresError}</p>}
+    <Button size="small" variant="secondary" onClick={() => onShowFeatures?.(false)}>Done</Button>
   </section>;
 }
 
@@ -178,7 +225,8 @@ function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string; busy?
 }
 
 /** The bar above a local workspace: close it, or delete it after the device's owner check. */
-function LocalBar({status, busy, locals, localError, confirmingDelete, backupReminder, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder}: DeviceViewProps) {
+function LocalBar(props: DeviceViewProps) {
+  const {status, busy, locals, localError, confirmingDelete, backupReminder, showingFeatures, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder, onShowFeatures} = props;
   const id = status.localId;
   return <div className="device-bar" role="region" aria-label="This device">
     <p className="device-bar__summary"><strong>{status.workspace ?? 'Workspace'}</strong> · local workspace, only on this device</p>
@@ -191,10 +239,12 @@ function LocalBar({status, busy, locals, localError, confirmingDelete, backupRem
       ? <DeleteConfirmation name={status.workspace ?? 'this workspace'} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
       : <>
           <Button size="small" variant="secondary" onClick={onSignOut} disabled={busy}>Close</Button>
+          <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={busy}>Features</Button>
           {id && locals?.canDelete
             ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={busy}>Delete this workspace…</Button>
             : <span className="device-bar__note">Deleting needs this device's owner check: Face ID, Touch ID or a passcode.</span>}
         </>}
+    {showingFeatures && <LocalFeatures {...props} />}
   </div>;
 }
 
@@ -233,6 +283,9 @@ function localMessage(error: DeviceSessionError): string {
     case 'local.files_missing': return 'This workspace’s files are no longer on this device, so it cannot be opened. You can delete it.';
     case 'local.busy': return 'Close the workspace that is open first.';
     case 'device.local_unavailable': return 'Local workspaces are unavailable on this device.';
+    case 'local.plugin_unknown': return 'This app does not carry that feature.';
+    case 'local.plugin_refused': return 'That feature could not be set up in this workspace, so nothing was changed.';
+    case 'local.not_open': return 'Open the workspace first.';
     default: return error.message.charAt(0).toUpperCase() + error.message.slice(1) + (error.message.endsWith('.') ? '' : '.');
   }
 }
@@ -257,6 +310,11 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
   const [localError, setLocalError] = useState<string>();
   const [creatingLocal, setCreatingLocal] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState<string>();
+  const [plugins, setPlugins] = useState<LocalPluginList>();
+  // Unticked plugins: a new workspace starts with every other one.
+  const [unchosen, setUnchosen] = useState<string[]>([]);
+  const [showingFeatures, setShowingFeatures] = useState(false);
+  const [featuresError, setFeaturesError] = useState<string>();
   // The local workspace whose no-backup reminder was dismissed: each
   // opening shows it again.
   const [reminded, setReminded] = useState<string | null>(null);
@@ -291,7 +349,19 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
   // Closing the workspace forgets the dismissal, so the next opening reminds again.
   useEffect(() => {
     if (phase !== 'local') setReminded(null);
+    setShowingFeatures(false);
+    setFeaturesError(undefined);
   }, [phase]);
+  // What a new workspace can start with, or what is on in the open one.
+  useEffect(() => {
+    if (!creatingLocal && !showingFeatures) return;
+    const controller = new AbortController();
+    setPlugins(undefined);
+    client.localPlugins(controller.signal).then(setPlugins).catch(() => {
+      if (!controller.signal.aborted && showingFeatures) setFeaturesError('The features could not be read. Try again.');
+    });
+    return () => controller.abort();
+  }, [client, creatingLocal, showingFeatures]);
   const readLocals = useCallback(async (signal?: AbortSignal) => {
     try {
       setLocals(await client.localWorkspaces(signal));
@@ -357,6 +427,19 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     }
   };
 
+  const setPlugin = async (id: string, enabled: boolean) => {
+    setBusy(true);
+    setFeaturesError(undefined);
+    try {
+      setPlugins(await client.setLocalPlugins({[id]: enabled}));
+      window.dispatchEvent(new Event(FEATURES_CHANGED_EVENT));
+    } catch (reason) {
+      setFeaturesError(reason instanceof DeviceSessionError ? localMessage(reason) : 'The app could not do that. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (unavailable) return <main className="device-gate"><section className="device-gate__panel"><Alert variant="danger" title="The app could not start">Close Limiara and open it again.</Alert></section></main>;
   if (!status) return <main className="device-gate" aria-busy="true"><section className="device-gate__panel"><progress aria-label="Opening Limiara" /></section></main>;
   return <DeviceSessionView status={status ?? loadingStatus} address={address} error={error} busy={busy} confirmingSignOut={confirming}
@@ -380,14 +463,22 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     onCreateLocal={() => {
       if (!localName.trim()) { setLocalError('Enter a name for the workspace.'); return; }
       if (!localOwner.trim()) { setLocalError('Enter your name.'); return; }
-      void runLocal(() => client.createLocal(localName.trim(), localOwner.trim()), () => {
+      // Without the list, the app's own default: every plugin it carries.
+      const chosen = plugins?.plugins.map(plugin => plugin.id).filter(id => !unchosen.includes(id));
+      void runLocal(() => client.createLocal(localName.trim(), localOwner.trim(), chosen), () => {
         setCreatingLocal(false);
         setLocalName('');
+        setUnchosen([]);
       });
     }}
     onOpenLocal={id => void runLocal(() => client.openLocal(id))}
     onAskDelete={id => { setLocalError(undefined); setConfirmingDelete(id); }}
-    onDeleteLocal={id => void runLocal(() => client.deleteLocal(id))}>
+    onDeleteLocal={id => void runLocal(() => client.deleteLocal(id))}
+    plugins={plugins} showingFeatures={showingFeatures} featuresError={featuresError}
+    chosenPlugins={plugins?.plugins.map(plugin => plugin.id).filter(id => !unchosen.includes(id))}
+    onChoosePlugin={(id, chosen) => setUnchosen(current => chosen ? current.filter(item => item !== id) : [...current.filter(item => item !== id), id])}
+    onShowFeatures={showing => { setFeaturesError(undefined); setShowingFeatures(showing); }}
+    onSetPlugin={(id, enabled) => void setPlugin(id, enabled)}>
     {children}
   </DeviceSessionView>;
 }

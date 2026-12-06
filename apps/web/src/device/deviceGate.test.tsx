@@ -2,13 +2,19 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {DeviceGate, LOCALS_RECHECK_MS} from './DeviceGate';
-import type {DeviceSessionClient, DeviceStatus, LocalWorkspaceList} from './session';
+import {DeviceGate, FEATURES_CHANGED_EVENT, LOCALS_RECHECK_MS} from './DeviceGate';
+import type {DeviceSessionClient, DeviceStatus, LocalPluginList, LocalWorkspaceList} from './session';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
 const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null};
 const notebook = {id: 'l1', name: 'Notebook', ownerName: 'Ada', createdAt: '2026-12-01T09:00:00Z', openedAt: null};
+
+const carried = [
+  {id: 'platform.sales', name: 'Sales', description: 'Leads and opportunities.', enabled: false},
+  {id: 'platform.contacts', name: 'Contacts', description: 'People and organisations.', enabled: false},
+  {id: 'platform.activities', name: 'Activities', description: 'Tasks, events and a timeline.', enabled: false},
+];
 
 function client(lists: LocalWorkspaceList[]): DeviceSessionClient & {reads: () => number} {
   let reads = 0;
@@ -18,6 +24,8 @@ function client(lists: LocalWorkspaceList[]): DeviceSessionClient & {reads: () =
     status,
     signIn: status, openDemo: status, signOut: status, createLocal: status, openLocal: status, deleteLocal: status,
     localWorkspaces: async () => lists[Math.min(reads++, lists.length - 1)]!,
+    localPlugins: async () => ({plugins: carried.map(plugin => ({...plugin})), open: false}),
+    setLocalPlugins: async () => ({plugins: [], open: true}),
   };
 }
 
@@ -92,5 +100,64 @@ describe('the device settings for local workspaces', () => {
     await act(async () => { button('Close')?.dispatchEvent(new MouseEvent('click', {bubbles: true})); await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { button('Open')?.dispatchEvent(new MouseEvent('click', {bubbles: true})); await vi.advanceTimersByTimeAsync(0); });
     expect(container.textContent).toContain(reminder);
+  });
+});
+
+describe('the features of a local workspace', () => {
+  const click = (element: Element | null | undefined) => element?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+  const button = (label: string) => [...container.querySelectorAll('button')].find(item => item.textContent === label);
+
+  it('starts a new workspace with every plugin, less the ones unticked', async () => {
+    const fake = client([{workspaces: [], canDelete: true, unavailable: null}]);
+    const created: unknown[][] = [];
+    fake.createLocal = async (...args) => { created.push(args); return signedOut; };
+    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p></DeviceGate>));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { click(button('Create a local workspace')); await vi.advanceTimersByTimeAsync(0); });
+
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('input[name="device-local-plugin"]')];
+    expect(boxes.map(box => box.labels?.[0]?.textContent)).toEqual(['Sales', 'Contacts', 'Activities']);
+    expect(boxes.every(box => box.checked)).toBe(true);
+    await act(async () => click(boxes[0]));
+    expect(boxes[0]?.checked).toBe(false);
+
+    const name = container.querySelector<HTMLInputElement>('#device-local-name')!;
+    const owner = container.querySelector<HTMLInputElement>('#device-local-owner')!;
+    const type = (input: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+    };
+    await act(async () => { type(name, 'Tuga'); type(owner, 'Ada'); });
+    await act(async () => { click(button('Create and open')); await vi.advanceTimersByTimeAsync(0); });
+    expect(created).toEqual([['Tuga', 'Ada', ['platform.contacts', 'platform.activities']]]);
+  });
+
+  it('turns a feature on in the open workspace and tells the shell to read its navigation again', async () => {
+    const open: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Tuga', member: 'Ada', localId: 'l1', remindNoBackup: false};
+    const fake = client([{workspaces: [notebook], canDelete: true, unavailable: null}]);
+    fake.status = async () => open;
+    let state: LocalPluginList = {plugins: carried.map(plugin => ({...plugin, enabled: plugin.id !== 'platform.sales'})), open: true};
+    fake.localPlugins = async () => state;
+    const changes: Record<string, boolean>[] = [];
+    fake.setLocalPlugins = async enabled => {
+      changes.push(enabled);
+      state = {...state, plugins: state.plugins.map(plugin => plugin.id in enabled ? {...plugin, enabled: enabled[plugin.id]!} : plugin)};
+      return state;
+    };
+    const changed = vi.fn();
+    window.addEventListener(FEATURES_CHANGED_EVENT, changed);
+    try {
+      await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p></DeviceGate>));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { click(button('Features')); await vi.advanceTimersByTimeAsync(0); });
+      const sales = () => [...container.querySelectorAll<HTMLInputElement>('input[name="device-feature"]')].find(box => box.value === 'platform.sales');
+      expect(sales()?.checked).toBe(false);
+      await act(async () => { click(sales()); await vi.advanceTimersByTimeAsync(0); });
+      expect(changes).toEqual([{'platform.sales': true}]);
+      expect(sales()?.checked).toBe(true);
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(FEATURES_CHANGED_EVENT, changed);
+    }
   });
 });

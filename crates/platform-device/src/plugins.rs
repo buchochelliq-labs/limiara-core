@@ -40,6 +40,20 @@ fn manifests() -> Vec<Manifest> {
         .collect()
 }
 
+/// The plugins the app carries, as a new workspace would start: none
+/// enabled.
+pub fn carried() -> Vec<LocalPlugin> {
+    manifests()
+        .into_iter()
+        .map(|manifest| LocalPlugin {
+            id: manifest.id,
+            name: manifest.name,
+            description: manifest.description,
+            enabled: false,
+        })
+        .collect()
+}
+
 /// The ids of the plugins a local workspace can enable.
 pub fn bundled_ids() -> Vec<String> {
     manifests()
