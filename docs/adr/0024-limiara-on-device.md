@@ -891,6 +891,38 @@ The first slice's app, as built (#300 part C):
   notifications (iOS 4) and Settings bundles, so no availability check is
   needed.
 
+### Plugins in a local workspace (2026-12-06)
+
+Later slice 1, for the first-party plugins the app carries: Sales,
+Contacts and Activities, whose manifests are compiled into the app.
+
+- **Like the demonstration.** A new local workspace starts with all three
+  enabled, so its leads, opportunities, people, organisations, tasks and
+  events are there from the start. The create form lists them, all ticked;
+  the member can untick any. `[]` starts an empty workspace.
+- **Changed later.** The local bar's Features panel turns each on or off.
+  Turning one off suspends its objects and keeps their records; turning it
+  on again resumes them.
+- **Through the engine's installer.** Enabling installs the plugin's
+  objects from its manifest, resumes them and wakes its dormant objects
+  (Contacts' people and organisations); disabling suspends them. Optional
+  dependencies are enabled first, so Activities' links reach the objects
+  that are on. Nothing goes around the object service: permissions,
+  history and validation are the same as for the owner's own objects, and
+  a plugin's labels and flags stay the plugin's.
+- **Only what the app carries.** The shell refuses any other plugin id
+  (`local.plugin_unknown`), refuses a change while no local workspace is
+  open (`local.not_open`), and a workspace whose plugins could not be set
+  up at creation is deleted rather than left half made
+  (`local.plugin_refused`).
+- **Navigation.** Contacts' objects stay out of the server's navigation
+  until its pages move to the engine (ADR 0035 slice 6). On the device,
+  where those pages are not served, the contributions list people and
+  organisations for the member who can read them.
+
+ADR 0040's capability grants are not needed yet: none of these plugins
+runs code on the device, only declares objects.
+
 ## Export to Files and backup to a folder (2026-12-06)
 
 Proposed. Until a local workspace has a backup, losing the phone loses

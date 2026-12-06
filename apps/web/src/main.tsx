@@ -5,7 +5,7 @@ import {AppShell} from './shell/AppShell';
 import {fixtureUser, loadShellContext, loadWorkspaceNavigation, shellFixture, WorkspaceRequestSequence} from './shell/data';
 import type {ShellStatus, ShellViewModel} from './shell/types';
 import {ExternalHostApp, ExternalUnavailableApp, isExternalRoutePath, parseExternalRoute} from './external-host/ExternalHostApp';
-import {DeviceGate} from './device/DeviceGate';
+import {DeviceGate, FEATURES_CHANGED_EVENT} from './device/DeviceGate';
 import {inDeviceShell} from './device/session';
 import {prepareBrowserDrafts, signOut} from './drafts/runtime';
 import {RouteReporter} from './shell/route-context';
@@ -100,10 +100,12 @@ function LimiaraApp() {
       if (document.visibilityState === 'visible') refresh();
     };
     window.addEventListener('focus', refresh);
+    window.addEventListener(FEATURES_CHANGED_EVENT, refresh);
     document.addEventListener('visibilitychange', refreshWhenVisible);
     const interval = window.setInterval(refresh, activationRevalidationIntervalMs);
     return () => {
       window.removeEventListener('focus', refresh);
+      window.removeEventListener(FEATURES_CHANGED_EVENT, refresh);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
       window.clearInterval(interval);
     };

@@ -28,3 +28,12 @@
 .device-gate__locals strong { overflow-wrap: anywhere; color: var(--text-primary); }
 .device-gate__actions { display: flex; gap: var(--space-2); }
 .device-bar__note { color: var(--text-secondary); }
+.device-gate__plugins { display: grid; gap: var(--space-2); margin: 0; padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); }
+.device-gate__plugins legend { font-weight: 600; padding: 0 var(--space-1); }
+.device-gate__plugin { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: var(--space-2); }
+.device-gate__plugin input[type="checkbox"] { width: 1.25rem; height: 1.25rem; min-height: 0; padding: 0; margin: 0; }
+.device-gate__plugin label { font-weight: 600; min-height: var(--target-min); display: flex; align-items: center; }
+.device-gate__plugin .device-gate__hint { grid-column: 2; margin: 0; }
+.device-bar__features { flex-basis: 100%; display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-raised); }
+.device-bar__features h2 { margin: 0; font-size: 1rem; }
+.device-bar__features > button { justify-self: start; }

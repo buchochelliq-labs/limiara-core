@@ -22,6 +22,7 @@ platform-objects-http.workspace = true
 # The replica is always encrypted on a device (ADR 0024, "Encryption at rest").
 platform-storage = { workspace = true, features = ["encryption"] }
 platform-sync.workspace = true
+plugin-contract.workspace = true
 # The assistant bridge's confirmation tokens (ADR 0034 §5): drawn from the
 # OS's CSPRNG and compared in constant time.
 ring.workspace = true
