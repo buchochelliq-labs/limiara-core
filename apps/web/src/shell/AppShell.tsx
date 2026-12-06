@@ -144,6 +144,14 @@ function greeting(now: Date) {
 function WorkspaceHome({model, onNavigate, headingRef}: Pick<AppShellProps, 'model' | 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>}) {
   const workspace = model.workspaces.find(item => item.id === model.activeWorkspaceId);
   const now = new Date();
+  // A workspace with nothing in navigation yet (a new local workspace, say)
+  // still opens its pages; its home points at where features come from.
+  if (model.navigation.length === 0) return <div className="content-canvas">
+    <header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 ref={headingRef} tabIndex={-1}>{workspace?.name ?? 'Workspace'}</h1></div></header>
+    {model.permissions.includes('objects.manage')
+      ? <EmptyState title="No features enabled" description="Create an object in the Object Manager to start keeping records here." action={<Button size="small" variant="secondary" onClick={() => onNavigate(objectManagerRoute)}>Open the Object Manager</Button>} />
+      : <EmptyState title="No features enabled" description={model.message ?? 'No features are enabled for this workspace yet. Ask a workspace administrator to set some up.'} />}
+  </div>;
   return <div className="content-canvas workspace-home">
     <header className="page-header">
       <div>
@@ -214,7 +222,7 @@ function UserMenu({model, onNavigate, onSignOut}: Pick<AppShellProps, 'model' | 
 
 function ShellState({model, onRetry}: Pick<AppShellProps, 'model' | 'onRetry'>) {
   if (model.status === 'loading') return <section className="shell-state" aria-label="Loading workspace features"><Skeleton label="Loading workspace features" lines={3} /><Skeleton label="Loading feature navigation" lines={2} /></section>;
-  if (model.status === 'empty') return <EmptyState title="No features enabled" description={model.message ?? 'This workspace does not have any features enabled yet.'} action={<Button size="small" variant="secondary">Browse available features</Button>} />;
+  if (model.status === 'empty') return <EmptyState title="No features enabled" description={model.message ?? 'This workspace does not have any features enabled yet.'} />;
   if (model.status === 'denied') return <div className="shell-state"><Alert variant="warning" title="Workspace access is limited">{model.message}</Alert><p>Ask a workspace administrator to review your role. Unavailable features and routes are not shown.</p></div>;
   if (model.status === 'error') return <div className="shell-state"><Alert variant="danger" title="Feature navigation is unavailable">{model.message}</Alert><Button variant="secondary" onClick={onRetry}>Try again</Button></div>;
   return null;
@@ -391,7 +399,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     {drawerOpen && <div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" aria-label="Close navigation" onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /><div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label="Navigation menu"><div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>Limiara</span></a><IconButton label="Close navigation" variant="quiet" icon={<X aria-hidden="true" />} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /></div><WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} /><ShellNavigation mobile model={model} route={route} onNavigate={navigate} /></div></div>}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {model.status === 'ready' ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} objectsClient={objectsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 tabIndex={-1}>{model.status === 'loading' ? 'Loading workspace' : 'Workspace features'}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {model.status === 'ready' || (model.status === 'empty' && model.activeWorkspaceId) ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} objectsClient={objectsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 tabIndex={-1}>{model.status === 'loading' ? 'Loading workspace' : 'Workspace features'}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
   </div></DraftsContext.Provider>;
 }
