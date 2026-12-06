@@ -1197,9 +1197,10 @@ follow in the shell and the web app.
   `local.recovery_key_first` until the workspace has a backup key, and
   backs up at once. An automatic backup never makes a key, since its
   recovery key would never be shown.
-- **When a backup is due.** A workspace never backed up counts as
-  changed. A change is whatever the shell reports after a write through
-  the bridge.
+- **When a backup is due.** A change is whatever the shell reports after
+  a write through the bridge. A workspace also counts as changed when it
+  was never backed up, or when its last attempt failed, so a change is not
+  forgotten across a restart.
 
   | Trigger | Backs up when |
   | --- | --- |
@@ -1210,14 +1211,26 @@ follow in the shell and the web app.
 
 - **Writing.**
   - The backup is made in a directory of its own under the app's
-    temporary directory, which is deleted afterwards.
+    temporary directory, which is deleted afterwards. Whatever a backup
+    cut short left there is deleted at the next launch.
+  - Only the copy is made while the workspace is held. The folder is
+    written afterwards, one backup at a time, and each step may take at
+    most two minutes. A slow provider therefore never holds the
+    workspace, a lock of the phone or a delete.
   - The platform's `BackupFolders` copies it into the folder as
     `<name>.partial` and renames it once complete. It answers the
     folder's file names, and a refreshed bookmark when the old one was
     stale.
   - The controller then deletes the set's backups beyond the newest
-    five. It deletes only names it could have written for that set:
-    `backup-<set>-<key id>-<time>.workspace-backup`.
+    five, and partial copies of the set's backups that an earlier write
+    left behind. It deletes only names it could have written for that
+    set: `backup-<set>-<key id>-<time>.workspace-backup`, with or without
+    `.partial`.
+  - The backup just written is always kept, even when the folder holds
+    backups named later than it. That happens when the device's clock went
+    back, or another device that restored the workspace backs up to the
+    same folder. A restored workspace continues the set, so two such
+    devices share one set of five.
 - **Failures.**
 
   | Code | Meaning | Backups |
@@ -1229,6 +1242,9 @@ follow in the shell and the web app.
 
   A failure is kept until a backup succeeds or a folder is chosen again.
   It never holds a close.
+- **An older app** reads the list and ignores `auto_backup`, but drops it
+  the next time it saves the list. Going back to an older app therefore
+  turns automatic backups off; the backups already made stay.
 
 ## Tiered storage (2026-12-06)
 

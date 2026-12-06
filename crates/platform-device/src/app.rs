@@ -701,6 +701,61 @@ pub struct Controller {
     marks: std::sync::OnceLock<Arc<dyn crate::marks::ActionMarks>>,
     /// The open local workspace changed since its last automatic backup.
     changed_since_backup: std::sync::atomic::AtomicBool,
+    /// Held through each automatic backup, so two never write at once.
+    /// Taken before `local_open`, never after it.
+    backup_writing: tokio::sync::Mutex<()>,
+    /// Where automatic backups are copied before they reach the folder:
+    /// this device directory's own place in the temporary directory,
+    /// emptied at launch.
+    backup_scratch: PathBuf,
+}
+
+/// An automatic backup made under `local_open`, to be written to its
+/// folder after.
+enum PreparedBackup {
+    NotDue(crate::auto_backup::AutoBackup),
+    Copied {
+        workspace: Uuid,
+        folder: crate::auto_backup::BackupFolder,
+        copy: Result<FolderCopy, crate::auto_backup::BackupProblem>,
+        at: DateTime<Utc>,
+    },
+}
+
+/// The encrypted copy an automatic backup hands to the folder.
+struct FolderCopy {
+    /// Its own directory, deleted once the folder has it.
+    scratch: PathBuf,
+    path: PathBuf,
+    name: String,
+    set_id: String,
+}
+
+/// How long the platform may take to write a backup into its folder, or
+/// to delete older ones.
+const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+fn remove_scratch(scratch: &std::path::Path) {
+    if let Err(error) = std::fs::remove_dir_all(scratch) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(kind = %error.kind(), "a backup's temporary copy could not be deleted");
+        }
+    }
+}
+
+/// The temporary directory's place for `directory`'s automatic backups:
+/// named by a digest of the path, so two device directories never share
+/// one, and emptied at launch.
+fn backup_scratch(directory: &std::path::Path) -> PathBuf {
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        directory.to_string_lossy().as_bytes(),
+    );
+    let name: String = digest.as_ref()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::env::temp_dir().join("workspace-backups").join(name)
 }
 
 /// What a background wake did ([`Controller::wake`]).
@@ -743,6 +798,10 @@ impl Controller {
         services: Services,
     ) -> Arc<Self> {
         let directory = directory.into();
+        // Whatever an automatic backup cut short left behind: encrypted,
+        // but not to be kept.
+        let backup_scratch = backup_scratch(&directory);
+        let _ = std::fs::remove_dir_all(&backup_scratch);
         let local_files = Arc::new(
             SqliteTenantDatabases::new(
                 directory.join(LOCAL_DIRECTORY),
@@ -768,6 +827,8 @@ impl Controller {
             sign_in_attempt: AtomicU64::new(0),
             marks: std::sync::OnceLock::new(),
             changed_since_backup: std::sync::atomic::AtomicBool::new(false),
+            backup_writing: tokio::sync::Mutex::new(()),
+            backup_scratch,
             sync_gate: watch::channel(true).0,
             metered: std::sync::atomic::AtomicBool::new(false),
             sync_on_mobile_data: std::sync::atomic::AtomicBool::new(true),
@@ -2072,13 +2133,25 @@ impl Controller {
     /// Closes the open local workspace, back to the sign-in screen. Its
     /// files stay.
     pub async fn close_local(&self) {
-        let mut open = self.local_open.lock().await;
-        // Backed up as it closes, when backups are on and it changed. A
-        // failure is kept for the bar, and never holds the close.
-        let _ = self
-            .auto_backup_locked(&open, crate::auto_backup::BackupTrigger::Closing)
-            .await;
-        self.close_locked(&mut open).await;
+        let _writing = self.backup_writing.lock().await;
+        // Copied as it closes, when backups are on and it changed, and
+        // written to the folder once it is closed. A failure is kept for
+        // the bar, and never holds the close.
+        let prepared = {
+            let mut open = self.local_open.lock().await;
+            let prepared = match open.as_ref() {
+                Some(_) => self
+                    .prepare_auto_backup(&open, crate::auto_backup::BackupTrigger::Closing)
+                    .await
+                    .ok(),
+                None => None,
+            };
+            self.close_locked(&mut open).await;
+            prepared
+        };
+        if let Some(prepared) = prepared {
+            let _ = self.finish_auto_backup(prepared).await;
+        }
     }
 
     /// The app is exiting: stops the signed-in workspace's sync, closes the
@@ -2302,6 +2375,7 @@ impl Controller {
         &self,
         folder: crate::auto_backup::BackupFolder,
     ) -> Result<crate::auto_backup::BackupStatus, LocalError> {
+        let _writing = self.backup_writing.lock().await;
         let open = self.local_open.lock().await;
         let workspace = self.open_entry(&open).await?;
         if self
@@ -2319,8 +2393,11 @@ impl Controller {
             auto.failure = None;
         })
         .await?;
-        self.auto_backup_locked(&open, crate::auto_backup::BackupTrigger::Chosen)
-            .await
+        let prepared = self
+            .prepare_auto_backup(&open, crate::auto_backup::BackupTrigger::Chosen)
+            .await?;
+        drop(open);
+        self.finish_auto_backup(prepared).await
     }
 
     /// Turns automatic backups off for the open local workspace. The
@@ -2351,11 +2428,15 @@ impl Controller {
         &self,
         trigger: crate::auto_backup::BackupTrigger,
     ) -> Result<Option<crate::auto_backup::BackupStatus>, LocalError> {
-        let open = self.local_open.lock().await;
-        if open.is_none() {
-            return Ok(None);
-        }
-        self.auto_backup_locked(&open, trigger).await.map(Some)
+        let _writing = self.backup_writing.lock().await;
+        let prepared = {
+            let open = self.local_open.lock().await;
+            if open.is_none() {
+                return Ok(None);
+            }
+            self.prepare_auto_backup(&open, trigger).await?
+        };
+        self.finish_auto_backup(prepared).await.map(Some)
     }
 
     /// Changes the workspace's automatic backups in the list and saves it,
@@ -2378,12 +2459,15 @@ impl Controller {
         Ok(auto)
     }
 
-    async fn auto_backup_locked(
+    /// Under `local_open`: decides whether a backup is due and, if it is,
+    /// makes the encrypted copy. The folder is written afterwards, without
+    /// the lock, so a slow provider never holds the workspace, a lock of
+    /// the phone, or a delete.
+    async fn prepare_auto_backup(
         &self,
         open: &Option<(Uuid, Arc<SqliteTenantDatabases>)>,
         trigger: crate::auto_backup::BackupTrigger,
-    ) -> Result<crate::auto_backup::BackupStatus, LocalError> {
-        use crate::auto_backup::BackupFailure;
+    ) -> Result<PreparedBackup, LocalError> {
         let workspace = self.open_entry(open).await?;
         let auto = workspace.auto_backup.clone().unwrap_or_default();
         let changed = self.changed_since_backup.swap(false, Ordering::SeqCst);
@@ -2396,94 +2480,140 @@ impl Controller {
             if changed {
                 self.changed_since_backup.store(true, Ordering::SeqCst);
             }
-            return Ok((&auto).into());
+            return Ok(PreparedBackup::NotDue(auto));
         };
-        let written = self.write_auto_backup(&workspace, &folder).await;
-        if written.is_err() {
+        let copy = self.copy_for_folder(&workspace).await;
+        Ok(PreparedBackup::Copied {
+            workspace: workspace.id,
+            folder,
+            copy,
+            at: now,
+        })
+    }
+
+    /// Makes the encrypted copy for the folder, in a directory of its own
+    /// that [`Self::finish_auto_backup`] deletes.
+    async fn copy_for_folder(
+        &self,
+        workspace: &LocalWorkspace,
+    ) -> Result<FolderCopy, crate::auto_backup::BackupProblem> {
+        use crate::auto_backup::BackupProblem;
+        let Ok(Some(stored)) = self.services.backup_keys.get(workspace.id).await else {
+            return Err(BackupProblem::NoBackupKey);
+        };
+        let scratch = self
+            .backup_scratch
+            .join(Uuid::new_v4().simple().to_string());
+        let copied = self.copy_backup(workspace, &stored, &scratch).await;
+        let named = copied.ok().and_then(|path| {
+            let name = path.file_name()?.to_str()?.to_owned();
+            Some((path, name))
+        });
+        let Some((path, name)) = named else {
+            remove_scratch(&scratch);
+            return Err(BackupProblem::Failed);
+        };
+        Ok(FolderCopy {
+            scratch,
+            path,
+            name,
+            set_id: stored.set_id,
+        })
+    }
+
+    /// Writes the copy into the folder, deletes it here, and keeps how it
+    /// went with the workspace's entry.
+    async fn finish_auto_backup(
+        &self,
+        prepared: PreparedBackup,
+    ) -> Result<crate::auto_backup::BackupStatus, LocalError> {
+        use crate::auto_backup::BackupFailure;
+        let (workspace, folder, copy, now) = match prepared {
+            PreparedBackup::NotDue(auto) => return Ok((&auto).into()),
+            PreparedBackup::Copied {
+                workspace,
+                folder,
+                copy,
+                at,
+            } => (workspace, folder, copy, at),
+        };
+        let written = match copy {
+            Ok(copy) => {
+                let written = self.send_to_folder(&folder, &copy).await;
+                remove_scratch(&copy.scratch);
+                written
+            }
+            Err(problem) => Err(problem),
+        };
+        let open = self.local_open.lock().await;
+        if written.is_err() && open.as_ref().map(|(id, _)| *id) == Some(workspace) {
             // Still to be backed up.
             self.changed_since_backup.store(true, Ordering::SeqCst);
         }
         let auto = self
-            .update_entry(workspace.id, |auto| match written {
-                Ok(refreshed) => {
-                    auto.last_backup_at = Some(now);
-                    auto.failure = None;
-                    if let (Some(bookmark), Some(folder)) = (refreshed, auto.folder.as_mut()) {
-                        folder.bookmark = bookmark;
+            .update_entry(workspace, |auto| {
+                // The member may have stopped backups, or chosen another
+                // folder, while this one was written.
+                let same = auto.folder.as_ref() == Some(&folder);
+                match written {
+                    Ok(refreshed) => {
+                        auto.last_backup_at = Some(now);
+                        auto.failure = None;
+                        if let (Some(bookmark), true) = (refreshed, same) {
+                            if let Some(folder) = auto.folder.as_mut() {
+                                folder.bookmark = bookmark;
+                            }
+                        }
                     }
-                }
-                Err(problem) => {
-                    auto.failure = Some(BackupFailure { at: now, problem });
-                    if problem.stops() {
-                        auto.folder = None;
+                    Err(problem) => {
+                        if same {
+                            auto.failure = Some(BackupFailure { at: now, problem });
+                            if problem.stops() {
+                                auto.folder = None;
+                            }
+                        }
                     }
                 }
             })
             .await?;
+        drop(open);
         if let Some(failure) = &auto.failure {
             tracing::warn!(code = failure.problem.code(), "an automatic backup failed");
         }
         Ok((&auto).into())
     }
 
-    /// Writes one automatic backup into `folder`, then deletes the set's
-    /// backups beyond the newest five. Answers a refreshed bookmark, if
-    /// the platform gave one.
-    async fn write_auto_backup(
+    /// Hands the copy to the platform, then deletes the set's backups
+    /// beyond the newest five. Each step waits at most [`FOLDER_WAIT`].
+    /// Answers a refreshed bookmark, if the platform gave one.
+    async fn send_to_folder(
         &self,
-        workspace: &LocalWorkspace,
         folder: &crate::auto_backup::BackupFolder,
+        copy: &FolderCopy,
     ) -> Result<Option<Vec<u8>>, crate::auto_backup::BackupProblem> {
         use crate::auto_backup::BackupProblem;
-        let Ok(Some(stored)) = self.services.backup_keys.get(workspace.id).await else {
-            return Err(BackupProblem::NoBackupKey);
-        };
-        // A directory of its own in the app's temporary directory, which is
-        // not in the device's backups, emptied whatever happens.
-        let scratch = std::env::temp_dir()
-            .join("workspace-backups")
-            .join(Uuid::new_v4().simple().to_string());
-        let written = async {
-            let path = self
-                .copy_backup(workspace, &stored, &scratch)
-                .await
-                .map_err(|_| BackupProblem::Failed)?;
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or(BackupProblem::Failed)?
-                .to_owned();
-            let write = self
-                .services
-                .backup_folders
-                .write(&folder.bookmark, &path, &name)
-                .await?;
-            let bookmark = write
-                .refreshed
-                .clone()
-                .unwrap_or_else(|| folder.bookmark.clone());
-            let superseded = crate::auto_backup::superseded(&write.names, &stored.set_id, &name);
-            if !superseded.is_empty() {
-                // The new backup is complete; an old one left behind is
-                // deleted next time.
-                if let Err(error) = self
-                    .services
-                    .backup_folders
-                    .delete(&bookmark, &superseded)
-                    .await
-                {
-                    tracing::warn!(%error, "older backups could not be deleted");
-                }
-            }
-            Ok(write.refreshed)
-        }
-        .await;
-        if let Err(error) = std::fs::remove_dir_all(&scratch) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(kind = %error.kind(), "a backup's temporary copy could not be deleted");
+        let folders = &self.services.backup_folders;
+        let write = tokio::time::timeout(
+            FOLDER_WAIT,
+            folders.write(&folder.bookmark, &copy.path, &copy.name),
+        )
+        .await
+        .map_err(|_| BackupProblem::Failed)??;
+        let bookmark = write
+            .refreshed
+            .clone()
+            .unwrap_or_else(|| folder.bookmark.clone());
+        let superseded = crate::auto_backup::superseded(&write.names, &copy.set_id, &copy.name);
+        if !superseded.is_empty() {
+            // The new backup is complete; whatever is left behind is
+            // deleted next time.
+            match tokio::time::timeout(FOLDER_WAIT, folders.delete(&bookmark, &superseded)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "older backups could not be deleted"),
+                Err(_) => tracing::warn!("deleting older backups took too long"),
             }
         }
-        written
+        Ok(write.refreshed)
     }
 
     /// Restores the backup at `source` as a local workspace on this

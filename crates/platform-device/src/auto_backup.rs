@@ -160,7 +160,9 @@ pub fn due(trigger: BackupTrigger, auto: &AutoBackup, changed: bool, now: DateTi
     if auto.folder.is_none() {
         return false;
     }
-    let changed = changed || auto.last_backup_at.is_none();
+    // Never backed up, or the last attempt failed: what it held is still
+    // to be backed up, even after a restart forgot the change.
+    let changed = changed || auto.last_backup_at.is_none() || auto.failure.is_some();
     match trigger {
         BackupTrigger::Chosen => true,
         BackupTrigger::Closing | BackupTrigger::Background => changed,
@@ -195,25 +197,40 @@ fn parse_name(name: &str) -> Option<(&str, &str)> {
         .then_some((set, time))
 }
 
-/// The backups in `names` to delete once `newest` is complete: those of
-/// `set` beyond the newest [`KEEP`]. Nothing when `newest` is not among
-/// them, and never a file this device did not name for `set`.
+/// The files in `names` to delete once `newest` is complete: the backups
+/// of `set` beyond the newest [`KEEP`], counting `newest` itself, and
+/// partial copies of the set's backups that an earlier write left behind.
+/// Nothing when `newest` is not among them, never `newest`, and never a
+/// file this device did not name for `set`.
+///
+/// `newest` is always kept, even when backups named later than it are
+/// there: the device's clock went back, or another device restored the
+/// workspace and backs up to the same folder.
 pub fn superseded(names: &[String], set: &str, newest: &str) -> Vec<String> {
     if !names.iter().any(|name| name == newest) {
         return Vec::new();
     }
-    let mut ours: Vec<(&str, &String)> = names
+    let mut others: Vec<(&str, &String)> = names
         .iter()
+        .filter(|name| name.as_str() != newest)
         .filter_map(|name| match parse_name(name) {
             Some((name_set, time)) if name_set == set => Some((time, name)),
             _ => None,
         })
         .collect();
     // Newest first; the time is written so that text order is time order.
-    ours.sort_by(|left, right| right.cmp(left));
-    ours.into_iter()
-        .skip(KEEP)
-        .map(|(_, name)| name.clone())
+    others.sort_by(|left, right| right.cmp(left));
+    let partials = names.iter().filter(|name| {
+        name.strip_suffix(".partial").is_some_and(|backup| {
+            backup != newest && parse_name(backup).is_some_and(|(name_set, _)| name_set == set)
+        })
+    });
+    others
+        .into_iter()
+        .skip(KEEP - 1)
+        .map(|(_, name)| name)
+        .chain(partials)
+        .cloned()
         .collect()
 }
 
@@ -330,7 +347,9 @@ pub fn plain_name(name: &str) -> bool {
 }
 
 /// Folders on the device's own file system, named by their path: for
-/// tests, and for platforms whose folders need no bookmark.
+/// tests, and for platforms whose folders need no bookmark. The path is
+/// trusted as given, so it must come from the platform's own folder
+/// picker, never from a web page.
 pub struct DirectoryFolders;
 
 impl DirectoryFolders {
@@ -439,6 +458,15 @@ mod tests {
         auto.last_backup_at = Some(now - DAILY);
         assert!(due(BackupTrigger::Changed, &auto, true, now));
         assert!(!due(BackupTrigger::Changed, &auto, false, now));
+        // A failed attempt is still to be backed up, change or not.
+        auto.last_backup_at = Some(now - Duration::hours(1));
+        auto.failure = Some(BackupFailure {
+            at: now - Duration::hours(2),
+            problem: BackupProblem::Failed,
+        });
+        assert!(due(BackupTrigger::Closing, &auto, false, now));
+        assert!(due(BackupTrigger::Background, &auto, false, now));
+        auto.last_backup_at = Some(now - DAILY);
         // A recent failure holds changes back, not closing.
         auto.failure = Some(BackupFailure {
             at: now - Duration::minutes(5),
@@ -460,10 +488,12 @@ mod tests {
             .map(|second| name(set, &format!("20261206T1011{second:02}000Z")))
             .collect();
         let newest = names[7].clone();
+        let stale = format!("{}.partial", name(set, "20200101T000000000Z"));
         names.extend([
             name("ffffffff", "20200101T000000000Z"),
             "notes.txt".to_owned(),
-            format!("{}.partial", name(set, "20200101T000000000Z")),
+            stale.clone(),
+            format!("{}.partial", name("ffffffff", "20200101T000000000Z")),
             name(set, "not-a-time"),
             "backup-0a1b2c3d-0123456789abcdef-20200101T000000000Z.workspace-backup.zip".into(),
         ]);
@@ -472,6 +502,7 @@ mod tests {
         assert_eq!(
             deleted,
             [
+                stale.clone(),
                 name(set, "20261206T101100000Z"),
                 name(set, "20261206T101101000Z"),
                 name(set, "20261206T101102000Z"),
@@ -479,6 +510,21 @@ mod tests {
         );
         // Nothing until the new one is there.
         assert!(superseded(&names[..7], set, &newest).is_empty());
+    }
+
+    #[test]
+    fn the_backup_just_written_is_kept_even_when_others_are_named_later() {
+        let set = "0a1b2c3d";
+        // The clock went back, or another device backs up to the folder.
+        let mut names: Vec<String> = (0..6)
+            .map(|second| name(set, &format!("20301206T1011{second:02}000Z")))
+            .collect();
+        let newest = name(set, "20261206T101112123Z");
+        names.push(newest.clone());
+        let deleted = superseded(&names, set, &newest);
+        assert!(!deleted.contains(&newest));
+        assert_eq!(deleted.len(), 2, "{deleted:?}");
+        assert_eq!(names.len() - deleted.len(), KEEP);
     }
 
     #[test]
