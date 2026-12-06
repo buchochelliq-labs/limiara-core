@@ -180,6 +180,7 @@ async fn sign_out_ends_the_workspace_with_workspace_cleared() {
     // The route went with it, and so did the stored session.
     assert_eq!(routes.current(), None);
     assert!(vault.load().await.expect("vault").is_none());
+    controller.shut_down().await;
 }
 
 #[tokio::test]
@@ -222,6 +223,7 @@ async fn a_wipe_ends_the_workspace_with_workspace_cleared() {
     assert!(feed.next_within(Duration::from_millis(500)).await.is_none());
     assert!(controller.bridge().is_none());
     assert!(vault.load().await.expect("vault").is_none());
+    controller.shut_down().await;
 }
 
 #[tokio::test]
@@ -250,6 +252,7 @@ async fn plugins_get_only_the_capabilities_they_declared() {
         PluginDeclaration::new("probe", &["device.camera"]).map_err(|error| error.code()),
         Err("device.capability_unknown")
     );
+    controller.shut_down().await;
 }
 
 async fn ask(
@@ -339,6 +342,8 @@ async fn the_assistant_bridge_follows_the_signed_in_workspace() {
         Some(AssistantCode::Invalid)
     );
     desktop.sign_out().await;
+    phone.shut_down().await;
+    desktop.shut_down().await;
 }
 
 /// On mobile data with syncing on it turned off, the sync loop sends
@@ -395,6 +400,7 @@ async fn syncing_waits_for_another_network_when_mobile_data_is_off() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(!controller.status().await.sync_held);
+    controller.shut_down().await;
 }
 
 /// Holding syncing is not going offline: a device revoked while it waits
@@ -440,6 +446,7 @@ async fn a_device_revoked_while_syncing_waits_is_still_wiped() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(syncs.load(Ordering::SeqCst), 0, "synced on mobile data");
+    controller.shut_down().await;
 }
 
 /// In the background the held loop does not run: a wake while syncing is
@@ -501,6 +508,7 @@ async fn a_held_wake_still_wipes_a_revoked_device() {
     );
     assert!(vault.load().await.expect("vault").is_none());
     assert_eq!(syncs.load(Ordering::SeqCst), 0, "synced on battery");
+    controller.shut_down().await;
 }
 
 /// A held wake's budget bounds how long it waits, never the refresh
@@ -576,6 +584,7 @@ async fn a_held_wake_keeps_a_rotation_that_outlasts_its_budget() {
         "refresh-2",
         "the rotation the server made was dropped"
     );
+    controller.shut_down().await;
 }
 
 async fn serve(app: axum::Router) -> std::net::SocketAddr {
@@ -607,6 +616,7 @@ async fn only_mobile_data_with_the_preference_off_holds_syncing() {
     assert!(!controller.sync_allowed());
     controller.set_sync_on_mobile_data(true);
     assert!(controller.sync_allowed());
+    controller.shut_down().await;
 }
 
 /// With syncing only while charging, a device on battery holds syncing,
@@ -647,4 +657,28 @@ async fn syncing_only_while_charging_waits_for_power() {
     );
     controller.set_sync_only_while_charging(false);
     assert!(controller.sync_allowed());
+    controller.shut_down().await;
+}
+
+/// Exiting closes the workspace's files but keeps them, their key and the
+/// stored session: the next launch opens the same workspace.
+#[tokio::test]
+async fn shutting_down_closes_the_workspace_and_keeps_it() {
+    let directory = tempfile::tempdir().expect("dir");
+    let workspace = Uuid::now_v7();
+    let (controller, vault) = controller(
+        directory.path(),
+        stored("http://127.0.0.1:1".into(), workspace),
+    )
+    .await;
+    controller.resume().await;
+    assert!(controller.bridge().is_some(), "the replica opens offline");
+
+    controller.shut_down().await;
+    assert!(controller.bridge().is_none());
+    assert!(vault.load().await.expect("vault").is_some());
+
+    controller.resume().await;
+    assert!(controller.bridge().is_some(), "the workspace was kept");
+    controller.shut_down().await;
 }

@@ -117,6 +117,8 @@ impl AccessToken for Token {
 
 struct World {
     _directories: (tempfile::TempDir, tempfile::TempDir),
+    /// Every workspace file the test opens, closed by [`World::finish`].
+    files: Vec<Arc<SqliteTenantDatabases>>,
     workspace: Uuid,
     member_id: Uuid,
     colleague: Uuid,
@@ -132,11 +134,21 @@ struct World {
 }
 
 impl World {
+    /// Closes every workspace file before the test ends, so no connection
+    /// is still closing on its own thread when the test process exits.
+    async fn finish(&self) {
+        for files in &self.files {
+            files.close_all().await;
+        }
+    }
+
     async fn new() -> Self {
         let server_directory = tempfile::tempdir().expect("server dir");
-        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(Arc::new(
-            SqliteTenantDatabases::new(server_directory.path(), SQLITE_MIGRATIONS),
-        )));
+        let server_files = Arc::new(SqliteTenantDatabases::new(
+            server_directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(server_files.clone()));
         let workspace = Uuid::now_v7();
         let admin = ObjectService::new(
             store.clone(),
@@ -311,6 +323,7 @@ impl World {
         ));
         Self {
             _directories: (server_directory, device_directory),
+            files: vec![server_files.clone(), device_files.clone()],
             workspace,
             member_id,
             colleague,
@@ -623,6 +636,7 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
         globex.values.get("custom:notes"),
         Some(&json!("met at the fair"))
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -648,6 +662,7 @@ async fn an_expired_lease_answers_as_the_server_would() {
         .call("GET", &world.path("/objects/custom:account/records"), None)
         .await;
     assert_eq!(status, 200, "{page}");
+    world.finish().await;
 }
 
 fn quick_action(value: Value) -> CreateQuickAction {
@@ -806,6 +821,7 @@ async fn quick_actions_reach_the_device_and_run_offline() {
     );
     let (_, listed) = world.call("GET", &actions_path, None).await;
     assert_eq!(listed["data"].as_array().map(Vec::len), Some(1), "{listed}");
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1041,6 +1057,7 @@ async fn the_assistant_policy_reaches_the_device_and_guards_pushed_writes() {
         )
         .await;
     assert_eq!(answer["results"][0]["status"], 201, "{answer}");
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1104,6 +1121,7 @@ async fn the_replica_follows_the_servers_archive_state() {
     assert_eq!(status, 200, "{page}");
     assert_eq!(page["data"][0]["name"], "Acme");
     assert!(page["data"][0]["archived_at"].is_null(), "{page}");
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1162,6 +1180,7 @@ async fn the_replica_forgets_records_the_server_purged() {
     // And it stays forgotten.
     let report = world.client.sync_once(context()).await.expect("sync");
     assert_eq!(report.revoked, 0);
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1292,4 +1311,5 @@ async fn lookups_restored_on_the_server_reach_the_replica() {
     let (status, read) = world.call("GET", &one, None).await;
     assert_eq!(status, 200, "{read}");
     assert_eq!(read["custom:account"], json!(acme.public_id), "{read}");
+    world.finish().await;
 }

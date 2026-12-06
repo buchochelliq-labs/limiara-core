@@ -65,6 +65,9 @@ struct Phone {
     local_workspaces: Arc<FlakyList>,
     local_keys: Arc<MemoryLocalKeys>,
     backup_keys: Arc<FlakyBackupKeys>,
+    /// Every controller launched over this phone, shut down when the test
+    /// ends so no workspace file is still closing as the process exits.
+    launched: std::sync::Mutex<Vec<Arc<Controller>>>,
 }
 
 /// Backup keys whose reads can be made to fail once a key is kept.
@@ -132,6 +135,15 @@ impl Phone {
             local_workspaces: Arc::new(FlakyList::default()),
             local_keys: Arc::new(MemoryLocalKeys::default()),
             backup_keys: Arc::new(FlakyBackupKeys::default()),
+            launched: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The test is over: every controller launched here closes its files.
+    async fn shut_down(&self) {
+        let launched = std::mem::take(&mut *self.launched.lock().expect("launched"));
+        for controller in launched {
+            controller.shut_down().await;
         }
     }
 
@@ -157,6 +169,10 @@ impl Phone {
             },
         );
         controller.resume().await;
+        self.launched
+            .lock()
+            .expect("launched")
+            .push(controller.clone());
         controller
     }
 
@@ -313,6 +329,7 @@ async fn a_local_workspace_is_created_kept_and_reopened_after_a_restart() {
     assert_eq!(record["name"], "Call the plumber");
     assert_eq!(record["owner"]["name"], "Ada Lovelace");
     controller.close_local().await;
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -338,6 +355,7 @@ async fn a_local_workspace_has_no_assistant() {
         .expect_err("no assistant in a local workspace");
     assert_eq!(refused.code, AssistantCode::SignedOut);
     controller.close_local().await;
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -375,6 +393,7 @@ async fn one_workspace_is_open_at_a_time() {
         Err(LocalError::Busy)
     );
     controller.sign_out().await;
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -392,6 +411,7 @@ async fn a_sign_in_refuses_a_local_workspace_id() {
         Err(SignInError::LocalWorkspace)
     );
     assert_eq!(controller.status().await.phase, Phase::SignedOut);
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -423,6 +443,7 @@ async fn sign_out_of_a_synced_workspace_leaves_local_workspaces() {
     assert!(!phone.local_files(local.id).is_empty());
     controller.open_local(local.id).await.expect("opened");
     controller.close_local().await;
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -467,6 +488,7 @@ async fn deleting_a_local_workspace_wipes_it() {
         .await
         .expect("list")
         .is_empty());
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -497,6 +519,7 @@ async fn names_are_checked() {
         .await
         .expect("80 characters are allowed");
     controller.close_local().await;
+    phone.shut_down().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -524,6 +547,7 @@ async fn concurrent_creates_keep_every_workspace_they_report() {
     assert_eq!(controller.local_workspaces().await.expect("list"), created);
     assert!(phone.local_keys.holds(created[0].id));
     controller.close_local().await;
+    phone.shut_down().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -558,6 +582,7 @@ async fn a_delete_racing_an_open_leaves_nothing_behind() {
             .expect("list")
             .is_empty());
     }
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -605,6 +630,7 @@ async fn a_half_finished_delete_cannot_be_reopened_empty() {
         .await
         .expect("list")
         .is_empty());
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -628,6 +654,7 @@ async fn names_cannot_hide_characters() {
         .await
         .expect("list")
         .is_empty());
+    phone.shut_down().await;
 }
 
 /// A phone restored without the app's files keeps its keychain: the list
@@ -660,6 +687,7 @@ async fn a_workspace_whose_files_are_gone_is_not_replaced_by_an_empty_one() {
     // It can still be deleted, which takes its key.
     controller.delete_local(local.id).await.expect("deleted");
     assert!(phone.local_keys.is_empty());
+    phone.shut_down().await;
 }
 
 /// A request already holding the bridge when the workspace closes reopens
@@ -688,6 +716,7 @@ async fn a_bridge_kept_past_a_delete_reaches_nothing() {
     assert_ne!(status, 200, "the deleted workspace answered: {body}");
     assert!(phone.local_files(local.id).is_empty(), "files were left");
     assert!(phone.local_keys.is_empty());
+    phone.shut_down().await;
 }
 
 /// The platform's "start in a local workspace" setting opens the one used
@@ -723,6 +752,7 @@ async fn the_app_can_start_in_the_workspace_opened_last() {
     controller.close_local().await;
     assert_eq!(controller.open_recent_local().await, Ok(Some(second.id)));
     controller.close_local().await;
+    phone.shut_down().await;
 }
 
 /// When the phone locks, iOS makes files under complete protection
@@ -764,6 +794,7 @@ async fn a_suspended_workspace_closes_its_file_and_reopens_once_the_phone_unlock
     let (status, body) = call(&controller, "GET", &path, None).await;
     assert_eq!(status, 200, "{body}");
     controller.close_local().await;
+    phone.shut_down().await;
 }
 
 /// The marks a controller gives, for the battery reports.
@@ -817,6 +848,7 @@ async fn local_workspace_actions_and_locking_are_marked() {
     for name in &begun {
         assert!(marks.contains(&(false, name)), "{name} was not ended");
     }
+    phone.shut_down().await;
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -947,6 +979,7 @@ async fn a_backup_restores_with_its_recovery_key_after_the_workspace_is_deleted(
         .await
         .expect("backup");
     assert!(later.recovery_key.is_none());
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -1003,6 +1036,10 @@ async fn a_device_holding_the_backup_key_restores_without_the_recovery_key() {
         Some(LocalError::NotABackup)
     );
     assert!(fourth.local_workspaces().await.expect("list").is_empty());
+    phone.shut_down().await;
+    other.shut_down().await;
+    third.shut_down().await;
+    fourth.shut_down().await;
 }
 
 #[tokio::test]
@@ -1052,6 +1089,7 @@ async fn the_readable_export_holds_every_record_and_disarms_formulas() {
         b"\"'=HYPERLINK(\"\"http://example.test\"\")\""
     ));
     assert!(contains(&bytes, b"\"api_name\": \"custom:note\""));
+    phone.shut_down().await;
 }
 
 /// A backup made by hand under `recovery`'s key, holding `manifest`, as a
@@ -1155,6 +1193,8 @@ async fn a_backup_cannot_claim_another_key_or_a_path_for_its_set() {
         .await
         .expect("restore");
     assert_eq!(restored.id, created.id);
+    phone.shut_down().await;
+    other.shut_down().await;
 }
 
 #[tokio::test]
@@ -1178,6 +1218,7 @@ async fn a_failed_first_backup_keeps_no_key_it_never_showed() {
         .expect("backup");
     assert!(backup.recovery_key.is_some());
     assert!(!format!("{backup:?}").contains(backup.recovery_key.as_deref().expect("key")));
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -1211,6 +1252,8 @@ async fn a_first_backup_uses_the_key_it_made_without_reading_it_back() {
         .restore_backup(&backup.path, Some(&recovery_key))
         .await
         .expect("restore with the shown recovery key");
+    phone.shut_down().await;
+    elsewhere.shut_down().await;
 }
 
 #[tokio::test]
@@ -1243,6 +1286,7 @@ async fn a_readable_export_that_fails_leaves_earlier_ones() {
     }
     let made = made.expect("export");
     assert!(!earlier.contains(&made));
+    phone.shut_down().await;
 }
 
 /// What the open workspace's navigation lists, by id.
@@ -1354,6 +1398,7 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
         assert!(who.contains(&target.to_owned()), "{target} not in {who:?}");
     }
     controller.close_local().await;
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -1422,6 +1467,7 @@ async fn plugins_are_enabled_and_disabled_in_the_open_workspace() {
         .expect("sales");
     assert!(sales.enabled);
     controller.close_local().await;
+    phone.shut_down().await;
 }
 
 #[tokio::test]
@@ -1462,4 +1508,5 @@ async fn only_carried_plugins_and_only_an_open_workspace() {
         Err(LocalError::UnknownPlugin)
     ));
     controller.close_local().await;
+    phone.shut_down().await;
 }

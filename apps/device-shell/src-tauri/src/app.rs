@@ -496,6 +496,7 @@ impl AppBuilder {
 fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Context<tauri::Wry>) {
     let shell: Arc<std::sync::OnceLock<Shell>> = Arc::new(std::sync::OnceLock::new());
     let handler_shell = shell.clone();
+    let exit_shell = shell.clone();
     let mut builder = tauri::Builder::default()
         .plugin(device_keystore::init())
         .plugin(device_browser::init())
@@ -669,9 +670,22 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
             window.build()?;
             Ok(())
         })
-        .run(context);
-    if let Err(error) = result {
-        eprintln!("Limiara could not start: {error}");
-        std::process::exit(1);
-    }
+        .build(context);
+    let app = match result {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("Limiara could not start: {error}");
+            std::process::exit(1);
+        }
+    };
+    app.run(move |_handle, event| {
+        // The app is quitting: every workspace file is closed now, while
+        // the process is whole. A file left to close on its connection's
+        // own thread can race the process's exit handlers.
+        if let tauri::RunEvent::Exit = event {
+            if let Some(shell) = exit_shell.get() {
+                tauri::async_runtime::block_on(shell.controller().shut_down());
+            }
+        }
+    });
 }
