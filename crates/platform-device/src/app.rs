@@ -466,6 +466,12 @@ pub enum LocalError {
     Missing,
     #[error("the device's storage is unavailable: {0}")]
     Storage(String),
+    #[error("this app does not carry that plugin")]
+    UnknownPlugin,
+    #[error("the plugin could not be set up in this workspace")]
+    PluginRefused,
+    #[error("no local workspace is open")]
+    NotOpen,
 }
 
 impl LocalError {
@@ -478,6 +484,9 @@ impl LocalError {
             Self::NotFound => "local.not_found",
             Self::Missing => "local.files_missing",
             Self::Storage(_) => "local.storage_unavailable",
+            Self::UnknownPlugin => "local.plugin_unknown",
+            Self::PluginRefused => "local.plugin_refused",
+            Self::NotOpen => "local.not_open",
         }
     }
 }
@@ -1794,7 +1803,24 @@ impl Controller {
         name: &str,
         owner_name: &str,
     ) -> Result<LocalWorkspace, LocalError> {
+        self.create_local_with(name, owner_name, &[]).await
+    }
+
+    /// [`create_local`](Self::create_local), with the carried plugins
+    /// `plugins` enabled before the workspace first opens. An unknown
+    /// plugin is refused before anything is made; a plugin that cannot be
+    /// set up leaves no workspace behind.
+    pub async fn create_local_with(
+        &self,
+        name: &str,
+        owner_name: &str,
+        plugins: &[String],
+    ) -> Result<LocalWorkspace, LocalError> {
         let _mark = self.mark(crate::marks::Action::LocalCreate);
+        let carried = crate::plugins::bundled_ids();
+        if plugins.iter().any(|plugin| !carried.contains(plugin)) {
+            return Err(LocalError::UnknownPlugin);
+        }
         let name = local_name(name).ok_or(LocalError::InvalidName)?;
         let owner_name = local_name(owner_name).ok_or(LocalError::InvalidOwnerName)?;
         let mut open = self.local_open.lock().await;
@@ -1838,6 +1864,20 @@ impl Controller {
             let _ = files.wipe(id).await;
             return Err(LocalError::Storage(error.to_string()));
         }
+        if !plugins.is_empty() {
+            let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
+            let changes: Vec<(String, bool)> = plugins
+                .iter()
+                .map(|plugin| (plugin.clone(), true))
+                .collect();
+            if !matches!(
+                crate::plugins::set(&store, id, workspace.owner_id, &changes).await,
+                Ok(Some(()))
+            ) {
+                let _ = files.wipe(id).await;
+                return Err(LocalError::PluginRefused);
+            }
+        }
         workspaces.push(workspace.clone());
         if let Err(error) = self.save_local_list(&workspaces).await {
             let _ = files.wipe(id).await;
@@ -1845,6 +1885,47 @@ impl Controller {
         }
         self.open_locked(&mut open, &workspace).await?;
         Ok(workspace)
+    }
+
+    /// The plugins the app carries, with whether the open local workspace
+    /// has each enabled.
+    pub async fn local_plugins(&self) -> Result<Vec<crate::plugins::LocalPlugin>, LocalError> {
+        let open = self.local_open.lock().await;
+        let (store, workspace, owner) = self.open_local_store(&open).await?;
+        crate::plugins::list(&store, workspace, owner)
+            .await
+            .map_err(|_| LocalError::PluginRefused)
+    }
+
+    /// Enables or disables carried plugins in the open local workspace.
+    /// Disabling keeps the plugin's records, out of service until it is
+    /// enabled again.
+    pub async fn set_local_plugins(&self, changes: &[(String, bool)]) -> Result<(), LocalError> {
+        let open = self.local_open.lock().await;
+        let (store, workspace, owner) = self.open_local_store(&open).await?;
+        match crate::plugins::set(&store, workspace, owner, changes).await {
+            Ok(Some(())) => Ok(()),
+            Ok(None) => Err(LocalError::UnknownPlugin),
+            Err(_) => Err(LocalError::PluginRefused),
+        }
+    }
+
+    /// The open local workspace's store, id and owner.
+    async fn open_local_store(
+        &self,
+        open: &Option<(Uuid, Arc<SqliteTenantDatabases>)>,
+    ) -> Result<(Arc<dyn ObjectStore>, Uuid, Uuid), LocalError> {
+        let Some((id, files)) = open else {
+            return Err(LocalError::NotOpen);
+        };
+        let owner = self
+            .read_local_list()
+            .await?
+            .into_iter()
+            .find(|local| local.id == *id)
+            .map(|local| local.owner_id)
+            .ok_or(LocalError::NotFound)?;
+        Ok((Arc::new(SqliteObjectStore::new(files.clone())), *id, owner))
     }
 
     /// Opens the local workspace `id`. Only while no workspace is open.

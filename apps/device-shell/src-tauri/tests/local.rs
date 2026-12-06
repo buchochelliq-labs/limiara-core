@@ -478,3 +478,99 @@ fn the_platforms_protection_code_is_shown_and_nothing_else() {
         "this phone could not protect them; try again after unlocking it"
     );
 }
+
+#[tokio::test]
+async fn plugins_are_chosen_at_creation_and_changed_while_open() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path());
+
+    // Nothing is open yet: what a new workspace can start with, and no
+    // change.
+    let carried = send(&shell, "GET", "/api/device/local/plugins", None).await;
+    assert_eq!(carried.status(), 200);
+    let carried = json_body(&carried);
+    assert_eq!(carried["open"], false);
+    assert_eq!(carried["plugins"].as_array().map(Vec::len), Some(3));
+    assert!(carried["plugins"][0]["name"].is_string());
+    let closed = send(
+        &shell,
+        "PUT",
+        "/api/device/local/plugins",
+        Some(json!({"enabled": {"platform.sales": true}})),
+    )
+    .await;
+    assert_eq!(closed.status(), 409);
+    assert_eq!(json_body(&closed)["code"], "local.not_open");
+
+    let created = send(
+        &shell,
+        "POST",
+        "/api/device/local",
+        Some(json!({"name": "Tuga", "owner_name": "Ada", "plugins": ["platform.sales"]})),
+    )
+    .await;
+    assert_eq!(created.status(), 200, "{}", json_body(&created));
+    let enabled = |listed: &Value, id: &str| {
+        listed["plugins"]
+            .as_array()
+            .and_then(|plugins| plugins.iter().find(|plugin| plugin["id"] == id))
+            .map(|plugin| plugin["enabled"].clone())
+    };
+    let listed = json_body(&send(&shell, "GET", "/api/device/local/plugins", None).await);
+    assert_eq!(listed["open"], true);
+    assert_eq!(enabled(&listed, "platform.sales"), Some(json!(true)));
+    assert_eq!(enabled(&listed, "platform.activities"), Some(json!(false)));
+
+    let changed = send(
+        &shell,
+        "PUT",
+        "/api/device/local/plugins",
+        Some(json!({"enabled": {"platform.activities": true, "platform.sales": false}})),
+    )
+    .await;
+    assert_eq!(changed.status(), 200, "{}", json_body(&changed));
+    let changed = json_body(&changed);
+    assert_eq!(enabled(&changed, "platform.sales"), Some(json!(false)));
+    assert_eq!(enabled(&changed, "platform.activities"), Some(json!(true)));
+
+    // Only the plugins the app carries, named as strings and booleans.
+    for body in [
+        json!({"enabled": {"example.elsewhere": true}}),
+        json!({"enabled": {"platform.sales": "yes"}}),
+        json!({"enabled": ["platform.sales"]}),
+    ] {
+        let refused = send(&shell, "PUT", "/api/device/local/plugins", Some(body)).await;
+        assert_eq!(refused.status(), 400);
+        assert_eq!(json_body(&refused)["code"], "local.plugin_unknown");
+    }
+    let wrong = send(&shell, "DELETE", "/api/device/local/plugins", None).await;
+    assert_eq!(wrong.status(), 405);
+
+    // A workspace is not made with a plugin the app does not carry.
+    send(&shell, "DELETE", "/api/device/session", None).await;
+    let refused = send(
+        &shell,
+        "POST",
+        "/api/device/local",
+        Some(json!({"name": "Other", "owner_name": "Ada", "plugins": ["example.elsewhere"]})),
+    )
+    .await;
+    assert_eq!(refused.status(), 400);
+    let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+    assert_eq!(list["workspaces"].as_array().map(Vec::len), Some(1));
+
+    // Without a choice, a new workspace starts with every plugin, like the
+    // demonstration.
+    let created = send(
+        &shell,
+        "POST",
+        "/api/device/local",
+        Some(json!({"name": "Every", "owner_name": "Ada"})),
+    )
+    .await;
+    assert_eq!(created.status(), 200, "{}", json_body(&created));
+    let listed = json_body(&send(&shell, "GET", "/api/device/local/plugins", None).await);
+    for id in ["platform.sales", "platform.contacts", "platform.activities"] {
+        assert_eq!(enabled(&listed, id), Some(json!(true)), "{id}");
+    }
+}

@@ -48,6 +48,15 @@ export type LocalWorkspaceList = {
   unavailable: string | null;
 };
 
+/** A plugin the app carries, and whether it is on in the open local workspace. */
+export type LocalPlugin = {id: string; name: string; description: string; enabled: boolean};
+
+export type LocalPluginList = {
+  plugins: LocalPlugin[];
+  /** A local workspace is open, so its plugins can be changed. */
+  open: boolean;
+};
+
 export class DeviceSessionError extends Error {
   constructor(readonly code: string, message: string) {
     super(message);
@@ -62,7 +71,12 @@ export type DeviceSessionClient = {
   /** Cancels a sign-in, signs out and deletes the device's copy, or closes a local workspace. */
   signOut(): Promise<DeviceStatus>;
   localWorkspaces(signal?: AbortSignal): Promise<LocalWorkspaceList>;
-  createLocal(name: string, ownerName: string): Promise<DeviceStatus>;
+  /** Creates a local workspace with the plugins named, or every plugin the app carries when none are given. */
+  createLocal(name: string, ownerName: string, plugins?: string[]): Promise<DeviceStatus>;
+  /** The plugins the app carries; while a local workspace is open, which are on in it. */
+  localPlugins(signal?: AbortSignal): Promise<LocalPluginList>;
+  /** Turns plugins on or off in the open local workspace. */
+  setLocalPlugins(enabled: Record<string, boolean>): Promise<LocalPluginList>;
   openLocal(id: string): Promise<DeviceStatus>;
   /** Deletes a local workspace after the device's owner check, which the app asks for. */
   deleteLocal(id: string): Promise<DeviceStatus>;
@@ -70,6 +84,7 @@ export type DeviceSessionClient = {
 
 export const sessionPath = '/api/device/session';
 export const localPath = '/api/device/local';
+export const localPluginsPath = '/api/device/local/plugins';
 
 /** Whether the page runs inside the native device shell's own origin. */
 export function inDeviceShell(location?: Pick<Location, 'protocol' | 'hostname'>): boolean {
@@ -137,6 +152,18 @@ export function localListFromApi(body: {workspaces?: unknown; can_delete?: unkno
   };
 }
 
+function localPluginsFromApi(body: Record<string, unknown>): LocalPluginList {
+  const items = Array.isArray(body.plugins) ? body.plugins as Record<string, unknown>[] : [];
+  return {
+    plugins: items.flatMap(item => {
+      const id = text(item.id);
+      if (!id) return [];
+      return [{id, name: text(item.name) ?? id, description: text(item.description) ?? '', enabled: item.enabled === true}];
+    }),
+    open: body.open === true,
+  };
+}
+
 export function createDeviceSessionClient(fetcher: typeof fetch = fetch): DeviceSessionClient {
   const call = async (path: string, init: RequestInit = {}, signal?: AbortSignal) => {
     const response = await fetcher(path, {...init, signal, headers: {Accept: 'application/json', ...(init.body ? {'Content-Type': 'application/json'} : {})}});
@@ -152,7 +179,9 @@ export function createDeviceSessionClient(fetcher: typeof fetch = fetch): Device
     openDemo: () => send({method: 'POST', body: JSON.stringify({demo: true})}),
     signOut: () => send({method: 'DELETE'}),
     localWorkspaces: async signal => localListFromApi(await call(localPath, {}, signal)),
-    createLocal: async (name, ownerName) => statusFromApi(await call(localPath, {method: 'POST', body: JSON.stringify({name, owner_name: ownerName})}) as ApiStatus),
+    createLocal: async (name, ownerName, plugins) => statusFromApi(await call(localPath, {method: 'POST', body: JSON.stringify({name, owner_name: ownerName, ...(plugins ? {plugins} : {})})}) as ApiStatus),
+    localPlugins: async signal => localPluginsFromApi(await call(localPluginsPath, {}, signal)),
+    setLocalPlugins: async enabled => localPluginsFromApi(await call(localPluginsPath, {method: 'PUT', body: JSON.stringify({enabled})})),
     openLocal: async id => statusFromApi(await call(local(id), {method: 'POST'}) as ApiStatus),
     deleteLocal: async id => statusFromApi(await call(local(id), {method: 'DELETE'}) as ApiStatus),
   };
