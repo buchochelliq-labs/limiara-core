@@ -1130,6 +1130,11 @@ fn storage(error: SqliteStoreError) -> ObjectError {
         // Closed while the device is locked (ADR 0024, "On the phone").
         SqliteStoreError::Suspended => ObjectError::Conflict("storage.workspace_locked"),
         SqliteStoreError::Io(error) => ObjectError::Database(sqlx::Error::Io(error)),
+        // Only copying a workspace's file for a backup gives these, never
+        // a store's own reads and writes.
+        SqliteStoreError::NotACopy | SqliteStoreError::NewerCopy | SqliteStoreError::Exists => {
+            ObjectError::Invariant
+        }
     }
 }
 

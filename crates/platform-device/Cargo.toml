@@ -13,6 +13,8 @@ async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
+# The readable export's zip entries (ADR 0024, "Export to Files").
+crc32fast = "1.5"
 http.workspace = true
 platform-id.workspace = true
 platform-objects.workspace = true

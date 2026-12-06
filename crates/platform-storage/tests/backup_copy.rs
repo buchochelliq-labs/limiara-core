@@ -252,3 +252,44 @@ async fn the_workspace_stays_usable_after_an_export() {
         .collect();
     assert_eq!(attached, ["main"]);
 }
+
+#[tokio::test]
+async fn the_manifest_is_read_before_restoring() {
+    let directory = tempfile::tempdir().expect("dir");
+    let (live, _) = databases(&directory.path().join("live"), &[NOTES]);
+    let tenant = Uuid::now_v7();
+    write_note(&live, tenant).await;
+    let key = DatabaseKey::generate();
+    let backup = directory.path().join("backup.copy");
+    live.export_copy(tenant, &backup, &key, MANIFEST)
+        .await
+        .expect("export");
+
+    let (elsewhere, _) = databases(&directory.path().join("elsewhere"), &[NOTES]);
+    assert_eq!(
+        elsewhere
+            .read_copy_manifest(&backup, &key)
+            .await
+            .expect("manifest"),
+        MANIFEST
+    );
+    // Nothing was restored by reading it.
+    assert!(!elsewhere.path_for(tenant).exists());
+    assert!(matches!(
+        elsewhere
+            .read_copy_manifest(&backup, &DatabaseKey::generate())
+            .await,
+        Err(SqliteStoreError::NotACopy)
+    ));
+    assert!(matches!(
+        elsewhere
+            .read_copy_manifest(&directory.path().join("absent"), &key)
+            .await,
+        Err(SqliteStoreError::NotACopy)
+    ));
+    let (older, _) = databases(&directory.path().join("older"), &[]);
+    assert!(matches!(
+        older.read_copy_manifest(&backup, &key).await,
+        Err(SqliteStoreError::NewerCopy)
+    ));
+}

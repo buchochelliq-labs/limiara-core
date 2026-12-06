@@ -343,6 +343,34 @@ impl SqliteTenantDatabases {
         Ok(manifest)
     }
 
+    /// The manifest of the copy at `source`, read with `key`, so the
+    /// caller learns which workspace it holds before restoring it. The copy
+    /// is opened read-only and checked as [`import_copy`]
+    /// (Self::import_copy) checks it: a wrong key and a file that is not a
+    /// copy are both [`SqliteStoreError::NotACopy`], and a copy from a newer
+    /// app is [`SqliteStoreError::NewerCopy`].
+    #[cfg(feature = "encryption")]
+    pub async fn read_copy_manifest(
+        &self,
+        source: &std::path::Path,
+        key: &DatabaseKey,
+    ) -> Result<String, SqliteStoreError> {
+        if !source.is_file() {
+            return Err(SqliteStoreError::NotACopy);
+        }
+        let mut copy = SqliteConnectOptions::from_str("sqlite://")?
+            .filename(source)
+            .read_only(true)
+            .pragma("key", key.sqlcipher_literal())
+            .disable_statement_logging()
+            .connect()
+            .await
+            .map_err(|_| SqliteStoreError::NotACopy)?;
+        let manifest = read_copy(&mut copy, &self.migrations).await;
+        let _ = sqlx::Connection::close(copy).await;
+        manifest
+    }
+
     /// The migrated pool for one workspace.
     pub async fn pool(&self, tenant_id: Uuid) -> Result<SqlitePool, SqliteStoreError> {
         self.open(tenant_id, self.create_missing).await
