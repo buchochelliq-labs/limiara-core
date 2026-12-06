@@ -891,6 +891,165 @@ The first slice's app, as built (#300 part C):
   notifications (iOS 4) and Settings bundles, so no availability check is
   needed.
 
+## Export to Files and backup to a folder (2026-12-06)
+
+Proposed. Until a local workspace has a backup, losing the phone loses
+the workspace. Two things are built on one encrypted backup file:
+
+- **Manual exports:**
+  - a backup the app can restore, on this phone or another;
+  - a readable export of the records as spreadsheets.
+- **Automatic backups:** encrypted backups written to a folder the
+  member chooses.
+
+The folder can be anywhere the Files app reaches: iCloud Drive, OneDrive,
+Dropbox, Google Drive, On My iPhone or an external drive. This covers most
+of "Backup to the member's own cloud" (slice 4) without an adapter for
+each provider. CloudKit and the change journal remain a later refinement.
+
+### The live file stays in the app
+
+The live workspace is never kept in, or opened from, a folder outside the
+app's container, even one the member chooses:
+
+- A syncing provider uploads the database and its write-ahead log out of
+  step and corrupts it ("What is not used" above).
+- "Optimise Storage" can evict the file, so the workspace would not open
+  offline.
+- A second device opening it makes a conflicted copy.
+- A provider's folder does not keep the complete file protection the app
+  sets.
+
+A backup avoids all four. It is one finished, self-contained file that
+the provider uploads whole.
+
+### The backup file
+
+- The device copies the workspace with SQLCipher's `sqlcipher_export`
+  into a new file, encrypted with the workspace's backup key. The copy is
+  made in one read transaction, so it is consistent while the workspace
+  stays open.
+- Inside the encryption, a `backup_manifest` table holds:
+  - the format version;
+  - the backup key's id;
+  - the workspace's entry from the device's list: its id and name, and
+    the owner's id, name and role.
+- The file name holds only a random backup-set id, the key's id and the
+  time it was made. The workspace's name and id are not in it.
+
+### Keys
+
+- A workspace's backup key is made the first time it is backed up,
+  manually or automatically. It is derived (HKDF-SHA256) from a recovery
+  key of 160 random bits.
+- The member sees the recovery key once, as eight groups of four
+  characters (Crockford base32), and is told to keep it somewhere other
+  than the backups. The device keeps the derived key in the keychain,
+  never the recovery key.
+- "Make a new recovery key" replaces the backup key for later backups.
+  Earlier backups still need the old recovery key.
+- **iCloud Keychain** is a switch in the app's Settings, off by default.
+  When it is on, the backup key is stored as a synchronizable keychain
+  item. The member's other Apple devices on the same Apple account can
+  then restore without typing the recovery key, found by the key id in
+  the file name. Turning it off deletes the synchronizable copy.
+- The workspace file's own key never leaves the device, as before.
+
+### Restore
+
+Restore is offered on the sign-in screen. The member picks a backup file,
+or the chosen folder, which lists its backups newest first.
+
+1. The device uses the backup key from the keychain if it has one with
+   that id. Otherwise it asks for the recovery key.
+2. It opens the file read-only and checks the manifest.
+3. It copies the file into a new local workspace file under a new
+   keychain key.
+4. It opens that file, which applies any migrations the backup lacks.
+
+Restore refuses in these cases, and keeps nothing:
+- The backup's migration ledger holds a migration this app does not
+  know, so a newer app made it.
+- A workspace with the same id is already on the phone, local or synced.
+  The member deletes that one first.
+- The recovery key is wrong, or the file is not a backup. Both get one
+  message.
+
+The workspace keeps its id, owner and role, so record ids and history are
+unchanged. The restored workspace keeps the backup's key, so its later
+backups need the same recovery key.
+
+### Automatic backups
+
+- **Turning them on:**
+  - "Back up to a folder" is in the open local workspace's settings. The
+    member picks a folder with the system's folder picker.
+  - The device keeps a security-scoped bookmark to the folder, in the
+    workspace's entry in the keychain list. Access lasts while the
+    bookmark resolves.
+  - A bookmark that no longer resolves, or a folder that refuses a write,
+    turns automatic backup off for that workspace and says so.
+- **When:**
+  - when the workspace closes;
+  - when the app goes to the background after at least one change since
+    the last backup;
+  - at most once a day while it stays open and changing.
+- **Writing:** each backup is written to the app's temporary directory,
+  then copied into the folder under file coordination as
+  `<name>.partial`. Once complete, it is renamed to its final name, so a
+  provider never uploads a half-written backup.
+- **Keeping:** the device keeps the newest five backups of the backup set
+  in the folder. It deletes older ones only after a new one is complete,
+  and touches no other file there.
+- **Feedback:** the workspace's bar shows when the last backup was made,
+  or why it failed. "Remind me there is no backup" stops reminding once
+  automatic backups are on.
+
+### Readable export
+
+- One `.zip` file holds:
+  - `objects.json`: every object's definition, with its fields, types and
+    options;
+  - one CSV file per object, holding its records that are not deleted.
+    The columns are Id, Name, Owner, Created and Updated, then one column
+    per field.
+- A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return
+  is prefixed with `'`, so a spreadsheet does not run it as a formula.
+- The export is not encrypted, so it is never automatic. Before it is
+  made, the app says that anyone with the file can read the data, and
+  that the file cannot be restored.
+
+### Checks and boundaries
+
+- Asking for the phone's own owner check, as deleting does:
+  - each manual export asks for it first;
+  - turning automatic backups on, changing the folder, making a new
+    recovery key and turning on the iCloud Keychain switch each ask too;
+  - automatic backups themselves do not ask.
+- Manual exports go through the system's export sheet, so the member
+  chooses where the file goes. The temporary file is then deleted.
+- Exports, restore and the backup settings run through the controller and
+  the shell, not the bridge. The bridge's allow-list stays as it is, and
+  no web page can start one without the shell.
+
+### Slices
+
+1. Storage and controller:
+   - the backup file, export and restore;
+   - backup keys and recovery keys;
+   - the readable export;
+   - tests on Linux.
+2. Manual export and restore in the shell and the web app:
+   - the export sheet and file picker;
+   - the owner check;
+   - showing the recovery key once;
+   - "Restore from a backup" on the sign-in screen.
+3. Automatic backups:
+   - the folder picker and bookmark;
+   - when backups are made, writing them safely, keeping the newest five;
+   - the status in the workspace's bar.
+4. The iCloud Keychain switch, and restoring from it.
+
 ## Alternatives considered
 
 - **A thin client over the server API**, as Salesforce does. It is simpler,

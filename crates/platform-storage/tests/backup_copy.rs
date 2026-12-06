@@ -1,0 +1,254 @@
+//! Encrypted copies of a workspace file, for export and restore (ADR 0024,
+//! "Export to Files and backup to a folder"). Run with
+//! `--features encryption`.
+#![cfg(feature = "encryption")]
+
+use platform_storage::keys::{DatabaseKey, MemoryKeys};
+use platform_storage::sqlite::{SqliteStoreError, SqliteTenantDatabases, TenantMigration};
+use sqlx::Row;
+use std::sync::Arc;
+use uuid::Uuid;
+
+const NOTES: TenantMigration = TenantMigration {
+    owner: "test.notes",
+    id: "0001_notes",
+    sql: "CREATE TABLE notes (tenant_id TEXT NOT NULL, body TEXT NOT NULL)",
+};
+const TAGS: TenantMigration = TenantMigration {
+    owner: "test.notes",
+    id: "0002_tags",
+    sql: "CREATE TABLE tags (tenant_id TEXT NOT NULL, name TEXT NOT NULL)",
+};
+
+const SECRET: &str = "the vault code is 4711";
+const MANIFEST: &str = r#"{"workspace":"Tuga"}"#;
+
+fn databases(
+    directory: &std::path::Path,
+    migrations: &[TenantMigration],
+) -> (SqliteTenantDatabases, Arc<MemoryKeys>) {
+    let keys = Arc::new(MemoryKeys::new());
+    let databases = SqliteTenantDatabases::new(directory, migrations).with_keys(keys.clone());
+    (databases, keys)
+}
+
+async fn write_note(databases: &SqliteTenantDatabases, tenant: Uuid) {
+    let mut tx = databases.begin(tenant).await.expect("transaction");
+    sqlx::query("INSERT INTO notes (tenant_id, body) VALUES (?1, ?2)")
+        .bind(tenant.to_string())
+        .bind(SECRET)
+        .execute(&mut *tx)
+        .await
+        .expect("insert");
+    tx.commit().await.expect("commit");
+}
+
+async fn tables(databases: &SqliteTenantDatabases, tenant: Uuid) -> Vec<String> {
+    let pool = databases.pool(tenant).await.expect("pool");
+    sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .fetch_all(&pool)
+        .await
+        .expect("tables")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// A workspace with one note, exported with `key` to `backup.sqlite` in
+/// its own directory.
+async fn exported(
+    migrations: &[TenantMigration],
+    key: &DatabaseKey,
+) -> (tempfile::TempDir, std::path::PathBuf, Uuid) {
+    let directory = tempfile::tempdir().expect("dir");
+    let (source, _) = databases(&directory.path().join("live"), migrations);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    let backup = directory.path().join("backup.sqlite");
+    source
+        .export_copy(tenant, &backup, key, MANIFEST)
+        .await
+        .expect("export");
+    source.close_all().await;
+    (directory, backup, tenant)
+}
+
+#[tokio::test]
+async fn a_copy_restores_under_the_workspaces_own_key() {
+    let key = DatabaseKey::generate();
+    let (directory, backup, tenant) = exported(&[NOTES], &key).await;
+
+    // The copy holds neither the data nor SQLite's plain header.
+    let bytes = std::fs::read(&backup).expect("backup");
+    assert!(
+        !contains(&bytes, SECRET.as_bytes()),
+        "plaintext in the copy"
+    );
+    assert!(
+        !contains(&bytes, b"SQLite format 3"),
+        "plain header in the copy"
+    );
+
+    let (restored, keys) = databases(&directory.path().join("restored"), &[NOTES]);
+    let manifest = restored
+        .import_copy(tenant, &backup, &key)
+        .await
+        .expect("import");
+    assert_eq!(manifest, MANIFEST);
+    assert!(
+        keys.holds(tenant).await,
+        "the restored file has its own key"
+    );
+    let pool = restored.pool(tenant).await.expect("pool");
+    let body: String = sqlx::query("SELECT body FROM notes")
+        .fetch_one(&pool)
+        .await
+        .expect("note")
+        .get(0);
+    assert_eq!(body, SECRET);
+    // The manifest belongs to the copy, not the workspace.
+    assert!(!tables(&restored, tenant)
+        .await
+        .contains(&"backup_manifest".to_owned()));
+    restored.close_all().await;
+
+    // The backup's key does not open the restored file.
+    let other = Arc::new(MemoryKeys::new());
+    other.set(tenant, key.clone()).await;
+    let with_backup_key =
+        SqliteTenantDatabases::new(directory.path().join("restored"), &[NOTES]).with_keys(other);
+    assert!(matches!(
+        with_backup_key.pool(tenant).await,
+        Err(SqliteStoreError::Key)
+    ));
+}
+
+#[tokio::test]
+async fn a_wrong_key_restores_nothing() {
+    let (directory, backup, tenant) = exported(&[NOTES], &DatabaseKey::generate()).await;
+    let (restored, keys) = databases(&directory.path().join("restored"), &[NOTES]);
+    assert!(matches!(
+        restored
+            .import_copy(tenant, &backup, &DatabaseKey::generate())
+            .await,
+        Err(SqliteStoreError::NotACopy)
+    ));
+    assert!(!restored.path_for(tenant).exists(), "no file is left");
+    assert!(!keys.holds(tenant).await, "no key is left");
+}
+
+#[tokio::test]
+async fn a_workspace_file_is_not_a_copy() {
+    let directory = tempfile::tempdir().expect("dir");
+    let (live, live_keys) = databases(&directory.path().join("live"), &[NOTES]);
+    let tenant = Uuid::now_v7();
+    write_note(&live, tenant).await;
+    live.close_all().await;
+    // Even with the key that opens it.
+    let key = {
+        use platform_storage::keys::DatabaseKeys;
+        live_keys.key(tenant).await.expect("key")
+    };
+    let (restored, _) = databases(&directory.path().join("restored"), &[NOTES]);
+    assert!(matches!(
+        restored
+            .import_copy(tenant, &live.path_for(tenant), &key)
+            .await,
+        Err(SqliteStoreError::NotACopy)
+    ));
+    assert!(!restored.path_for(tenant).exists());
+}
+
+#[tokio::test]
+async fn a_copy_from_a_newer_app_is_refused() {
+    let key = DatabaseKey::generate();
+    let (directory, backup, tenant) = exported(&[NOTES, TAGS], &key).await;
+    let (restored, keys) = databases(&directory.path().join("restored"), &[NOTES]);
+    assert!(matches!(
+        restored.import_copy(tenant, &backup, &key).await,
+        Err(SqliteStoreError::NewerCopy)
+    ));
+    assert!(!restored.path_for(tenant).exists());
+    assert!(!keys.holds(tenant).await);
+}
+
+#[tokio::test]
+async fn a_copy_from_an_older_app_gains_the_missing_migrations() {
+    let key = DatabaseKey::generate();
+    let (directory, backup, tenant) = exported(&[NOTES], &key).await;
+    let (restored, _) = databases(&directory.path().join("restored"), &[NOTES, TAGS]);
+    restored
+        .import_copy(tenant, &backup, &key)
+        .await
+        .expect("import");
+    assert!(tables(&restored, tenant).await.contains(&"tags".to_owned()));
+}
+
+#[tokio::test]
+async fn neither_overwrites_a_file() {
+    let directory = tempfile::tempdir().expect("dir");
+    let (source, _) = databases(directory.path(), &[NOTES]);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    let key = DatabaseKey::generate();
+    let backup = directory.path().join("backup.sqlite");
+    std::fs::write(&backup, b"someone else's file").expect("file");
+    // Exporting onto a file that is there.
+    assert!(matches!(
+        source.export_copy(tenant, &backup, &key, MANIFEST).await,
+        Err(SqliteStoreError::Exists)
+    ));
+    assert_eq!(
+        std::fs::read(&backup).expect("kept"),
+        b"someone else's file"
+    );
+    // Restoring a workspace that is there.
+    std::fs::remove_file(&backup).expect("remove");
+    source
+        .export_copy(tenant, &backup, &key, MANIFEST)
+        .await
+        .expect("export");
+    assert!(matches!(
+        source.import_copy(tenant, &backup, &key).await,
+        Err(SqliteStoreError::Exists)
+    ));
+    let pool = source.pool(tenant).await.expect("still opens");
+    let count: i64 = sqlx::query("SELECT count(*) FROM notes")
+        .fetch_one(&pool)
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn the_workspace_stays_usable_after_an_export() {
+    let directory = tempfile::tempdir().expect("dir");
+    let (source, _) = databases(directory.path(), &[NOTES]);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    let key = DatabaseKey::generate();
+    for name in ["one.sqlite", "two.sqlite"] {
+        source
+            .export_copy(tenant, &directory.path().join(name), &key, MANIFEST)
+            .await
+            .expect("export");
+        // No connection is left with the copy attached.
+        write_note(&source, tenant).await;
+    }
+    let pool = source.pool(tenant).await.expect("pool");
+    let attached: Vec<String> = sqlx::query("PRAGMA database_list")
+        .fetch_all(&pool)
+        .await
+        .expect("databases")
+        .into_iter()
+        .map(|row| row.get(1))
+        .collect();
+    assert_eq!(attached, ["main"]);
+}

@@ -47,6 +47,22 @@ async fn opening_an_encrypted_workspace_logs_no_key() {
         .await
         .expect("query");
 
+    // An export and a restore put their keys in ATTACH statements.
+    let backup_key = DatabaseKey::from_bytes([0x3c; 32]);
+    let backup = directory.path().join("backup.sqlite");
+    databases
+        .export_copy(tenant, &backup, &backup_key, "{}")
+        .await
+        .expect("export");
+    let restored_key = DatabaseKey::from_bytes([0x69; 32]);
+    let restored_keys = Arc::new(MemoryKeys::new());
+    restored_keys.set(tenant, restored_key.clone()).await;
+    SqliteTenantDatabases::new(directory.path().join("restored"), &[])
+        .with_keys(restored_keys)
+        .import_copy(tenant, &backup, &backup_key)
+        .await
+        .expect("import");
+
     // The logger is live: a plain workspace's statements are logged.
     let plain = SqliteTenantDatabases::new(directory.path().join("plain"), &[]);
     let plain_pool = plain.pool(Uuid::now_v7()).await.expect("plain pool");
@@ -60,12 +76,18 @@ async fn opening_an_encrypted_workspace_logs_no_key() {
         logs.contains("outbox"),
         "no sqlx statement logs captured: {logs}"
     );
-    let hex: String = key
-        .as_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert!(!logs.contains(&hex), "the key was logged");
+    for key in [&key, &backup_key, &restored_key] {
+        let hex: String = key
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(!logs.to_lowercase().contains(&hex), "a key was logged");
+    }
+    assert!(
+        !logs.to_lowercase().contains("attach"),
+        "an ATTACH was logged"
+    );
     assert!(
         !logs.to_lowercase().contains("pragma key"),
         "the key pragma was logged"
