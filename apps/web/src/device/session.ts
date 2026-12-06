@@ -44,6 +44,8 @@ export type LocalWorkspaceList = {
   workspaces: LocalWorkspace[];
   /** The device can ask for its owner check, which every delete passes first. */
   canDelete: boolean;
+  /** The device can show its export sheet and file picker, for backups and restore. */
+  canExport: boolean;
   /** Why local workspaces cannot be created or opened here, if so. */
   unavailable: string | null;
 };
@@ -56,6 +58,18 @@ export type LocalPluginList = {
   /** A local workspace is open, so its plugins can be changed. */
   open: boolean;
 };
+
+/** What the export sheet did with an export (ADR 0024, "Export to Files and backup to a folder"). */
+export type ExportOutcome = {
+  outcome: 'shared' | 'cancelled' | 'unavailable';
+  /** Why the sheet could not be shown, when it could not. */
+  detail: string | null;
+  /** The recovery key of a backup key made by this export, shown once. */
+  recoveryKey: string | null;
+};
+
+/** A local workspace restored from a backup, closed and ready to open. */
+export type RestoredWorkspace = {id: string; name: string};
 
 export class DeviceSessionError extends Error {
   constructor(readonly code: string, message: string) {
@@ -80,11 +94,28 @@ export type DeviceSessionClient = {
   openLocal(id: string): Promise<DeviceStatus>;
   /** Deletes a local workspace after the device's owner check, which the app asks for. */
   deleteLocal(id: string): Promise<DeviceStatus>;
+  /** After the owner check, offers an encrypted backup of the open local workspace through the export sheet. */
+  exportBackup(): Promise<ExportOutcome>;
+  /** After the owner check, offers the open local workspace's records as spreadsheets through the export sheet. */
+  exportReadable(): Promise<ExportOutcome>;
+  /** After the owner check, makes a new backup key and answers its recovery key, once. */
+  newRecoveryKey(): Promise<string>;
+  /**
+   * Restores a backup the member picks in the device's file picker, or, with `retry`, the one picked
+   * before. Answers null when the picker was cancelled.
+   */
+  restoreBackup(recoveryKey?: string, retry?: boolean): Promise<RestoredWorkspace | null>;
+  /** Forgets a backup picked for a restore that waits for its recovery key. */
+  forgetPickedBackup(): Promise<void>;
 };
 
 export const sessionPath = '/api/device/session';
 export const localPath = '/api/device/local';
 export const localPluginsPath = '/api/device/local/plugins';
+export const localBackupPath = '/api/device/local/backup';
+export const localExportPath = '/api/device/local/export';
+export const localRecoveryKeyPath = '/api/device/local/recovery-key';
+export const localRestorePath = '/api/device/local/restore';
 
 /** Whether the page runs inside the native device shell's own origin. */
 export function inDeviceShell(location?: Pick<Location, 'protocol' | 'hostname'>): boolean {
@@ -138,7 +169,7 @@ export function statusFromApi(body: ApiStatus): DeviceStatus {
   };
 }
 
-export function localListFromApi(body: {workspaces?: unknown; can_delete?: unknown; unavailable?: unknown}): LocalWorkspaceList {
+export function localListFromApi(body: {workspaces?: unknown; can_delete?: unknown; can_export?: unknown; unavailable?: unknown}): LocalWorkspaceList {
   const workspaces = Array.isArray(body.workspaces) ? body.workspaces as ApiLocal[] : [];
   return {
     workspaces: workspaces.flatMap(item => {
@@ -148,6 +179,7 @@ export function localListFromApi(body: {workspaces?: unknown; can_delete?: unkno
       return [{id, name, ownerName: text(item.owner_name) ?? '', createdAt: text(item.created_at) ?? '', openedAt: text(item.opened_at)}];
     }),
     canDelete: body.can_delete === true,
+    canExport: body.can_export === true,
     unavailable: text(body.unavailable),
   };
 }
@@ -162,6 +194,23 @@ function localPluginsFromApi(body: Record<string, unknown>): LocalPluginList {
     }),
     open: body.open === true,
   };
+}
+
+const outcomes: ExportOutcome['outcome'][] = ['shared', 'cancelled', 'unavailable'];
+
+export function exportOutcomeFromApi(body: Record<string, unknown>): ExportOutcome {
+  return {
+    outcome: outcomes.find(item => item === body.outcome) ?? 'unavailable',
+    detail: text(body.detail),
+    recoveryKey: text(body.recovery_key),
+  };
+}
+
+function restoredFromApi(body: Record<string, unknown>): RestoredWorkspace | null {
+  const restored = body.restored as Record<string, unknown> | null | undefined;
+  const id = text(restored?.id);
+  const name = text(restored?.name);
+  return id && name ? {id, name} : null;
 }
 
 export function createDeviceSessionClient(fetcher: typeof fetch = fetch): DeviceSessionClient {
@@ -184,5 +233,17 @@ export function createDeviceSessionClient(fetcher: typeof fetch = fetch): Device
     setLocalPlugins: async enabled => localPluginsFromApi(await call(localPluginsPath, {method: 'PUT', body: JSON.stringify({enabled})})),
     openLocal: async id => statusFromApi(await call(local(id), {method: 'POST'}) as ApiStatus),
     deleteLocal: async id => statusFromApi(await call(local(id), {method: 'DELETE'}) as ApiStatus),
+    exportBackup: async () => exportOutcomeFromApi(await call(localBackupPath, {method: 'POST'})),
+    exportReadable: async () => exportOutcomeFromApi(await call(localExportPath, {method: 'POST'})),
+    newRecoveryKey: async () => {
+      const key = text((await call(localRecoveryKeyPath, {method: 'POST'})).recovery_key);
+      if (!key) throw new DeviceSessionError('device.unavailable', 'The app could not do that. Try again.');
+      return key;
+    },
+    restoreBackup: async (recoveryKey, retry) => restoredFromApi(await call(localRestorePath, {
+      method: 'POST',
+      body: JSON.stringify({...(recoveryKey ? {recovery_key: recoveryKey} : {}), ...(retry ? {retry: true} : {})}),
+    })),
+    forgetPickedBackup: async () => { await call(localRestorePath, {method: 'DELETE'}); },
   };
 }

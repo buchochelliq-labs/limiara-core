@@ -1129,6 +1129,50 @@ backups need the same recovery key.
   | `local.backup_too_new` | A newer app made the backup. |
   | `local.backup_already_here` | The workspace is already on the device. |
 
+### Slice 2 as built
+
+- **Routes.** The shell answers them under `/api/device/local/`, beside
+  the others for local workspaces. The bridge does not, so no workspace
+  page can reach them.
+
+  | Route | What it does |
+  | --- | --- |
+  | `POST backup` | Owner check, then an encrypted backup offered through the export sheet. The first backup answers its recovery key. |
+  | `POST export` | Owner check, then the readable export offered through the export sheet. |
+  | `POST recovery-key` | Owner check, then a new backup key; answers its recovery key. |
+  | `POST restore` | The file picker, then a restore. With `{"retry": true, "recovery_key"}`, the backup picked before. |
+  | `DELETE restore` | Forgets a backup picked for a restore that waits for its key. |
+
+- **The owner check** names what is asked, then the workspace's name, so
+  no name can reword the prompt. Exporting as spreadsheets is confirmed
+  in the app first: the app says the file is not encrypted and cannot be
+  restored.
+- **The export sheet** is `UIActivityViewController`. The shell writes
+  each export into a new directory under the app's temporary directory,
+  `exports/`, and deletes that directory once the sheet closes, whatever
+  it answered. The temporary directory is not in device backups.
+  `exports/` has complete file protection, and is emptied when the app
+  starts. If it cannot be protected, exports are not offered.
+- **The file picker** is `UIDocumentPickerViewController`, which hands
+  over a copy in the app's container: `forOpeningContentTypes:asCopy:`
+  on iOS 14 and later, `.import` before. The shell restores the copy and
+  deletes it. The member's file is only read, which settles slice 1's
+  note that the copy was opened read-write. A copy waiting for its
+  recovery key is kept in the shell's memory, one at a time. It is
+  deleted when the restore succeeds or fails for another reason, when
+  another file is picked, or when the member cancels.
+- **The recovery key** reaches the app's own page once, in the answer to
+  the export that made it. It is answered even when the sheet was
+  cancelled, because the key is kept and later backups use it. The page
+  holds it only in memory, and nothing else is offered until the member
+  says it is kept. The shell never stores or logs it.
+- **Other platforms.** Android and the desktop have no file sheets yet.
+  There the list says `can_export: false`, the app offers neither, and
+  the routes answer `device.files_unavailable`.
+- **New error codes.** `device.files_unavailable` means the device cannot
+  show its file sheets, and `device.no_backup_picked` means a retry came
+  with no backup waiting.
+
 ## Tiered storage (2026-12-06)
 
 Proposed, to be built after the backup slices above: #330 is the object

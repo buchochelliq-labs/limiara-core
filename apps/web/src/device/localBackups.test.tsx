@@ -1,0 +1,190 @@
+// @vitest-environment happy-dom
+import {act} from 'react';
+import {createRoot, type Root} from 'react-dom/client';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {DeviceGate} from './DeviceGate';
+import {LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
+import {DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from './session';
+
+(globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
+
+const KEY = 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789';
+const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null};
+const localOpen: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'};
+const notebook = {id: 'l1', name: 'Notebook', ownerName: 'Ada', createdAt: '2026-12-01T09:00:00Z', openedAt: null};
+
+function actions(overrides: Partial<BackupActions> = {}): BackupActions & {calls: string[]} {
+  const calls: string[] = [];
+  return {
+    calls,
+    exportBackup: vi.fn(async () => { calls.push('backup'); return {outcome: 'shared' as const, detail: null, recoveryKey: calls.filter(call => call === 'backup').length === 1 ? KEY : null}; }),
+    exportReadable: vi.fn(async () => { calls.push('readable'); return {outcome: 'cancelled' as const, detail: null, recoveryKey: null}; }),
+    newRecoveryKey: vi.fn(async () => { calls.push('new_key'); return KEY; }),
+    restoreBackup: vi.fn(async () => null),
+    forgetPickedBackup: vi.fn(async () => undefined),
+    ...overrides,
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+const button = (text: string) => [...container.querySelectorAll('button')].find(item => item.textContent?.trim() === text);
+async function click(text: string) {
+  const found = button(text);
+  expect(found, `a button “${text}”`).toBeDefined();
+  await act(async () => { found?.dispatchEvent(new MouseEvent('click', {bubbles: true})); });
+}
+async function type(selector: string, value: string) {
+  const input = container.querySelector<HTMLInputElement>(selector);
+  expect(input).not.toBeNull();
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    setter?.call(input, value);
+    input?.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+}
+async function submit(selector: string) {
+  await act(async () => { container.querySelector(selector)?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
+}
+
+describe('a local workspace’s backups', () => {
+  it('shows the first backup’s recovery key once, until the member has kept it', async () => {
+    const device = actions();
+    await act(async () => root.render(<LocalBackups actions={device} canAsk onDone={() => undefined} />));
+    await click('Export a backup');
+    expect(container.textContent).toContain('The backup was saved.');
+    expect(container.querySelector('[aria-label="Recovery key"]')?.textContent).toBe(KEY);
+    // Nothing else is offered while the key is shown.
+    expect(button('Export a backup')).toBeUndefined();
+    await click('I have kept it');
+    expect(container.textContent).not.toContain(KEY);
+    await click('Export a backup');
+    expect(container.textContent).not.toContain(KEY);
+    expect(device.calls).toEqual(['backup', 'backup']);
+  });
+
+  it('asks before exporting readable spreadsheets, and before a new recovery key', async () => {
+    const device = actions();
+    await act(async () => root.render(<LocalBackups actions={device} canAsk onDone={() => undefined} />));
+    await click('Export as spreadsheets…');
+    expect(device.calls).toEqual([]);
+    expect(container.textContent).toContain('not encrypted');
+    await click('Keep');
+    expect(device.calls).toEqual([]);
+    await click('Export as spreadsheets…');
+    await click('Export');
+    expect(device.calls).toEqual(['readable']);
+    expect(container.textContent).toContain('Nothing was saved, and the app kept no copy.');
+
+    await click('Make a new recovery key…');
+    expect(container.textContent).toContain('Earlier backups still need the old one.');
+    await click('Make a new key');
+    expect(device.calls).toEqual(['readable', 'new_key']);
+    expect(container.querySelector('[aria-label="Recovery key"]')?.textContent).toBe(KEY);
+  });
+
+  it('says why nothing was exported', async () => {
+    const device = actions({exportBackup: async () => { throw new DeviceSessionError('device.owner_check_declined', 'nothing was done'); }});
+    await act(async () => root.render(<LocalBackups actions={device} canAsk onDone={() => undefined} />));
+    await click('Export a backup');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Nothing was done: the device’s owner check did not pass.');
+  });
+
+  it('offers no export without the device’s owner check', async () => {
+    await act(async () => root.render(<LocalBackups actions={actions()} canAsk={false} onDone={() => undefined} />));
+    expect(button('Export a backup')?.disabled).toBe(true);
+    expect(container.textContent).toContain('Exports need this device’s owner check');
+  });
+});
+
+describe('restoring a backup on the sign-in screen', () => {
+  it('asks for the recovery key when the device has no key, and keeps asking while it is wrong', async () => {
+    const restored = vi.fn();
+    let tries = 0;
+    const device = actions({
+      restoreBackup: vi.fn(async (key?: string, retry?: boolean) => {
+        tries += 1;
+        if (!retry) throw new DeviceSessionError('local.recovery_key_needed', 'enter the recovery key');
+        if (key !== KEY) throw new DeviceSessionError('local.backup_unreadable', 'wrong');
+        return {id: 'l1', name: 'Notebook'};
+      }),
+    });
+    await act(async () => root.render(<RestoreBackup actions={device} onRestored={restored} />));
+    await click('Restore from a backup');
+    expect(container.querySelector('#device-recovery-key')).not.toBeNull();
+    // Asked for, not refused: no error yet.
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    await submit('form');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Enter the recovery key.');
+    expect(tries).toBe(1);
+    await type('#device-recovery-key', 'WRONG');
+    await submit('form');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('The recovery key is wrong, or the file is not a backup.');
+    expect(container.querySelector('#device-recovery-key')).not.toBeNull();
+
+    await type('#device-recovery-key', KEY);
+    await submit('form');
+    expect(device.restoreBackup).toHaveBeenLastCalledWith(KEY, true);
+    expect(restored).toHaveBeenCalledWith({id: 'l1', name: 'Notebook'});
+    expect(container.textContent).toContain('Restored “Notebook”. Open it from the list.');
+    expect(container.querySelector('#device-recovery-key')).toBeNull();
+  });
+
+  it('forgets the picked backup when the member cancels', async () => {
+    const device = actions({restoreBackup: vi.fn(async () => { throw new DeviceSessionError('local.recovery_key_needed', 'enter it'); })});
+    await act(async () => root.render(<RestoreBackup actions={device} onRestored={() => undefined} />));
+    await click('Restore from a backup');
+    await click('Cancel');
+    expect(device.forgetPickedBackup).toHaveBeenCalledOnce();
+    expect(button('Restore from a backup')).toBeDefined();
+  });
+
+  it('ends the restore on any other refusal', async () => {
+    const device = actions({restoreBackup: vi.fn(async () => { throw new DeviceSessionError('local.backup_already_here', 'here'); })});
+    await act(async () => root.render(<RestoreBackup actions={device} onRestored={() => undefined} />));
+    await click('Restore from a backup');
+    expect(container.querySelector('#device-recovery-key')).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('This workspace is already on this device. Delete it first, then restore the backup.');
+  });
+});
+
+describe('backups in the app', () => {
+  function client(status: DeviceStatus, list: LocalWorkspaceList): DeviceSessionClient {
+    const answer = async () => status;
+    return {
+      status: answer, signIn: answer, openDemo: answer, signOut: answer, createLocal: answer, openLocal: answer, deleteLocal: answer,
+      localWorkspaces: async () => list,
+      localPlugins: async () => ({plugins: [], open: false}),
+      setLocalPlugins: async () => ({plugins: [], open: true}),
+      ...actions(),
+    };
+  }
+
+  it('offers Backups and restore only where the device has its file sheets', async () => {
+    const without: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null};
+    await act(async () => root.render(<DeviceGate client={client(localOpen, without)}><p>workspace</p></DeviceGate>));
+    expect(button('Backups')).toBeUndefined();
+    await act(async () => root.render(<DeviceGate key="signed-out" client={client(signedOut, without)}><p>workspace</p></DeviceGate>));
+    expect(button('Restore from a backup')).toBeUndefined();
+
+    const able: LocalWorkspaceList = {...without, canExport: true};
+    await act(async () => root.render(<DeviceGate key="open" client={client(localOpen, able)}><p>workspace</p></DeviceGate>));
+    await click('Backups');
+    expect(container.querySelector('#device-backups-title')).not.toBeNull();
+    await click('Done');
+    expect(container.querySelector('#device-backups-title')).toBeNull();
+    await act(async () => root.render(<DeviceGate key="restore" client={client(signedOut, able)}><p>workspace</p></DeviceGate>));
+    expect(button('Restore from a backup')).toBeDefined();
+  });
+});

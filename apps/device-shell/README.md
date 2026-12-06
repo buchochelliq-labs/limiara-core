@@ -135,8 +135,15 @@ iOS:
   the Settings app. The simulator has no mobile data and reports no
   battery state, so the network and charging settings can only be tested
   on a phone.
+- Backups: the open local workspace's Backups export an encrypted backup
+  or its records as spreadsheets through the system's export sheet, after
+  the owner check; "Restore from a backup" on the sign-in screen opens the
+  system's file picker. The export is written to the app's temporary
+  directory under complete protection and deleted once the sheet closes.
 - Minimum versions: the app targets iOS 14, the `device-system` plugin
-  iOS 13; every API it uses is older, so none needs an availability check.
+  iOS 13. The file picker's `UTType` initialiser is iOS 14, behind
+  `#available`, with the iOS 13 picker otherwise; every other API it uses
+  is older.
 
 The `testflight` workflow builds the app in release mode, signs it for App
 Store distribution and uploads it to TestFlight, on a manual run or an

@@ -26,6 +26,11 @@ function client(lists: LocalWorkspaceList[]): DeviceSessionClient & {reads: () =
     localWorkspaces: async () => lists[Math.min(reads++, lists.length - 1)]!,
     localPlugins: async () => ({plugins: carried.map(plugin => ({...plugin})), open: false}),
     setLocalPlugins: async () => ({plugins: [], open: true}),
+    exportBackup: async () => ({outcome: 'shared', detail: null, recoveryKey: null}),
+    exportReadable: async () => ({outcome: 'shared', detail: null, recoveryKey: null}),
+    newRecoveryKey: async () => 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789',
+    restoreBackup: async () => null,
+    forgetPickedBackup: async () => undefined,
   };
 }
 
@@ -50,8 +55,8 @@ function setVisibility(state: 'visible' | 'hidden') {
 
 describe('the sign-in screen after the phone unlocks (review P2)', () => {
   it('reads the local workspaces again, so recovered protection and a new passcode show', async () => {
-    const locked: LocalWorkspaceList = {workspaces: [notebook], canDelete: false, unavailable: 'this phone could not protect them; try again after unlocking it'};
-    const unlocked: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, unavailable: null};
+    const locked: LocalWorkspaceList = {workspaces: [notebook], canDelete: false, canExport: false, unavailable: 'this phone could not protect them; try again after unlocking it'};
+    const unlocked: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null};
     // The shell recovers only after its unlock check: the first read on
     // returning still sees the old state, the later one the new.
     const fake = client([locked, locked, unlocked]);
@@ -72,7 +77,7 @@ describe('the sign-in screen after the phone unlocks (review P2)', () => {
 
 describe('the device settings for local workspaces', () => {
   it('starts the create form with the name from settings', async () => {
-    const fake = client([{workspaces: [], canDelete: true, unavailable: null}]);
+    const fake = client([{workspaces: [], canDelete: true, canExport: false, unavailable: null}]);
     fake.status = async () => ({...signedOut, defaultOwnerName: 'Ada Lovelace'});
     await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p></DeviceGate>));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -85,7 +90,7 @@ describe('the device settings for local workspaces', () => {
 
   it('reminds there is no backup each time a local workspace opens, until dismissed', async () => {
     let phase: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'};
-    const fake = client([{workspaces: [notebook], canDelete: true, unavailable: null}]);
+    const fake = client([{workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}]);
     fake.status = async () => phase;
     fake.signOut = async () => { phase = signedOut; return phase; };
     fake.openLocal = async () => { phase = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'}; return phase; };
@@ -108,7 +113,7 @@ describe('the features of a local workspace', () => {
   const button = (label: string) => [...container.querySelectorAll('button')].find(item => item.textContent === label);
 
   it('starts a new workspace with every plugin, less the ones unticked', async () => {
-    const fake = client([{workspaces: [], canDelete: true, unavailable: null}]);
+    const fake = client([{workspaces: [], canDelete: true, canExport: false, unavailable: null}]);
     const created: unknown[][] = [];
     fake.createLocal = async (...args) => { created.push(args); return signedOut; };
     await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p></DeviceGate>));
@@ -134,7 +139,7 @@ describe('the features of a local workspace', () => {
 
   it('turns a feature on in the open workspace and tells the shell to read its navigation again', async () => {
     const open: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Tuga', member: 'Ada', localId: 'l1', remindNoBackup: false};
-    const fake = client([{workspaces: [notebook], canDelete: true, unavailable: null}]);
+    const fake = client([{workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}]);
     fake.status = async () => open;
     let state: LocalPluginList = {plugins: carried.map(plugin => ({...plugin, enabled: plugin.id !== 'platform.sales'})), open: true};
     fake.localPlugins = async () => state;

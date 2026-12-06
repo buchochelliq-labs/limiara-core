@@ -3,6 +3,7 @@
 //! deleted, every delete only after the phone's owner check passes.
 
 use async_trait::async_trait;
+use device_shell::backup::{Files, Picked, Shared};
 use device_shell::local::{OwnerCheck, OwnerVerdict};
 use device_shell::{Asset, Shell};
 use http::{Request, Response};
@@ -143,6 +144,7 @@ async fn local_workspaces_are_created_opened_and_closed_through_the_scheme() {
     let empty = json_body(&send(&shell, "GET", "/api/device/local", None).await);
     assert_eq!(empty["workspaces"], json!([]));
     assert_eq!(empty["can_delete"], false, "no owner check by default");
+    assert_eq!(empty["can_export"], false, "no file sheets by default");
     assert_eq!(empty["unavailable"], Value::Null);
 
     let id = create(&shell, "Notebook").await;
@@ -574,4 +576,269 @@ async fn plugins_are_chosen_at_creation_and_changed_while_open() {
     for id in ["platform.sales", "platform.contacts", "platform.activities"] {
         assert_eq!(enabled(&listed, id), Some(json!(true)), "{id}");
     }
+}
+
+/// The platform's file sheets, scripted: a shared file is copied out, as
+/// "Save to Files" would, and a pick hands over a copy of a file chosen.
+struct Sheets {
+    /// Where shared files land, as the member's Files would hold them.
+    saved: std::path::PathBuf,
+    /// What the sheet answers: share, cancel, or fail.
+    share: Mutex<&'static str>,
+    shared: Mutex<Vec<std::path::PathBuf>>,
+    /// The file the picker hands a copy of; `None` cancels.
+    pick: Mutex<Option<std::path::PathBuf>>,
+    /// Where the picker's copies go, as iOS puts them in the app's container.
+    inbox: std::path::PathBuf,
+}
+
+impl Sheets {
+    fn new(directory: &std::path::Path) -> Arc<Self> {
+        let saved = directory.join("saved");
+        let inbox = directory.join("inbox");
+        std::fs::create_dir_all(&saved).expect("saved");
+        std::fs::create_dir_all(&inbox).expect("inbox");
+        Arc::new(Self {
+            saved,
+            share: Mutex::new("shared"),
+            shared: Mutex::new(Vec::new()),
+            pick: Mutex::new(None),
+            inbox,
+        })
+    }
+
+    fn shared(&self) -> Vec<std::path::PathBuf> {
+        self.shared.lock().expect("shared").clone()
+    }
+
+    fn inbox_files(&self) -> usize {
+        std::fs::read_dir(&self.inbox).expect("inbox").count()
+    }
+}
+
+#[async_trait]
+impl Files for Sheets {
+    fn available(&self) -> bool {
+        true
+    }
+
+    async fn share(&self, path: &std::path::Path) -> Shared {
+        let answer = *self.share.lock().expect("share");
+        match answer {
+            "shared" => {
+                let name = path.file_name().expect("a file name");
+                let kept = self.saved.join(name);
+                std::fs::copy(path, &kept).expect("save");
+                self.shared.lock().expect("shared").push(kept);
+                Shared::Shared
+            }
+            "cancelled" => Shared::Cancelled,
+            _ => Shared::Unavailable("the sheet failed".into()),
+        }
+    }
+
+    async fn pick(&self) -> Picked {
+        match self.pick.lock().expect("pick").clone() {
+            Some(original) => {
+                let copy = self.inbox.join(original.file_name().expect("a file name"));
+                std::fs::copy(&original, &copy).expect("copy");
+                Picked::File(copy)
+            }
+            None => Picked::Cancelled,
+        }
+    }
+}
+
+fn scratch_files(scratch: &std::path::Path) -> usize {
+    std::fs::read_dir(scratch)
+        .map(|entries| entries.count())
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn a_backup_is_offered_after_the_owner_check_and_restores_with_its_recovery_key() {
+    let directory = tempfile::tempdir().expect("dir");
+    let owner = Scripted::new(OwnerVerdict::Declined);
+    let sheets = Sheets::new(directory.path());
+    let scratch = directory.path().join("scratch");
+    let shell = shell(directory.path())
+        .with_owner_check(owner.clone())
+        .with_files(sheets.clone(), scratch.clone());
+    let id = create(&shell, "Notebook").await;
+
+    // Declined: nothing is made or offered.
+    let declined = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(declined.status(), 403);
+    assert_eq!(json_body(&declined)["code"], "device.owner_check_declined");
+    assert!(sheets.shared().is_empty());
+    assert!(
+        owner.asked()[0].ends_with(": Notebook"),
+        "{:?}",
+        owner.asked()
+    );
+
+    // Passed: the first backup answers its recovery key, once.
+    owner.answer(OwnerVerdict::Passed);
+    let first = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(first.status(), 200, "{}", json_body(&first));
+    let first = json_body(&first);
+    assert_eq!(first["outcome"], "shared");
+    let recovery_key = first["recovery_key"]
+        .as_str()
+        .expect("recovery key")
+        .to_owned();
+    assert_eq!(scratch_files(&scratch), 0, "the app keeps no copy");
+    let second = json_body(&send(&shell, "POST", "/api/device/local/backup", None).await);
+    assert_eq!(second["outcome"], "shared");
+    assert_eq!(second["recovery_key"], Value::Null);
+    let backup = sheets.shared()[0].clone();
+    assert!(backup
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".workspace-backup") && !name.contains("Notebook")));
+
+    // Deleted, the device no longer holds the key.
+    let deleted = send(&shell, "DELETE", &format!("/api/device/local/{id}"), None).await;
+    assert_eq!(deleted.status(), 200);
+
+    // The picker's copy is restored once the recovery key is given.
+    *sheets.pick.lock().expect("pick") = Some(backup.clone());
+    let needed = send(&shell, "POST", "/api/device/local/restore", Some(json!({}))).await;
+    assert_eq!(needed.status(), 422);
+    assert_eq!(json_body(&needed)["code"], "local.recovery_key_needed");
+    assert_eq!(sheets.inbox_files(), 1, "kept for the key");
+    let wrong = send(
+        &shell,
+        "POST",
+        "/api/device/local/restore",
+        Some(json!({"retry": true, "recovery_key": "0000-0000-0000-0000-0000-0000-0000-0000"})),
+    )
+    .await;
+    assert_eq!(wrong.status(), 422);
+    assert_eq!(json_body(&wrong)["code"], "local.backup_unreadable");
+    let restored = send(
+        &shell,
+        "POST",
+        "/api/device/local/restore",
+        Some(json!({"retry": true, "recovery_key": recovery_key})),
+    )
+    .await;
+    assert_eq!(restored.status(), 200, "{}", json_body(&restored));
+    let restored = json_body(&restored);
+    assert_eq!(restored["restored"]["id"], id.as_str());
+    assert_eq!(restored["restored"]["name"], "Notebook");
+    assert_eq!(sheets.inbox_files(), 0, "the copy is deleted");
+    let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+    assert_eq!(list["workspaces"][0]["id"], id.as_str());
+    assert_eq!(list["can_export"], true);
+
+    // The member's file is only read.
+    assert!(backup.exists());
+
+    // Restoring it again: the workspace is already here, and the copy goes.
+    let again = send(
+        &shell,
+        "POST",
+        "/api/device/local/restore",
+        Some(json!({"recovery_key": recovery_key})),
+    )
+    .await;
+    assert_eq!(again.status(), 409);
+    assert_eq!(json_body(&again)["code"], "local.backup_already_here");
+    assert_eq!(sheets.inbox_files(), 0);
+    let nothing = send(
+        &shell,
+        "POST",
+        "/api/device/local/restore",
+        Some(json!({"retry": true})),
+    )
+    .await;
+    assert_eq!(nothing.status(), 409);
+    assert_eq!(json_body(&nothing)["code"], "device.no_backup_picked");
+}
+
+#[tokio::test]
+async fn a_readable_export_and_a_new_recovery_key_need_the_owner_check() {
+    let directory = tempfile::tempdir().expect("dir");
+    let owner = Scripted::new(OwnerVerdict::Passed);
+    let sheets = Sheets::new(directory.path());
+    let scratch = directory.path().join("scratch");
+    let shell = shell(directory.path())
+        .with_owner_check(owner.clone())
+        .with_files(sheets.clone(), scratch.clone());
+    create(&shell, "Notebook").await;
+
+    let exported = send(&shell, "POST", "/api/device/local/export", None).await;
+    assert_eq!(exported.status(), 200, "{}", json_body(&exported));
+    assert_eq!(json_body(&exported)["recovery_key"], Value::Null);
+    let zip = sheets.shared()[0].clone();
+    assert_eq!(zip.extension().and_then(|ext| ext.to_str()), Some("zip"));
+    assert_eq!(scratch_files(&scratch), 0);
+
+    // Cancelled or failing, the sheet leaves no copy either.
+    *sheets.share.lock().expect("share") = "cancelled";
+    let cancelled = json_body(&send(&shell, "POST", "/api/device/local/export", None).await);
+    assert_eq!(cancelled["outcome"], "cancelled");
+    *sheets.share.lock().expect("share") = "failed";
+    let failed = json_body(&send(&shell, "POST", "/api/device/local/backup", None).await);
+    assert_eq!(failed["outcome"], "unavailable");
+    // The key the failed sheet's backup made is still answered.
+    assert!(failed["recovery_key"].is_string());
+    assert_eq!(scratch_files(&scratch), 0);
+
+    let key = send(&shell, "POST", "/api/device/local/recovery-key", None).await;
+    assert_eq!(key.status(), 200);
+    let key = json_body(&key)["recovery_key"]
+        .as_str()
+        .expect("key")
+        .to_owned();
+    assert_eq!(key.len(), 39, "eight groups of four");
+    assert_eq!(owner.asked().len(), 4);
+
+    owner.answer(OwnerVerdict::Declined);
+    let refused = send(&shell, "POST", "/api/device/local/recovery-key", None).await;
+    assert_eq!(refused.status(), 403);
+
+    // Closed, there is nothing to export, and nothing is asked.
+    owner.answer(OwnerVerdict::Passed);
+    send(&shell, "DELETE", "/api/device/session", None).await;
+    let asked = owner.asked().len();
+    let closed = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(closed.status(), 409);
+    assert_eq!(json_body(&closed)["code"], "local.not_open");
+    assert_eq!(owner.asked().len(), asked);
+
+    // A cancelled pick restores nothing.
+    let cancelled = send(&shell, "POST", "/api/device/local/restore", Some(json!({}))).await;
+    assert_eq!(cancelled.status(), 200);
+    assert_eq!(json_body(&cancelled)["restored"], Value::Null);
+}
+
+#[tokio::test]
+async fn without_file_sheets_nothing_is_exported_or_asked() {
+    let directory = tempfile::tempdir().expect("dir");
+    let owner = Scripted::new(OwnerVerdict::Passed);
+    let shell = shell(directory.path()).with_owner_check(owner.clone());
+    create(&shell, "Notebook").await;
+    for route in ["backup", "export"] {
+        let refused = send(&shell, "POST", &format!("/api/device/local/{route}"), None).await;
+        assert_eq!(refused.status(), 503);
+        assert_eq!(json_body(&refused)["code"], "device.files_unavailable");
+    }
+    send(&shell, "DELETE", "/api/device/session", None).await;
+    let refused = send(&shell, "POST", "/api/device/local/restore", Some(json!({}))).await;
+    assert_eq!(refused.status(), 503);
+    assert!(owner.asked().is_empty());
+}
+
+#[test]
+fn an_earlier_runs_exports_are_deleted_at_start() {
+    let directory = tempfile::tempdir().expect("dir");
+    let scratch = directory.path().join("scratch");
+    std::fs::create_dir_all(scratch.join("left")).expect("dir");
+    std::fs::write(scratch.join("left/export.zip"), "readable").expect("write");
+    std::fs::write(scratch.join("stray.zip"), "readable").expect("write");
+    let _shell = shell(directory.path()).with_files(Sheets::new(directory.path()), scratch.clone());
+    assert!(scratch.is_dir(), "the directory, and its protection, stay");
+    assert_eq!(scratch_files(&scratch), 0);
 }

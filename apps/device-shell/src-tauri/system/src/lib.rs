@@ -3,7 +3,10 @@
 //!
 //! On iOS the Swift half (`ios/`):
 //! - asks for the owner check (Face ID, Touch ID or the passcode, through
-//!   `LAContext`), which every local workspace delete passes first;
+//!   `LAContext`), which every local workspace delete and export passes
+//!   first;
+//! - shows the export sheet and the file picker, for a local workspace's
+//!   manual exports and restore (`FileSheets.swift`);
 //! - gives a directory complete file protection, so its files cannot be
 //!   read while the phone is locked;
 //! - reports, through [`System::next`], whether the network is metered,
@@ -108,6 +111,25 @@ pub enum OwnerCheck {
     Unavailable {
         message: String,
     },
+}
+
+/// What the export sheet answered.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Shared {
+    Shared,
+    Cancelled,
+    Unavailable { message: String },
+}
+
+/// What the file picker answered: `path` is the picker's copy in the
+/// app's container.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Picked {
+    Picked { path: String },
+    Cancelled,
+    Unavailable { message: String },
 }
 
 /// The diagnostics the Settings app shows.
@@ -250,7 +272,10 @@ type Done = serde::de::IgnoredAny;
 
 #[cfg(target_os = "ios")]
 mod ios {
-    use super::{Diagnostics, Done, EnergyReport, Event, OwnerCheck, Preferences, SystemError};
+    use super::{
+        Diagnostics, Done, EnergyReport, Event, OwnerCheck, Picked, Preferences, Shared,
+        SystemError,
+    };
     use serde::{Deserialize, Serialize};
     use tauri::Runtime;
 
@@ -325,6 +350,21 @@ mod ios {
             self.0
                 .run_mobile_plugin::<Done>("protect", Path { path })
                 .map(|_| ())
+                .map_err(failed)
+        }
+
+        /// Offers the file at `path` through the system's export sheet,
+        /// and answers once the member closes it.
+        pub fn share(&self, path: &str) -> Result<Shared, SystemError> {
+            self.0
+                .run_mobile_plugin::<Shared>("share", Path { path })
+                .map_err(failed)
+        }
+
+        /// Asks the member to pick a file through the system's picker.
+        pub fn pick_file(&self) -> Result<Picked, SystemError> {
+            self.0
+                .run_mobile_plugin::<Picked>("pickFile", ())
                 .map_err(failed)
         }
 
@@ -412,6 +452,33 @@ mod tests {
     fn an_empty_answer_reads_as_done() {
         assert!(serde_json::from_value::<Done>(serde_json::Value::Null).is_ok());
         assert!(serde_json::from_value::<Done>(serde_json::json!({})).is_ok());
+    }
+
+    #[test]
+    fn the_file_sheets_answers_read_as_outcomes() {
+        assert_eq!(
+            serde_json::from_value::<Shared>(json!({"outcome": "shared"})).ok(),
+            Some(Shared::Shared)
+        );
+        assert_eq!(
+            serde_json::from_value::<Shared>(json!({"outcome": "unavailable", "message": "no"}))
+                .ok(),
+            Some(Shared::Unavailable {
+                message: "no".into()
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<Picked>(json!({"outcome": "picked", "path": "/tmp/a"})).ok(),
+            Some(Picked::Picked {
+                path: "/tmp/a".into()
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<Picked>(json!({"outcome": "cancelled"})).ok(),
+            Some(Picked::Cancelled)
+        );
+        // Anything else is not a pick.
+        assert!(serde_json::from_value::<Picked>(json!({"outcome": "picked"})).is_err());
     }
 
     #[test]
