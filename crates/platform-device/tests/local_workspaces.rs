@@ -781,3 +781,222 @@ async fn local_workspace_actions_and_locking_are_marked() {
         assert!(marks.contains(&(false, name)), "{name} was not ended");
     }
 }
+
+/// What the open workspace's navigation lists, by id.
+async fn navigation(controller: &Controller, workspace: Uuid) -> Vec<String> {
+    let (status, ui) = call(
+        controller,
+        "GET",
+        &format!("/api/v1/workspaces/{workspace}/ui/contributions"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{ui}");
+    ui["navigation"]
+        .as_array()
+        .expect("navigation")
+        .iter()
+        .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn every_plugin() -> Vec<String> {
+    ["platform.sales", "platform.contacts", "platform.activities"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+#[tokio::test]
+async fn a_local_workspace_starts_with_the_plugins_chosen() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local_with("Tuga", "Ada", &every_plugin())
+        .await
+        .expect("created");
+    let nav = navigation(&controller, created.id).await;
+    for object in [
+        "objects.platform.sales:lead",
+        "objects.platform.sales:opportunity",
+        "objects.platform.contacts:person",
+        "objects.platform.contacts:organisation",
+        "objects.platform.activities:task",
+        "objects.platform.activities:event",
+    ] {
+        assert!(
+            nav.contains(&object.to_owned()),
+            "{object} missing from {nav:?}"
+        );
+    }
+    let plugins = controller.local_plugins().await.expect("plugins");
+    assert!(plugins.iter().all(|plugin| plugin.enabled), "{plugins:?}");
+
+    // Their records go through the bridge's engine routes, as the owner.
+    let base = format!("/api/v1/workspaces/{}", created.id);
+    let (status, person) = call(
+        &controller,
+        "POST",
+        &format!("{base}/objects/platform.contacts:person/records"),
+        Some(json!({
+            "platform.contacts:first_name": "Grace",
+            "platform.contacts:last_name": "Hopper",
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{person}");
+    assert_eq!(person["name"], "Grace Hopper");
+    let (status, lead) = call(
+        &controller,
+        "POST",
+        &format!("{base}/objects/platform.sales:lead/records"),
+        Some(json!({"name": "Acme renewal"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{lead}");
+
+    // Activities, installed last, relates tasks to the others' objects.
+    let (status, task) = call(
+        &controller,
+        "GET",
+        &format!("{base}/objects/platform.activities:task"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{task}");
+    let allowed = |field: &str| -> Vec<String> {
+        task["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .find(|candidate| candidate["api_name"] == field)
+            .and_then(|found| found["reference_objects"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|target| target.as_str().map(str::to_owned))
+            .collect()
+    };
+    let related = allowed("platform.activities:related_to");
+    for target in [
+        "platform.sales:opportunity",
+        "platform.contacts:person",
+        "platform.contacts:organisation",
+    ] {
+        assert!(
+            related.contains(&target.to_owned()),
+            "{target} not in {related:?}"
+        );
+    }
+    let who = allowed("platform.activities:who");
+    for target in ["platform.sales:lead", "platform.contacts:person"] {
+        assert!(who.contains(&target.to_owned()), "{target} not in {who:?}");
+    }
+    controller.close_local().await;
+}
+
+#[tokio::test]
+async fn plugins_are_enabled_and_disabled_in_the_open_workspace() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Tuga", "Ada")
+        .await
+        .expect("created");
+    assert!(navigation(&controller, created.id).await.is_empty());
+    assert!(controller
+        .local_plugins()
+        .await
+        .expect("plugins")
+        .iter()
+        .all(|plugin| !plugin.enabled));
+
+    controller
+        .set_local_plugins(&[("platform.sales".to_owned(), true)])
+        .await
+        .expect("enabled");
+    assert!(navigation(&controller, created.id)
+        .await
+        .contains(&"objects.platform.sales:lead".to_owned()));
+    let base = format!("/api/v1/workspaces/{}", created.id);
+    let (status, lead) = call(
+        &controller,
+        "POST",
+        &format!("{base}/objects/platform.sales:lead/records"),
+        Some(json!({"name": "Acme renewal"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{lead}");
+    let lead = lead["id"].as_str().expect("id").to_owned();
+
+    // Disabling keeps the records, out of service.
+    controller
+        .set_local_plugins(&[("platform.sales".to_owned(), false)])
+        .await
+        .expect("disabled");
+    assert!(!navigation(&controller, created.id)
+        .await
+        .contains(&"objects.platform.sales:lead".to_owned()));
+    let path = format!("{base}/objects/platform.sales:lead/records/{lead}");
+    assert_eq!(call(&controller, "GET", &path, None).await.0, 404);
+
+    // Enabling again brings them back, also after a restart.
+    controller
+        .set_local_plugins(&[("platform.sales".to_owned(), true)])
+        .await
+        .expect("enabled again");
+    controller.close_local().await;
+    drop(controller);
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("opened");
+    let (status, record) = call(&controller, "GET", &path, None).await;
+    assert_eq!(status, 200, "{record}");
+    assert_eq!(record["name"], "Acme renewal");
+    let sales = controller
+        .local_plugins()
+        .await
+        .expect("plugins")
+        .into_iter()
+        .find(|plugin| plugin.id == "platform.sales")
+        .expect("sales");
+    assert!(sales.enabled);
+    controller.close_local().await;
+}
+
+#[tokio::test]
+async fn only_carried_plugins_and_only_an_open_workspace() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    assert!(matches!(
+        controller
+            .create_local_with("Tuga", "Ada", &["example.elsewhere".to_owned()])
+            .await,
+        Err(LocalError::UnknownPlugin)
+    ));
+    // Nothing was made.
+    assert!(controller
+        .local_workspaces()
+        .await
+        .expect("list")
+        .is_empty());
+    assert!(phone.local_keys.is_empty());
+    assert!(matches!(
+        controller.local_plugins().await,
+        Err(LocalError::NotOpen)
+    ));
+    assert!(matches!(
+        controller
+            .set_local_plugins(&[("platform.sales".to_owned(), true)])
+            .await,
+        Err(LocalError::NotOpen)
+    ));
+    controller
+        .create_local("Tuga", "Ada")
+        .await
+        .expect("created");
+    assert!(matches!(
+        controller
+            .set_local_plugins(&[("example.elsewhere".to_owned(), true)])
+            .await,
+        Err(LocalError::UnknownPlugin)
+    ));
+    controller.close_local().await;
+}

@@ -45,6 +45,7 @@ pub mod assistant;
 pub mod capabilities;
 pub mod feed;
 pub mod marks;
+pub mod plugins;
 pub mod route;
 
 use async_trait::async_trait;
@@ -618,6 +619,7 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
             permissions
                 .retain(|permission| permission != platform_objects::REPORTS_MANAGE_PERMISSION);
             navigation.retain(|entry| entry["id"] != "reports");
+            navigation.extend(device_navigation(&host, &navigation).await);
         }
     }
     permissions.sort();
@@ -639,6 +641,44 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     }
     Json(contributions)
 }
+
+/// Objects a plugin keeps out of navigation because, on a server, its own
+/// pages serve them (Contacts, until ADR 0035 slice 6 moves those pages to
+/// the engine's). A local workspace has no plugin pages, so the engine's
+/// record pages serve them and the device lists them, after the objects
+/// the engine lists. Their definitions are unchanged: the entry is only
+/// offered when the owner can read the object, and the engine decides
+/// every request as for any other object.
+const DEVICE_NAVIGATION: [&str; 2] = ["platform.contacts:person", "platform.contacts:organisation"];
+
+async fn device_navigation(host: &DeviceHost, listed: &[Value]) -> Vec<Value> {
+    let Ok(objects) = host.engine().list_objects().await else {
+        return Vec::new();
+    };
+    DEVICE_NAVIGATION
+        .iter()
+        .enumerate()
+        .filter_map(|(position, api_name)| {
+            let id = format!("objects.{api_name}");
+            if listed.iter().any(|entry| entry["id"] == id.as_str()) {
+                return None;
+            }
+            let (object, _) = objects
+                .iter()
+                .find(|(object, access)| object.api_name == *api_name && access.read)?;
+            Some(json!({
+                "id": id,
+                "label": object.plural_label,
+                "route": format!("/o/{api_name}"),
+                "icon": "cube",
+                "order": DEVICE_NAVIGATION_ORDER + i32::try_from(position).unwrap_or(0),
+            }))
+        })
+        .collect()
+}
+
+/// After the objects the engine lists (from 1000) and before reports (5000).
+const DEVICE_NAVIGATION_ORDER: i32 = 4000;
 
 /// `POST .../ui/route`: the route the web shell now shows (ADR 0034 §9).
 /// The message is untrusted: only its shape is accepted, its object must

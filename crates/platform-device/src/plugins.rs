@@ -1,0 +1,160 @@
+//! The first-party plugins a local workspace can enable (ADR 0024,
+//! "Standalone workspaces", later slice 1).
+//!
+//! A local workspace has no plugin registry: the app carries these
+//! manifests, and a plugin is enabled when its objects are in service in
+//! the workspace's file. Only manifest-declared engine objects come to the
+//! device; a plugin's own routes, worker and migrations do not, and the
+//! bridge's allow-list is unchanged, so a plugin's records go through the
+//! same engine routes, checks and evidence as the workspace's own objects.
+
+use platform_objects::{MutationContext, ObjectCaller, ObjectError, ObjectService, ObjectStore};
+use plugin_contract::Manifest;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// The plugins a local workspace can enable, in the order they are
+/// installed: those another plugin optionally uses come first, so its
+/// fields allow their objects as soon as both are in service.
+const BUNDLED: [&str; 3] = [
+    include_str!("../../../plugins/sales/plugin.toml"),
+    include_str!("../../../plugins/contacts/plugin.toml"),
+    include_str!("../../../plugins/activities/plugin.toml"),
+];
+
+/// A plugin the app carries, and whether the open workspace has it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LocalPlugin {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+}
+
+/// The carried manifests, in installation order. They are part of the app,
+/// so one that does not parse is a build mistake, which a test catches.
+fn manifests() -> Vec<Manifest> {
+    BUNDLED
+        .iter()
+        .filter_map(|text| Manifest::parse_toml(text).ok())
+        .collect()
+}
+
+/// The ids of the plugins a local workspace can enable.
+pub fn bundled_ids() -> Vec<String> {
+    manifests()
+        .into_iter()
+        .map(|manifest| manifest.id)
+        .collect()
+}
+
+fn installer(
+    store: &Arc<dyn ObjectStore>,
+    workspace: Uuid,
+    owner: Uuid,
+    plugin: &str,
+) -> ObjectService {
+    ObjectService::new(
+        store.clone(),
+        ObjectCaller::plugin_installer(workspace, owner, plugin),
+    )
+    .with_client_ids()
+}
+
+/// Every carried plugin, with whether it is enabled in the workspace.
+pub async fn list(
+    store: &Arc<dyn ObjectStore>,
+    workspace: Uuid,
+    owner: Uuid,
+) -> Result<Vec<LocalPlugin>, ObjectError> {
+    let mut plugins = Vec::new();
+    for manifest in manifests() {
+        let enabled = installer(store, workspace, owner, &manifest.id)
+            .plugin_objects_in_service(&manifest.id)
+            .await?;
+        plugins.push(LocalPlugin {
+            id: manifest.id,
+            name: manifest.name,
+            description: manifest.description,
+            enabled,
+        });
+    }
+    Ok(plugins)
+}
+
+/// Enables or disables carried plugins in the workspace, in installation
+/// order whatever order `changes` names them in. Enabling installs or
+/// upgrades the plugin's objects, wakes those its manifest marks dormant
+/// (a local workspace has no earlier data for them to wait for) and brings
+/// them into service; disabling takes them out of service, keeping their
+/// records. Both are idempotent. `None` for a plugin the app does not carry.
+pub async fn set(
+    store: &Arc<dyn ObjectStore>,
+    workspace: Uuid,
+    owner: Uuid,
+    changes: &[(String, bool)],
+) -> Result<Option<()>, ObjectError> {
+    let manifests = manifests();
+    if changes
+        .iter()
+        .any(|(id, _)| !manifests.iter().any(|manifest| &manifest.id == id))
+    {
+        return Ok(None);
+    }
+    for manifest in &manifests {
+        let Some((_, enabled)) = changes.iter().find(|(id, _)| *id == manifest.id) else {
+            continue;
+        };
+        let engine = installer(store, workspace, owner, &manifest.id);
+        let context = MutationContext::new(Uuid::now_v7());
+        if *enabled {
+            engine.install_plugin_objects(manifest, context).await?;
+            engine.resume_plugin_objects(&manifest.id, context).await?;
+            let dormant: Vec<String> = manifest
+                .objects
+                .iter()
+                .filter(|object| object.dormant)
+                .map(|object| format!("{}:{}", manifest.id, object.name))
+                .collect();
+            if !dormant.is_empty() {
+                let names: Vec<&str> = dormant.iter().map(String::as_str).collect();
+                engine
+                    .wake_plugin_objects(&manifest.id, &names, context)
+                    .await?;
+            }
+        } else {
+            engine.suspend_plugin_objects(&manifest.id, context).await?;
+        }
+    }
+    Ok(Some(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_carried_manifest_parses_and_declares_objects() {
+        assert_eq!(manifests().len(), BUNDLED.len());
+        for manifest in manifests() {
+            assert!(
+                !manifest.objects.is_empty(),
+                "{} declares no objects",
+                manifest.id
+            );
+        }
+    }
+
+    #[test]
+    fn plugins_another_uses_are_installed_first() {
+        let ids = bundled_ids();
+        let position = |id: &str| ids.iter().position(|known| known == id);
+        for manifest in manifests() {
+            for dependency in manifest.optional_dependencies.keys() {
+                if let (Some(used), Some(user)) = (position(dependency), position(&manifest.id)) {
+                    assert!(used < user, "{dependency} must come before {}", manifest.id);
+                }
+            }
+        }
+    }
+}
