@@ -668,6 +668,18 @@ impl ObjectService {
         Ok(())
     }
 
+    /// Whether any object the plugin owns is in service in the caller's
+    /// workspace: what a host without a plugin registry, such as a local
+    /// workspace on a device, reads as the plugin being enabled. Only a
+    /// plugin installer for `plugin_id` may.
+    pub async fn plugin_objects_in_service(&self, plugin_id: &str) -> Result<bool, ObjectError> {
+        self.require_installer(plugin_id)?;
+        let mut tx = self.begin().await?;
+        let owned = tx.objects_owned_by(plugin_id).await?;
+        tx.commit().await?;
+        Ok(owned.iter().any(|object| !object.suspended))
+    }
+
     /// Takes the plugin's objects out of service in the caller's workspace,
     /// keeping their definitions, records and permissions. Only a plugin
     /// installer for `plugin_id` may. Returns the objects it suspended.

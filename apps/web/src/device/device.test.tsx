@@ -166,4 +166,15 @@ describe('device sign-in', () => {
     await expect(createDeviceSessionClient(respond(403, {code: 'device.owner_check_declined', detail: 'kept'})).deleteLocal('l1'))
       .rejects.toEqual(new DeviceSessionError('device.owner_check_declined', 'kept'));
   });
+
+  it('chooses and changes a local workspace’s plugins through the shell', async () => {
+    const created = respond(200, {phase: 'local', local_id: 'l1'});
+    await createDeviceSessionClient(created).createLocal('Tuga', 'Ada', ['platform.sales']);
+    expect(created).toHaveBeenCalledWith('/api/device/local', expect.objectContaining({body: JSON.stringify({name: 'Tuga', owner_name: 'Ada', plugins: ['platform.sales']})}));
+    const listed = respond(200, {plugins: [{id: 'platform.sales', name: 'Sales', description: 'Leads.', enabled: true}, {name: 'no id'}], open: true});
+    const client = createDeviceSessionClient(listed);
+    expect(await client.localPlugins()).toEqual({plugins: [{id: 'platform.sales', name: 'Sales', description: 'Leads.', enabled: true}], open: true});
+    await client.setLocalPlugins({'platform.sales': false});
+    expect(listed).toHaveBeenCalledWith('/api/device/local/plugins', expect.objectContaining({method: 'PUT', body: JSON.stringify({enabled: {'platform.sales': false}})}));
+  });
 });
