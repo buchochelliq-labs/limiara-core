@@ -949,10 +949,10 @@ the provider uploads whole.
 - "Make a new recovery key" replaces the backup key for later backups.
   Earlier backups still need the old recovery key.
 - **iCloud Keychain** is a switch in the app's Settings, off by default.
-  When it is on, the backup key is stored as a synchronizable keychain
-  item. The member's other Apple devices on the same Apple account can
+  When it is on, the backup key is stored as a keychain item that iCloud
+  Keychain syncs. The member's other Apple devices on the same Apple account can
   then restore without typing the recovery key, found by the key id in
-  the file name. Turning it off deletes the synchronizable copy.
+  the file name. Turning it off deletes the synced copy.
 - The workspace file's own key never leaves the device, as before.
 
 ### Restore
