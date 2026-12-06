@@ -11,7 +11,7 @@ This roadmap is the active delivery guide for Limiara maintainers and contributo
 
 Design documents, interfaces, SQL test plans, and proof-of-concept routes are identified as such. They do not count as shipped end-to-end behaviour.
 
-Actionable work is tracked in the [roadmap implementation issue index](https://github.com/buchochelliq-labs/limiara-core/issues/61). Oversized roadmap bullets are split there into bounded issues with dependencies and acceptance criteria.
+This page is the roadmap's index: each bullet links the GitHub issues that track its work, and each issue carries its own dependencies and acceptance criteria. Work done before the move to this repository is cited as "archived issue N"; those issues were closed in the archived repository and were not carried over.
 
 ## Roadmap principles
 
@@ -58,19 +58,19 @@ Actionable work is tracked in the [roadmap implementation issue index](https://g
 ### Current boundaries after Gate 1 and early Gate 2
 
 - Contacts persistence, core API behaviour, route/service permission
-  enforcement, and atomic domain/audit/outbox writes are delivered for issues
-  #23-#29. At-least-once JetStream publication is delivered for issue #30, and
-  the forced-RLS transactional inbox pattern is delivered for issue #31.
-  Activation governs API/UI (#188) and worker consumers and jobs (#189).
+  enforcement, and atomic domain/audit/outbox writes are delivered for archived issues
+  23-29. At-least-once JetStream publication is delivered for archived issue 30, and
+  the forced-RLS transactional inbox pattern is delivered for archived issue 31.
+  Activation governs API/UI (archived issue 188) and worker consumers and jobs (archived issue 189).
   Contacts contributes the first real ones: an activity-timeline consumer
   (exposed at `GET .../activity`) and an expired-cursor cleanup job.
   `scripts/test-plugin-lifecycle-acceptance.sh` proves the enable → disable →
   re-enable journey across API, OData, UI navigation and deep links, the
-  consumer, and the job on the production binaries (#190). Page and resource
+  consumer, and the job on the production binaries (archived issue 190). Page and resource
   metadata are delivered from a durable per-workspace snapshot: compiled-in,
   manifest-verified plugin UI plus published customisations
   ([metadata delivery](../architecture/metadata-delivery.md)). The web image serves the shell same-origin with
-  the API and supports deep links (`infra/web/default.conf.template`, #263).
+  the API and supports deep links (`infra/web/default.conf.template`, archived issue 263).
   The acceptance harness runs the binaries without containers and supplies an
   equivalent proxy. A transaction-local plugin
   execution context, enforced by restrictive RLS, separates plugins inside the
@@ -81,10 +81,10 @@ Actionable work is tracked in the [roadmap implementation issue index](https://g
   component; external service plugins remain protocol-only.
 - The React application has a responsive, metadata-driven shell. The people
   directory, person record, and person create/edit/archive workflows read and
-  write the Contacts API (issue #34, see the
+  write the Contacts API (issue #4, see the
   [people workflow notes](../product/application-shell.md#contacts-people-workflows));
-  organisation and custom-field administration workflows remain issues #33
-  and #35. The platform UX direction ([ADR 0011](../adr/0011-platform-ux-direction.md))
+  organisation and custom-field administration workflows remain issues #7
+  and #8. The platform UX direction ([ADR 0011](../adr/0011-platform-ux-direction.md))
   is being delivered in slices: shell vocabulary, rail and feature launcher
   first (delivered); then object home (table list view, sortable headers,
   filter chips and open actions delivered; bulk actions, hover cards and
@@ -105,7 +105,8 @@ Actionable work is tracked in the [roadmap implementation issue index](https://g
   workflows until a read-only definitions listing exists.
 - Reproducible lockfiles and Rust/web validation in CI are delivered. Contacts
   application-role RLS and tenant-isolation acceptance, integration,
-  performance, and complete Playwright coverage remain issues #36-#39 and #103.
+  performance, and complete Playwright coverage remain archived issue 36, #11, #6 and #56;
+  the integration tests (#10) are delivered.
 
 ## Delivered — Gate 1: Reproducible platform baseline
 
@@ -133,22 +134,23 @@ Actionable work is tracked in the [roadmap implementation issue index](https://g
 
 ### Product and platform work
 
-- Implement database-backed people, organisations, and tenant-defined custom fields through the Contacts plugin service rather than API-local storage. **Delivered for issues #23-#24.**
-- Complete create, read, update, archive, list, filtering, deterministic cursor pagination, and optimistic-concurrency behaviour with stable problem responses. **Delivered for issues #25-#27.**
-- Enforce Contacts permissions and membership-derived workspace scope at route and service boundaries, with RLS as the database backstop. **Delivered for issue #28.**
-- Write contact changes, audit records, and versioned outbox events in one database transaction. **Delivered for issue #29.**
-- Claim and publish the transactional outbox through NATS JetStream with acknowledged at-least-once delivery, bounded retries, and aggregate observability. **Delivered for issue #30.** Deduplicate native consumer effects through the tenant-scoped inbox marker in the same transaction, with typed ACK/retry/terminate outcomes. **Delivered for issue #31.** Subscription lifecycle wiring and full broker integration evidence remain issues #32 and #37.
-- Make persistent plugin enablement drive API availability, navigation, subscriptions, and jobs while disablement retains data and records the lifecycle change. **Delivered for issues #188-#190** ([ADR 0009](../adr/0009-plugin-worker-contributions.md)); lifecycle audit rows carry the request's correlation id, and refused lifecycle requests are audited.
+- Implement database-backed people, organisations, and tenant-defined custom fields through the Contacts plugin service rather than API-local storage. **Delivered for archived issues 23-24.**
+- Complete create, read, update, archive, list, filtering, deterministic cursor pagination, and optimistic-concurrency behaviour with stable problem responses. **Delivered for archived issues 25-27.**
+- Enforce Contacts permissions and membership-derived workspace scope at route and service boundaries, with RLS as the database backstop. **Delivered for archived issue 28.**
+- Write contact changes, audit records, and versioned outbox events in one database transaction. **Delivered for archived issue 29.**
+- Claim and publish the transactional outbox through NATS JetStream with acknowledged at-least-once delivery, bounded retries, and aggregate observability. **Delivered for archived issue 30.** Deduplicate native consumer effects through the tenant-scoped inbox marker in the same transaction, with typed ACK/retry/terminate outcomes. **Delivered for archived issue 31.** Subscription lifecycle wiring and full broker integration evidence are delivered (#5, #10).
+- Make persistent plugin enablement drive API availability, navigation, subscriptions, and jobs while disablement retains data and records the lifecycle change. **Delivered for archived issues 188-190** ([ADR 0009](../adr/0009-plugin-worker-contributions.md)); lifecycle audit rows carry the request's correlation id, and refused lifecycle requests are audited.
 - Replace the demonstration web screen with plugin-contributed people and
   organisation workflows for list/search/pagination, create, view/edit,
   archive, validation, and permission-denied states. The interaction benchmark,
   visual foundations, responsive shell, and responsive metadata behaviour are
-  delivered for issues #95-#97 and #102. **People workflows are API-backed for
-  issue #34**: live search, sort, cursor paging, create, edit with version
+  delivered for archived issues 95-97 and 102. **People workflows are API-backed for
+  issue #4**: live search, sort, cursor paging, create, edit with version
   conflicts, and archive, with the browser lifecycle journey exercising
   create → reload → edit → archive against the production build. Organisation
   workflows, custom-field administration, and the complete acceptance gate
-  remain issues #33, #35, #39, #98-#101, and #103.
+  remain issues #7, #8, #6, #58, #45, #64 and #56; the people list
+  (#54) is delivered.
 - Convert the security, integration, performance, and usability plans into repeatable automated suites, including application-role RLS tests and Playwright accessibility coverage.
 
 ### Exit criteria
@@ -192,18 +194,18 @@ Actionable work is tracked in the [roadmap implementation issue index](https://g
 
 **Outcome:** add governed automation and a connector/plugin ecosystem without granting ambient authority.
 
-- Automation beyond the record-triggered automations of [ADR 0022](../adr/0022-record-triggered-automation.md) (#298): compensation; approval gates; replay diagnostics; loops over related records; and actions that call connectors.
+- Automation beyond the record-triggered automations of [ADR 0022](../adr/0022-record-triggered-automation.md) (archived issue 298): compensation; approval gates; replay diagnostics; loops over related records; and actions that call connectors.
 - Integration APIs beyond the composite requests, bulk jobs and API clients of [ADR 0023](../adr/0023-integration-apis.md): API client scopes narrower than the run-as member, per-client rate limits, an administrator page for API clients, naming the client in record evidence, composite requests that span other routes, bulk inserts or updates matched by external ID, CSV bulk input, and an administrator page for bulk jobs.
 - Connector configuration using mediated secret references and capability-scoped outbound access.
 - Full artifact signature and provenance verification, transparency identity policy, SBOM generation/scanning, capability-diff review, staged upgrades, rollback, and incident diagnostics.
 - Marketplace discovery, compatibility, review, deprecation, and reserved-namespace governance.
 - Stronger Wasm execution and external-service isolation, including resource limits, workload identity, mTLS, and network policy.
-- Swappable storage backends, as proposed in [ADR 0013](../adr/0013-swappable-storage-backends.md) and tracked in issue #279: PostgreSQL stays the reference backend; SQLite serves single-node installations with one database file per workspace; DuckDB serves analytics. The Contacts store runs on both transactional backends today; kernel stores, the SQLite migration runner, DuckDB analytics and CI conformance runs follow.
-- Change data capture beyond [ADR 0018](../adr/0018-change-data-capture.md) (#306, #287): the `touched_after` contract on plugin record APIs (Contacts), purged-record tombstones in the change log for change-data-capture clients (change pages carry only a `purges` count, ADR 0035 G2, since a purged record can no longer be checked for visibility), and workspace-defined platform events published by automation.
-- The query language beyond [ADR 0019](../adr/0019-record-query-language.md) (#304): child subqueries, `HAVING`, date functions in `GROUP BY`, traversal into users (`owner.name`), sorting and grouping through relationships, workspace time zones for relative dates, a `POST` form for long queries, and query cost limits on SQLite.
-- Relationships beyond the master-detail fields of [ADR 0025](../adr/0025-master-detail-relationships.md) and the roll-up summary fields of [ADR 0026](../adr/0026-rollup-summary-fields.md) (#295): roll-up filter criteria, averages and roll-ups over lookups, background recalculation for very large masters, a junction lock order that cannot deadlock with a cascade, multi-level master-detail, moving details between masters as an opt-in field setting, and converting a lookup into a master-detail field on an object that already has records.
-- Related lists and lookup filters beyond [ADR 0028](../adr/0028-related-lists-and-lookup-filters.md) (#295): filters that compare the target with the record being edited, optional filters that only warn, choosing a related list's columns and order, and related lists through junction objects.
-- Reports beyond the saved reports of [ADR 0027](../adr/0027-saved-reports.md) (#313, #314): a report builder that writes the query from chosen fields, groupings and filters, matrix reports, folders with sharing, scheduled email subscriptions, CSV and XLSX export, heavy aggregates on the analytics store (#284), and dashboards of report components with running user and refresh.
+- Swappable storage backends, as proposed in [ADR 0013](../adr/0013-swappable-storage-backends.md) and tracked in issue #115: PostgreSQL stays the reference backend; SQLite serves single-node installations with one database file per workspace; DuckDB serves analytics. The Contacts store runs on both transactional backends today; kernel stores, the SQLite migration runner, DuckDB analytics and CI conformance runs follow.
+- Change data capture beyond [ADR 0018](../adr/0018-change-data-capture.md) (#200, #120): the `touched_after` contract on plugin record APIs (Contacts), purged-record tombstones in the change log for change-data-capture clients (change pages carry only a `purges` count, ADR 0035 G2, since a purged record can no longer be checked for visibility), and workspace-defined platform events published by automation.
+- The query language beyond [ADR 0019](../adr/0019-record-query-language.md) (#178): child subqueries, `HAVING`, date functions in `GROUP BY`, traversal into users (`owner.name`), sorting and grouping through relationships, workspace time zones for relative dates, a `POST` form for long queries, and query cost limits on SQLite.
+- Relationships beyond the master-detail fields of [ADR 0025](../adr/0025-master-detail-relationships.md) and the roll-up summary fields of [ADR 0026](../adr/0026-rollup-summary-fields.md) (#169): roll-up filter criteria, averages and roll-ups over lookups, background recalculation for very large masters, a junction lock order that cannot deadlock with a cascade, multi-level master-detail, moving details between masters as an opt-in field setting, and converting a lookup into a master-detail field on an object that already has records.
+- Related lists and lookup filters beyond [ADR 0028](../adr/0028-related-lists-and-lookup-filters.md) (#169): filters that compare the target with the record being edited, optional filters that only warn, choosing a related list's columns and order, and related lists through junction objects.
+- Reports beyond the saved reports of [ADR 0027](../adr/0027-saved-reports.md) (#185, #147): a report builder that writes the query from chosen fields, groupings and filters, matrix reports, folders with sharing, scheduled email subscriptions, CSV and XLSX export, heavy aggregates on the analytics store (#183), and dashboards of report components with running user and refresh.
 - Quick actions ([ADR 0032](../adr/0032-quick-actions.md), #179) are delivered: the metadata, API, cascades, Object Manager editor and web record-page buttons, and, with #236, device replicas (ADR 0032 §5): their changes move the workspace metadata version and a device keeps the actions it can run offline, deferring the rest; "Log a call" is delivered with the Activities plugin (ADR 0033 slice 3).
 - Activities, as decided in [ADR 0033](../adr/0033-activities.md) (#179), in four slices. Slice 1 is delivered: the domain-neutral `related_to` field type in both stores, the API, related lists, query filters, quick actions and device replicas, and in the web app the Object Manager's allowlist, set when the field is created and changed later from the fields table, and the record form's picker (an object chooser, then that object's candidates). Follow-ups: lookup filters on related-to fields, one per allowed object (ADR 0033 §1), which are refused with `objects.lookup_filter_not_supported` for now; formulas, roll-ups and query traversal through related-to fields. Slice 2 is delivered: plugin-declared engine objects (`[[objects]]` in the manifest, [Declaring objects](../plugins/objects.md)), installed and upgraded through the engine when a workspace enables the plugin, suspended while it is disabled or removed, with `objects.plugin_owned` guarding what the plugin owns, in both stores and over HTTP. Slice 2 follow-ups:
   - purging a removed plugin's objects and records after the plugin retention window (ADR 0012 §6); today they stay suspended, with their records, for export and reinstalling;
@@ -234,7 +236,7 @@ Actionable work is tracked in the [roadmap implementation issue index](https://g
   5. the per-workspace cutover (in progress: writes to the old store answer `503 contacts.migrating` with `Retry-After`, and its recycle-bin purge pauses, while a workspace is frozen or on the engine, and the purge of removed plugins' values waits out a freeze; the cutover step is delivered: off unless `platform.migrations.cutover_enabled` is set and refused for a workspace without Contacts enabled, it freezes writes, waits for the activity timeline on PostgreSQL, runs a final pass until nothing changes and the verification, gives roles the §4 object permissions, keeps the custom fields' read permissions, wakes the objects and switches the phase, letting writes resume on any failure before verification (a rollback also releases a freeze left before verification), and announcing engine changes as v1 events from the saved cutover time; the activity timeline now records deletions and restores on PostgreSQL; customisers, such as roles holding `contacts.settings.manage`, may name only fields they read in automations, validation rules, lookup filters and formula fields; rollback after cutover is delivered, within 30 days, copying the engine's changes back with the losses refused until accepted; the Activities entries of §7 join as the objects come into service and the cutover report lists them; the acceptance journey runs the v1 API on a workspace before cutover, after it and after a rollback (`scripts/test-contacts-migration-acceptance.sh`); a shell message for `contacts.migrating` in place of the generic "temporarily unavailable" one remains);
   6. the generic pages, keeping the Contacts pages for workspaces with published page customisations until engine record layouts exist, and Activities naming Person and Organisation through an optional dependency on Contacts (in progress: Activities' optional dependency is delivered with slice 5, and a workspace on the engine without published Contacts page patches or saved Contacts field layouts opens People and Organisations on the generic pages, with saved Contacts links sent to the same record; listing those customisations in the dry run, and removing the Contacts pages once no workspace needs them, remain);
   7. retiring the typed tables, the store port and its adapters; the v1 routes and events are removed no earlier than six months after slice 4 and not before the 0.3 contract.
-  Field read and write permissions (gap G5) are delivered: a field names an optional `read_permission` and `write_permission`, set by administrators on workspace fields and declared by plugins on their manifest fields, in both stores, carried to replicas and enforced for every read and write as the member on the server and on devices ([Field permissions](../api/objects.md#field-permissions)). G5 follow-ups: role-based field-level security (#316), granting read or edit per field per role through the same `FieldSecurity::field` check, with field-level access screens; and letting members who hold a field's read permission search it, which needs search terms kept per field. The Contacts cutover now maps the `contacts.*.custom-fields.read` permissions onto the read permission of the `custom:` fields (ADR 0035 §4).
+  Field read and write permissions (gap G5) are delivered: a field names an optional `read_permission` and `write_permission`, set by administrators on workspace fields and declared by plugins on their manifest fields, in both stores, carried to replicas and enforced for every read and write as the member on the server and on devices ([Field permissions](../api/objects.md#field-permissions)). G5 follow-ups: role-based field-level security (#174), granting read or edit per field per role through the same `FieldSecurity::field` check, with field-level access screens; and letting members who hold a field's read permission search it, which needs search terms kept per field. The Contacts cutover now maps the `contacts.*.custom-fields.read` permissions onto the read permission of the `custom:` fields (ADR 0035 §4).
   Separately, the PostgreSQL activity table's check (Contacts migration 0004) refuses the `deleted` and `undeleted` entries the timeline worker writes, and needs a fix on the current store.
 - Record drafts ([ADR 0036](../adr/0036-record-drafts.md)): record edit, new-record and quick-action forms autosave the member's input as a draft that is not a record change (no history, events, sync or audit until Save, which takes the normal path). Slice 1 is delivered: web drafts in IndexedDB, encrypted with a per-browser key the server holds (`GET /api/v1/me/draft-key`) and deletes on sign-out, autosave with the restore prompt, Cancel choices, the Drafts list, the leave-page guard and expiry notices, the re-checks of §5, the workspace expiry setting (`GET|PUT /objects/draft-settings`, 7 days by default within 1 to 90, Settings → Record drafts), and the web shell's own Sign out. Remaining:
   1. the conflict review (slice 2): today an edit draft whose record changed restores only when no field conflicts, and one with conflicts can only be kept or discarded;
@@ -242,16 +244,16 @@ Actionable work is tracked in the [roadmap implementation issue index](https://g
   3. server-synced drafts (slice 4), which need their own review (§12);
   4. deleting a deactivated user's draft keys once the platform can deactivate users (`platform_db::delete_user_draft_keys` is ready; deleting a user deletes their keys), and moving the setting under a workspace settings permission if one is added;
   5. field read and write permissions in the restore checks once describe carries them (ADR 0035 G5, #246): the `fieldAccess` hook in `apps/web/src/drafts/model.ts` already honours a field's `access`;
-  6. files in drafts, once the engine has a file field (#288): a draft keeps no file content and the form says files must be added again.
+  6. files in drafts, once the engine has a file field (#192): a draft keeps no file content and the form says files must be added again.
 - Object areas and administration ([ADR 0039](../adr/0039-object-areas-and-administration.md), proposed): access granted on named sets of objects (areas), including an automatic area per plugin; `objects.manage` split into schema, security and data-governance duties; administration delegated per area under no-escalation rules; a second administrator's approval to lower protection; time-limited elevation with break-glass; and plugin role templates. Later, and never granting access: solutions (versioned, reviewed metadata changes moved between environments) and tags for organising objects.
-- Formulas beyond [ADR 0021](../adr/0021-formulas-and-validation-rules.md) (#298): filtering on formulas that follow lookups or use the time, which needs values kept current from related changes and a schedule.
-- Global search beyond [ADR 0020](../adr/0020-global-search.md) (#305): boosting recently viewed records (with the recently viewed service, #285), synonyms and typo tolerance, server-side highlighting, the search bar on narrow screens, plugin objects with typed stores (Contacts) in the index, and a pluggable external search engine fed from the change log.
-- Field history beyond [ADR 0017](../adr/0017-field-history.md) (#311): per-workspace retention limits, export and archival of history to object storage, and hiding entries by role-based field-level security (#316); entries for fields a member lacks the read permission of are already hidden (G5 of ADR 0035).
+- Formulas beyond [ADR 0021](../adr/0021-formulas-and-validation-rules.md) (archived issue 298): filtering on formulas that follow lookups or use the time, which needs values kept current from related changes and a schedule.
+- Global search beyond [ADR 0020](../adr/0020-global-search.md) (#143): boosting recently viewed records (with the recently viewed service, #148), synonyms and typo tolerance, server-side highlighting, the search bar on narrow screens, plugin objects with typed stores (Contacts) in the index, and a pluggable external search engine fed from the change log.
+- Field history beyond [ADR 0017](../adr/0017-field-history.md) (archived issue 311): per-workspace retention limits, export and archival of history to object storage, and hiding entries by role-based field-level security (#174); entries for fields a member lacks the read permission of are already hidden (G5 of ADR 0035).
 - Change sources beyond the first slice ([ADR 0017](../adr/0017-field-history.md), "Change source", #233): a `quick_action` source the server checks against the object's actions when the web or a device runs one, carrying other device-side sources through sync push, sources in the change log (ADR 0018) and in the Contacts plugin's own evidence, and naming devices and clients (rather than "via device") in the History panel for members who can see them.
-- Standard record fields beyond the first set ([ADR 0014](../adr/0014-standard-record-fields.md), issue #285): record ownership and sharing beyond the first slice of [ADR 0016](../adr/0016-record-sharing.md) (#286: criteria- and owner-based sharing rules, public groups, queues as owners, and implicit sharing from child records), `touched_at` filters for incremental sync across every record API (#287), and per-member last viewed and last referenced timestamps with the recently viewed service.
-- Object-store storage (issue #288): a kernel file port on local disk and S3-compatible stores (SeaweedFS and Garage self-hosted, R2 or B2 hosted; [ADR 0013](../adr/0013-swappable-storage-backends.md), "supported free backends"), a check that runs the PostgreSQL store suites against managed providers before they are listed, Parquet/Iceberg analytics and archives, and a spike of the Contacts store on an embedded engine over object storage, judged by the existing conformance suite.
-- An admin and developer CLI (#366), rendered with rs-rich: manifest validation with errors shown at their source line, migration status, plugin capability checks, workspace health (forced RLS, record counts, evidence-table size), query results as tables, and progress for bulk and restore jobs. Every command has plain and `--json` output for scripts. It reaches workspaces only through the API with OAuth or through the migrator role, and the engine and phone build never depend on it.
-- Plugins extending other plugins, as proposed in [ADR 0012](../adr/0012-plugin-extensions.md): manifest declarations for extension fields, related lists, actions and new objects, with one plugin able to extend several hosts (issue #271); namespaced extension columns and an extension-value port in Contacts; the kernel field service and merged resource metadata; extension plan review, disable, 30-day removal retention, export and purge; and host-upgrade compatibility checks that pause broken contributions.
+- Standard record fields beyond the first set ([ADR 0014](../adr/0014-standard-record-fields.md), issue #148): record ownership and sharing beyond the first slice of [ADR 0016](../adr/0016-record-sharing.md) (#157: criteria- and owner-based sharing rules, public groups, queues as owners, and implicit sharing from child records), `touched_at` filters for incremental sync across every record API (#120), and per-member last viewed and last referenced timestamps with the recently viewed service.
+- Object-store storage (issue #192): a kernel file port on local disk and S3-compatible stores (SeaweedFS and Garage self-hosted, R2 or B2 hosted; [ADR 0013](../adr/0013-swappable-storage-backends.md), "supported free backends"), a check that runs the PostgreSQL store suites against managed providers before they are listed, Parquet/Iceberg analytics and archives, and a spike of the Contacts store on an embedded engine over object storage, judged by the existing conformance suite.
+- An admin and developer CLI (#193), rendered with rs-rich: manifest validation with errors shown at their source line, migration status, plugin capability checks, workspace health (forced RLS, record counts, evidence-table size), query results as tables, and progress for bulk and restore jobs. Every command has plain and `--json` output for scripts. It reaches workspaces only through the API with OAuth or through the migrator role, and the engine and phone build never depend on it.
+- Plugins extending other plugins, as proposed in [ADR 0012](../adr/0012-plugin-extensions.md): manifest declarations for extension fields, related lists, actions and new objects, with one plugin able to extend several hosts (issue #110); namespaced extension columns and an extension-value port in Contacts; the kernel field service and merged resource metadata; extension plan review, disable, 30-day removal retention, export and purge; and host-upgrade compatibility checks that pause broken contributions.
 
 ## Later — Service operations
 
