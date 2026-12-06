@@ -3,7 +3,7 @@
 ## Status
 
 Accepted (2026-10-13). Builds on ADR 0019 (record query language) and ADR
-0016 (sharing). Part of epic #292 (issue #313, reports). Implemented in
+0016 (sharing). Part of epic #125 (issue #185, reports). Implemented in
 `platform_objects::reports`, the API's report routes, PostgreSQL migration
 0030 and SQLite tenant step 0015. It adds the `reports.manage` system
 permission.
@@ -68,7 +68,7 @@ alternative. No charting script is loaded.
 
 - Reports cost what their query costs, every time they are opened, within
   the query language's limits. Large aggregates move to the analytics
-  store with #284.
+  store with #183.
 - A report's audience is the workspace or one member. Folders and finer
   sharing come later.
 
@@ -81,4 +81,4 @@ Tracked in `docs/roadmap/README.md`:
 - folders with sharing;
 - scheduled email subscriptions;
 - CSV and XLSX export;
-- dashboards of report components (#314).
+- dashboards of report components (#147).

@@ -72,7 +72,7 @@ synced one, because both share the same metadata and record model.
     last position (ADR 0018) and fetches the records and metadata that
     changed.
   - If the position has expired (beyond the change log's retention), it
-    resynchronises with `touched_after` (#287), as integrations do.
+    resynchronises with `touched_after` (#120), as integrations do.
 - **Metadata has its own feed.** The record change log (ADR 0018) carries
   record changes only; object, field, validation-rule and automation
   changes leave events but no log entries. The server therefore keeps a
@@ -106,7 +106,7 @@ synced one, because both share the same metadata and record model.
 
 - Sync is per member and filtered by the server's sharing (ADR 0016).
   The device receives only records the member can read, and only the
-  fields they may read once field-level security exists (#316).
+  fields they may read once field-level security exists (#174).
 - Losing access needs its own channel, because the change log cannot
   carry it: ADR 0018 leaves sharing changes out of the log, the log omits
   records a member can no longer read, and a removed member cannot pull at
@@ -192,12 +192,12 @@ Built (2026-11-03): the desktop shell (`apps/device-shell`).
 - The shell is its own Cargo workspace, because it links the platform's
   GUI libraries (WebKitGTK on Linux), which the server workspace must not
   need.
-- Until device sign-in (#385), it opens a demonstration workspace: an
+- Until device sign-in (#204), it opens a demonstration workspace: an
   encrypted replica with sample records, keyed in memory and recreated
   at each launch.
 - Verified on Linux under Xvfb: navigation from the bridge's
   contributions, an object list, a record page, and an edit saved through
-  a `PATCH` with a request body. The iOS and Android builds (#386, #387)
+  a `PATCH` with a request body. The iOS and Android builds (#180, #213)
   reuse the same handler; on those platforms, as on Windows, the start URL
   is `http://limiara.localhost/`.
 
@@ -234,7 +234,7 @@ authorization decisions (ADR 0006).
    with conflict resolution.
 5. **Device identity:** OIDC with PKCE, device tokens, revocation and wipe.
 6. **Phone capabilities:** camera and attachments (with the object-store
-   file port, #288), location, calling, notifications.
+   file port, #192), location, calling, notifications.
 7. **Publish:** turn a standalone workspace into a synced one.
 
 ## Backup to the member's own cloud (2026-10-19)
@@ -294,7 +294,7 @@ change after it, applied to workspace changes rather than database pages:
 - Elsewhere, an app folder in OneDrive (Microsoft Graph), Google Drive or
   Dropbox, holding journal bundles, files and snapshots.
 - Each destination is an adapter behind one backup port, the same way files
-  sit behind the file port (#288).
+  sit behind the file port (#192).
 
 **Security.**
 - Everything is encrypted on the device before upload. The provider sees
@@ -615,7 +615,7 @@ clock, which the member cannot set.
   - iOS: `mach_continuous_time` with the kernel's boot time;
   - Android: `SystemClock.elapsedRealtime` with the boot count.
 
-  The adapters come with the mobile builds (#386, #387). Without a
+  The adapters come with the mobile builds (#180, #213). Without a
   clock, the lease behaves exactly as before.
 - Each contact stores the clock's reading next to the wall-clock time.
   This needs two `replica_sync` columns, migration
@@ -1297,7 +1297,7 @@ the phone, not a replacement for a server.
   this.
 - Sync makes versions, the change log and composite requests a public
   contract that old app versions depend on, so they must evolve compatibly.
-- Field-level security (#316) becomes a prerequisite for synced data that
+- Field-level security (#174) becomes a prerequisite for synced data that
   includes restricted fields.
 - Devices hold customer data. Encryption, revocation and wipe are part of
   the first synced release, not follow-ups.

@@ -264,9 +264,9 @@ no terms; their blind index serves exact lookups only (`email =
 - **Hiding instead of masking (G5 alone).** Simpler, but members lose
   the knowledge that a value exists and support work becomes guesswork;
   decided against.
-- **Per field per role (#316).** More flexible, but every new field would
+- **Per field per role (#174).** More flexible, but every new field would
   need configuring before it is safe; classification gives safe defaults.
-  #316 remains a follow-up for exceptions.
+  #174 remains a follow-up for exceptions.
 - **Database-level column encryption (PostgreSQL's crypto functions).** Keys would live with
   the database or pass through SQL text, and SQLite could not match it.
   Engine-level envelope encryption works on both stores.

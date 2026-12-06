@@ -4,8 +4,8 @@
 
 Accepted (2026-10-11). Supersedes the rejection of a universal object engine
 recorded in ADR 0005 and ADR 0012 and listed as a non-goal in the roadmap.
-Epic #292; implementation issues #293 (engine), #294 (naming), #295
-(relationships), #296 (picklists).
+Epic #125; implementation issues #194 (engine), #153 (naming), #169
+(relationships), #127 (picklists).
 
 ## Context
 
@@ -47,7 +47,7 @@ The kernel gains a domain-neutral object engine (`platform-objects`):
 
 The engine is platform machinery; it holds no business concepts. Objects are
 defined by workspace administrators and, since ADR 0033 §2, declared by
-plugins in their manifests (#318).
+plugins in their manifests (#149).
 
 ### 2. Generic record storage with typed pivots
 
@@ -60,7 +60,7 @@ plugins in their manifests (#318).
   any write, so the document is never free-form. Types: text, long text,
   email, phone, URL, number, currency, percent, boolean, date, date-time,
   picklist, multi-select picklist and lookup (formula, auto-number and
-  master-detail follow in #298 and #295).
+  master-detail follow in archived issue 298 and #169).
 - `record_index`: typed pivot rows (text, number, time) for fields marked
   indexed, giving tenant-first B-tree filtering and sorting without per-tenant
   DDL (Salesforce's `MT_Indexes`).
@@ -95,7 +95,7 @@ one rule instead:
   that it belongs to a custom object and the two ranges can never collide.
 
 Existing `__c` custom fields in Contacts and dotted extension field ids
-(ADR 0012) keep working and move to the new form under #294.
+(ADR 0012) keep working and move to the new form under #153.
 
 ### 4. Permissions
 
@@ -104,12 +104,12 @@ Existing `__c` custom fields in Contacts and dotted extension field ids
   `records.modify_all` (Salesforce "View All Data" and "Modify All Data").
 - Object permissions are rows, not permission strings, because objects are
   created at runtime.
-- Record visibility within an object comes from sharing (#286, ADR 0016).
+- Record visibility within an object comes from sharing (#157, ADR 0016).
 - Setting a lookup needs read access to the target object; an unreadable
   target is reported exactly like a missing one. A lookup that a change
   leaves untouched is not re-checked, so an editor who cannot read its
   target can still change the record's other fields.
-- Field-level security follows in #316.
+- Field-level security follows in #174.
 
 ### 5. Events and audit
 
@@ -120,13 +120,13 @@ record public ID, version, changed field names) and
 `platform.objects.object-*.v1` / `field-*.v1` for metadata. The engine
 writes in its own execution context, `platform.objects`, so the existing
 restrictive outbox policy (ADR 0010) applies to it like any plugin. These
-events are the basis for change data capture (#306).
+events are the basis for change data capture (#200).
 
 ### 6. What happens to typed plugin storage
 
 Typed plugin stores remain allowed for plugins with unusual access patterns,
 but the default for new business capabilities is to declare objects as
-metadata in the engine (#318). Contacts keeps its typed store until it is
+metadata in the engine (#149). Contacts keeps its typed store until it is
 migrated, and gains sharing and query through the same services once it is.
 
 ### 7. Storage backends (amends ADR 0013)
@@ -134,7 +134,7 @@ migrated, and gains sharing and query through the same services once it is.
 The generic record store is now the main storage port. It replaces most
 per-plugin adapters with one adapter per backend, which makes PostgreSQL and
 SQLite parity far cheaper. DuckDB reads the same tables for analytics and
-reports. Object storage holds files and big objects (#329, #330).
+reports. Object storage holds files and big objects (#198, #156).
 
 ## Alternatives considered
 

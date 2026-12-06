@@ -1,6 +1,6 @@
 # Plugin-aware application shell
 
-**Status:** Implemented for issue #97
+**Status:** Implemented for archived issue 97
 
 **Visual source:** [Accepted People workspace direction](./assets/contacts-people-workspace-direction.png)
 
@@ -64,7 +64,7 @@ API.
 - After a workspace change, focus moves to the current route heading. Client-side route changes update browser history, document title, active navigation, and heading focus.
 - Direct routes that are disabled or unavailable receive the same guarded result as navigation omissions.
 
-Typed query caching, full route registration, session-expiry handling, and backend permission enforcement remain coordinated with #33 and the Gate 1 session issues.
+Typed query caching, full route registration, session-expiry handling, and backend permission enforcement remain coordinated with #7 and the Gate 1 session issues.
 
 ## Evidence
 

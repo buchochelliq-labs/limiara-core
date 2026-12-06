@@ -4,7 +4,7 @@
 
 Accepted (2026-10-12). Builds on ADR 0015 (object engine), ADR 0016
 (sharing), ADR 0017 (field history), ADR 0018 (change data capture) and
-ADR 0021 (formula language). Issue #298, part of epic #292. Implemented in
+ADR 0021 (formula language). Archived issue 298, part of epic #125. Implemented in
 `platform_objects::automation`, PostgreSQL migration 0022 and SQLite tenant
 step 0008.
 
@@ -120,7 +120,7 @@ automations. Owner changes, deletes and restores do (§5).
 
 ### 5. Owner change, delete and restore; evidence; run history (amendment)
 
-Added 2026-10-12 with the automation follow-ups of #298.
+Added 2026-10-12 with the automation follow-ups of archived issue 298.
 
 - **Owner changes are updates.** `update` and `create_or_update`
   automations run when a record changes owner:
@@ -154,7 +154,7 @@ Added 2026-10-12 with the automation follow-ups of #298.
 
 ### 6. Background and scheduled automations (amendment)
 
-Added 2026-10-12 with the automation follow-ups of #298.
+Added 2026-10-12 with the automation follow-ups of archived issue 298.
 
 - Two new timings run an automation's actions **after** the change, in the
   background, so the member's save does not wait for them:
@@ -203,7 +203,7 @@ Added 2026-10-12 with the automation follow-ups of #298.
 
 ### 7. Decisions and workspace events (amendment)
 
-Added 2026-10-12 with the automation follow-ups of #298.
+Added 2026-10-12 with the automation follow-ups of archived issue 298.
 
 - **Decisions.** Any action can have its own `when` formula. The action
   runs only when it holds, so one automation can branch:
@@ -252,7 +252,7 @@ Added 2026-10-12 with the automation follow-ups of #298.
   intended, and evidence for those changes names the member.
 - Saves of objects with after-save automations take longer, in proportion
   to the records the automations write.
-- Left open on #298 and listed in the roadmap:
+- Left open on archived issue 298 and listed in the roadmap:
   - replay diagnostics (run history is in §5);
   - loops over related records;
   - actions that call out through connectors.

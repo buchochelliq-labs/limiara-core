@@ -3,7 +3,7 @@
 ## Status
 
 Accepted (2026-10-11). Builds on ADR 0014, ADR 0015 and ADR 0016. Issues
-#306 and #287, part of epic #292. Implemented in migration 0018, the
+#200 and #120, part of epic #125. Implemented in migration 0018, the
 engine's change log, `GET /objects/changes`, `GET /objects/changes/stream`
 and the `touched_after` list filter.
 
@@ -37,7 +37,7 @@ replayable public log, and its events deliberately carry no values.
    commit. On SQLite one writer at a time gives the same order.
 3. **Names, not values.** Entries name the changed fields; subscribers read
    current values through the record API. Record visibility (ADR 0016) and
-   field-level security (#316) therefore apply to every subscriber without
+   field-level security (#174) therefore apply to every subscriber without
    a second filtering path, and the log holds no personal data. Changes to
    records a caller cannot currently see are withheld, but the returned
    position still advances past them, so clients never stall.
@@ -55,7 +55,7 @@ replayable public log, and its events deliberately carry no values.
 6. **Sync lists on `touched_at`.** Record lists accept `touched_after`,
    `sort=touched_at` and `status=any`, so a client can fetch everything
    touched since a moment, with deleted records as tombstones, using keyset
-   cursors (#287).
+   cursors (#120).
 
 ## Alternatives considered
 
@@ -75,4 +75,4 @@ replayable public log, and its events deliberately carry no values.
   of commits that change records.
 - Plugin record APIs (Contacts) still need the same `touched_after`
   contract, and workspace-defined platform events published by automation
-  remain open in #306.
+  remain open in #200.

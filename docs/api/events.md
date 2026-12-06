@@ -65,7 +65,7 @@ The pure processing result maps to broker settlement as follows:
 | Temporarily unsupported schema | NAK during a bounded rollout window, then terminate | No marker or effects |
 | Malformed, oversized, unsafe, subject-mismatched, or permanently rejected event | TERM | No marker or effects |
 
-The `platform-inbox` crate defines this transaction and disposition contract. Mapping an unsupported schema error to a broker action requires the host to state whether its bounded compatibility retry budget remains; there is no implicit unbounded retry default. Issue #32 supplies authorised, enablement-aware subscription registration and that delivery-attempt policy; issue #37 proves the complete API, PostgreSQL, NATS, acknowledgement, redelivery, and lifecycle path. Until then there is no automatically registered public consumer.
+The `platform-inbox` crate defines this transaction and disposition contract. Mapping an unsupported schema error to a broker action requires the host to state whether its bounded compatibility retry budget remains; there is no implicit unbounded retry default. Issue #5 supplies authorised, enablement-aware subscription registration and that delivery-attempt policy; issue #10 proves the complete API, PostgreSQL, NATS, acknowledgement, redelivery, and lifecycle path. Until then there is no automatically registered public consumer.
 
 A process failure before database commit leaves no durable marker or effect and the unacknowledged message is redelivered. A failure after commit but before ACK also redelivers, but the committed marker returns the duplicate outcome without repeating effects. This is idempotent at-least-once processing, not exactly-once delivery.
 

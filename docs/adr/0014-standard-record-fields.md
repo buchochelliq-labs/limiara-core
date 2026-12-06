@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. Issue #285 tracks the work.
+Proposed. Issue #148 tracks the work.
 
 ## Context
 
@@ -105,7 +105,7 @@ former member as plain text.
 
 ### 5. Deleting is not archiving
 
-As in Salesforce, a deleted record goes to a recycle bin (#290). It is hidden
+As in Salesforce, a deleted record goes to a recycle bin (#159). It is hidden
 from reads, lists, writes, links and extension writes, as Salesforce hides
 `IsDeleted` records from `query`; reading it needs `include_deleted=true`
 (Salesforce `queryAll`), and listing the bin needs `status=deleted`. Undelete
@@ -148,7 +148,7 @@ backend: creation sets both creator and modifier, a member's edit moves
 
 ## Implementation status
 
-Implemented with this ADR (#285):
+Implemented with this ADR (#148):
 
 - The standard field set, `name_field`, the reserved-name check and the
   `system` field source in the plugin contract; delivery adds the standard
@@ -160,21 +160,21 @@ Implemented with this ADR (#285):
   read fixture data and show only the version and last modified time until
   they are connected to the API.
 
-Implemented with #289: the kernel user record route, the web user record
+Implemented with #150: the kernel user record route, the web user record
 page, and the `user` display format linking Created by and Last modified by
 to it.
 
-Implemented with #290: `is_deleted` and `deleted_at`, the Contacts recycle
+Implemented with #159: `is_deleted` and `deleted_at`, the Contacts recycle
 bin on PostgreSQL and SQLite, undelete, the 15-day purge job on PostgreSQL,
 and Delete and Undelete on the person page.
 
 Follow-ups:
 
-- record ownership and sharing (`owner`), with its own ADR (#286);
+- record ownership and sharing (`owner`), with its own ADR (#157);
 - `touched_at` list filters for incremental sync across every record API
-  (#287);
+  (#120);
 - a recycle bin page across features (UX slice 7), configurable retention,
-  and the purge job on SQLite once the worker runs there (#282);
+  and the purge job on SQLite once the worker runs there (#155);
 - a members directory, and "created by me" or "modified by me" list
   filters;
 - last viewed and last referenced timestamps per member (needs the recently

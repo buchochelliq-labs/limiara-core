@@ -3,7 +3,7 @@
 ## Status
 
 Accepted (2026-10-12). Builds on ADR 0015 (object engine), ADR 0016
-(sharing) and ADR 0019 (query language). Issue #298, part of epic #292.
+(sharing) and ADR 0019 (query language). Archived issue 298, part of epic #125.
 Implemented in `platform_objects::formula`, migrations 0020 and 0021, the
 validation rule API and formula fields.
 
@@ -117,7 +117,7 @@ evaluated in Rust, identically on every backend.
 
 ### 5. Formulas that use formulas, and more functions (amendment)
 
-Added 2026-10-12 with the formula follow-ups of #298.
+Added 2026-10-12 with the formula follow-ups of archived issue 298.
 
 - A formula, rule condition or automation value can name a **formula
   field**, on its own object or through lookups. The field's formula is
@@ -147,7 +147,7 @@ Added 2026-10-12 with the formula follow-ups of #298.
 
 ### 6. Filtering on formula values (amendment)
 
-Added 2026-10-12, closing the last formula follow-up of #298.
+Added 2026-10-12, closing the last formula follow-up of archived issue 298.
 
 - A formula field whose formula reads only its own record's stored fields
   has a **stored value**. Formula fields it uses count too. It may read the

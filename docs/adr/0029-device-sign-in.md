@@ -193,7 +193,7 @@ its own module, and nothing else in the crate may use `unsafe`.
   they must evolve compatibly.
 - Building it surfaced a defect in the shared callback: the identity lock
   key joined issuer and subject with a NUL byte, which PostgreSQL text
-  rejects, so no real sign-in completed. It is fixed separately (#369),
+  rejects, so no real sign-in completed. It is fixed separately (archived issue 369),
   with a real-PostgreSQL test.
 
 ## Follow-up

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-10-11). Builds on ADR 0015. Issue #286, part of epic #292.
+Accepted (2026-10-11). Builds on ADR 0015. Issue #157, part of epic #125.
 Implemented in migration 0016, `platform-objects::sharing`, the `/sharing`,
 `/owner`, `/users` and `/roles` routes, and the record page's Sharing panel;
 both record stores pass the sharing conformance suite.
@@ -100,7 +100,7 @@ the grantee and the access level, never record values.
 ### 6. Deferred
 
 Criteria- and owner-based sharing rules, public groups, queues as owners,
-"controlled by parent" for master-detail (#295), and implicit sharing from
+"controlled by parent" for master-detail (#169), and implicit sharing from
 child records follow in later slices; they add grant sources to the same
 query and do not change this model.
 
@@ -123,5 +123,5 @@ query and do not change this model.
 - Private objects are now private: lists, reads, edits, deletes, lookups
   and related names all apply the same visibility.
 - Changing a reporting line or an owner takes effect immediately.
-- The query language, search and reports (#304, #305, #313) must reuse the
+- The query language, search and reports (#178, #143, #185) must reuse the
   store's visibility predicate rather than reimplement it.

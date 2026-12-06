@@ -145,8 +145,8 @@ boundary.
 The portal route accepts a principal only after the trusted session boundary has
 verified it. Request headers, cookies, query parameters, and submitted fields do
 not directly create that principal. Provider-neutral login, durable session
-verification, and membership-derived permissions are delivered by #15, #16,
-and #17 respectively; until those dependencies install a verified session, the
+verification, and membership-derived permissions are delivered by archived issues 15, 16
+and 17 respectively; until those dependencies install a verified session, the
 portal route fails with the same non-enumerating unavailable response.
 
 Submission transport applies a 1 MiB body limit before buffering. It derives the
@@ -174,8 +174,8 @@ motion, keyboard step progression, submission, confirmation, theme/language
 switching, and equivalent malformed/unknown-link responses. Visual baselines
 are stored alongside the external-host Playwright test.
 
-This document describes UI contract v1 from issue #113. Resolution and rendering
-are deliberately separate concerns owned by #114–#117.
+This document describes UI contract v1 from issue #60. Resolution and rendering
+are deliberately separate concerns owned by archived issues 114–117.
 
 ## File layout
 
@@ -295,7 +295,7 @@ path = "ui/extensions/person-card.json"
 
 Contributions target stable node IDs and exact definition versions. Missing pages,
 versions, nodes, required payloads, host escalation, and duplicate node IDs fail
-validation. Resolver ordering and conflict behavior are implemented in #114.
+validation. Resolver ordering and conflict behavior are implemented in archived issue 114.
 
 ### Contacts person-detail extension points
 

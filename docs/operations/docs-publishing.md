@@ -1,6 +1,6 @@
 # Documentation publishing and recovery
 
-The repository builds a portable VitePress artifact before Cloudflare sees it. Cloudflare Pages is a replaceable static host, not the content authority. This runbook covers the controls introduced by issue #129 and the maintainer actions required to activate them.
+The repository builds a portable VitePress artifact before Cloudflare sees it. Cloudflare Pages is a replaceable static host, not the content authority. This runbook covers the controls introduced by issue #68 and the maintainer actions required to activate them.
 
 ## Current activation status
 

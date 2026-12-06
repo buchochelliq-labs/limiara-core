@@ -3,7 +3,7 @@
 ## Status
 
 Accepted (2026-10-11). Builds on ADR 0015 (object engine), ADR 0016
-(sharing) and ADR 0018 (change data capture). Issue #304, part of epic #292.
+(sharing) and ADR 0018 (change data capture). Issue #178, part of epic #125.
 Implemented in `platform_objects::query` and `GET /query`.
 
 ## Context
@@ -12,7 +12,7 @@ Salesforce's SOQL lets integrations, reports and code read records of any
 object with one language: typed filters, relationship traversal, aggregates
 and paging, always with the caller's sharing applied. The engine's record
 lists (ADR 0015) offer equality filters on indexed fields for one object at a
-time. Search (#305), reports (#307), formulas and automation (#298) all need
+time. Search (#143), reports (#185), formulas and automation (archived issue 298) all need
 something richer, and they must not each grow their own filter syntax or
 their own way of applying sharing.
 
@@ -104,7 +104,7 @@ cannot be sorted or aggregated but can be grouped (by the target's ID).
   `include_deleted=true`, which adds them (they can then be told apart with
   `is_deleted`). Targets reached through a lookup are never in the recycle
   bin.
-- Field-level security (#316) will plug into the same resolver: an
+- Field-level security (#174) will plug into the same resolver: an
   unreadable field will be reported exactly like an unknown one.
 
 ### 4. Compilation
@@ -206,4 +206,4 @@ the target's name. Errors are problem responses with `field: "q"` and a
 - Child subqueries (`(SELECT … FROM children)`), `HAVING`, date functions in
   `GROUP BY` (`CALENDAR_MONTH`), traversal into users (`owner.name`),
   workspace time zones and a `POST` form for very long queries remain open
-  on #304 and are listed in the roadmap.
+  on #178 and are listed in the roadmap.

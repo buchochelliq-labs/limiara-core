@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed by issue #112. Accept after the executable spike and security review pass.
+Proposed by issue #65. Accept after the executable spike and security review pass.
 
 ## Context
 

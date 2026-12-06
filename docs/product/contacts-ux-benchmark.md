@@ -4,7 +4,7 @@
 
 **Research date:** 2026-07-15
 
-**Audience:** Product designers, frontend engineers, and implementation agents working on issues #96-#103
+**Audience:** Product designers, frontend engineers, and implementation agents working on archived issues 96–103
 
 **Time horizon:** Gate 2, with patterns that can extend to later CRM and service-operations plugins
 
@@ -171,28 +171,28 @@ The current React demonstration renders a single unstyled document with a worksp
 
 | Issue | This brief supplies | Agent must decide or prove |
 | --- | --- | --- |
-| #96 | Semantic state list, hierarchy principles, contrast/focus requirements, and the no-card-clutter direction | Tokens, typography, maintained icon library, primitive APIs, and reviewable state showcase |
-| #97 | Stable shell model, workspace/module hierarchy, lifecycle and permission states, responsive shell behaviour | Exact navigation implementation integrated with #33 and later #15-#17 |
-| #98 | People list hierarchy, row content priority, URL state, loading/no-result distinctions, and mobile adaptation | API-state integration with #25/#27/#28 and measured row density |
-| #99 | Form interaction contract, validation, unsaved work, conflict behaviour, and responsive constraints | Route versus drawer based on a working accessibility prototype |
-| #100 | Record hierarchy, relationship context, archive behaviour, and typed contribution region | Concrete field groupings based on #24/#25 and contribution API with #33 |
-| #101 | Separate organisation workflow and people relationship expectations | Organisation-specific layout and relationship mutation flow with #26 |
-| #102 | Required viewports, adaptive rather than compressed layouts, and content-stress cases | Cross-screen responsive verification and fixes |
-| #103 | Required state fixtures, accessibility behaviours, and desktop/mobile visual evidence | Deterministic Playwright implementation coordinated with #39 |
+| archived issue 96 | Semantic state list, hierarchy principles, contrast/focus requirements, and the no-card-clutter direction | Tokens, typography, maintained icon library, primitive APIs, and reviewable state showcase |
+| archived issue 97 | Stable shell model, workspace/module hierarchy, lifecycle and permission states, responsive shell behaviour | Exact navigation implementation integrated with #7 and later archived issues 15–17 |
+| #54 | People list hierarchy, row content priority, URL state, loading/no-result distinctions, and mobile adaptation | API-state integration with archived issues 25, 27 and 28 and measured row density |
+| #58 | Form interaction contract, validation, unsaved work, conflict behaviour, and responsive constraints | Route versus drawer based on a working accessibility prototype |
+| #45 | Record hierarchy, relationship context, archive behaviour, and typed contribution region | Concrete field groupings based on archived issues 24 and 25 and contribution API with #7 |
+| #64 | Separate organisation workflow and people relationship expectations | Organisation-specific layout and relationship mutation flow with archived issue 26 |
+| archived issue 102 | Required viewports, adaptive rather than compressed layouts, and content-stress cases | Cross-screen responsive verification and fixes |
+| #56 | Required state fixtures, accessibility behaviours, and desktop/mobile visual evidence | Deterministic Playwright implementation coordinated with #6 |
 
 ## Opportunity map
 
 ### Start now
 
-- Use this brief to create three visual directions for the shell plus People list before #96 or #97 makes material styling choices.
-- Build #96's tokens and primitives against the complete semantic state list, not only the current happy path.
-- Keep #33's routing and contribution model independent from the visual shell so plugin state can be tested without rendering every feature.
+- Use this brief to create three visual directions for the shell plus People list before archived issue 96 or 97 makes material styling choices.
+- Build archived issue 96's tokens and primitives against the complete semantic state list, not only the current happy path.
+- Keep #7's routing and contribution model independent from the visual shell so plugin state can be tested without rendering every feature.
 
 ### Deliver in Gate 2
 
-- Implement #97-#101 in dependency order, using realistic fixtures while APIs stabilise.
-- Treat #102 and #103 as exit work for every core state, not a final cosmetic pass.
-- Validate the People list, person create/edit, and person detail journeys with representative users before declaring #34 complete.
+- Implement archived issues 97–101 in dependency order, using realistic fixtures while APIs stabilise.
+- Treat archived issue 102 and #56 as exit work for every core state, not a final cosmetic pass.
+- Validate the People list, person create/edit, and person detail journeys with representative users before declaring #4 complete.
 
 ### Needs deeper research
 
@@ -261,19 +261,19 @@ web/PWA surface cannot deliver reliably, such as:
   native capability without adding desktop-only domain logic.
 - An explicit stop decision if the PWA meets the validated jobs more cheaply.
 
-Track this decision in #105. The packaging spike should begin only after the
+Track this decision in #59. The packaging spike should begin only after the
 application shell has a stable route and session model. Its conclusion should
-inform, but not block, the later offline field PWA in #70-#71.
+inform, but not block, the later offline field PWA (#47 and #42, since closed as not planned).
 
 ## Selected visual direction
 
-The combined warm editorial People workspace direction is the accepted visual source for issues #96-#103. It combines the narrow ink module rail and forest active state with a stable workspace bar, a scan-friendly grouped People directory, and an adjacent record preview on wide screens. Its visual language is documented and implemented as reusable foundations in [UI foundations](./ui-foundations.md); the source image is preserved at [contacts-people-workspace-direction.png](./assets/contacts-people-workspace-direction.png).
+The combined warm editorial People workspace direction is the accepted visual source for archived issues 96–103. It combines the narrow ink module rail and forest active state with a stable workspace bar, a scan-friendly grouped People directory, and an adjacent record preview on wide screens. Its visual language is documented and implemented as reusable foundations in [UI foundations](./ui-foundations.md); the source image is preserved at [contacts-people-workspace-direction.png](./assets/contacts-people-workspace-direction.png).
 
 The image is directional rather than a pixel specification for every later screen. Each implementation issue must preserve its hierarchy, palette, restrained surface treatment, and editorial/sans typography while proving the interaction and accessibility requirements in this brief.
 
 ## Metadata-driven person form evidence
 
-Issue #118 applies the shared renderer to the Contacts plugin's person resource and page definitions. The same metadata drives create and edit routes, including permitted tenant `__c` fields, authoritative validation and failure handling, and optimistic-concurrency recovery.
+Archived issue 118 applies the shared renderer to the Contacts plugin's person resource and page definitions. The same metadata drives create and edit routes, including permitted tenant `__c` fields, authoritative validation and failure handling, and optimistic-concurrency recovery.
 
 The checked implementation has one `main` landmark and one H1 at desktop and mobile widths, introduces no horizontal overflow, focuses the first invalid field, retains values after a failed save, and preserves edits through an ETag conflict retry. These captures use synthetic fixture data and contain no customer information.
 
@@ -283,17 +283,17 @@ The checked implementation has one `main` landmark and one H1 at desktop and mob
 
 ## Contacts metadata migration parity
 
-The #119 delivery leaves React entrypoints responsible for URL, workspace, and
+The archived issue 119 delivery leaves React entrypoints responsible for URL, workspace, and
 fixture action orchestration only. Contacts owns the page/resource definitions;
 the host renderer contains no People, person, organisation, or Contacts branch.
 
 | Journey and original slice | Metadata owner | Preserved behavior and state evidence |
 | --- | --- | --- |
-| People discovery (#98, #131) | `platform.contacts.people-directory` | Search, relationship filter, sort, opaque cursor, selection/preview, clear/reset, browser-history query state, loading, empty, no-results, denied, error, archived, stale selection, disabled plugin, wide rows, and compact cards. |
-| Person create/edit (#99, #118) | `platform.contacts.person-form` | Create/edit modes, permitted standard and `__c` fields, validation, duplicate/network/denied failures, ETag conflict recovery, retained values, focus, and return routes. |
-| Person detail (#100, #132) | `platform.contacts.person-detail` | Deep link, caller-safe contact/organisation/custom/version values, edit, archive/restore, missing/denied/error/archived/version-changed/workspace/plugin states, and empty or contributed card/action/related-list/timeline slots. |
-| Organisation discovery (#101, #133) | `platform.contacts.organisation-directory` | URL-backed search/status/sort/cursor/selection, custom-field normalization, preview, create/edit targets, empty/no-results/denied/error/archived/stale cursor/stale selection/plugin states, wide rows, and compact cards. |
-| Organisation detail and people (#101, #133) | `platform.contacts.organisation-detail` | Deep link, caller-safe organisation fields, declared people relationship, navigable people, link/unlink feedback, edit/archive/restore targets, empty relationship, missing/denied/error/archived/version/workspace/plugin states. |
+| People discovery (#54, archived issue 131) | `platform.contacts.people-directory` | Search, relationship filter, sort, opaque cursor, selection/preview, clear/reset, browser-history query state, loading, empty, no-results, denied, error, archived, stale selection, disabled plugin, wide rows, and compact cards. |
+| Person create/edit (#58, archived issue 118) | `platform.contacts.person-form` | Create/edit modes, permitted standard and `__c` fields, validation, duplicate/network/denied failures, ETag conflict recovery, retained values, focus, and return routes. |
+| Person detail (#45, archived issue 132) | `platform.contacts.person-detail` | Deep link, caller-safe contact/organisation/custom/version values, edit, archive/restore, missing/denied/error/archived/version-changed/workspace/plugin states, and empty or contributed card/action/related-list/timeline slots. |
+| Organisation discovery (#64, archived issue 133) | `platform.contacts.organisation-directory` | URL-backed search/status/sort/cursor/selection, custom-field normalization, preview, create/edit targets, empty/no-results/denied/error/archived/stale cursor/stale selection/plugin states, wide rows, and compact cards. |
+| Organisation detail and people (#64, archived issue 133) | `platform.contacts.organisation-detail` | Deep link, caller-safe organisation fields, declared people relationship, navigable people, link/unlink feedback, edit/archive/restore targets, empty relationship, missing/denied/error/archived/version/workspace/plugin states. |
 
 The cross-page gate is `apps/web/src/contacts/ContactsMetadataParity.test.tsx`.
 It proves route removal, caller-safe re-resolution after enablement, workspace and
@@ -313,13 +313,13 @@ The content-driven breakpoints, 834 x 1194 tablet state, 200%-zoom-equivalent
 reflow, short-landscape form behaviour, and cross-viewport state invariants are
 specified in [Responsive application behaviour](./responsive-behaviour.md).
 
-Leaf implementation commits for the #119 close-out are:
+Leaf implementation commits for the archived issue 119 close-out are:
 
-- #130 — `cfc93dc` (`feat(metadata-ui): add collection and record primitives`)
-- #131 — `ec0950e` (`feat(contacts): migrate people directory to metadata`)
-- #132 — `6121959` (`feat(contacts): render person detail from metadata`)
-- #133 — `1fab5a5` (`feat(contacts): render organisation views from metadata`)
-- #134 — this parity, lifecycle, contribution, accessibility, and visual-gate change
+- archived issue 130 — `cfc93dc` (`feat(metadata-ui): add collection and record primitives`)
+- archived issue 131 — `ec0950e` (`feat(contacts): migrate people directory to metadata`)
+- archived issue 132 — `6121959` (`feat(contacts): render person detail from metadata`)
+- archived issue 133 — `1fab5a5` (`feat(contacts): render organisation views from metadata`)
+- archived issue 134 — this parity, lifecycle, contribution, accessibility, and visual-gate change
 
 ## Research limitations and visual references
 
