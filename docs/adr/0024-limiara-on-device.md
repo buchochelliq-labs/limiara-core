@@ -1052,7 +1052,8 @@ backups need the same recovery key.
 
 ## Tiered storage (2026-12-06)
 
-Proposed, to be built after the backup slices above. A local workspace can
+Proposed, to be built after the backup slices above: #330 is the object
+store, and #331, #332 and #333 are the three tiers. A local workspace can
 outgrow the phone. Cold data then moves to the member's own cloud
 storage, and comes back to the app's private storage when it is needed.
 The live database stays in the app's container throughout ("The live file
