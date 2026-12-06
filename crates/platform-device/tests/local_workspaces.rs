@@ -10,7 +10,7 @@ use platform_device::app::{
 };
 use platform_device::assistant::errors::AssistantCode;
 use platform_device::assistant::{AssistantRequest, Operation};
-use platform_device::backup::MemoryBackupKeys;
+use platform_device::backup::{BackupKeyStore, MemoryBackupKeys, StoredBackupKey};
 use platform_device::capabilities::PluginDeclaration;
 use platform_device::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 use serde_json::{json, Value};
@@ -64,7 +64,40 @@ struct Phone {
     keys: Arc<HeldKeys>,
     local_workspaces: Arc<FlakyList>,
     local_keys: Arc<MemoryLocalKeys>,
-    backup_keys: Arc<MemoryBackupKeys>,
+    backup_keys: Arc<FlakyBackupKeys>,
+}
+
+/// Backup keys whose reads can be made to fail once a key is kept.
+#[derive(Default)]
+struct FlakyBackupKeys {
+    inner: MemoryBackupKeys,
+    refuse_reads_after_put: std::sync::atomic::AtomicBool,
+    put: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl BackupKeyStore for FlakyBackupKeys {
+    async fn get(&self, workspace: Uuid) -> Result<Option<StoredBackupKey>, KeyError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.refuse_reads_after_put.load(SeqCst) && self.put.load(SeqCst) {
+            return Err(KeyError::Unavailable);
+        }
+        self.inner.get(workspace).await
+    }
+
+    async fn put(&self, workspace: Uuid, key: &StoredBackupKey) -> Result<(), KeyError> {
+        self.inner.put(workspace, key).await?;
+        self.put.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn find(&self, key_id: &str) -> Result<Option<DatabaseKey>, KeyError> {
+        self.inner.find(key_id).await
+    }
+
+    async fn forget(&self, workspace: Uuid) -> Result<(), KeyError> {
+        self.inner.forget(workspace).await
+    }
 }
 
 /// The local list, with saves that can be made to fail.
@@ -98,7 +131,7 @@ impl Phone {
             keys: Arc::new(HeldKeys::default()),
             local_workspaces: Arc::new(FlakyList::default()),
             local_keys: Arc::new(MemoryLocalKeys::default()),
-            backup_keys: Arc::new(MemoryBackupKeys::default()),
+            backup_keys: Arc::new(FlakyBackupKeys::default()),
         }
     }
 
@@ -1145,6 +1178,39 @@ async fn a_failed_first_backup_keeps_no_key_it_never_showed() {
         .expect("backup");
     assert!(backup.recovery_key.is_some());
     assert!(!format!("{backup:?}").contains(backup.recovery_key.as_deref().expect("key")));
+}
+
+#[tokio::test]
+async fn a_first_backup_uses_the_key_it_made_without_reading_it_back() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    // Once a key is kept, the keychain refuses to read it back.
+    phone
+        .backup_keys
+        .refuse_reads_after_put
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let exports = tempfile::tempdir().expect("dir");
+    let backup = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    // The member is shown the recovery key of the key that was kept.
+    let recovery_key = backup.recovery_key.clone().expect("recovery key");
+    phone
+        .backup_keys
+        .refuse_reads_after_put
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let id = controller.backup_key_id().await.expect("id").expect("kept");
+    assert!(backup.path.to_string_lossy().contains(&id));
+    let elsewhere = Phone::new().launch().await;
+    elsewhere
+        .restore_backup(&backup.path, Some(&recovery_key))
+        .await
+        .expect("restore with the shown recovery key");
 }
 
 #[tokio::test]

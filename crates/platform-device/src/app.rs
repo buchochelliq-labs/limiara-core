@@ -2059,10 +2059,16 @@ impl Controller {
     pub async fn new_recovery_key(&self) -> Result<String, LocalError> {
         let open = self.local_open.lock().await;
         let workspace = self.open_entry(&open).await?;
-        self.make_backup_key(workspace.id).await
+        let (recovery_key, _) = self.make_backup_key(workspace.id).await?;
+        Ok(recovery_key)
     }
 
-    async fn make_backup_key(&self, workspace: Uuid) -> Result<String, LocalError> {
+    /// Makes and keeps a new backup key, returning its recovery key and
+    /// the key as kept.
+    async fn make_backup_key(
+        &self,
+        workspace: Uuid,
+    ) -> Result<(String, crate::backup::StoredBackupKey), LocalError> {
         let storage = |error: KeyError| LocalError::Storage(error.to_string());
         let recovery = crate::backup::RecoveryKey::generate().map_err(storage)?;
         let stored = crate::backup::StoredBackupKey::new(recovery.backup_key().map_err(storage)?)
@@ -2072,7 +2078,7 @@ impl Controller {
             .put(workspace, &stored)
             .await
             .map_err(storage)?;
-        Ok(recovery.display())
+        Ok((recovery.display(), stored))
     }
 
     /// Writes an encrypted backup of the open local workspace into
@@ -2087,23 +2093,22 @@ impl Controller {
         let open = self.local_open.lock().await;
         let workspace = self.open_entry(&open).await?;
         let storage = |error: KeyError| LocalError::Storage(error.to_string());
-        let recovery_key = match self
+        // A key made here is used as made, not read back: a failed read
+        // after it was kept would leave a key whose recovery key was never
+        // shown.
+        let (recovery_key, stored) = match self
             .services
             .backup_keys
             .get(workspace.id)
             .await
             .map_err(storage)?
         {
-            Some(_) => None,
-            None => Some(self.make_backup_key(workspace.id).await?),
+            Some(stored) => (None, stored),
+            None => {
+                let (recovery_key, stored) = self.make_backup_key(workspace.id).await?;
+                (Some(recovery_key), stored)
+            }
         };
-        let stored = self
-            .services
-            .backup_keys
-            .get(workspace.id)
-            .await
-            .map_err(storage)?
-            .ok_or(LocalError::Storage("the backup key was not kept".into()))?;
         let now = Utc::now();
         let path = directory.join(crate::backup::backup_file_name(&stored, now));
         let manifest = BackupManifest {
