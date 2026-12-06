@@ -55,10 +55,39 @@ describe('plugin-aware application shell', () => {
 
   it('explains an empty workspace without exposing plugin routes', () => {
     const markup = render('empty');
-    expect(markup).toContain('No features enabled');
+    expect(markup).toContain('Route unavailable');
+    expect(render('empty', '/')).toContain('No features enabled');
     expect(markup).not.toContain('href="/contacts"');
     expect(markup).not.toContain('Amelia Hart');
     expect(markup).not.toContain('platform.contacts');
+  });
+
+  it('opens settings and the Object Manager in a workspace with no features yet', () => {
+    const model = {...shellFixture('empty'), permissions: ['objects.manage']};
+    const at = (route: string) => renderToStaticMarkup(<AppShell model={model} route={route} onNavigate={noop} onWorkspaceChange={noop} onRetry={noop} />);
+    const settings = at('/settings');
+    expect(settings).toContain('<h1 tabindex="-1">Settings</h1>');
+    expect(settings).toContain('Object Manager');
+    expect(settings).not.toContain('No features enabled');
+    expect(at('/settings/objects')).not.toContain('No features enabled');
+    const home = at('/');
+    expect(home).toContain('No features enabled');
+    expect(home).toContain('Open the Object Manager');
+    expect(home).not.toContain('Browse available features');
+  });
+
+  it('opens no pages when there is no workspace at all', () => {
+    const model = {...shellFixture('empty'), activeWorkspaceId: '', permissions: ['objects.manage']};
+    const settings = renderToStaticMarkup(<AppShell model={model} route="/settings" onNavigate={noop} onWorkspaceChange={noop} onRetry={noop} />);
+    expect(settings).toContain('No features enabled');
+    expect(settings).not.toContain('Object Manager');
+  });
+
+  it('tells a member who cannot manage objects who sets features up', () => {
+    const home = render('empty', '/');
+    expect(home).toContain('No features enabled');
+    expect(home).not.toContain('Open the Object Manager');
+    expect(home).not.toContain('Browse available features');
   });
 
   it('explains permission denial without exposing unavailable routes', () => {
