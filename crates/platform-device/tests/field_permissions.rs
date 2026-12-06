@@ -121,6 +121,8 @@ impl AccessToken for Token {
 
 struct World {
     _directory: tempfile::TempDir,
+    /// Every workspace file the test opens, closed by [`World::finish`].
+    files: Vec<Arc<SqliteTenantDatabases>>,
     workspace: Uuid,
     role: Uuid,
     admin: Uuid,
@@ -131,11 +133,21 @@ struct World {
 }
 
 impl World {
+    /// Closes every workspace file before the test ends, so no connection
+    /// is still closing on its own thread when the test process exits.
+    async fn finish(&self) {
+        for files in &self.files {
+            files.close_all().await;
+        }
+    }
+
     async fn new() -> Self {
         let directory = tempfile::tempdir().expect("server dir");
-        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(Arc::new(
-            SqliteTenantDatabases::new(directory.path(), SQLITE_MIGRATIONS),
-        )));
+        let server_files = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(server_files.clone()));
         let workspace = Uuid::now_v7();
         let role = Uuid::now_v7();
         let (admin, member, writer) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
@@ -176,6 +188,7 @@ impl World {
         tokio::spawn(async move { axum::serve(listener, served).await });
         Self {
             _directory: directory,
+            files: vec![server_files.clone()],
             workspace,
             role,
             admin,
@@ -445,6 +458,7 @@ async fn the_routes_hide_and_refuse_fields() {
         )
         .await;
     assert_eq!(status, 200);
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -570,6 +584,8 @@ async fn hidden_values_never_reach_the_device() {
         .await;
     assert_eq!(server["custom:notes"], json!("from the device"));
     assert_eq!(server["custom:salary"].as_f64(), Some(250.0));
+    device_files.close_all().await;
+    world.finish().await;
 }
 
 /// Quick actions (ADR 0032) are offered only to members who can complete
@@ -649,7 +665,7 @@ async fn quick_actions_are_offered_only_to_members_who_can_complete_them() {
         device_directory.path(),
         Arc::new(platform_device::MemoryKeys::new()),
     );
-    let device_store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(device_files));
+    let device_store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(device_files.clone()));
     let engine = ObjectService::new(
         device_store,
         ObjectCaller::new(world.workspace, plain, BTreeSet::new(), vec![world.role]),
@@ -681,4 +697,6 @@ async fn quick_actions_are_offered_only_to_members_who_can_complete_them() {
         .collect();
     local.sort();
     assert_eq!(local, ["note"]);
+    device_files.close_all().await;
+    world.finish().await;
 }

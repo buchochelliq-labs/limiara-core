@@ -2058,6 +2058,40 @@ impl Controller {
         self.close_locked(&mut open).await;
     }
 
+    /// The app is exiting: stops the signed-in workspace's sync, closes the
+    /// open local workspace and waits until no connection to any workspace
+    /// file is left open. Unlike [`sign_out`](Self::sign_out) it keeps the
+    /// files, their keys and the stored session, so the next launch
+    /// reopens them. Local files stay closed, refusing to reopen, until
+    /// [`resume_local`](Self::resume_local).
+    ///
+    /// A file left open when the process ends is closed by its
+    /// connection's own thread, which can still be freeing SQLCipher's
+    /// memory while the process's exit handlers free the same library: an
+    /// intermittent `double free` at exit. Closing first leaves nothing
+    /// for those threads to do.
+    pub async fn shut_down(&self) {
+        self.cancel_sign_in();
+        let active = self.active.lock().await.take();
+        if let Some(mut active) = active {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            self.closing();
+            self.local.assistant().drained().await;
+            stop_worker(&mut active).await;
+            // Suspended, not just closed: a request still holding the old
+            // bridge cannot reopen a file once it is closed. `resume`
+            // opens the workspace over new files.
+            active.files.suspend().await;
+            // Nothing is open: a later `resume` reopens the workspace.
+            self.signed_out(None);
+        }
+        let mut open = self.local_open.lock().await;
+        self.close_locked(&mut open).await;
+        // A workspace that failed to open, or a backup, may have opened a
+        // local file without leaving it open; none reopens after this.
+        self.local_files.suspend().await;
+    }
+
     async fn close_locked(&self, open: &mut Option<(Uuid, Arc<SqliteTenantDatabases>)>) {
         let Some((_, files)) = open.take() else {
             return;

@@ -147,6 +147,8 @@ impl AssistantClock for TestClock {
 
 struct World {
     _directories: (tempfile::TempDir, tempfile::TempDir),
+    /// Every workspace file the test opens, closed by [`World::finish`].
+    files: Vec<Arc<SqliteTenantDatabases>>,
     workspace: Uuid,
     device: Uuid,
     admin: ObjectService,
@@ -168,11 +170,21 @@ fn field(value: Value) -> CreateField {
 }
 
 impl World {
+    /// Closes every workspace file before the test ends, so no connection
+    /// is still closing on its own thread when the test process exits.
+    async fn finish(&self) {
+        for files in &self.files {
+            files.close_all().await;
+        }
+    }
+
     async fn new() -> Self {
         let server_directory = tempfile::tempdir().expect("server dir");
-        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(Arc::new(
-            SqliteTenantDatabases::new(server_directory.path(), SQLITE_MIGRATIONS),
-        )));
+        let server_files = Arc::new(SqliteTenantDatabases::new(
+            server_directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(server_files.clone()));
         let workspace = Uuid::now_v7();
         let role = Uuid::now_v7();
         let set = |values: &[&str]| -> BTreeSet<String> {
@@ -369,7 +381,7 @@ impl World {
         );
         let tap = services.feed().open(workspace);
         let engine = ObjectService::new(
-            Arc::new(SqliteObjectStore::new(files)),
+            Arc::new(SqliteObjectStore::new(files.clone())),
             ObjectCaller::new(workspace, member, BTreeSet::new(), vec![role]),
         )
         .with_replica()
@@ -409,6 +421,7 @@ impl World {
             .expect("granted");
         Self {
             _directories: (server_directory, device_directory),
+            files: vec![server_files.clone(), files.clone()],
             workspace,
             device,
             admin,
@@ -635,6 +648,7 @@ async fn the_capability_is_required_and_the_web_view_reaches_none_of_it() {
     .expect("json");
     assert_eq!(answer["error"]["code"], "assistant.invalid", "{answer}");
     assert_eq!(answer["contract"], "assistant.v1");
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -970,6 +984,7 @@ async fn every_operation_runs_as_the_member_over_the_replica() {
         panic!("on screen")
     };
     assert_eq!((screen.object, screen.record), (None, None));
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1074,6 +1089,7 @@ async fn the_policy_and_the_members_access_only_narrow() {
         world.code(Operation::Describe).await,
         AssistantCode::Disabled
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1147,6 +1163,7 @@ async fn field_level_security_applies_to_reads_and_writes() {
         error.fields.iter().any(|field| field.field == "name"),
         "{error:?}"
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1257,6 +1274,7 @@ async fn a_confirmation_commits_exactly_once_and_only_unchanged() {
         world.commit(&confirmation.token).await.map_err(|e| e.code),
         Err(AssistantCode::ConfirmationInvalid)
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1366,6 +1384,7 @@ async fn the_push_marker_reaches_the_server_and_its_policy_rechecks_it() {
     let typed = created.1["id"].as_str().expect("id");
     assert!(world.admin.get_record(ACCOUNT, typed, false).await.is_ok());
     let _ = world.device;
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1483,6 +1502,7 @@ async fn every_unavailable_state_answers_its_code_and_sentence() {
         let message = code.message();
         assert!(!message.contains("assistant.") && !message.contains("custom:"));
     }
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1537,6 +1557,7 @@ async fn not_found_and_no_access_answer_the_same() {
             "I couldn't find that record in Limiara."
         );
     }
+    world.finish().await;
 }
 
 /// The updates that change what the index holds: without the expiry
@@ -1791,6 +1812,7 @@ async fn the_index_stream_follows_policy_access_and_the_device() {
             workspace: world.workspace
         }]
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1890,6 +1912,7 @@ async fn an_update_action_on_a_record_not_pushed_yet_still_syncs() {
         .get_record(ACCOUNT, &second, false)
         .await
         .is_err());
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1939,6 +1962,7 @@ async fn supplied_action_values_override_editable_presets() {
             .unwrap_or(Value::Null),
         Value::Null
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -1985,6 +2009,7 @@ async fn a_record_back_at_its_prepared_version_with_other_content_is_stale() {
         world.commit(&confirmation.token).await.map_err(|e| e.code),
         Err(AssistantCode::ConfirmationStale)
     );
+    world.finish().await;
 }
 
 #[tokio::test]
@@ -2026,4 +2051,5 @@ async fn values_computed_when_read_do_not_make_a_confirmation_stale() {
         world.device_record(&world.acme).await["custom:notes"],
         "Still fresh"
     );
+    world.finish().await;
 }
