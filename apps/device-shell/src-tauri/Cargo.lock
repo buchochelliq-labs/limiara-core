@@ -3122,6 +3122,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "crc32fast",
  "http",
  "platform-id",
  "platform-objects",

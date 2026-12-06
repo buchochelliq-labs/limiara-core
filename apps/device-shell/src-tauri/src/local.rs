@@ -289,9 +289,13 @@ fn local_problem(error: &LocalError) -> Response<Vec<u8>> {
         LocalError::InvalidName | LocalError::InvalidOwnerName => StatusCode::BAD_REQUEST,
         LocalError::NotFound => StatusCode::NOT_FOUND,
         LocalError::Storage(_) => StatusCode::SERVICE_UNAVAILABLE,
+        LocalError::NotOpen | LocalError::AlreadyHere => StatusCode::CONFLICT,
+        LocalError::RecoveryKeyInvalid => StatusCode::BAD_REQUEST,
+        LocalError::RecoveryKeyNeeded | LocalError::NotABackup | LocalError::BackupTooNew => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
         LocalError::UnknownPlugin => StatusCode::BAD_REQUEST,
         LocalError::PluginRefused => StatusCode::UNPROCESSABLE_ENTITY,
-        LocalError::NotOpen => StatusCode::CONFLICT,
     };
     let detail = match error {
         // The storage error can name files; the member needs only this.

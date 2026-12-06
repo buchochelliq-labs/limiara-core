@@ -9,6 +9,8 @@
 //! `BEGIN IMMEDIATE` so concurrent writers queue instead of failing on a
 //! lock upgrade.
 
+#[cfg(feature = "encryption")]
+use crate::keys::DatabaseKey;
 use crate::keys::DatabaseKeys;
 use chrono::{DateTime, SecondsFormat, Utc};
 use platform_audit::AuditEvent;
@@ -95,6 +97,18 @@ pub enum SqliteStoreError {
     Suspended,
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// A copy to restore is not one, or its key does not open it: one
+    /// answer for both, so a wrong key reveals nothing about the file.
+    #[error("the file is not a backup this key opens")]
+    NotACopy,
+    /// A copy holds a migration these databases do not know: a newer app
+    /// made it.
+    #[error("the backup was made by a newer version of the app")]
+    NewerCopy,
+    /// The file a copy would be written to, or restored into, is already
+    /// there.
+    #[error("the file is already there")]
+    Exists,
 }
 
 /// Opens and migrates one database file per workspace, on first use.
@@ -219,6 +233,160 @@ impl SqliteTenantDatabases {
     pub fn path_for(&self, tenant_id: Uuid) -> PathBuf {
         self.directory
             .join(format!("{}.sqlite", tenant_id.as_hyphenated()))
+    }
+
+    /// Copies a workspace's file to `destination`, encrypted with `key`
+    /// rather than the workspace's own, with a `backup_manifest` table
+    /// holding `manifest` (ADR 0024, "Export to Files and backup to a
+    /// folder"). The copy is made in one read transaction, so it is
+    /// consistent while the workspace stays in use. `destination` must not
+    /// exist; a copy that fails is removed.
+    #[cfg(feature = "encryption")]
+    pub async fn export_copy(
+        &self,
+        tenant_id: Uuid,
+        destination: &std::path::Path,
+        key: &DatabaseKey,
+        manifest: &str,
+    ) -> Result<(), SqliteStoreError> {
+        if self.keys.is_none() {
+            return Err(SqliteStoreError::Key);
+        }
+        let pool = self.pool(tenant_id).await?;
+        // Made here, empty, which SQLite reads as an empty database: the
+        // pool's connections may not create files (an
+        // [`existing_only`](Self::existing_only) pool, or one reopened
+        // after a restart), and an attached file opens with their flags.
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(SqliteStoreError::Exists);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let mut connection = match pool.acquire().await {
+            Ok(connection) => connection,
+            Err(error) => {
+                remove_with_logs(destination);
+                return Err(error.into());
+            }
+        };
+        // Never returned to the pool: whatever happens, no connection is
+        // left with the copy attached.
+        connection.close_on_drop();
+        let result = copy_into(
+            &mut connection,
+            destination,
+            key,
+            "copy",
+            Finish::AddManifest(manifest),
+        )
+        .await;
+        drop(connection);
+        if result.is_err() {
+            remove_with_logs(destination);
+        }
+        result
+    }
+
+    /// Makes a workspace's file from a copy that [`export_copy`]
+    /// (Self::export_copy) made with `key`, under the workspace's own key,
+    /// and opens it, applying the migrations the copy lacks. Returns the
+    /// copy's manifest. Refuses a copy holding a migration these databases
+    /// do not know, and a workspace whose file is already there; on any
+    /// failure the new file and its key are gone.
+    #[cfg(feature = "encryption")]
+    pub async fn import_copy(
+        &self,
+        tenant_id: Uuid,
+        source: &std::path::Path,
+        key: &DatabaseKey,
+    ) -> Result<String, SqliteStoreError> {
+        let Some(keys) = &self.keys else {
+            return Err(SqliteStoreError::Key);
+        };
+        let destination = self.path_for(tenant_id);
+        if destination.exists() {
+            return Err(SqliteStoreError::Exists);
+        }
+        if !source.is_file() {
+            return Err(SqliteStoreError::NotACopy);
+        }
+        // Allowed to create files only so the restored file can be
+        // attached and made; the copy itself is there.
+        let mut copy = SqliteConnectOptions::from_str("sqlite://")?
+            .filename(source)
+            .create_if_missing(true)
+            .pragma("key", key.sqlcipher_literal())
+            .disable_statement_logging()
+            .connect()
+            .await
+            .map_err(|_| SqliteStoreError::NotACopy)?;
+        let manifest = match read_copy(&mut copy, &self.migrations).await {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                let _ = sqlx::Connection::close(copy).await;
+                return Err(error);
+            }
+        };
+        let own = match keys.key(tenant_id).await {
+            Ok(own) => own,
+            Err(_) => {
+                let _ = sqlx::Connection::close(copy).await;
+                return Err(SqliteStoreError::Key);
+            }
+        };
+        std::fs::create_dir_all(&self.directory)?;
+        let copied = copy_into(
+            &mut copy,
+            &destination,
+            &own,
+            "restored",
+            Finish::DropManifest,
+        )
+        .await;
+        let _ = sqlx::Connection::close(copy).await;
+        let opened = match copied {
+            Ok(()) => self.open(tenant_id, false).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = opened {
+            let _ = self.wipe(tenant_id).await;
+            return Err(error);
+        }
+        Ok(manifest)
+    }
+
+    /// The manifest of the copy at `source`, read with `key`, so the
+    /// caller learns which workspace it holds before restoring it. The copy
+    /// is opened read-only and checked as [`import_copy`]
+    /// (Self::import_copy) checks it: a wrong key and a file that is not a
+    /// copy are both [`SqliteStoreError::NotACopy`], and a copy from a newer
+    /// app is [`SqliteStoreError::NewerCopy`].
+    #[cfg(feature = "encryption")]
+    pub async fn read_copy_manifest(
+        &self,
+        source: &std::path::Path,
+        key: &DatabaseKey,
+    ) -> Result<String, SqliteStoreError> {
+        if !source.is_file() {
+            return Err(SqliteStoreError::NotACopy);
+        }
+        let mut copy = SqliteConnectOptions::from_str("sqlite://")?
+            .filename(source)
+            .read_only(true)
+            .pragma("key", key.sqlcipher_literal())
+            .disable_statement_logging()
+            .connect()
+            .await
+            .map_err(|_| SqliteStoreError::NotACopy)?;
+        let manifest = read_copy(&mut copy, &self.migrations).await;
+        let _ = sqlx::Connection::close(copy).await;
+        manifest
     }
 
     /// The migrated pool for one workspace.
@@ -393,6 +561,121 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// delete the `-wal` and `-shm` files at the same path, which by then may
 /// belong to a workspace created again after the wipe. sqlx 0.9 closes a
 /// pool in one call (docs/roadmap/README.md).
+/// Copies the connection's main database into a new file at `path`
+/// encrypted with `key`, attached as `name`, then does `finish`
+/// on the copy in the same transaction. ATTACH cannot run inside a transaction, so the
+/// copy is attached first and detached last.
+#[cfg(feature = "encryption")]
+enum Finish<'a> {
+    /// A new copy: its manifest goes in.
+    AddManifest(&'a str),
+    /// A restored workspace: the copy's manifest is not part of it.
+    DropManifest,
+}
+
+#[cfg(feature = "encryption")]
+async fn copy_into(
+    connection: &mut sqlx::SqliteConnection,
+    path: &std::path::Path,
+    key: &DatabaseKey,
+    name: &str,
+    finish: Finish<'_>,
+) -> Result<(), SqliteStoreError> {
+    let path = path.to_str().ok_or(SqliteStoreError::Exists)?;
+    // The key is a literal in the statement, as SQLCipher requires; the
+    // connection's statement logging is off, so it never reaches a log.
+    sqlx::query(&format!(
+        "ATTACH DATABASE ?1 AS {name} KEY {}",
+        key.sqlcipher_literal()
+    ))
+    .bind(path)
+    .execute(&mut *connection)
+    .await?;
+    let copied = async {
+        let mut tx = sqlx::Connection::begin(&mut *connection).await?;
+        // Reads the schema first, which starts the transaction's snapshot
+        // and loads what other connections changed since this one last
+        // looked (the migrations, for a file just made): the export does
+        // not prepare its statements again when it finds the schema
+        // changed, as ordinary statements do.
+        sqlx::query("SELECT count(*) FROM main.sqlite_master")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(&format!("SELECT sqlcipher_export('{name}')"))
+            .execute(&mut *tx)
+            .await?;
+        match finish {
+            Finish::AddManifest(manifest) => {
+                sqlx::query(&format!(
+                    "CREATE TABLE {name}.backup_manifest (format INTEGER NOT NULL, manifest TEXT NOT NULL)"
+                ))
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(&format!(
+                    "INSERT INTO {name}.backup_manifest (format, manifest) VALUES (1, ?1)"
+                ))
+                .bind(manifest)
+                .execute(&mut *tx)
+                .await?;
+            }
+            Finish::DropManifest => {
+                sqlx::query(&format!("DROP TABLE {name}.backup_manifest"))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await
+    }
+    .await;
+    let detached = sqlx::query(&format!("DETACH DATABASE {name}"))
+        .execute(&mut *connection)
+        .await;
+    copied?;
+    detached?;
+    Ok(())
+}
+
+/// The manifest of a copy to restore, once its key opens it and every
+/// migration it holds is one of `migrations`.
+#[cfg(feature = "encryption")]
+async fn read_copy(
+    copy: &mut sqlx::SqliteConnection,
+    migrations: &[TenantMigration],
+) -> Result<String, SqliteStoreError> {
+    use sqlx::Row;
+    let manifest: String = sqlx::query("SELECT manifest FROM backup_manifest WHERE format = 1")
+        .fetch_one(&mut *copy)
+        .await
+        .map_err(|_| SqliteStoreError::NotACopy)?
+        .try_get(0)
+        .map_err(|_| SqliteStoreError::NotACopy)?;
+    let applied = sqlx::query("SELECT owner, id FROM migration_ledger")
+        .fetch_all(&mut *copy)
+        .await
+        .map_err(|_| SqliteStoreError::NotACopy)?;
+    for row in applied {
+        let owner: String = row.try_get(0).map_err(|_| SqliteStoreError::NotACopy)?;
+        let id: String = row.try_get(1).map_err(|_| SqliteStoreError::NotACopy)?;
+        if !migrations
+            .iter()
+            .any(|known| known.owner == owner && known.id == id)
+        {
+            return Err(SqliteStoreError::NewerCopy);
+        }
+    }
+    Ok(manifest)
+}
+
+/// Removes a file a failed copy left, with any journal SQLite made for it.
+#[cfg(feature = "encryption")]
+fn remove_with_logs(path: &std::path::Path) {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let _ = std::fs::remove_file(&file);
+    }
+}
+
 async fn close_fully(pool: &SqlitePool) {
     let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
     // `close` itself waits for every connection in use, so each call is
