@@ -1050,6 +1050,97 @@ backups need the same recovery key.
    - the status in the workspace's bar.
 4. The iCloud Keychain switch, and restoring from it.
 
+## Tiered storage (2026-12-06)
+
+Proposed, to be built after the backup slices above. A local workspace can
+outgrow the phone. Cold data then moves to the member's own cloud
+storage, and comes back to the app's private storage when it is needed.
+The live database stays in the app's container throughout ("The live file
+stays in the app" above). What moves are sealed objects, each written
+once and fetched by name.
+
+### What makes a workspace large
+
+- From "Measured footprint" above, a record costs about 2.5 KB once the
+  evidence tables are pruned: about 250 MB for 100,000 records, and
+  about 2.5 GB for a million.
+- The large items are files (photos, PDFs, scans) and evidence that only
+  grows: history, the audit log, and the outbox until the worker slice
+  prunes it.
+- Tiering therefore starts where it saves most and costs least.
+
+### Order
+
+1. **Files and attachments.** A file is immutable and named by its
+   content hash (the file port, ADR 0013).
+   - Its bytes move to the cloud once it is uploaded.
+   - The phone keeps the newest and the most recently opened files, up to
+     a budget the member sets, and evicts the rest.
+   - Opening an evicted file fetches it, as Photos does with "Optimise
+     iPhone Storage".
+2. **Cold evidence and deleted records.**
+   - History entries, audit entries and deleted records older than a set
+     age move to the cloud in sealed batches.
+   - Scrolling a record's history past what is kept fetches the next
+     batch.
+   - Undeleting a deleted record that has moved fetches it first.
+3. **Record bodies**, only if measurements on real workspaces call for
+   it.
+   - A cold record keeps a stub in the database: its id, name, owner,
+     version, sharing, and every value an index, filter, sort, unique
+     rule, formula, roll-up or report needs.
+   - Its other values move to the cloud.
+   - Lists, search and reports read stubs only. Opening the record
+     fetches the rest before the page shows it, and an edit waits for the
+     fetch.
+
+Nothing that a check needs leaves the phone. Validation, uniqueness,
+sharing and permissions always read local data, so a missing object can
+only make a page wait, never let a write through.
+
+### Where cold data goes
+
+- On Apple devices, the CloudKit private database: one record per
+  object, fetched by id, counted against the member's own iCloud
+  storage.
+- Otherwise, a folder the member chooses in Files, holding one sealed
+  file per object, written as automatic backups are written
+  (`.partial`, then renamed).
+- Both sit behind one object-store port. Backups and tiering use the same
+  store, so an object that has moved is already backed up. A backup
+  lists the objects it needs instead of copying them again.
+
+### Latency and offline
+
+- Fetching an object takes about 0.1 to 1 second, depending on the
+  network.
+- The app prefetches what is likely to be opened next:
+  - records related to the one open;
+  - records opened recently;
+  - the member's own records;
+  - the objects in the current list view.
+- "Keep offline" pins an object, or a whole object type, on the phone.
+- Offline, an evicted item shows "not downloaded" with what is known from
+  its stub. It is never shown as empty or as deleted.
+
+### Security
+
+- Every object is encrypted on the phone with an AEAD key derived from
+  the workspace's backup key before it leaves. The provider sees object
+  sizes and counts, never content or names.
+- Object names are random. The map from object to record stays in the
+  encrypted database.
+- A fetched object is checked against its hash and its record's version
+  before use. A substituted or stale object is refused.
+
+### When a server fits better
+
+A workspace approaching millions of records, or used by more than one
+person, belongs on a Limiara server: its database holds everything and
+the phone keeps only what the member may see (§4). Publishing (§8 slice
+7) is that step. Tiering is for one person's workspace that has outgrown
+the phone, not a replacement for a server.
+
 ## Alternatives considered
 
 - **A thin client over the server API**, as Salesforce does. It is simpler,
