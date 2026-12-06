@@ -1050,6 +1050,53 @@ backups need the same recovery key.
    - the status in the workspace's bar.
 4. The iCloud Keychain switch, and restoring from it.
 
+### Slice 1 as built
+
+- **Storage** (`platform-storage`):
+  - `export_copy` makes the backup file empty first, then attaches it.
+    A workspace reopened after a restart opens its file without leave
+    to create files, and an attached file opens with the same flags.
+  - `read_copy_manifest` reads a backup's manifest read-only, so the
+    device knows which workspace it holds before it restores anything.
+- **Keys and file names** (`platform-device`'s `backup` module):
+  - The recovery key is 160 bits, written as Crockford base32. Typing
+    it in lower case, with spaces, or with O for 0 and I or L for 1 is
+    accepted.
+  - HKDF-SHA256 with the salt `workspace-backup.v1` derives the backup
+    key (info `key`) and its 16-digit id (info `id`).
+  - Backups are named
+    `backup-<set>-<key id>-<UTC time to the millisecond>.workspace-backup`,
+    so two backups made in the same second do not collide.
+- **The shell's keychain** keeps a workspace's backup key under its own
+  name, and again under its key id, so a backup restores without its
+  recovery key. Only a 16-digit hexadecimal id becomes an entry name,
+  never other text from a file name. A replaced key's id entry is
+  deleted, so earlier backups then need their recovery key.
+- **Deleting a local workspace** forgets its backup key. Its backups can
+  still be restored, with the recovery key.
+- **Restore** adds the workspace to the list closed, and the member
+  opens it. Its later backups continue the same set under the same key.
+  The manifest's names are checked as a new workspace's are, because a
+  backup is read as untrusted.
+- **The readable export** reads as the workspace's owner through the
+  engine:
+  - every readable object, with only its readable fields;
+  - records live and archived, not deleted;
+  - `objects.json` and one CSV per object, in a zip with stored
+    entries.
+  Owners are shown by name when they are the workspace's owner, and by
+  id otherwise.
+- **Errors** have stable codes:
+
+  | Code | Meaning |
+  | --- | --- |
+  | `local.not_open` | No local workspace is open. |
+  | `local.recovery_key_needed` | The device has no key for the backup. |
+  | `local.recovery_key_invalid` | The text is not a recovery key. |
+  | `local.backup_unreadable` | A wrong key, or a file that is not a backup. |
+  | `local.backup_too_new` | A newer app made the backup. |
+  | `local.backup_already_here` | The workspace is already on the device. |
+
 ## Tiered storage (2026-12-06)
 
 Proposed, to be built after the backup slices above: #330 is the object

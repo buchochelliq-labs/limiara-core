@@ -509,6 +509,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     vault: keychain.clone(),
                     local_workspaces: keychain.clone(),
                     local_keys: Arc::new(crate::keychain::LocalKeys((*keychain).clone())),
+                    backup_keys: Arc::new(crate::keychain::BackupKeys((*keychain).clone())),
                     keys: keychain,
                     browser,
                     redirects,

@@ -252,11 +252,29 @@ impl SqliteTenantDatabases {
         if self.keys.is_none() {
             return Err(SqliteStoreError::Key);
         }
-        if destination.exists() {
-            return Err(SqliteStoreError::Exists);
-        }
         let pool = self.pool(tenant_id).await?;
-        let mut connection = pool.acquire().await?;
+        // Made here, empty, which SQLite reads as an empty database: the
+        // pool's connections may not create files (an
+        // [`existing_only`](Self::existing_only) pool, or one reopened
+        // after a restart), and an attached file opens with their flags.
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(SqliteStoreError::Exists);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let mut connection = match pool.acquire().await {
+            Ok(connection) => connection,
+            Err(error) => {
+                remove_with_logs(destination);
+                return Err(error.into());
+            }
+        };
         // Never returned to the pool: whatever happens, no connection is
         // left with the copy attached.
         connection.close_on_drop();

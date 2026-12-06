@@ -238,7 +238,7 @@ pub fn backup_file_name(stored: &StoredBackupKey, at: DateTime<Utc>) -> String {
         "backup-{}-{}-{}.{BACKUP_EXTENSION}",
         stored.set_id,
         stored.key.id,
-        at.format("%Y%m%dT%H%M%SZ")
+        at.format("%Y%m%dT%H%M%S%3fZ")
     )
 }
 
@@ -408,6 +408,141 @@ impl<W: Write> Archive<W> {
     }
 }
 
+/// Writes the readable export of a local workspace to `path`, reading as
+/// the workspace's owner through the engine: every object the owner can
+/// read, with the fields they can read, and every record that is not
+/// deleted, archived ones included.
+pub(crate) async fn write_readable(
+    engine: &platform_objects::ObjectService,
+    workspace: &crate::app::LocalWorkspace,
+    path: &std::path::Path,
+    at: DateTime<Utc>,
+) -> Result<(), crate::app::LocalError> {
+    use crate::app::LocalError;
+    use platform_objects::service::ListRecords;
+    use platform_objects::RecordStatus;
+    let failed = |error: &dyn std::fmt::Display| LocalError::Storage(error.to_string());
+    let file = std::fs::File::create_new(path).map_err(|error| failed(&error))?;
+    let mut archive = Archive::new(std::io::BufWriter::new(file), at);
+    let mut definitions = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
+    let objects = engine
+        .list_objects()
+        .await
+        .map_err(|error| failed(&error))?;
+    for (listed, _) in objects {
+        if !listed.is_active() {
+            continue;
+        }
+        let (object, flags, access) = engine
+            .describe_with_field_access(&listed.api_name)
+            .await
+            .map_err(|error| failed(&error))?;
+        if !flags.read {
+            continue;
+        }
+        let fields: Vec<&platform_objects::FieldDefinition> = object
+            .fields
+            .iter()
+            .filter(|field| access.get(&field.api_name).is_some_and(|field| field.read))
+            .collect();
+        definitions.push(serde_json::json!({
+            "api_name": object.api_name,
+            "label": object.label,
+            "plural_label": object.plural_label,
+            "description": object.description,
+            "fields": fields.iter().map(|field| serde_json::json!({
+                "api_name": field.api_name,
+                "label": field.label,
+                "type": field.field_type,
+                "required": field.required,
+                "options": field.options,
+                "reference_object": field.reference_object,
+                "reference_objects": field.reference_objects,
+                "formula": field.formula,
+            })).collect::<Vec<_>>(),
+        }));
+
+        let mut csv = csv_row(
+            ["Id", "Name", "Owner", "Created", "Updated"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(fields.iter().map(|field| field.label.clone())),
+        );
+        let mut cursor = None;
+        loop {
+            let page = engine
+                .list_records(
+                    &object.api_name,
+                    ListRecords {
+                        status: RecordStatus::All,
+                        limit: Some(platform_objects::service::LIST_LIMIT_MAX),
+                        cursor: cursor.take(),
+                        ..ListRecords::default()
+                    },
+                )
+                .await
+                .map_err(|error| failed(&error))?;
+            for record in page.records {
+                let owner = match record.owner_id {
+                    Some(owner) if owner == workspace.owner_id => workspace.owner_name.clone(),
+                    Some(owner) => owner.to_string(),
+                    None => String::new(),
+                };
+                csv.push_str(&csv_row(
+                    [
+                        record.public_id.clone(),
+                        record.name.clone(),
+                        owner,
+                        record.created_at.to_rfc3339(),
+                        record.updated_at.to_rfc3339(),
+                    ]
+                    .into_iter()
+                    .chain(
+                        fields
+                            .iter()
+                            .map(|field| cell_text(record.values.get(&field.api_name))),
+                    ),
+                ));
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        // Two objects whose names differ only in characters a file name
+        // cannot hold still get a file each.
+        let mut name = csv_file_name(&object.api_name);
+        let mut count = 2;
+        while !names.insert(name.clone()) {
+            name = format!(
+                "{}-{count}.csv",
+                csv_file_name(&object.api_name).trim_end_matches(".csv")
+            );
+            count += 1;
+        }
+        archive
+            .add(&name, csv.as_bytes())
+            .map_err(|error| failed(&error))?;
+    }
+    let objects = serde_json::to_vec_pretty(&definitions).map_err(|error| failed(&error))?;
+    archive
+        .add("objects.json", &objects)
+        .map_err(|error| failed(&error))?;
+    archive.finish().map_err(|error| failed(&error))?;
+    Ok(())
+}
+
+/// A value as a spreadsheet cell: text as it is, numbers and booleans as
+/// written, lists and objects as JSON, and nothing for no value.
+fn cell_text(value: Option<&serde_json::Value>) -> String {
+    match value {
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,7 +593,7 @@ mod tests {
         assert_eq!(
             name,
             format!(
-                "backup-{}-0123456789abcdef-20261206T085300Z.workspace-backup",
+                "backup-{}-0123456789abcdef-20261206T085300000Z.workspace-backup",
                 stored.set_id
             )
         );

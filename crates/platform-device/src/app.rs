@@ -466,6 +466,18 @@ pub enum LocalError {
     Missing,
     #[error("the device's storage is unavailable: {0}")]
     Storage(String),
+    #[error("no local workspace is open")]
+    NotOpen,
+    #[error("enter the recovery key that was shown when this backup's key was made")]
+    RecoveryKeyNeeded,
+    #[error("that is not a recovery key: it has 32 letters and digits, in eight groups of four")]
+    RecoveryKeyInvalid,
+    #[error("the recovery key is wrong, or the file is not a backup")]
+    NotABackup,
+    #[error("the backup was made by a newer version of the app; update the app, then restore it")]
+    BackupTooNew,
+    #[error("this workspace is already on this device; delete it first, then restore the backup")]
+    AlreadyHere,
 }
 
 impl LocalError {
@@ -478,6 +490,12 @@ impl LocalError {
             Self::NotFound => "local.not_found",
             Self::Missing => "local.files_missing",
             Self::Storage(_) => "local.storage_unavailable",
+            Self::NotOpen => "local.not_open",
+            Self::RecoveryKeyNeeded => "local.recovery_key_needed",
+            Self::RecoveryKeyInvalid => "local.recovery_key_invalid",
+            Self::NotABackup => "local.backup_unreadable",
+            Self::BackupTooNew => "local.backup_too_new",
+            Self::AlreadyHere => "local.backup_already_here",
         }
     }
 }
@@ -555,6 +573,9 @@ pub struct Services {
     /// Local workspaces' database keys, under keychain names of their own,
     /// apart from the synced replica's [`Services::keys`].
     pub local_keys: Arc<dyn LocalKeyStore>,
+    /// Local workspaces' backup keys (ADR 0024, "Export to Files and
+    /// backup to a folder"), apart from their own keys.
+    pub backup_keys: Arc<dyn crate::backup::BackupKeyStore>,
     pub browser: Arc<dyn Browser>,
     pub redirects: Arc<dyn Redirects>,
 }
@@ -1989,12 +2010,275 @@ impl Controller {
             .wipe(id)
             .await
             .map_err(|error| LocalError::Storage(error.to_string()))?;
+        // Its backups then need their recovery key to be restored.
+        self.services
+            .backup_keys
+            .forget(id)
+            .await
+            .map_err(|error| LocalError::Storage(error.to_string()))?;
         let remaining: Vec<LocalWorkspace> = workspaces
             .into_iter()
             .filter(|local| local.id != id)
             .collect();
         self.save_local_list(&remaining).await
     }
+
+    /// The open local workspace's entry in the list.
+    async fn open_entry(
+        &self,
+        open: &Option<(Uuid, Arc<SqliteTenantDatabases>)>,
+    ) -> Result<LocalWorkspace, LocalError> {
+        let Some((id, _)) = open else {
+            return Err(LocalError::NotOpen);
+        };
+        self.read_local_list()
+            .await?
+            .into_iter()
+            .find(|local| local.id == *id)
+            .ok_or(LocalError::NotOpen)
+    }
+
+    /// The id of the open local workspace's backup key, if it was ever
+    /// backed up (ADR 0024, "Export to Files and backup to a folder").
+    pub async fn backup_key_id(&self) -> Result<Option<String>, LocalError> {
+        let open = self.local_open.lock().await;
+        let workspace = self.open_entry(&open).await?;
+        Ok(self
+            .services
+            .backup_keys
+            .get(workspace.id)
+            .await
+            .map_err(|error| LocalError::Storage(error.to_string()))?
+            .map(|stored| stored.key.id))
+    }
+
+    /// Makes a new recovery key for the open local workspace and returns
+    /// it, to be shown once. Later backups use the new key; earlier ones
+    /// still need the old recovery key. The shell asks for the device's
+    /// owner check first.
+    pub async fn new_recovery_key(&self) -> Result<String, LocalError> {
+        let open = self.local_open.lock().await;
+        let workspace = self.open_entry(&open).await?;
+        self.make_backup_key(workspace.id).await
+    }
+
+    async fn make_backup_key(&self, workspace: Uuid) -> Result<String, LocalError> {
+        let storage = |error: KeyError| LocalError::Storage(error.to_string());
+        let recovery = crate::backup::RecoveryKey::generate().map_err(storage)?;
+        let stored = crate::backup::StoredBackupKey::new(recovery.backup_key().map_err(storage)?)
+            .map_err(storage)?;
+        self.services
+            .backup_keys
+            .put(workspace, &stored)
+            .await
+            .map_err(storage)?;
+        Ok(recovery.display())
+    }
+
+    /// Writes an encrypted backup of the open local workspace into
+    /// `directory`, which the shell then hands to the system's export
+    /// sheet or copies into the member's folder. The first backup makes the
+    /// workspace's backup key, and its recovery key is returned to be shown
+    /// once.
+    pub async fn export_backup(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<BackupExport, LocalError> {
+        let open = self.local_open.lock().await;
+        let workspace = self.open_entry(&open).await?;
+        let storage = |error: KeyError| LocalError::Storage(error.to_string());
+        let recovery_key = match self
+            .services
+            .backup_keys
+            .get(workspace.id)
+            .await
+            .map_err(storage)?
+        {
+            Some(_) => None,
+            None => Some(self.make_backup_key(workspace.id).await?),
+        };
+        let stored = self
+            .services
+            .backup_keys
+            .get(workspace.id)
+            .await
+            .map_err(storage)?
+            .ok_or(LocalError::Storage("the backup key was not kept".into()))?;
+        let now = Utc::now();
+        let path = directory.join(crate::backup::backup_file_name(&stored, now));
+        let manifest = BackupManifest {
+            format: crate::backup::BACKUP_FORMAT,
+            key_id: stored.key.id.clone(),
+            set_id: stored.set_id.clone(),
+            made_at: now,
+            workspace: LocalWorkspace {
+                opened_at: None,
+                ..workspace.clone()
+            },
+        };
+        let manifest = serde_json::to_string(&manifest)
+            .map_err(|error| LocalError::Storage(error.to_string()))?;
+        std::fs::create_dir_all(directory)
+            .map_err(|error| LocalError::Storage(error.to_string()))?;
+        self.local_files()
+            .export_copy(workspace.id, &path, &stored.key.key, &manifest)
+            .await
+            .map_err(|error| match error {
+                SqliteStoreError::Missing => LocalError::Missing,
+                other => LocalError::Storage(other.to_string()),
+            })?;
+        Ok(BackupExport { path, recovery_key })
+    }
+
+    /// Restores the backup at `source` as a local workspace on this
+    /// device, closed. The key is the one the device holds for the
+    /// backup's key id when the file is still named as the device named it,
+    /// or else the one `recovery_key` stands for. Only while no workspace
+    /// is open. A workspace already on the device, local or synced, is not
+    /// replaced.
+    pub async fn restore_backup(
+        &self,
+        source: &std::path::Path,
+        recovery_key: Option<&str>,
+    ) -> Result<LocalWorkspace, LocalError> {
+        let open = self.local_open.lock().await;
+        if open.is_some() || self.phase() != Phase::SignedOut {
+            return Err(LocalError::Busy);
+        }
+        let storage = |error: KeyError| LocalError::Storage(error.to_string());
+        let key = match recovery_key.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(text) => {
+                crate::backup::RecoveryKey::parse(text)
+                    .ok_or(LocalError::RecoveryKeyInvalid)?
+                    .backup_key()
+                    .map_err(storage)?
+                    .key
+            }
+            None => {
+                let held = match source
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(crate::backup::key_id_in_name)
+                {
+                    Some(id) => self.services.backup_keys.find(&id).await.map_err(storage)?,
+                    None => None,
+                };
+                held.ok_or(LocalError::RecoveryKeyNeeded)?
+            }
+        };
+        let files = self.local_files();
+        let copy_error = |error: SqliteStoreError| match error {
+            SqliteStoreError::NotACopy => LocalError::NotABackup,
+            SqliteStoreError::NewerCopy => LocalError::BackupTooNew,
+            SqliteStoreError::Exists => LocalError::AlreadyHere,
+            other => LocalError::Storage(other.to_string()),
+        };
+        let manifest = files
+            .read_copy_manifest(source, &key)
+            .await
+            .map_err(copy_error)?;
+        let manifest: BackupManifest =
+            serde_json::from_str(&manifest).map_err(|_| LocalError::NotABackup)?;
+        if manifest.format != crate::backup::BACKUP_FORMAT {
+            return Err(LocalError::BackupTooNew);
+        }
+        let mut workspace = manifest.workspace;
+        // The names were checked when the workspace was made; a backup is
+        // read as untrusted all the same.
+        workspace.name = local_name(&workspace.name).ok_or(LocalError::NotABackup)?;
+        workspace.owner_name = local_name(&workspace.owner_name).ok_or(LocalError::NotABackup)?;
+        workspace.opened_at = None;
+        let id = workspace.id;
+        let mut workspaces = self.read_local_list().await?;
+        let replica = self
+            .services
+            .vault
+            .load()
+            .await
+            .ok()
+            .flatten()
+            .map(|stored| stored.profile.workspace.id);
+        if replica == Some(id) || workspaces.iter().any(|local| local.id == id) {
+            return Err(LocalError::AlreadyHere);
+        }
+        // The key first, as when a workspace is created; the restored file
+        // is encrypted with it, never with the backup's.
+        self.services
+            .local_keys
+            .create(id)
+            .await
+            .map_err(|error| LocalError::Storage(error.to_string()))?;
+        if let Err(error) = files.import_copy(id, source, &key).await {
+            // The import wipes what it made; the key goes too.
+            let _ = files.wipe(id).await;
+            return Err(copy_error(error));
+        }
+        workspaces.push(workspace.clone());
+        if let Err(error) = self.save_local_list(&workspaces).await {
+            let _ = files.wipe(id).await;
+            return Err(error);
+        }
+        // Later backups continue the same set under the same key, so the
+        // recovery key the member kept still restores them.
+        let _ = self
+            .services
+            .backup_keys
+            .put(
+                id,
+                &crate::backup::StoredBackupKey {
+                    key: crate::backup::BackupKey {
+                        id: manifest.key_id,
+                        key,
+                    },
+                    set_id: manifest.set_id,
+                },
+            )
+            .await;
+        Ok(workspace)
+    }
+
+    /// Writes a readable export of the open local workspace into
+    /// `directory`: a zip with `objects.json` and one CSV file per object
+    /// of the records that are not deleted. It is not encrypted; the shell
+    /// says so and asks for the device's owner check first.
+    pub async fn export_readable(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<std::path::PathBuf, LocalError> {
+        let open = self.local_open.lock().await;
+        let workspace = self.open_entry(&open).await?;
+        let bridge = self.bridge().ok_or(LocalError::NotOpen)?;
+        let engine = bridge.host().engine().clone();
+        let now = Utc::now();
+        std::fs::create_dir_all(directory)
+            .map_err(|error| LocalError::Storage(error.to_string()))?;
+        let path = directory.join(format!("export-{}.zip", now.format("%Y%m%dT%H%M%SZ")));
+        let written = crate::backup::write_readable(&engine, &workspace, &path, now).await;
+        if written.is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        written.map(|()| path)
+    }
+}
+
+/// A backup written by [`Controller::export_backup`].
+#[derive(Debug)]
+pub struct BackupExport {
+    /// The backup file, in the directory given.
+    pub path: PathBuf,
+    /// The recovery key made with the workspace's first backup, to be shown
+    /// once; `None` when the workspace already had one.
+    pub recovery_key: Option<String>,
+}
+
+/// What a backup holds besides the workspace, inside its encryption.
+#[derive(Debug, Serialize, Deserialize)]
+struct BackupManifest {
+    format: u32,
+    key_id: String,
+    set_id: String,
+    made_at: DateTime<Utc>,
+    workspace: LocalWorkspace,
 }
 
 /// The local workspaces' directory, inside the controller's.
@@ -2317,6 +2601,7 @@ mod tests {
                 keys: keys.clone(),
                 local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
                 local_keys: Arc::new(MemoryLocalKeys::default()),
+                backup_keys: Arc::new(crate::backup::MemoryBackupKeys::default()),
                 browser: Arc::new(NoBrowser),
                 redirects: Arc::new(
                     LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
@@ -2343,6 +2628,7 @@ mod tests {
                 keys: Arc::new(HeldKeys::default()),
                 local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
                 local_keys: Arc::new(MemoryLocalKeys::default()),
+                backup_keys: Arc::new(crate::backup::MemoryBackupKeys::default()),
                 browser: Arc::new(NoBrowser),
                 redirects: Arc::new(
                     LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),

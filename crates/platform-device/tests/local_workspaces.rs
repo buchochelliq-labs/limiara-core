@@ -10,6 +10,7 @@ use platform_device::app::{
 };
 use platform_device::assistant::errors::AssistantCode;
 use platform_device::assistant::{AssistantRequest, Operation};
+use platform_device::backup::MemoryBackupKeys;
 use platform_device::capabilities::PluginDeclaration;
 use platform_device::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 use serde_json::{json, Value};
@@ -63,6 +64,7 @@ struct Phone {
     keys: Arc<HeldKeys>,
     local_workspaces: Arc<FlakyList>,
     local_keys: Arc<MemoryLocalKeys>,
+    backup_keys: Arc<MemoryBackupKeys>,
 }
 
 /// The local list, with saves that can be made to fail.
@@ -96,6 +98,7 @@ impl Phone {
             keys: Arc::new(HeldKeys::default()),
             local_workspaces: Arc::new(FlakyList::default()),
             local_keys: Arc::new(MemoryLocalKeys::default()),
+            backup_keys: Arc::new(MemoryBackupKeys::default()),
         }
     }
 
@@ -113,6 +116,7 @@ impl Phone {
                 keys: self.keys.clone(),
                 local_workspaces: self.local_workspaces.clone(),
                 local_keys: self.local_keys.clone(),
+                backup_keys: self.backup_keys.clone(),
                 browser: Arc::new(NoBrowser),
                 redirects: Arc::new(
                     LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
@@ -780,4 +784,239 @@ async fn local_workspace_actions_and_locking_are_marked() {
     for name in &begun {
         assert!(marks.contains(&(false, name)), "{name} was not ended");
     }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+#[tokio::test]
+async fn a_backup_restores_with_its_recovery_key_after_the_workspace_is_deleted() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let record = define_and_save(&controller, created.id).await;
+    assert_eq!(controller.backup_key_id().await.expect("key id"), None);
+
+    let exports = tempfile::tempdir().expect("dir");
+    let first = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    let recovery = first
+        .recovery_key
+        .clone()
+        .expect("the first backup shows its key");
+    let key_id = controller
+        .backup_key_id()
+        .await
+        .expect("key id")
+        .expect("kept");
+    let name = first
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("name");
+    assert!(name.contains(&key_id), "{name}");
+    assert!(!name.contains(&created.id.to_string()) && !name.contains("Notebook"));
+    // Encrypted: nothing in the file reads as the workspace.
+    let bytes = std::fs::read(&first.path).expect("read");
+    assert!(!contains(&bytes, b"Call the plumber"));
+    assert!(!contains(&bytes, b"SQLite format 3"));
+    // Later backups use the same key and show nothing.
+    let second = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    assert!(second.recovery_key.is_none());
+    assert_ne!(first.path, second.path);
+
+    // Only with no workspace open.
+    assert_eq!(
+        controller
+            .restore_backup(&first.path, Some(&recovery))
+            .await
+            .err(),
+        Some(LocalError::Busy)
+    );
+    controller.close_local().await;
+    // The workspace is still here.
+    assert_eq!(
+        controller.restore_backup(&first.path, None).await.err(),
+        Some(LocalError::AlreadyHere)
+    );
+
+    controller.delete_local(created.id).await.expect("delete");
+    // Deleting forgot the backup key, so the recovery key is needed.
+    assert_eq!(
+        controller.restore_backup(&first.path, None).await.err(),
+        Some(LocalError::RecoveryKeyNeeded)
+    );
+    assert_eq!(
+        controller
+            .restore_backup(&first.path, Some("not a key"))
+            .await
+            .err(),
+        Some(LocalError::RecoveryKeyInvalid)
+    );
+    let other = platform_device::backup::RecoveryKey::generate()
+        .expect("key")
+        .display();
+    assert_eq!(
+        controller
+            .restore_backup(&first.path, Some(&other))
+            .await
+            .err(),
+        Some(LocalError::NotABackup)
+    );
+    assert!(controller
+        .local_workspaces()
+        .await
+        .expect("list")
+        .is_empty());
+    assert!(!phone.local_keys.holds(created.id));
+
+    // Typed as the member might, in lower case with spaces.
+    let typed = recovery.to_lowercase().replace('-', " ");
+    let restored = controller
+        .restore_backup(&first.path, Some(&typed))
+        .await
+        .expect("restore");
+    assert_eq!(restored.id, created.id);
+    assert_eq!(restored.name, "Notebook");
+    assert_eq!(restored.owner_id, created.owner_id);
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
+    controller.open_local(created.id).await.expect("open");
+    let (status, body) = call(
+        &controller,
+        "GET",
+        &format!(
+            "/api/v1/workspaces/{}/objects/custom:note/records/{record}",
+            created.id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["name"], "Call the plumber");
+    // Its later backups continue under the same recovery key.
+    assert_eq!(
+        controller.backup_key_id().await.expect("key id"),
+        Some(key_id)
+    );
+    let later = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    assert!(later.recovery_key.is_none());
+}
+
+#[tokio::test]
+async fn a_device_holding_the_backup_key_restores_without_the_recovery_key() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    define_and_save(&controller, created.id).await;
+    let exports = tempfile::tempdir().expect("dir");
+    let backup = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+
+    // Another phone whose keychain holds the backup key, as iCloud
+    // Keychain would make it, and not the workspace.
+    let mut other = Phone::new();
+    other.backup_keys = phone.backup_keys.clone();
+    let elsewhere = other.launch().await;
+    let restored = elsewhere
+        .restore_backup(&backup.path, None)
+        .await
+        .expect("restore");
+    assert_eq!(restored.id, created.id);
+
+    // Renamed, the file no longer says which key it needs.
+    let renamed = exports.path().join("Notebook.workspace-backup");
+    std::fs::copy(&backup.path, &renamed).expect("copy");
+    let third = Phone {
+        backup_keys: phone.backup_keys.clone(),
+        ..Phone::new()
+    };
+    assert_eq!(
+        third
+            .launch()
+            .await
+            .restore_backup(&renamed, None)
+            .await
+            .err(),
+        Some(LocalError::RecoveryKeyNeeded)
+    );
+    // Not a backup at all.
+    let text = exports.path().join("notes.txt");
+    std::fs::write(&text, "hello").expect("write");
+    let fourth = Phone::new().launch().await;
+    let key = platform_device::backup::RecoveryKey::generate()
+        .expect("key")
+        .display();
+    assert_eq!(
+        fourth.restore_backup(&text, Some(&key)).await.err(),
+        Some(LocalError::NotABackup)
+    );
+    assert!(fourth.local_workspaces().await.expect("list").is_empty());
+}
+
+#[tokio::test]
+async fn the_readable_export_holds_every_record_and_disarms_formulas() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let exports = tempfile::tempdir().expect("dir");
+    assert_eq!(
+        controller.export_readable(exports.path()).await.err(),
+        Some(LocalError::NotOpen)
+    );
+    assert_eq!(
+        controller.export_backup(exports.path()).await.err(),
+        Some(LocalError::NotOpen)
+    );
+    let created = controller
+        .create_local("Notebook", "Ada Lovelace")
+        .await
+        .expect("create");
+    define_and_save(&controller, created.id).await;
+    let (status, body) = call(
+        &controller,
+        "POST",
+        &format!(
+            "/api/v1/workspaces/{}/objects/custom:note/records",
+            created.id
+        ),
+        Some(json!({"name": "=HYPERLINK(\"http://example.test\")"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+
+    let path = controller
+        .export_readable(exports.path())
+        .await
+        .expect("export");
+    assert_eq!(path.extension().and_then(|e| e.to_str()), Some("zip"));
+    let bytes = std::fs::read(&path).expect("read");
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    assert!(contains(&bytes, b"objects.json"));
+    assert!(contains(&bytes, b"custom_note.csv"));
+    assert!(contains(&bytes, b"Id,Name,Owner,Created,Updated"));
+    assert!(contains(&bytes, b"Call the plumber"));
+    assert!(contains(&bytes, b"Ada Lovelace"));
+    assert!(contains(
+        &bytes,
+        b"\"'=HYPERLINK(\"\"http://example.test\"\")\""
+    ));
+    assert!(contains(&bytes, b"\"api_name\": \"custom:note\""));
 }

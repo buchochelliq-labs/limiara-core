@@ -293,3 +293,38 @@ async fn the_manifest_is_read_before_restoring() {
         Err(SqliteStoreError::NewerCopy)
     ));
 }
+
+#[tokio::test]
+async fn a_workspace_reopened_without_creating_files_is_still_copied() {
+    let directory = tempfile::tempdir().expect("dir");
+    let keys = Arc::new(MemoryKeys::new());
+    let tenant = Uuid::now_v7();
+    {
+        let live = SqliteTenantDatabases::new(directory.path(), &[NOTES]).with_keys(keys.clone());
+        write_note(&live, tenant).await;
+        live.close_all().await;
+    }
+    // As after a restart: the file is opened only if it is there.
+    let reopened = SqliteTenantDatabases::new(directory.path(), &[NOTES])
+        .with_keys(keys.clone())
+        .existing_only();
+    let key = DatabaseKey::generate();
+    let backup = directory.path().join("backup.copy");
+    reopened
+        .export_copy(tenant, &backup, &key, MANIFEST)
+        .await
+        .expect("export");
+    assert_eq!(
+        reopened
+            .read_copy_manifest(&backup, &key)
+            .await
+            .expect("manifest"),
+        MANIFEST
+    );
+    // A second copy to the same name is refused, and the first is kept.
+    assert!(matches!(
+        reopened.export_copy(tenant, &backup, &key, MANIFEST).await,
+        Err(SqliteStoreError::Exists)
+    ));
+    assert!(reopened.read_copy_manifest(&backup, &key).await.is_ok());
+}

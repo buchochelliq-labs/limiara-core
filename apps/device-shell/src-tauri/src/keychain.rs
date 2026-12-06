@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use platform_device::app::{
     LocalKeyStore, LocalWorkspace, LocalWorkspaces, SessionVault, StoredSession, VaultError,
 };
+use platform_device::backup::{BackupKey, BackupKeyStore, StoredBackupKey};
 use platform_device::{DatabaseKey, DatabaseKeys, KeyError};
 use uuid::Uuid;
 
@@ -273,6 +274,111 @@ impl LocalKeyStore for LocalKeys {
     }
 }
 
+/// A local workspace's backup key, under a name of its own
+/// ([`backup_entry`]), and again under its key id ([`backup_id_entry`]) so
+/// a backup restores without its recovery key (ADR 0024, "Export to Files
+/// and backup to a folder").
+#[derive(Debug, Clone)]
+pub struct BackupKeys(pub Keychain);
+
+fn backup_entry(workspace: Uuid) -> String {
+    format!("local-backup-key-{workspace}")
+}
+
+/// `None` for an id that is not 16 hexadecimal digits, so no text from a
+/// file name reaches an entry's name.
+fn backup_id_entry(key_id: &str) -> Option<String> {
+    (key_id.len() == 16 && key_id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| format!("local-backup-key-id-{}", key_id.to_ascii_lowercase()))
+}
+
+impl BackupKeys {
+    async fn stored(&self, workspace: Uuid) -> Result<Option<StoredBackupKey>, KeyError> {
+        let Some(text) = self
+            .0
+            .read(backup_entry(workspace))
+            .await
+            .map_err(|_| KeyError::Unavailable)?
+        else {
+            return Ok(None);
+        };
+        let mut parts = text.split(':');
+        let (Some(id), Some(set_id), Some(key), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(KeyError::Unavailable);
+        };
+        backup_id_entry(id).ok_or(KeyError::Unavailable)?;
+        let key = unhex(key).ok_or(KeyError::Unavailable)?;
+        Ok(Some(StoredBackupKey {
+            key: BackupKey {
+                id: id.to_owned(),
+                key: DatabaseKey::from_bytes(key),
+            },
+            set_id: set_id.to_owned(),
+        }))
+    }
+}
+
+#[async_trait]
+impl BackupKeyStore for BackupKeys {
+    async fn get(&self, workspace: Uuid) -> Result<Option<StoredBackupKey>, KeyError> {
+        self.stored(workspace).await
+    }
+
+    async fn put(&self, workspace: Uuid, stored: &StoredBackupKey) -> Result<(), KeyError> {
+        let id_entry = backup_id_entry(&stored.key.id).ok_or(KeyError::Unavailable)?;
+        if stored.set_id.contains(':') {
+            return Err(KeyError::Unavailable);
+        }
+        let previous = self.stored(workspace).await.ok().flatten();
+        let key = hex(stored.key.key.as_bytes());
+        self.0
+            .write(id_entry, key.clone())
+            .await
+            .map_err(|_| KeyError::Unavailable)?;
+        self.0
+            .write(
+                backup_entry(workspace),
+                format!("{}:{}:{key}", stored.key.id, stored.set_id),
+            )
+            .await
+            .map_err(|_| KeyError::Unavailable)?;
+        // A replaced key no longer restores without its recovery key.
+        if let Some(previous) = previous.filter(|previous| previous.key.id != stored.key.id) {
+            if let Some(entry) = backup_id_entry(&previous.key.id) {
+                let _ = Keychain::delete(&self.0, entry).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn find(&self, key_id: &str) -> Result<Option<DatabaseKey>, KeyError> {
+        let Some(entry) = backup_id_entry(key_id) else {
+            return Ok(None);
+        };
+        match self.0.read(entry).await.map_err(|_| KeyError::Unavailable)? {
+            Some(text) => unhex(&text)
+                .map(|bytes| Some(DatabaseKey::from_bytes(bytes)))
+                .ok_or(KeyError::Unavailable),
+            None => Ok(None),
+        }
+    }
+
+    async fn forget(&self, workspace: Uuid) -> Result<(), KeyError> {
+        if let Some(stored) = self.stored(workspace).await.ok().flatten() {
+            if let Some(entry) = backup_id_entry(&stored.key.id) {
+                Keychain::delete(&self.0, entry)
+                    .await
+                    .map_err(|_| KeyError::Unavailable)?;
+            }
+        }
+        Keychain::delete(&self.0, backup_entry(workspace))
+            .await
+            .map_err(|_| KeyError::Unavailable)
+    }
+}
+
 impl Keychain {
     /// The key filed under `user`, made and stored the first time.
     async fn key_named(&self, user: String) -> Result<DatabaseKey, KeyError> {
@@ -316,6 +422,22 @@ mod tests {
         assert_eq!(unhex(&hex(key.as_bytes())), Some(*key.as_bytes()));
         assert_eq!(unhex("00"), None);
         assert_eq!(unhex(&"zz".repeat(32)), None);
+    }
+
+    #[test]
+    fn backup_key_entries_take_only_a_key_id() {
+        let workspace = Uuid::now_v7();
+        assert_eq!(
+            backup_entry(workspace),
+            format!("local-backup-key-{workspace}")
+        );
+        assert_eq!(
+            backup_id_entry("0123456789ABCDEF").as_deref(),
+            Some("local-backup-key-id-0123456789abcdef")
+        );
+        for refused in ["", "0123", "0123456789abcdeg", "../../session00000", "0123456789abcdef0"] {
+            assert_eq!(backup_id_entry(refused), None, "{refused}");
+        }
     }
 
     #[test]

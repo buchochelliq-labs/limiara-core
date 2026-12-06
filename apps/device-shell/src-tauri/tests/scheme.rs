@@ -53,6 +53,7 @@ fn signed_out_shell(directory: &std::path::Path) -> Shell {
             keys: Arc::new(MemoryKeys::new()),
             local_workspaces: Arc::new(platform_device::app::MemoryLocalWorkspaces::default()),
             local_keys: Arc::new(platform_device::app::MemoryLocalKeys::default()),
+            backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
             browser: Arc::new(NoBrowser),
             redirects: Arc::new(
                 LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
