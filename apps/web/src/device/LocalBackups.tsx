@@ -56,7 +56,10 @@ export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
   actions: BackupActions;
   canAsk: boolean;
   onDone: () => void;
-  /** Told when a recovery key appears and when the member has kept it, so the rest of the screen can wait. */
+  /**
+   * Told as soon as a recovery key is being made, and again once the member has kept it (or making it failed),
+   * so the rest of the screen waits and this panel cannot be closed with the key in flight.
+   */
   onKeyShown?: (shown: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -90,12 +93,23 @@ export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
     if (outcome.recoveryKey) showKey(outcome.recoveryKey);
   });
   const exportReadable = () => act(async () => setMessage(outcomeMessage('export', await actions.exportReadable())));
+  // The shell stores the key before answering it, so from the request on the
+  // panel must stay until the key is shown and kept.
+  const makeKey = async () => {
+    onKeyShown?.(true);
+    try {
+      setRecoveryKey(await actions.newRecoveryKey());
+    } catch (reason) {
+      onKeyShown?.(false);
+      throw reason;
+    }
+  };
   const newKey = () => act(async () => {
-    showKey(await actions.newRecoveryKey());
+    await makeKey();
     setMessage('Later backups use the new recovery key. Earlier backups still need the old one.');
   });
   const firstKey = () => act(async () => {
-    showKey(await actions.newRecoveryKey());
+    await makeKey();
     setBackupAfterKey(true);
   });
   const kept = () => {

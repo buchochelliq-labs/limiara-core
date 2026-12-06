@@ -225,4 +225,36 @@ describe('backups in the app', () => {
       expect(button(text)?.disabled, text).toBe(false);
     }
   });
+
+  it('keeps the workspace open while the recovery key is being made', async () => {
+    const able: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: true, unavailable: null};
+    let finish: (outcome: 'key' | 'declined') => void = () => undefined;
+    const pending = new Promise<string>((resolve, reject) => {
+      finish = outcome => outcome === 'key' ? resolve(KEY) : reject(new DeviceSessionError('device.owner_check_declined', 'nothing was done'));
+    });
+    const device = {...client(localOpen, able), newRecoveryKey: vi.fn(() => pending)};
+    await act(async () => root.render(<DeviceGate client={device}><p>workspace</p></DeviceGate>));
+    await click('Backups');
+    await click('Make a new recovery key…');
+    await click('Make a new key');
+    // The owner check and the key are still on their way.
+    for (const text of ['Close', 'Features', 'Backups', 'Delete this workspace…']) {
+      expect(button(text)?.disabled, text).toBe(true);
+    }
+    await act(async () => { finish('key'); await pending; });
+    expect(container.querySelector('[aria-label="Recovery key"]')?.textContent).toBe(KEY);
+  });
+
+  it('lets the workspace close again when making the recovery key fails', async () => {
+    const able: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: true, unavailable: null};
+    const device = {...client(localOpen, able), newRecoveryKey: vi.fn(async () => { throw new DeviceSessionError('device.owner_check_declined', 'nothing was done'); })};
+    await act(async () => root.render(<DeviceGate client={device}><p>workspace</p></DeviceGate>));
+    await click('Backups');
+    await click('Make a new recovery key…');
+    await click('Make a new key');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Nothing was done: the device’s owner check did not pass.');
+    for (const text of ['Close', 'Features', 'Backups', 'Delete this workspace…']) {
+      expect(button(text)?.disabled, text).toBe(false);
+    }
+  });
 });

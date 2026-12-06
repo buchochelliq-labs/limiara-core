@@ -1167,7 +1167,8 @@ backups need the same recovery key.
   has been shown. The app then offers "Make the recovery key", which
   answers the key once from `recovery-key`, and exports the backup when
   the member says the key is kept. The page holds the key only in
-  memory; while it is on screen nothing else is offered, and the bar's
+  memory; while it is on screen nothing else is offered, and from the
+  moment it is asked for until the member says it is kept the bar's
   Close, Features, Backups and Delete wait, so the key cannot be lost by
   navigating away. The shell never stores or logs it.
 - **Other platforms.** Android and the desktop have no file sheets yet.
