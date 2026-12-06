@@ -1137,7 +1137,7 @@ backups need the same recovery key.
 
   | Route | What it does |
   | --- | --- |
-  | `POST backup` | Owner check, then an encrypted backup offered through the export sheet. The first backup answers its recovery key. |
+  | `POST backup` | Owner check, then an encrypted backup offered through the export sheet. Refused with `local.recovery_key_first` until the workspace has a backup key. |
   | `POST export` | Owner check, then the readable export offered through the export sheet. |
   | `POST recovery-key` | Owner check, then a new backup key; answers its recovery key. |
   | `POST restore` | The file picker, then a restore. With `{"retry": true, "recovery_key"}`, the backup picked before. |
@@ -1161,17 +1161,22 @@ backups need the same recovery key.
   recovery key is kept in the shell's memory, one at a time. It is
   deleted when the restore succeeds or fails for another reason, when
   another file is picked, or when the member cancels.
-- **The recovery key** reaches the app's own page once, in the answer to
-  the export that made it. It is answered even when the sheet was
-  cancelled, because the key is kept and later backups use it. The page
-  holds it only in memory, and nothing else is offered until the member
-  says it is kept. The shell never stores or logs it.
+- **The recovery key comes first.** A backup is refused with
+  `local.recovery_key_first`, before the owner check, until the workspace
+  has a backup key, so no backup ever leaves the device before its key
+  has been shown. The app then offers "Make the recovery key", which
+  answers the key once from `recovery-key`, and exports the backup when
+  the member says the key is kept. The page holds the key only in
+  memory; while it is on screen nothing else is offered, and the bar's
+  Close, Features, Backups and Delete wait, so the key cannot be lost by
+  navigating away. The shell never stores or logs it.
 - **Other platforms.** Android and the desktop have no file sheets yet.
   There the list says `can_export: false`, the app offers neither, and
   the routes answer `device.files_unavailable`.
 - **New error codes.** `device.files_unavailable` means the device cannot
-  show its file sheets, and `device.no_backup_picked` means a retry came
-  with no backup waiting.
+  show its file sheets, `device.no_backup_picked` means a retry came
+  with no backup waiting, and `local.recovery_key_first` means the
+  workspace's recovery key must be made before its first backup.
 
 ## Tiered storage (2026-12-06)
 

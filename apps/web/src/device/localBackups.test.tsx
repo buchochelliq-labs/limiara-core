@@ -17,7 +17,12 @@ function actions(overrides: Partial<BackupActions> = {}): BackupActions & {calls
   const calls: string[] = [];
   return {
     calls,
-    exportBackup: vi.fn(async () => { calls.push('backup'); return {outcome: 'shared' as const, detail: null, recoveryKey: calls.filter(call => call === 'backup').length === 1 ? KEY : null}; }),
+    // Like the shell: no backup until the workspace's recovery key has been made.
+    exportBackup: vi.fn(async () => {
+      if (!calls.includes('new_key')) throw new DeviceSessionError('local.recovery_key_first', 'make the recovery key first');
+      calls.push('backup');
+      return {outcome: 'shared' as const, detail: null, recoveryKey: null};
+    }),
     exportReadable: vi.fn(async () => { calls.push('readable'); return {outcome: 'cancelled' as const, detail: null, recoveryKey: null}; }),
     newRecoveryKey: vi.fn(async () => { calls.push('new_key'); return KEY; }),
     restoreBackup: vi.fn(async () => null),
@@ -58,19 +63,37 @@ async function submit(selector: string) {
 }
 
 describe('a local workspace’s backups', () => {
-  it('shows the first backup’s recovery key once, until the member has kept it', async () => {
+  it('makes the recovery key before the first backup, and exports once the member has kept it', async () => {
+    const device = actions();
+    const shown: boolean[] = [];
+    await act(async () => root.render(<LocalBackups actions={device} canAsk onDone={() => undefined} onKeyShown={value => shown.push(value)} />));
+    await click('Export a backup');
+    expect(device.calls).toEqual([]);
+    expect(container.textContent).toContain('Backups of this workspace need a recovery key.');
+    await click('Make the recovery key');
+    expect(device.calls).toEqual(['new_key']);
+    expect(container.querySelector('[aria-label="Recovery key"]')?.textContent).toBe(KEY);
+    expect(shown).toEqual([true]);
+    // Nothing else is offered, and no backup leaves the device, while the key is shown.
+    expect(button('Export a backup')).toBeUndefined();
+    expect(button('Done')).toBeUndefined();
+    await click('I have kept it');
+    expect(shown).toEqual([true, false]);
+    expect(container.textContent).not.toContain(KEY);
+    expect(device.calls).toEqual(['new_key', 'backup']);
+    expect(container.textContent).toContain('The backup was saved.');
+    await click('Export a backup');
+    expect(container.textContent).not.toContain(KEY);
+    expect(device.calls).toEqual(['new_key', 'backup', 'backup']);
+  });
+
+  it('exports nothing when the member does not make the recovery key', async () => {
     const device = actions();
     await act(async () => root.render(<LocalBackups actions={device} canAsk onDone={() => undefined} />));
     await click('Export a backup');
-    expect(container.textContent).toContain('The backup was saved.');
-    expect(container.querySelector('[aria-label="Recovery key"]')?.textContent).toBe(KEY);
-    // Nothing else is offered while the key is shown.
-    expect(button('Export a backup')).toBeUndefined();
-    await click('I have kept it');
-    expect(container.textContent).not.toContain(KEY);
-    await click('Export a backup');
-    expect(container.textContent).not.toContain(KEY);
-    expect(device.calls).toEqual(['backup', 'backup']);
+    await click('Not now');
+    expect(device.calls).toEqual([]);
+    expect(button('Export a backup')).toBeDefined();
   });
 
   it('asks before exporting readable spreadsheets, and before a new recovery key', async () => {
@@ -186,5 +209,20 @@ describe('backups in the app', () => {
     expect(container.querySelector('#device-backups-title')).toBeNull();
     await act(async () => root.render(<DeviceGate key="restore" client={client(signedOut, able)}><p>workspace</p></DeviceGate>));
     expect(button('Restore from a backup')).toBeDefined();
+  });
+
+  it('keeps the workspace open while a recovery key is on screen', async () => {
+    const able: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: true, unavailable: null};
+    await act(async () => root.render(<DeviceGate client={client(localOpen, able)}><p>workspace</p></DeviceGate>));
+    await click('Backups');
+    await click('Export a backup');
+    await click('Make the recovery key');
+    for (const text of ['Close', 'Features', 'Backups', 'Delete this workspace…']) {
+      expect(button(text)?.disabled, text).toBe(true);
+    }
+    await click('I have kept it');
+    for (const text of ['Close', 'Features', 'Backups', 'Delete this workspace…']) {
+      expect(button(text)?.disabled, text).toBe(false);
+    }
   });
 });

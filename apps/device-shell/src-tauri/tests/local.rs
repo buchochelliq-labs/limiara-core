@@ -666,31 +666,45 @@ async fn a_backup_is_offered_after_the_owner_check_and_restores_with_its_recover
         .with_files(sheets.clone(), scratch.clone());
     let id = create(&shell, "Notebook").await;
 
-    // Declined: nothing is made or offered.
-    let declined = send(&shell, "POST", "/api/device/local/backup", None).await;
+    // No backup key yet: its recovery key comes first, before any owner
+    // check or export sheet.
+    let first = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(first.status(), 409);
+    assert_eq!(json_body(&first)["code"], "local.recovery_key_first");
+    assert!(owner.asked().is_empty());
+    assert!(sheets.shared().is_empty());
+
+    // Declined: no key is made.
+    let declined = send(&shell, "POST", "/api/device/local/recovery-key", None).await;
     assert_eq!(declined.status(), 403);
     assert_eq!(json_body(&declined)["code"], "device.owner_check_declined");
-    assert!(sheets.shared().is_empty());
     assert!(
         owner.asked()[0].ends_with(": Notebook"),
         "{:?}",
         owner.asked()
     );
+    let still = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(json_body(&still)["code"], "local.recovery_key_first");
 
-    // Passed: the first backup answers its recovery key, once.
+    // Passed: the recovery key, then a backup that is offered.
     owner.answer(OwnerVerdict::Passed);
-    let first = send(&shell, "POST", "/api/device/local/backup", None).await;
-    assert_eq!(first.status(), 200, "{}", json_body(&first));
-    let first = json_body(&first);
-    assert_eq!(first["outcome"], "shared");
-    let recovery_key = first["recovery_key"]
+    let key = send(&shell, "POST", "/api/device/local/recovery-key", None).await;
+    assert_eq!(key.status(), 200);
+    let recovery_key = json_body(&key)["recovery_key"]
         .as_str()
         .expect("recovery key")
         .to_owned();
+    owner.answer(OwnerVerdict::Declined);
+    let refused = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(refused.status(), 403);
+    assert!(sheets.shared().is_empty());
+    owner.answer(OwnerVerdict::Passed);
+    let backed_up = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(backed_up.status(), 200, "{}", json_body(&backed_up));
+    let backed_up = json_body(&backed_up);
+    assert_eq!(backed_up["outcome"], "shared");
+    assert_eq!(backed_up["recovery_key"], Value::Null);
     assert_eq!(scratch_files(&scratch), 0, "the app keeps no copy");
-    let second = json_body(&send(&shell, "POST", "/api/device/local/backup", None).await);
-    assert_eq!(second["outcome"], "shared");
-    assert_eq!(second["recovery_key"], Value::Null);
     let backup = sheets.shared()[0].clone();
     assert!(backup
         .file_name()
@@ -779,13 +793,6 @@ async fn a_readable_export_and_a_new_recovery_key_need_the_owner_check() {
     *sheets.share.lock().expect("share") = "cancelled";
     let cancelled = json_body(&send(&shell, "POST", "/api/device/local/export", None).await);
     assert_eq!(cancelled["outcome"], "cancelled");
-    *sheets.share.lock().expect("share") = "failed";
-    let failed = json_body(&send(&shell, "POST", "/api/device/local/backup", None).await);
-    assert_eq!(failed["outcome"], "unavailable");
-    // The key the failed sheet's backup made is still answered.
-    assert!(failed["recovery_key"].is_string());
-    assert_eq!(scratch_files(&scratch), 0);
-
     let key = send(&shell, "POST", "/api/device/local/recovery-key", None).await;
     assert_eq!(key.status(), 200);
     let key = json_body(&key)["recovery_key"]
@@ -793,6 +800,10 @@ async fn a_readable_export_and_a_new_recovery_key_need_the_owner_check() {
         .expect("key")
         .to_owned();
     assert_eq!(key.len(), 39, "eight groups of four");
+    *sheets.share.lock().expect("share") = "failed";
+    let failed = json_body(&send(&shell, "POST", "/api/device/local/backup", None).await);
+    assert_eq!(failed["outcome"], "unavailable");
+    assert_eq!(scratch_files(&scratch), 0);
     assert_eq!(owner.asked().len(), 4);
 
     owner.answer(OwnerVerdict::Declined);

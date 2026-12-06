@@ -4,11 +4,13 @@
 //!
 //! - `POST /api/device/local/backup`: after the owner check, writes an
 //!   encrypted backup of the open workspace and hands it to the system's
-//!   export sheet. The first backup answers its recovery key, once.
+//!   export sheet. Until the workspace has a backup key it answers
+//!   `local.recovery_key_first`: the app makes the key, and shows its
+//!   recovery key, before the first backup.
 //! - `POST /api/device/local/export`: after the owner check, writes the
 //!   readable export (a zip of spreadsheets) and hands it to the sheet.
 //! - `POST /api/device/local/recovery-key`: after the owner check, makes
-//!   a new backup key and answers its recovery key, once.
+//!   the backup key, or a new one, and answers its recovery key, once.
 //! - `POST /api/device/local/restore` with `{"recovery_key"?, "retry"?}`:
 //!   the system's file picker gives a copy of a backup, which is
 //!   restored. When the device has no key for it, the copy is kept until
@@ -168,6 +170,23 @@ impl LocalRoutes<'_> {
         } else {
             "Export this local workspace's records as readable spreadsheets"
         };
+        // The first backup's key is made, and its recovery key shown,
+        // before any backup: a key made here would be kept while its
+        // recovery key waited for the export sheet to close, and a member
+        // who left the app meanwhile would never see it.
+        if backup {
+            match self.controller.backup_key_id().await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return crate::problem(
+                        StatusCode::CONFLICT,
+                        "local.recovery_key_first",
+                        "make this workspace's recovery key first, then export a backup",
+                    )
+                }
+                Err(error) => return local_problem(&error),
+            }
+        }
         if let Err(response) = self.owner_passes(action, &name).await {
             return response;
         }

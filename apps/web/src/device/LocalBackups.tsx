@@ -21,6 +21,7 @@ export function backupMessage(reason: unknown): string {
     case 'local.recovery_key_invalid': return 'That is not a recovery key. It has 32 letters and digits, in eight groups of four.';
     case 'local.backup_unreadable': return 'The recovery key is wrong, or the file is not a backup.';
     case 'local.backup_too_new': return 'A newer version of the app made this backup. Update the app, then restore it.';
+    case 'local.recovery_key_first': return 'Make this workspace’s recovery key first, then export a backup.';
     case 'local.backup_already_here': return 'This workspace is already on this device. Delete it first, then restore the backup.';
     default: return sentence(reason.message);
   }
@@ -45,54 +46,83 @@ export function RecoveryKeyNotice({recoveryKey, onKept}: {recoveryKey: string; o
   </Alert>;
 }
 
-type Confirming = 'readable' | 'new_key' | null;
+type Confirming = 'readable' | 'new_key' | 'first_key' | null;
 
 /**
  * The open local workspace's backups: an encrypted backup, the records as spreadsheets, and a new recovery key.
  * Each asks for the device's owner check, then the export sheet lets the member choose where the file goes.
  */
-export function LocalBackups({actions, canAsk, onDone}: {actions: BackupActions; canAsk: boolean; onDone: () => void}) {
+export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
+  actions: BackupActions;
+  canAsk: boolean;
+  onDone: () => void;
+  /** Told when a recovery key appears and when the member has kept it, so the rest of the screen can wait. */
+  onKeyShown?: (shown: boolean) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
   const [recoveryKey, setRecoveryKey] = useState<string>();
+  const [backupAfterKey, setBackupAfterKey] = useState(false);
   const [confirming, setConfirming] = useState<Confirming>(null);
 
+  const showKey = (key: string) => {
+    setRecoveryKey(key);
+    onKeyShown?.(true);
+  };
   const act = async (action: () => Promise<void>) => {
     setBusy(true);
     setMessage(undefined);
     setError(undefined);
+    setConfirming(null);
     try {
       await action();
     } catch (reason) {
-      setError(backupMessage(reason));
+      if (reason instanceof DeviceSessionError && reason.code === 'local.recovery_key_first') setConfirming('first_key');
+      else setError(backupMessage(reason));
     } finally {
       setBusy(false);
-      setConfirming(null);
     }
   };
   const exportBackup = () => act(async () => {
     const outcome = await actions.exportBackup();
     setMessage(outcomeMessage('backup', outcome));
-    if (outcome.recoveryKey) setRecoveryKey(outcome.recoveryKey);
+    if (outcome.recoveryKey) showKey(outcome.recoveryKey);
   });
   const exportReadable = () => act(async () => setMessage(outcomeMessage('export', await actions.exportReadable())));
   const newKey = () => act(async () => {
-    setRecoveryKey(await actions.newRecoveryKey());
+    showKey(await actions.newRecoveryKey());
     setMessage('Later backups use the new recovery key. Earlier backups still need the old one.');
   });
+  const firstKey = () => act(async () => {
+    showKey(await actions.newRecoveryKey());
+    setBackupAfterKey(true);
+  });
+  const kept = () => {
+    setRecoveryKey(undefined);
+    onKeyShown?.(false);
+    if (backupAfterKey) {
+      setBackupAfterKey(false);
+      void exportBackup();
+    }
+  };
 
   return <section className="device-bar__backups" aria-labelledby="device-backups-title">
     <h2 id="device-backups-title">Backups</h2>
     <p className="device-gate__hint">A backup is encrypted, and you choose where it goes: Files, iCloud Drive or another app. Restore it from the sign-in screen, on this device or another.</p>
     {!canAsk && <p className="device-gate__hint">Exports need this device’s owner check: Face ID, Touch ID or a passcode.</p>}
-    {recoveryKey && <RecoveryKeyNotice recoveryKey={recoveryKey} onKept={() => setRecoveryKey(undefined)} />}
+    {recoveryKey && <RecoveryKeyNotice recoveryKey={recoveryKey} onKept={kept} />}
     {message && <p role="status">{message}</p>}
     {error && <p className="device-gate__error" role="alert">{error}</p>}
     {confirming === 'readable' && <div className="device-bar__confirm" role="group" aria-label="Confirm exporting as spreadsheets">
       <span>The spreadsheets are not encrypted: anyone with the file can read everything in this workspace. They cannot be restored as a workspace. The device asks for Face ID, Touch ID or its passcode first.</span>
       <Button size="small" variant="danger" loading={busy} onClick={() => void exportReadable()}>Export</Button>
       <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Keep</Button>
+    </div>}
+    {confirming === 'first_key' && <div className="device-bar__confirm" role="group" aria-label="Make the recovery key">
+      <span>Backups of this workspace need a recovery key. The app shows it once: write it down, then the backup is exported. The device asks for Face ID, Touch ID or its passcode first.</span>
+      <Button size="small" loading={busy} onClick={() => void firstKey()}>Make the recovery key</Button>
+      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Not now</Button>
     </div>}
     {confirming === 'new_key' && <div className="device-bar__confirm" role="group" aria-label="Confirm making a new recovery key">
       <span>Later backups will need the new recovery key. Earlier backups still need the old one.</span>

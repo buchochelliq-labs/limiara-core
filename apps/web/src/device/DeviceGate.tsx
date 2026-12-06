@@ -71,6 +71,9 @@ export type DeviceViewProps = {
   /** The open local workspace's backups are shown. */
   showingBackups?: boolean;
   onShowBackups?: (showing: boolean) => void;
+  /** A recovery key is on screen: the bar waits until the member has kept it. */
+  showingKey?: boolean;
+  onKeyShown?: (shown: boolean) => void;
   /** A backup was restored: the list is read again. */
   onRestored?: () => void;
   children?: ReactNode;
@@ -237,8 +240,10 @@ function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string; busy?
 
 /** The bar above a local workspace: close it, or delete it after the device's owner check. */
 function LocalBar(props: DeviceViewProps) {
-  const {status, busy, locals, localError, confirmingDelete, backupReminder, showingFeatures, showingBackups, backupActions, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder, onShowFeatures, onShowBackups} = props;
+  const {status, busy, locals, localError, confirmingDelete, backupReminder, showingFeatures, showingBackups, showingKey, backupActions, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder, onShowFeatures, onShowBackups, onKeyShown} = props;
   const canBackUp = Boolean(locals?.canExport && backupActions);
+  // While a recovery key is shown, nothing may close the panel that holds it.
+  const waiting = busy || Boolean(showingKey);
   const id = status.localId;
   return <div className="device-bar" role="region" aria-label="This device">
     <p className="device-bar__summary"><strong>{status.workspace ?? 'Workspace'}</strong> · local workspace, only on this device</p>
@@ -250,15 +255,15 @@ function LocalBar(props: DeviceViewProps) {
     {id && confirmingDelete === id
       ? <DeleteConfirmation name={status.workspace ?? 'this workspace'} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
       : <>
-          <Button size="small" variant="secondary" onClick={onSignOut} disabled={busy}>Close</Button>
-          <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={busy}>Features</Button>
-          {canBackUp && <Button size="small" variant="secondary" aria-expanded={showingBackups ?? false} onClick={() => onShowBackups?.(!showingBackups)} disabled={busy}>Backups</Button>}
+          <Button size="small" variant="secondary" onClick={onSignOut} disabled={waiting}>Close</Button>
+          <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={waiting}>Features</Button>
+          {canBackUp && <Button size="small" variant="secondary" aria-expanded={showingBackups ?? false} onClick={() => onShowBackups?.(!showingBackups)} disabled={waiting}>Backups</Button>}
           {id && locals?.canDelete
-            ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={busy}>Delete this workspace…</Button>
+            ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={waiting}>Delete this workspace…</Button>
             : <span className="device-bar__note">Deleting needs this device's owner check: Face ID, Touch ID or a passcode.</span>}
         </>}
     {showingFeatures && <LocalFeatures {...props} />}
-    {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} onDone={() => onShowBackups?.(false)} />}
+    {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} onDone={() => onShowBackups?.(false)} onKeyShown={onKeyShown} />}
   </div>;
 }
 
@@ -330,6 +335,7 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
   const [showingFeatures, setShowingFeatures] = useState(false);
   const [featuresError, setFeaturesError] = useState<string>();
   const [showingBackups, setShowingBackups] = useState(false);
+  const [showingKey, setShowingKey] = useState(false);
   // The local workspace whose no-backup reminder was dismissed: each
   // opening shows it again.
   const [reminded, setReminded] = useState<string | null>(null);
@@ -367,6 +373,7 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     setShowingFeatures(false);
     setFeaturesError(undefined);
     setShowingBackups(false);
+    setShowingKey(false);
   }, [phase]);
   // What a new workspace can start with, or what is on in the open one.
   useEffect(() => {
@@ -496,6 +503,7 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     onShowFeatures={showing => { setFeaturesError(undefined); setShowingFeatures(showing); }}
     onSetPlugin={(id, enabled) => void setPlugin(id, enabled)}
     backupActions={client} showingBackups={showingBackups} onShowBackups={setShowingBackups}
+    showingKey={showingKey} onKeyShown={setShowingKey}
     onRestored={() => void readLocals()}>
     {children}
   </DeviceSessionView>;
