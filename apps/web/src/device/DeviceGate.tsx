@@ -284,7 +284,7 @@ function localMessage(error: DeviceSessionError): string {
     case 'local.busy': return 'Close the workspace that is open first.';
     case 'device.local_unavailable': return 'Local workspaces are unavailable on this device.';
     case 'local.plugin_unknown': return 'This app does not carry that feature.';
-    case 'local.plugin_refused': return 'That feature could not be set up in this workspace, so nothing was changed.';
+    case 'local.plugin_refused': return 'That feature could not be set up. Check which features are on, then try again.';
     case 'local.not_open': return 'Open the workspace first.';
     default: return error.message.charAt(0).toUpperCase() + error.message.slice(1) + (error.message.endsWith('.') ? '' : '.');
   }
