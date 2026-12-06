@@ -2118,15 +2118,25 @@ impl Controller {
         };
         let manifest = serde_json::to_string(&manifest)
             .map_err(|error| LocalError::Storage(error.to_string()))?;
-        std::fs::create_dir_all(directory)
-            .map_err(|error| LocalError::Storage(error.to_string()))?;
-        self.local_files()
-            .export_copy(workspace.id, &path, &stored.key.key, &manifest)
-            .await
-            .map_err(|error| match error {
-                SqliteStoreError::Missing => LocalError::Missing,
-                other => LocalError::Storage(other.to_string()),
-            })?;
+        let copied = match std::fs::create_dir_all(directory) {
+            Ok(()) => self
+                .local_files()
+                .export_copy(workspace.id, &path, &stored.key.key, &manifest)
+                .await
+                .map_err(|error| match error {
+                    SqliteStoreError::Missing => LocalError::Missing,
+                    other => LocalError::Storage(other.to_string()),
+                }),
+            Err(error) => Err(LocalError::Storage(error.to_string())),
+        };
+        if let Err(error) = copied {
+            // A key made for this backup was never shown: forgotten, so the
+            // next backup makes one and shows its recovery key.
+            if recovery_key.is_some() {
+                let _ = self.services.backup_keys.forget(workspace.id).await;
+            }
+            return Err(error);
+        }
         Ok(BackupExport { path, recovery_key })
     }
 
@@ -2146,24 +2156,30 @@ impl Controller {
             return Err(LocalError::Busy);
         }
         let storage = |error: KeyError| LocalError::Storage(error.to_string());
-        let key = match recovery_key.map(str::trim).filter(|text| !text.is_empty()) {
+        // The key, and the id it is known by: derived from the recovery
+        // key, or the one the file's name gave to find a held key.
+        let (key_id, key) = match recovery_key.map(str::trim).filter(|text| !text.is_empty()) {
             Some(text) => {
-                crate::backup::RecoveryKey::parse(text)
+                let derived = crate::backup::RecoveryKey::parse(text)
                     .ok_or(LocalError::RecoveryKeyInvalid)?
                     .backup_key()
-                    .map_err(storage)?
-                    .key
+                    .map_err(storage)?;
+                (derived.id, derived.key)
             }
             None => {
-                let held = match source
+                let id = source
                     .file_name()
                     .and_then(|name| name.to_str())
                     .and_then(crate::backup::key_id_in_name)
-                {
-                    Some(id) => self.services.backup_keys.find(&id).await.map_err(storage)?,
-                    None => None,
-                };
-                held.ok_or(LocalError::RecoveryKeyNeeded)?
+                    .ok_or(LocalError::RecoveryKeyNeeded)?;
+                let held = self
+                    .services
+                    .backup_keys
+                    .find(&id)
+                    .await
+                    .map_err(storage)?
+                    .ok_or(LocalError::RecoveryKeyNeeded)?;
+                (id, held)
             }
         };
         let files = self.local_files();
@@ -2181,6 +2197,12 @@ impl Controller {
             serde_json::from_str(&manifest).map_err(|_| LocalError::NotABackup)?;
         if manifest.format != crate::backup::BACKUP_FORMAT {
             return Err(LocalError::BackupTooNew);
+        }
+        // A backup names the key that opens it and a set id of its own
+        // shape; one that claims another key, or a set id that is not one,
+        // was not made by this app.
+        if manifest.key_id != key_id || !crate::backup::valid_set_id(&manifest.set_id) {
+            return Err(LocalError::NotABackup);
         }
         let mut workspace = manifest.workspace;
         // The names were checked when the workspace was made; a backup is
@@ -2226,10 +2248,7 @@ impl Controller {
             .put(
                 id,
                 &crate::backup::StoredBackupKey {
-                    key: crate::backup::BackupKey {
-                        id: manifest.key_id,
-                        key,
-                    },
+                    key: crate::backup::BackupKey { id: key_id, key },
                     set_id: manifest.set_id,
                 },
             )
@@ -2252,23 +2271,33 @@ impl Controller {
         let now = Utc::now();
         std::fs::create_dir_all(directory)
             .map_err(|error| LocalError::Storage(error.to_string()))?;
-        let path = directory.join(format!("export-{}.zip", now.format("%Y%m%dT%H%M%SZ")));
-        let written = crate::backup::write_readable(&engine, &workspace, &path, now).await;
-        if written.is_err() {
-            let _ = std::fs::remove_file(&path);
-        }
-        written.map(|()| path)
+        let path = directory.join(format!("export-{}.zip", now.format("%Y%m%dT%H%M%S%3fZ")));
+        crate::backup::write_readable(&engine, &workspace, &path, now).await?;
+        Ok(path)
     }
 }
 
-/// A backup written by [`Controller::export_backup`].
-#[derive(Debug)]
+/// A backup written by [`Controller::export_backup`]. Its `Debug` leaves
+/// the recovery key out.
 pub struct BackupExport {
     /// The backup file, in the directory given.
     pub path: PathBuf,
     /// The recovery key made with the workspace's first backup, to be shown
     /// once; `None` when the workspace already had one.
     pub recovery_key: Option<String>,
+}
+
+impl fmt::Debug for BackupExport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BackupExport")
+            .field("path", &self.path)
+            .field(
+                "recovery_key",
+                &self.recovery_key.as_ref().map(|_| "(shown once)"),
+            )
+            .finish()
+    }
 }
 
 /// What a backup holds besides the workspace, inside its encryption.

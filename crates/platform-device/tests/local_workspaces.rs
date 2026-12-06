@@ -1020,3 +1020,161 @@ async fn the_readable_export_holds_every_record_and_disarms_formulas() {
     ));
     assert!(contains(&bytes, b"\"api_name\": \"custom:note\""));
 }
+
+/// A backup made by hand under `recovery`'s key, holding `manifest`, as a
+/// file another person could hand the member.
+async fn crafted_backup(directory: &Path, recovery: &str, manifest: Value) -> PathBuf {
+    let files = platform_storage::sqlite::SqliteTenantDatabases::new(directory.join("craft"), &[])
+        .with_keys(Arc::new(MemoryKeys::new()));
+    let tenant = Uuid::now_v7();
+    files.create(tenant).await.expect("create");
+    let key = platform_device::backup::RecoveryKey::parse(recovery)
+        .expect("key")
+        .backup_key()
+        .expect("derive");
+    let path = directory.join(format!("crafted-{tenant}.workspace-backup"));
+    files
+        .export_copy(tenant, &path, &key.key, &manifest.to_string())
+        .await
+        .expect("export");
+    files.close_all().await;
+    path
+}
+
+fn manifest_for(key_id: &str, set_id: &str) -> Value {
+    json!({
+        "format": 1,
+        "key_id": key_id,
+        "set_id": set_id,
+        "made_at": "2026-12-06T09:00:00Z",
+        "workspace": {
+            "id": Uuid::now_v7(),
+            "name": "Planted",
+            "owner_id": Uuid::now_v7(),
+            "owner_name": "Mallory",
+            "role_id": Uuid::now_v7(),
+            "created_at": "2026-12-01T09:00:00Z"
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_backup_cannot_claim_another_key_or_a_path_for_its_set() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let exports = tempfile::tempdir().expect("dir");
+    let mine = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    let victim_id = controller.backup_key_id().await.expect("id").expect("kept");
+    controller.close_local().await;
+
+    let attacker = platform_device::backup::RecoveryKey::generate()
+        .expect("key")
+        .display();
+    let attacker_id = platform_device::backup::RecoveryKey::parse(&attacker)
+        .expect("key")
+        .backup_key()
+        .expect("derive")
+        .id;
+    // Its manifest names the member's key id, not the one that opens it.
+    let claiming = crafted_backup(
+        exports.path(),
+        &attacker,
+        manifest_for(&victim_id, "0a0b0c0d"),
+    )
+    .await;
+    assert_eq!(
+        controller
+            .restore_backup(&claiming, Some(&attacker))
+            .await
+            .err(),
+        Some(LocalError::NotABackup)
+    );
+    // A set id that is a path.
+    let pathed = crafted_backup(
+        exports.path(),
+        &attacker,
+        manifest_for(&attacker_id, "x/../../y"),
+    )
+    .await;
+    assert_eq!(
+        controller
+            .restore_backup(&pathed, Some(&attacker))
+            .await
+            .err(),
+        Some(LocalError::NotABackup)
+    );
+    assert_eq!(controller.local_workspaces().await.expect("list").len(), 1);
+    // The member's own backup still restores without its recovery key
+    // elsewhere, and the key held for its id is still the member's.
+    let mut other = Phone::new();
+    other.backup_keys = phone.backup_keys.clone();
+    let restored = other
+        .launch()
+        .await
+        .restore_backup(&mine.path, None)
+        .await
+        .expect("restore");
+    assert_eq!(restored.id, created.id);
+}
+
+#[tokio::test]
+async fn a_failed_first_backup_keeps_no_key_it_never_showed() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let exports = tempfile::tempdir().expect("dir");
+    // A directory that cannot be written: a file stands in its place.
+    let blocked = exports.path().join("blocked");
+    std::fs::write(&blocked, "not a directory").expect("write");
+    assert!(controller.export_backup(&blocked).await.is_err());
+    assert_eq!(controller.backup_key_id().await.expect("id"), None);
+    // So the next backup shows its recovery key.
+    let backup = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    assert!(backup.recovery_key.is_some());
+    assert!(!format!("{backup:?}").contains(backup.recovery_key.as_deref().expect("key")));
+}
+
+#[tokio::test]
+async fn a_readable_export_that_fails_leaves_earlier_ones() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let exports = tempfile::tempdir().expect("dir");
+    // Earlier exports, under every name the next few seconds could give.
+    let now = chrono::Utc::now();
+    let earlier: Vec<PathBuf> = (0..5)
+        .map(|second| {
+            let at = now + chrono::Duration::seconds(second);
+            let path = exports
+                .path()
+                .join(format!("export-{}.zip", at.format("%Y%m%dT%H%M%SZ")));
+            std::fs::write(&path, "an earlier export").expect("write");
+            path
+        })
+        .collect();
+    let made = controller.export_readable(exports.path()).await;
+    for path in &earlier {
+        assert_eq!(
+            std::fs::read_to_string(path).expect("kept"),
+            "an earlier export"
+        );
+    }
+    let made = made.expect("export");
+    assert!(!earlier.contains(&made));
+}

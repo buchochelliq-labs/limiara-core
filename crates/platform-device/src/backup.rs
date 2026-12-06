@@ -205,6 +205,9 @@ impl BackupKeyStore for MemoryBackupKeys {
     }
 
     async fn put(&self, workspace: Uuid, key: &StoredBackupKey) -> Result<(), KeyError> {
+        if !valid_key_id(&key.key.id) || !valid_set_id(&key.set_id) {
+            return Err(KeyError::Unavailable);
+        }
         self.0
             .lock()
             .map_err(|_| KeyError::Unavailable)?
@@ -242,6 +245,24 @@ pub fn backup_file_name(stored: &StoredBackupKey, at: DateTime<Utc>) -> String {
     )
 }
 
+/// Whether `text` is `length` lowercase hexadecimal digits.
+fn lower_hex(text: &str, length: usize) -> bool {
+    text.len() == length
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Whether `id` is a backup key's id: 16 lowercase hexadecimal digits.
+pub fn valid_key_id(id: &str) -> bool {
+    lower_hex(id, 16)
+}
+
+/// Whether `id` is a backup set's id: 8 lowercase hexadecimal digits.
+pub fn valid_set_id(id: &str) -> bool {
+    lower_hex(id, 8)
+}
+
 /// The key id a backup's file name carries, if it is still named as the
 /// device named it.
 pub fn key_id_in_name(name: &str) -> Option<String> {
@@ -256,13 +277,7 @@ pub fn key_id_in_name(name: &str) -> Option<String> {
     ) else {
         return None;
     };
-    let hex = |text: &str, length: usize| {
-        text.len() == length
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    };
-    (hex(set, 8) && hex(key, 16)).then(|| key.to_owned())
+    (valid_set_id(set) && valid_key_id(key)).then(|| key.to_owned())
 }
 
 /// One CSV cell: quoted when it must be, and with `'` before a leading
@@ -418,11 +433,27 @@ pub(crate) async fn write_readable(
     path: &std::path::Path,
     at: DateTime<Utc>,
 ) -> Result<(), crate::app::LocalError> {
+    let file = std::fs::File::create_new(path)
+        .map_err(|error| crate::app::LocalError::Storage(error.to_string()))?;
+    // From here on the file is this export's own, so a failure removes it;
+    // one that was already there is never touched.
+    let written = fill_readable(engine, workspace, file, at).await;
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+async fn fill_readable(
+    engine: &platform_objects::ObjectService,
+    workspace: &crate::app::LocalWorkspace,
+    file: std::fs::File,
+    at: DateTime<Utc>,
+) -> Result<(), crate::app::LocalError> {
     use crate::app::LocalError;
     use platform_objects::service::ListRecords;
     use platform_objects::RecordStatus;
     let failed = |error: &dyn std::fmt::Display| LocalError::Storage(error.to_string());
-    let file = std::fs::File::create_new(path).map_err(|error| failed(&error))?;
     let mut archive = Archive::new(std::io::BufWriter::new(file), at);
     let mut definitions = Vec::new();
     let mut names = std::collections::BTreeSet::new();

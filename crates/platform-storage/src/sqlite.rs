@@ -593,6 +593,14 @@ async fn copy_into(
     .await?;
     let copied = async {
         let mut tx = sqlx::Connection::begin(&mut *connection).await?;
+        // Reads the schema first, which starts the transaction's snapshot
+        // and loads what other connections changed since this one last
+        // looked (the migrations, for a file just made): the export does
+        // not prepare its statements again when it finds the schema
+        // changed, as ordinary statements do.
+        sqlx::query("SELECT count(*) FROM main.sqlite_master")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(&format!("SELECT sqlcipher_export('{name}')"))
             .execute(&mut *tx)
             .await?;

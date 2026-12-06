@@ -328,3 +328,20 @@ async fn a_workspace_reopened_without_creating_files_is_still_copied() {
     ));
     assert!(reopened.read_copy_manifest(&backup, &key).await.is_ok());
 }
+
+#[tokio::test]
+async fn a_workspace_just_made_is_copied() {
+    let directory = tempfile::tempdir().expect("dir");
+    let (live, _) = databases(directory.path(), &[NOTES, TAGS]);
+    let tenant = Uuid::now_v7();
+    // Made and migrated on one connection; the copy may use another, which
+    // has not seen the tables yet.
+    live.create(tenant).await.expect("create");
+    let key = DatabaseKey::generate();
+    for copy in 0..4 {
+        let backup = directory.path().join(format!("backup-{copy}.copy"));
+        live.export_copy(tenant, &backup, &key, MANIFEST)
+            .await
+            .expect("export");
+    }
+}

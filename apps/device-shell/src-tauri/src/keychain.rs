@@ -288,8 +288,7 @@ fn backup_entry(workspace: Uuid) -> String {
 /// `None` for an id that is not 16 hexadecimal digits, so no text from a
 /// file name reaches an entry's name.
 fn backup_id_entry(key_id: &str) -> Option<String> {
-    (key_id.len() == 16 && key_id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| format!("local-backup-key-id-{}", key_id.to_ascii_lowercase()))
+    platform_device::backup::valid_key_id(key_id).then(|| format!("local-backup-key-id-{key_id}"))
 }
 
 impl BackupKeys {
@@ -309,6 +308,9 @@ impl BackupKeys {
             return Err(KeyError::Unavailable);
         };
         backup_id_entry(id).ok_or(KeyError::Unavailable)?;
+        if !platform_device::backup::valid_set_id(set_id) {
+            return Err(KeyError::Unavailable);
+        }
         let key = unhex(key).ok_or(KeyError::Unavailable)?;
         Ok(Some(StoredBackupKey {
             key: BackupKey {
@@ -328,7 +330,7 @@ impl BackupKeyStore for BackupKeys {
 
     async fn put(&self, workspace: Uuid, stored: &StoredBackupKey) -> Result<(), KeyError> {
         let id_entry = backup_id_entry(&stored.key.id).ok_or(KeyError::Unavailable)?;
-        if stored.set_id.contains(':') {
+        if !platform_device::backup::valid_set_id(&stored.set_id) {
             return Err(KeyError::Unavailable);
         }
         let previous = self.stored(workspace).await.ok().flatten();
@@ -357,7 +359,12 @@ impl BackupKeyStore for BackupKeys {
         let Some(entry) = backup_id_entry(key_id) else {
             return Ok(None);
         };
-        match self.0.read(entry).await.map_err(|_| KeyError::Unavailable)? {
+        match self
+            .0
+            .read(entry)
+            .await
+            .map_err(|_| KeyError::Unavailable)?
+        {
             Some(text) => unhex(&text)
                 .map(|bytes| Some(DatabaseKey::from_bytes(bytes)))
                 .ok_or(KeyError::Unavailable),
@@ -432,10 +439,17 @@ mod tests {
             format!("local-backup-key-{workspace}")
         );
         assert_eq!(
-            backup_id_entry("0123456789ABCDEF").as_deref(),
+            backup_id_entry("0123456789abcdef").as_deref(),
             Some("local-backup-key-id-0123456789abcdef")
         );
-        for refused in ["", "0123", "0123456789abcdeg", "../../session00000", "0123456789abcdef0"] {
+        for refused in [
+            "",
+            "0123",
+            "0123456789ABCDEF",
+            "0123456789abcdeg",
+            "../../session00000",
+            "0123456789abcdef0",
+        ] {
             assert_eq!(backup_id_entry(refused), None, "{refused}");
         }
     }
