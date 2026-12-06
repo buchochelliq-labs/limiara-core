@@ -316,6 +316,7 @@ pub(crate) fn local_problem(error: &LocalError) -> Response<Vec<u8>> {
         }
         LocalError::UnknownPlugin => StatusCode::BAD_REQUEST,
         LocalError::PluginRefused => StatusCode::UNPROCESSABLE_ENTITY,
+        LocalError::RecoveryKeyFirst => StatusCode::CONFLICT,
     };
     let detail = match error {
         // The storage error can name files; the member needs only this.

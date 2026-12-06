@@ -42,6 +42,7 @@
 
 pub mod app;
 pub mod assistant;
+pub mod auto_backup;
 pub mod backup;
 pub mod capabilities;
 pub mod feed;

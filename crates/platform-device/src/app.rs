@@ -165,6 +165,10 @@ pub struct LocalWorkspace {
     /// last. Absent in lists written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<DateTime<Utc>>,
+    /// Its automatic backups (ADR 0024, "Automatic backups"): the folder's
+    /// bookmark and how the last backup went. Never in a backup's manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_backup: Option<crate::auto_backup::AutoBackup>,
 }
 
 /// The keychain entry that lists the device's local workspaces, apart
@@ -482,6 +486,8 @@ pub enum LocalError {
     UnknownPlugin,
     #[error("the plugin could not be set up in this workspace")]
     PluginRefused,
+    #[error("make this workspace's recovery key first, then back it up")]
+    RecoveryKeyFirst,
 }
 
 impl LocalError {
@@ -502,6 +508,7 @@ impl LocalError {
             Self::AlreadyHere => "local.backup_already_here",
             Self::UnknownPlugin => "local.plugin_unknown",
             Self::PluginRefused => "local.plugin_refused",
+            Self::RecoveryKeyFirst => "local.recovery_key_first",
         }
     }
 }
@@ -525,7 +532,7 @@ pub fn local_name(name: &str) -> Option<String> {
 /// Characters that change how text around them looks without showing
 /// themselves: direction overrides and isolates, zero-width characters and
 /// the like. A name with them could pass for another workspace's.
-fn invisible(character: char) -> bool {
+pub(crate) fn invisible(character: char) -> bool {
     matches!(
         character,
         '\u{00AD}'
@@ -582,6 +589,8 @@ pub struct Services {
     /// Local workspaces' backup keys (ADR 0024, "Export to Files and
     /// backup to a folder"), apart from their own keys.
     pub backup_keys: Arc<dyn crate::backup::BackupKeyStore>,
+    /// The folders automatic backups go to ("Automatic backups").
+    pub backup_folders: Arc<dyn crate::auto_backup::BackupFolders>,
     pub browser: Arc<dyn Browser>,
     pub redirects: Arc<dyn Redirects>,
 }
@@ -690,6 +699,8 @@ pub struct Controller {
     /// Told when each action starts and ends, for the platform's battery
     /// reports ([`Controller::set_marks`]).
     marks: std::sync::OnceLock<Arc<dyn crate::marks::ActionMarks>>,
+    /// The open local workspace changed since its last automatic backup.
+    changed_since_backup: std::sync::atomic::AtomicBool,
 }
 
 /// What a background wake did ([`Controller::wake`]).
@@ -756,6 +767,7 @@ impl Controller {
             local_files,
             sign_in_attempt: AtomicU64::new(0),
             marks: std::sync::OnceLock::new(),
+            changed_since_backup: std::sync::atomic::AtomicBool::new(false),
             sync_gate: watch::channel(true).0,
             metered: std::sync::atomic::AtomicBool::new(false),
             sync_on_mobile_data: std::sync::atomic::AtomicBool::new(true),
@@ -965,8 +977,12 @@ impl Controller {
     }
 
     /// The shell calls this after each write through the bridge, so the
-    /// foreground loop pushes it.
+    /// foreground loop pushes it, and an open local workspace's next
+    /// automatic backup knows it changed.
     pub fn local_change(&self) {
+        if self.phase() == Phase::Local {
+            self.changed_since_backup.store(true, Ordering::SeqCst);
+        }
         if let Some(sync) = self.sync.read().ok().and_then(|sync| sync.clone()) {
             sync.local_change();
         }
@@ -1869,6 +1885,7 @@ impl Controller {
             role_id: Uuid::now_v7(),
             created_at: now,
             opened_at: Some(now),
+            auto_backup: None,
         };
         // The key first: a workspace in the list always had one made.
         self.services
@@ -2046,6 +2063,7 @@ impl Controller {
             },
         );
         *open = Some((workspace.id, files));
+        self.changed_since_backup.store(false, Ordering::SeqCst);
         // Not `Ready`, so the assistant stays signed out.
         self.set_bridge(Some(Bridge::new(host)));
         Ok(())
@@ -2055,6 +2073,11 @@ impl Controller {
     /// files stay.
     pub async fn close_local(&self) {
         let mut open = self.local_open.lock().await;
+        // Backed up as it closes, when backups are on and it changed. A
+        // failure is kept for the bar, and never holds the close.
+        let _ = self
+            .auto_backup_locked(&open, crate::auto_backup::BackupTrigger::Closing)
+            .await;
         self.close_locked(&mut open).await;
     }
 
@@ -2221,8 +2244,30 @@ impl Controller {
                 (Some(recovery_key), stored)
             }
         };
+        let path = match self.copy_backup(&workspace, &stored, directory).await {
+            Ok(path) => path,
+            Err(error) => {
+                // A key made for this backup was never shown: forgotten, so
+                // the next backup makes one and shows its recovery key.
+                if recovery_key.is_some() {
+                    let _ = self.services.backup_keys.forget(workspace.id).await;
+                }
+                return Err(error);
+            }
+        };
+        Ok(BackupExport { path, recovery_key })
+    }
+
+    /// Copies the workspace's file into `directory` as a backup under
+    /// `stored`, and answers the backup's path.
+    async fn copy_backup(
+        &self,
+        workspace: &LocalWorkspace,
+        stored: &crate::backup::StoredBackupKey,
+        directory: &std::path::Path,
+    ) -> Result<std::path::PathBuf, LocalError> {
         let now = Utc::now();
-        let path = directory.join(crate::backup::backup_file_name(&stored, now));
+        let path = directory.join(crate::backup::backup_file_name(stored, now));
         let manifest = BackupManifest {
             format: crate::backup::BACKUP_FORMAT,
             key_id: stored.key.id.clone(),
@@ -2230,31 +2275,215 @@ impl Controller {
             made_at: now,
             workspace: LocalWorkspace {
                 opened_at: None,
+                auto_backup: None,
                 ..workspace.clone()
             },
         };
         let manifest = serde_json::to_string(&manifest)
             .map_err(|error| LocalError::Storage(error.to_string()))?;
-        let copied = match std::fs::create_dir_all(directory) {
-            Ok(()) => self
-                .local_files()
-                .export_copy(workspace.id, &path, &stored.key.key, &manifest)
-                .await
-                .map_err(|error| match error {
-                    SqliteStoreError::Missing => LocalError::Missing,
-                    other => LocalError::Storage(other.to_string()),
-                }),
-            Err(error) => Err(LocalError::Storage(error.to_string())),
-        };
-        if let Err(error) = copied {
-            // A key made for this backup was never shown: forgotten, so the
-            // next backup makes one and shows its recovery key.
-            if recovery_key.is_some() {
-                let _ = self.services.backup_keys.forget(workspace.id).await;
-            }
-            return Err(error);
+        std::fs::create_dir_all(directory)
+            .map_err(|error| LocalError::Storage(error.to_string()))?;
+        self.local_files()
+            .export_copy(workspace.id, &path, &stored.key.key, &manifest)
+            .await
+            .map_err(|error| match error {
+                SqliteStoreError::Missing => LocalError::Missing,
+                other => LocalError::Storage(other.to_string()),
+            })?;
+        Ok(path)
+    }
+
+    /// Turns automatic backups on for the open local workspace, to
+    /// `folder`, and backs it up at once. Refused until the workspace has
+    /// a backup key: one is never made automatically, since its recovery
+    /// key would never be shown. The shell asks for the device's owner
+    /// check first.
+    pub async fn choose_backup_folder(
+        &self,
+        folder: crate::auto_backup::BackupFolder,
+    ) -> Result<crate::auto_backup::BackupStatus, LocalError> {
+        let open = self.local_open.lock().await;
+        let workspace = self.open_entry(&open).await?;
+        if self
+            .services
+            .backup_keys
+            .get(workspace.id)
+            .await
+            .map_err(|error| LocalError::Storage(error.to_string()))?
+            .is_none()
+        {
+            return Err(LocalError::RecoveryKeyFirst);
         }
-        Ok(BackupExport { path, recovery_key })
+        self.update_entry(workspace.id, |auto| {
+            auto.folder = Some(folder);
+            auto.failure = None;
+        })
+        .await?;
+        self.auto_backup_locked(&open, crate::auto_backup::BackupTrigger::Chosen)
+            .await
+    }
+
+    /// Turns automatic backups off for the open local workspace. The
+    /// backups already in the folder stay.
+    pub async fn stop_backups(&self) -> Result<crate::auto_backup::BackupStatus, LocalError> {
+        let open = self.local_open.lock().await;
+        let workspace = self.open_entry(&open).await?;
+        let auto = self
+            .update_entry(workspace.id, |auto| {
+                auto.folder = None;
+                auto.failure = None;
+            })
+            .await?;
+        Ok((&auto).into())
+    }
+
+    /// The open local workspace's automatic backups, for its bar.
+    pub async fn backup_status(&self) -> Result<crate::auto_backup::BackupStatus, LocalError> {
+        let open = self.local_open.lock().await;
+        let workspace = self.open_entry(&open).await?;
+        Ok((&workspace.auto_backup.unwrap_or_default()).into())
+    }
+
+    /// Backs the open local workspace up to its folder if `trigger` makes
+    /// one due (see [`crate::auto_backup::due`]). `Ok(None)` when no local
+    /// workspace is open.
+    pub async fn auto_backup(
+        &self,
+        trigger: crate::auto_backup::BackupTrigger,
+    ) -> Result<Option<crate::auto_backup::BackupStatus>, LocalError> {
+        let open = self.local_open.lock().await;
+        if open.is_none() {
+            return Ok(None);
+        }
+        self.auto_backup_locked(&open, trigger).await.map(Some)
+    }
+
+    /// Changes the workspace's automatic backups in the list and saves it,
+    /// answering them as saved.
+    async fn update_entry(
+        &self,
+        id: Uuid,
+        change: impl FnOnce(&mut crate::auto_backup::AutoBackup),
+    ) -> Result<crate::auto_backup::AutoBackup, LocalError> {
+        let mut workspaces = self.read_local_list().await?;
+        let entry = workspaces
+            .iter_mut()
+            .find(|local| local.id == id)
+            .ok_or(LocalError::NotOpen)?;
+        let mut auto = entry.auto_backup.take().unwrap_or_default();
+        change(&mut auto);
+        entry.auto_backup =
+            (auto != crate::auto_backup::AutoBackup::default()).then(|| auto.clone());
+        self.save_local_list(&workspaces).await?;
+        Ok(auto)
+    }
+
+    async fn auto_backup_locked(
+        &self,
+        open: &Option<(Uuid, Arc<SqliteTenantDatabases>)>,
+        trigger: crate::auto_backup::BackupTrigger,
+    ) -> Result<crate::auto_backup::BackupStatus, LocalError> {
+        use crate::auto_backup::BackupFailure;
+        let workspace = self.open_entry(open).await?;
+        let auto = workspace.auto_backup.clone().unwrap_or_default();
+        let changed = self.changed_since_backup.swap(false, Ordering::SeqCst);
+        let now = Utc::now();
+        let Some(folder) = auto
+            .folder
+            .clone()
+            .filter(|_| crate::auto_backup::due(trigger, &auto, changed, now))
+        else {
+            if changed {
+                self.changed_since_backup.store(true, Ordering::SeqCst);
+            }
+            return Ok((&auto).into());
+        };
+        let written = self.write_auto_backup(&workspace, &folder).await;
+        if written.is_err() {
+            // Still to be backed up.
+            self.changed_since_backup.store(true, Ordering::SeqCst);
+        }
+        let auto = self
+            .update_entry(workspace.id, |auto| match written {
+                Ok(refreshed) => {
+                    auto.last_backup_at = Some(now);
+                    auto.failure = None;
+                    if let (Some(bookmark), Some(folder)) = (refreshed, auto.folder.as_mut()) {
+                        folder.bookmark = bookmark;
+                    }
+                }
+                Err(problem) => {
+                    auto.failure = Some(BackupFailure { at: now, problem });
+                    if problem.stops() {
+                        auto.folder = None;
+                    }
+                }
+            })
+            .await?;
+        if let Some(failure) = &auto.failure {
+            tracing::warn!(code = failure.problem.code(), "an automatic backup failed");
+        }
+        Ok((&auto).into())
+    }
+
+    /// Writes one automatic backup into `folder`, then deletes the set's
+    /// backups beyond the newest five. Answers a refreshed bookmark, if
+    /// the platform gave one.
+    async fn write_auto_backup(
+        &self,
+        workspace: &LocalWorkspace,
+        folder: &crate::auto_backup::BackupFolder,
+    ) -> Result<Option<Vec<u8>>, crate::auto_backup::BackupProblem> {
+        use crate::auto_backup::BackupProblem;
+        let Ok(Some(stored)) = self.services.backup_keys.get(workspace.id).await else {
+            return Err(BackupProblem::NoBackupKey);
+        };
+        // A directory of its own in the app's temporary directory, which is
+        // not in the device's backups, emptied whatever happens.
+        let scratch = std::env::temp_dir()
+            .join("workspace-backups")
+            .join(Uuid::new_v4().simple().to_string());
+        let written = async {
+            let path = self
+                .copy_backup(workspace, &stored, &scratch)
+                .await
+                .map_err(|_| BackupProblem::Failed)?;
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or(BackupProblem::Failed)?
+                .to_owned();
+            let write = self
+                .services
+                .backup_folders
+                .write(&folder.bookmark, &path, &name)
+                .await?;
+            let bookmark = write
+                .refreshed
+                .clone()
+                .unwrap_or_else(|| folder.bookmark.clone());
+            let superseded = crate::auto_backup::superseded(&write.names, &stored.set_id, &name);
+            if !superseded.is_empty() {
+                // The new backup is complete; an old one left behind is
+                // deleted next time.
+                if let Err(error) = self
+                    .services
+                    .backup_folders
+                    .delete(&bookmark, &superseded)
+                    .await
+                {
+                    tracing::warn!(%error, "older backups could not be deleted");
+                }
+            }
+            Ok(write.refreshed)
+        }
+        .await;
+        if let Err(error) = std::fs::remove_dir_all(&scratch) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(kind = %error.kind(), "a backup's temporary copy could not be deleted");
+            }
+        }
+        written
     }
 
     /// Restores the backup at `source` as a local workspace on this
@@ -2327,6 +2556,8 @@ impl Controller {
         workspace.name = local_name(&workspace.name).ok_or(LocalError::NotABackup)?;
         workspace.owner_name = local_name(&workspace.owner_name).ok_or(LocalError::NotABackup)?;
         workspace.opened_at = None;
+        // A folder is this device's own choice, never a backup's.
+        workspace.auto_backup = None;
         let id = workspace.id;
         let mut workspaces = self.read_local_list().await?;
         let replica = self
@@ -2748,6 +2979,7 @@ mod tests {
                 local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
                 local_keys: Arc::new(MemoryLocalKeys::default()),
                 backup_keys: Arc::new(crate::backup::MemoryBackupKeys::default()),
+                backup_folders: Arc::new(crate::auto_backup::NoBackupFolders),
                 browser: Arc::new(NoBrowser),
                 redirects: Arc::new(
                     LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
@@ -2775,6 +3007,7 @@ mod tests {
                 local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
                 local_keys: Arc::new(MemoryLocalKeys::default()),
                 backup_keys: Arc::new(crate::backup::MemoryBackupKeys::default()),
+                backup_folders: Arc::new(crate::auto_backup::NoBackupFolders),
                 browser: Arc::new(NoBrowser),
                 redirects: Arc::new(
                     LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),

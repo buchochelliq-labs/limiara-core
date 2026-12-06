@@ -91,6 +91,7 @@ async fn main() {
             local_workspaces: Arc::new(platform_device::app::MemoryLocalWorkspaces::default()),
             local_keys: Arc::new(platform_device::app::MemoryLocalKeys::default()),
             backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+            backup_folders: Arc::new(platform_device::auto_backup::NoBackupFolders),
             browser: Arc::new(Printed),
             redirects: Arc::new(LoopbackRedirects::new(&redirect_uri).expect("loopback")),
         },

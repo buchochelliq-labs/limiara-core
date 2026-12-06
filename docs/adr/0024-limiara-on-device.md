@@ -1179,6 +1179,57 @@ backups need the same recovery key.
   with no backup waiting, and `local.recovery_key_first` means the
   workspace's recovery key must be made before its first backup.
 
+### Slice 3, part 1 as built: the controller
+
+Automatic backups are decided and written in `platform-device`. The
+folder picker, the bookmark, the background trigger and the bar's status
+follow in the shell and the web app.
+
+- **The folder** is kept in the workspace's entry in the keychain list,
+  as `auto_backup`: the platform's bookmark (base64), the folder's name
+  for display, when the last backup was completed, and why the last
+  attempt failed.
+  - It never goes into a backup's manifest.
+  - A restored workspace starts without one, whatever its manifest
+    says.
+  - The bookmark is never printed or shown.
+- **Turning backups on** (`choose_backup_folder`) is refused with
+  `local.recovery_key_first` until the workspace has a backup key, and
+  backs up at once. An automatic backup never makes a key, since its
+  recovery key would never be shown.
+- **When a backup is due.** A workspace never backed up counts as
+  changed. A change is whatever the shell reports after a write through
+  the bridge.
+
+  | Trigger | Backs up when |
+  | --- | --- |
+  | The folder is chosen | always |
+  | The workspace closes | it changed |
+  | The app goes to the background | it changed |
+  | A change while it stays open | it changed, the last backup is a day old, and no attempt failed in the last hour |
+
+- **Writing.**
+  - The backup is made in a directory of its own under the app's
+    temporary directory, which is deleted afterwards.
+  - The platform's `BackupFolders` copies it into the folder as
+    `<name>.partial` and renames it once complete. It answers the
+    folder's file names, and a refreshed bookmark when the old one was
+    stale.
+  - The controller then deletes the set's backups beyond the newest
+    five. It deletes only names it could have written for that set:
+    `backup-<set>-<key id>-<time>.workspace-backup`.
+- **Failures.**
+
+  | Code | Meaning | Backups |
+  | --- | --- | --- |
+  | `backup.folder_gone` | The folder can no longer be reached. | Turned off |
+  | `backup.folder_refused` | The folder refused the write. | Turned off |
+  | `backup.no_backup_key` | The workspace has no backup key. | Stay on |
+  | `backup.failed` | Anything else, such as a full device or a locked phone. | Stay on, and the next trigger tries again |
+
+  A failure is kept until a backup succeeds or a folder is chosen again.
+  It never holds a close.
+
 ## Tiered storage (2026-12-06)
 
 Proposed, to be built after the backup slices above: #330 is the object

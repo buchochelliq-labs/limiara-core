@@ -162,6 +162,7 @@ impl Phone {
                 local_workspaces: self.local_workspaces.clone(),
                 local_keys: self.local_keys.clone(),
                 backup_keys: self.backup_keys.clone(),
+                backup_folders: Arc::new(platform_device::auto_backup::DirectoryFolders),
                 browser: Arc::new(NoBrowser),
                 redirects: Arc::new(
                     LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
@@ -1508,5 +1509,228 @@ async fn only_carried_plugins_and_only_an_open_workspace() {
         Err(LocalError::UnknownPlugin)
     ));
     controller.close_local().await;
+    phone.shut_down().await;
+}
+
+/// The backups in `folder`, by name, oldest first.
+fn backups_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .expect("folder")
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".workspace-backup"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn folder_of(path: &Path) -> platform_device::auto_backup::BackupFolder {
+    platform_device::auto_backup::BackupFolder::new(
+        path.to_string_lossy().as_bytes().to_vec(),
+        "Backups",
+    )
+}
+
+/// A record saved through the bridge, as the shell reports each write.
+async fn change(controller: &Controller, workspace: Uuid) {
+    let (status, body) = call(
+        controller,
+        "POST",
+        &format!("/api/v1/workspaces/{workspace}/objects/custom:note/records"),
+        Some(json!({"name": "Water the plants"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    controller.local_change();
+    // Backups are named to the millisecond.
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+}
+
+#[tokio::test]
+async fn automatic_backups_go_to_the_chosen_folder_and_the_newest_five_stay() {
+    use platform_device::auto_backup::BackupTrigger;
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    define_and_save(&controller, created.id).await;
+    let folder = tempfile::tempdir().expect("folder");
+    std::fs::write(folder.path().join("notes.txt"), "mine").expect("write");
+
+    // Never before the recovery key has been shown.
+    assert_eq!(
+        controller
+            .choose_backup_folder(folder_of(folder.path()))
+            .await
+            .err(),
+        Some(LocalError::RecoveryKeyFirst)
+    );
+    assert!(backups_in(folder.path()).is_empty());
+    let recovery = controller.new_recovery_key().await.expect("key");
+
+    // Chosen: backed up at once.
+    let status = controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    assert!(status.on);
+    assert_eq!(status.folder_name.as_deref(), Some("Backups"));
+    assert!(status.last_backup_at.is_some());
+    assert_eq!(status.failure, None);
+    assert_eq!(backups_in(folder.path()).len(), 1);
+
+    // Going to the background without a change makes none.
+    controller
+        .auto_backup(BackupTrigger::Background)
+        .await
+        .expect("background");
+    assert_eq!(backups_in(folder.path()).len(), 1);
+    // A change made within the day waits for the background or a close.
+    change(&controller, created.id).await;
+    controller
+        .auto_backup(BackupTrigger::Changed)
+        .await
+        .expect("changed");
+    assert_eq!(backups_in(folder.path()).len(), 1);
+
+    for _ in 0..6 {
+        controller
+            .auto_backup(BackupTrigger::Background)
+            .await
+            .expect("background");
+        change(&controller, created.id).await;
+    }
+    let kept = backups_in(folder.path());
+    assert_eq!(kept.len(), 5, "{kept:?}");
+    // Only the backups: the member's file stays, and no partial copy.
+    assert!(folder.path().join("notes.txt").exists());
+    assert!(!std::fs::read_dir(folder.path())
+        .expect("folder")
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().ends_with(".partial")));
+
+    // Closing after a change backs up once more; the oldest goes.
+    let before = backups_in(folder.path());
+    controller.close_local().await;
+    let after = backups_in(folder.path());
+    assert_eq!(after.len(), 5);
+    assert_ne!(before, after);
+    assert!(!after.contains(&before[0]));
+
+    // The newest restores elsewhere with the recovery key, and the folder
+    // is this device's alone: it never travels in a backup.
+    let elsewhere = Phone::new().launch().await;
+    let restored = elsewhere
+        .restore_backup(
+            &folder.path().join(after.last().expect("newest")),
+            Some(&recovery),
+        )
+        .await
+        .expect("restore");
+    assert_eq!(restored.id, created.id);
+    assert_eq!(restored.auto_backup, None);
+    for local in elsewhere.local_workspaces().await.expect("list") {
+        assert_eq!(local.auto_backup, None);
+    }
+    elsewhere.shut_down().await;
+    phone.shut_down().await;
+}
+
+#[tokio::test]
+async fn closing_backs_up_only_a_workspace_that_changed() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    define_and_save(&controller, created.id).await;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+
+    // Opened and closed without a change: nothing new.
+    controller.close_local().await;
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("open");
+    controller.close_local().await;
+    assert_eq!(backups_in(folder.path()).len(), 1);
+
+    // The folder is remembered across a restart, and a change is backed
+    // up on close.
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("open");
+    assert!(controller.backup_status().await.expect("status").on);
+    change(&controller, created.id).await;
+    controller.close_local().await;
+    assert_eq!(backups_in(folder.path()).len(), 2);
+
+    // Turned off: changes are no longer backed up, and the backups stay.
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("open");
+    let status = controller.stop_backups().await.expect("stopped");
+    assert!(!status.on);
+    assert!(status.last_backup_at.is_some());
+    change(&controller, created.id).await;
+    controller.close_local().await;
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    phone.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_folder_that_is_gone_turns_automatic_backups_off_and_says_so() {
+    use platform_device::auto_backup::BackupTrigger;
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    define_and_save(&controller, created.id).await;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().to_path_buf();
+    controller
+        .choose_backup_folder(folder_of(&path))
+        .await
+        .expect("chosen");
+    drop(folder);
+
+    change(&controller, created.id).await;
+    let status = controller
+        .auto_backup(BackupTrigger::Background)
+        .await
+        .expect("background")
+        .expect("open");
+    assert!(!status.on);
+    assert!(status.last_backup_at.is_some());
+    let failure = status.failure.expect("failure");
+    assert_eq!(failure.code, "backup.folder_gone");
+    assert!(failure.stopped);
+
+    // Kept after a restart, until a folder is chosen again.
+    controller.close_local().await;
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("open");
+    let status = controller.backup_status().await.expect("status");
+    assert!(!status.on);
+    assert_eq!(
+        status.failure.map(|failure| failure.code),
+        Some("backup.folder_gone")
+    );
+    let again = tempfile::tempdir().expect("folder");
+    let status = controller
+        .choose_backup_folder(folder_of(again.path()))
+        .await
+        .expect("chosen");
+    assert!(status.on);
+    assert_eq!(status.failure, None);
+    assert_eq!(backups_in(again.path()).len(), 1);
     phone.shut_down().await;
 }
