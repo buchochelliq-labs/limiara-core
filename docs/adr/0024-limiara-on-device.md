@@ -1198,9 +1198,14 @@ follow in the shell and the web app.
   backs up at once. An automatic backup never makes a key, since its
   recovery key would never be shown.
 - **When a backup is due.** A change is whatever the shell reports after
-  a write through the bridge. A workspace also counts as changed when it
-  was never backed up, or when its last attempt failed, so a change is not
-  forgotten across a restart.
+  a write through the bridge, or a plugin turned on or off. A workspace
+  also counts as changed when:
+  - it was never backed up;
+  - its last attempt failed;
+  - its entry is marked `pending`. The mark is set when the app shuts
+    down with a change not yet backed up, and while a backup is on its
+    way to the folder, so a quit or a crash in between leaves it to be
+    made again.
 
   | Trigger | Backs up when |
   | --- | --- |
@@ -1217,6 +1222,10 @@ follow in the shell and the web app.
     written afterwards, one backup at a time, and each step may take at
     most two minutes. A slow provider therefore never holds the
     workspace, a lock of the phone or a delete.
+  - Closing returns once the copy is made and the workspace is closed.
+    The folder is written in a task of its own. At shut-down such a task
+    gets ten seconds before it is stopped, and its backup is still
+    marked `pending`.
   - The platform's `BackupFolders` copies it into the folder as
     `<name>.partial` and renames it once complete. It answers the
     folder's file names, and a refreshed bookmark when the old one was

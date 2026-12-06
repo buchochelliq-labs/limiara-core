@@ -92,6 +92,11 @@ pub struct AutoBackup {
     /// Why the last attempt failed, until one succeeds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<BackupFailure>,
+    /// The workspace changed since its last backup, kept across launches:
+    /// set when the app shuts down with a change not yet backed up, and
+    /// while a backup is on its way to the folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// An automatic backup that failed.
@@ -162,7 +167,8 @@ pub fn due(trigger: BackupTrigger, auto: &AutoBackup, changed: bool, now: DateTi
     }
     // Never backed up, or the last attempt failed: what it held is still
     // to be backed up, even after a restart forgot the change.
-    let changed = changed || auto.last_backup_at.is_none() || auto.failure.is_some();
+    let changed =
+        changed || auto.pending || auto.last_backup_at.is_none() || auto.failure.is_some();
     match trigger {
         BackupTrigger::Chosen => true,
         BackupTrigger::Closing | BackupTrigger::Background => changed,
@@ -453,6 +459,10 @@ mod tests {
         assert!(!due(BackupTrigger::Background, &auto, false, now));
         assert!(due(BackupTrigger::Closing, &auto, true, now));
         assert!(due(BackupTrigger::Background, &auto, true, now));
+        // A change kept from an earlier launch counts.
+        auto.pending = true;
+        assert!(due(BackupTrigger::Closing, &auto, false, now));
+        auto.pending = false;
         // At most once a day while it stays open and changing.
         assert!(!due(BackupTrigger::Changed, &auto, true, now));
         auto.last_backup_at = Some(now - DAILY);

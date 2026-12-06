@@ -68,6 +68,45 @@ struct Phone {
     /// Every controller launched over this phone, shut down when the test
     /// ends so no workspace file is still closing as the process exits.
     launched: std::sync::Mutex<Vec<Arc<Controller>>>,
+    /// The folders automatic backups go to: the file system's, with a gate
+    /// that can hold a write.
+    folders: Arc<GatedFolders>,
+}
+
+/// Folders on the file system whose writes can be held, as a stalled
+/// provider would hold them.
+#[derive(Default)]
+struct GatedFolders {
+    held: std::sync::atomic::AtomicBool,
+    release: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl platform_device::auto_backup::BackupFolders for GatedFolders {
+    async fn write(
+        &self,
+        bookmark: &[u8],
+        file: &Path,
+        name: &str,
+    ) -> Result<platform_device::auto_backup::FolderWrite, platform_device::auto_backup::FolderError>
+    {
+        if self.held.load(std::sync::atomic::Ordering::SeqCst) {
+            self.release.notified().await;
+        }
+        platform_device::auto_backup::DirectoryFolders
+            .write(bookmark, file, name)
+            .await
+    }
+
+    async fn delete(
+        &self,
+        bookmark: &[u8],
+        names: &[String],
+    ) -> Result<(), platform_device::auto_backup::FolderError> {
+        platform_device::auto_backup::DirectoryFolders
+            .delete(bookmark, names)
+            .await
+    }
 }
 
 /// Backup keys whose reads can be made to fail once a key is kept.
@@ -136,6 +175,7 @@ impl Phone {
             local_keys: Arc::new(MemoryLocalKeys::default()),
             backup_keys: Arc::new(FlakyBackupKeys::default()),
             launched: std::sync::Mutex::new(Vec::new()),
+            folders: Arc::new(GatedFolders::default()),
         }
     }
 
@@ -162,7 +202,7 @@ impl Phone {
                 local_workspaces: self.local_workspaces.clone(),
                 local_keys: self.local_keys.clone(),
                 backup_keys: self.backup_keys.clone(),
-                backup_folders: Arc::new(platform_device::auto_backup::DirectoryFolders),
+                backup_folders: self.folders.clone(),
                 browser: Arc::new(NoBrowser),
                 redirects: Arc::new(
                     LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
@@ -1614,6 +1654,7 @@ async fn automatic_backups_go_to_the_chosen_folder_and_the_newest_five_stay() {
     // Closing after a change backs up once more; the oldest goes.
     let before = backups_in(folder.path());
     controller.close_local().await;
+    controller.backups_written().await;
     let after = backups_in(folder.path());
     assert_eq!(after.len(), 5);
     assert_ne!(before, after);
@@ -1657,9 +1698,11 @@ async fn closing_backs_up_only_a_workspace_that_changed() {
 
     // Opened and closed without a change: nothing new.
     controller.close_local().await;
+    controller.backups_written().await;
     let controller = phone.launch().await;
     controller.open_local(created.id).await.expect("open");
     controller.close_local().await;
+    controller.backups_written().await;
     assert_eq!(backups_in(folder.path()).len(), 1);
 
     // The folder is remembered across a restart, and a change is backed
@@ -1669,6 +1712,7 @@ async fn closing_backs_up_only_a_workspace_that_changed() {
     assert!(controller.backup_status().await.expect("status").on);
     change(&controller, created.id).await;
     controller.close_local().await;
+    controller.backups_written().await;
     assert_eq!(backups_in(folder.path()).len(), 2);
 
     // Turned off: changes are no longer backed up, and the backups stay.
@@ -1679,6 +1723,7 @@ async fn closing_backs_up_only_a_workspace_that_changed() {
     assert!(status.last_backup_at.is_some());
     change(&controller, created.id).await;
     controller.close_local().await;
+    controller.backups_written().await;
     assert_eq!(backups_in(folder.path()).len(), 2);
     phone.shut_down().await;
 }
@@ -1716,6 +1761,7 @@ async fn a_folder_that_is_gone_turns_automatic_backups_off_and_says_so() {
 
     // Kept after a restart, until a folder is chosen again.
     controller.close_local().await;
+    controller.backups_written().await;
     let controller = phone.launch().await;
     controller.open_local(created.id).await.expect("open");
     let status = controller.backup_status().await.expect("status");
@@ -1732,5 +1778,102 @@ async fn a_folder_that_is_gone_turns_automatic_backups_off_and_says_so() {
     assert!(status.on);
     assert_eq!(status.failure, None);
     assert_eq!(backups_in(again.path()).len(), 1);
+    phone.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_change_left_at_shut_down_is_backed_up_after_the_next_launch() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    define_and_save(&controller, created.id).await;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    change(&controller, created.id).await;
+    // The app quits with the workspace open: nothing is written now.
+    phone.shut_down().await;
+    assert_eq!(backups_in(folder.path()).len(), 1);
+
+    // Opened, only read and closed: the change from before is backed up.
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("open");
+    controller.close_local().await;
+    controller.backups_written().await;
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    phone.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_plugin_turned_on_or_off_is_a_change_to_back_up() {
+    use platform_device::auto_backup::BackupTrigger;
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    controller
+        .set_local_plugins(&[("platform.sales".to_owned(), true)])
+        .await
+        .expect("enabled");
+    controller
+        .auto_backup(BackupTrigger::Background)
+        .await
+        .expect("background");
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    let _ = created;
+    phone.shut_down().await;
+}
+
+#[tokio::test]
+async fn closing_does_not_wait_for_a_slow_folder() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    define_and_save(&controller, created.id).await;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    change(&controller, created.id).await;
+
+    // The provider stalls: the workspace still closes at once.
+    phone
+        .folders
+        .held
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(std::time::Duration::from_secs(5), controller.close_local())
+        .await
+        .expect("the close waited for the folder");
+    assert_eq!(controller.status().await.local_id, None);
+    assert_eq!(backups_in(folder.path()).len(), 1);
+
+    // Once the provider answers, the backup arrives.
+    phone
+        .folders
+        .held
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    phone.folders.release.notify_one();
+    controller.backups_written().await;
+    assert_eq!(backups_in(folder.path()).len(), 2);
     phone.shut_down().await;
 }

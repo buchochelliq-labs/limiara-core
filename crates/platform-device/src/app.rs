@@ -704,6 +704,8 @@ pub struct Controller {
     /// Held through each automatic backup, so two never write at once.
     /// Taken before `local_open`, never after it.
     backup_writing: tokio::sync::Mutex<()>,
+    /// Backups copied as a workspace closed, on their way to the folder.
+    deliveries: Mutex<Vec<JoinHandle<()>>>,
     /// Where automatic backups are copied before they reach the folder:
     /// this device directory's own place in the temporary directory,
     /// emptied at launch.
@@ -828,6 +830,7 @@ impl Controller {
             marks: std::sync::OnceLock::new(),
             changed_since_backup: std::sync::atomic::AtomicBool::new(false),
             backup_writing: tokio::sync::Mutex::new(()),
+            deliveries: Mutex::new(Vec::new()),
             backup_scratch,
             sync_gate: watch::channel(true).0,
             metered: std::sync::atomic::AtomicBool::new(false),
@@ -1784,8 +1787,12 @@ impl Controller {
             if self.phase() == Phase::Demo {
                 self.signed_out(None);
             }
-            // Whatever the phase says, an open local workspace is closed.
-            self.close_local().await;
+            // Whatever the phase says, an open local workspace is closed,
+            // and backed up if it changed.
+            if let Some(prepared) = self.close_local_copying().await {
+                let _writing = self.backup_writing.lock().await;
+                let _ = self.finish_auto_backup(prepared).await;
+            }
             return;
         };
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -2000,7 +2007,11 @@ impl Controller {
         let open = self.local_open.lock().await;
         let (store, workspace, owner) = self.open_local_store(&open).await?;
         match crate::plugins::set(&store, workspace, owner, changes).await {
-            Ok(Some(())) => Ok(()),
+            Ok(Some(())) => {
+                // A change for the next automatic backup, as a write is.
+                self.changed_since_backup.store(true, Ordering::SeqCst);
+                Ok(())
+            }
             Ok(None) => Err(LocalError::UnknownPlugin),
             Err(_) => Err(LocalError::PluginRefused),
         }
@@ -2132,25 +2143,49 @@ impl Controller {
 
     /// Closes the open local workspace, back to the sign-in screen. Its
     /// files stay.
-    pub async fn close_local(&self) {
-        let _writing = self.backup_writing.lock().await;
-        // Copied as it closes, when backups are on and it changed, and
-        // written to the folder once it is closed. A failure is kept for
-        // the bar, and never holds the close.
-        let prepared = {
-            let mut open = self.local_open.lock().await;
-            let prepared = match open.as_ref() {
-                Some(_) => self
-                    .prepare_auto_backup(&open, crate::auto_backup::BackupTrigger::Closing)
-                    .await
-                    .ok(),
-                None => None,
-            };
-            self.close_locked(&mut open).await;
-            prepared
+    pub async fn close_local(self: &Arc<Self>) {
+        // Copied as it closes, when backups are on and it changed, then
+        // written to the folder in a task of its own: the close never
+        // waits for a provider. A failure is kept for the bar.
+        let Some(prepared) = self.close_local_copying().await else {
+            return;
         };
-        if let Some(prepared) = prepared {
-            let _ = self.finish_auto_backup(prepared).await;
+        let controller = self.clone();
+        let delivery = tokio::spawn(async move {
+            let _writing = controller.backup_writing.lock().await;
+            let _ = controller.finish_auto_backup(prepared).await;
+        });
+        if let Ok(mut deliveries) = self.deliveries.lock() {
+            deliveries.retain(|delivery| !delivery.is_finished());
+            deliveries.push(delivery);
+        }
+    }
+
+    /// Closes the open local workspace, and answers the backup copied as
+    /// it closed, still to be written to its folder.
+    async fn close_local_copying(&self) -> Option<PreparedBackup> {
+        let mut open = self.local_open.lock().await;
+        let prepared = match open.as_ref() {
+            Some(_) => self
+                .prepare_auto_backup(&open, crate::auto_backup::BackupTrigger::Closing)
+                .await
+                .ok(),
+            None => None,
+        };
+        self.close_locked(&mut open).await;
+        prepared.filter(|prepared| matches!(prepared, PreparedBackup::Copied { .. }))
+    }
+
+    /// Waits until every backup copied as a workspace closed has reached
+    /// its folder, or failed.
+    pub async fn backups_written(&self) {
+        let deliveries = self
+            .deliveries
+            .lock()
+            .map(|mut deliveries| std::mem::take(&mut *deliveries))
+            .unwrap_or_default();
+        for delivery in deliveries {
+            let _ = delivery.await;
         }
     }
 
@@ -2181,7 +2216,35 @@ impl Controller {
             // Nothing is open: a later `resume` reopens the workspace.
             self.signed_out(None);
         }
+        // Backups on their way to a folder get a moment to finish; one cut
+        // short is still marked pending, and is made again next time.
+        let deliveries = self
+            .deliveries
+            .lock()
+            .map(|mut deliveries| std::mem::take(&mut *deliveries))
+            .unwrap_or_default();
+        for mut delivery in deliveries {
+            if tokio::time::timeout(SIGN_OUT_WAIT, &mut delivery)
+                .await
+                .is_err()
+            {
+                delivery.abort();
+                let _ = delivery.await;
+            }
+        }
         let mut open = self.local_open.lock().await;
+        // A change not yet backed up is kept for the next launch.
+        if let Some((id, _)) = open.as_ref() {
+            if self.changed_since_backup.swap(false, Ordering::SeqCst) {
+                let _ = self
+                    .update_entry(*id, |auto| {
+                        if auto.folder.is_some() {
+                            auto.pending = true;
+                        }
+                    })
+                    .await;
+            }
+        }
         self.close_locked(&mut open).await;
         // A workspace that failed to open, or a backup, may have opened a
         // local file without leaving it open; none reopens after this.
@@ -2483,6 +2546,13 @@ impl Controller {
             return Ok(PreparedBackup::NotDue(auto));
         };
         let copy = self.copy_for_folder(&workspace).await;
+        // Until it reaches the folder: a quit or a crash before then leaves
+        // it to be made again.
+        if copy.is_ok() {
+            let _ = self
+                .update_entry(workspace.id, |auto| auto.pending = true)
+                .await;
+        }
         Ok(PreparedBackup::Copied {
             workspace: workspace.id,
             folder,
@@ -2559,6 +2629,7 @@ impl Controller {
                     Ok(refreshed) => {
                         auto.last_backup_at = Some(now);
                         auto.failure = None;
+                        auto.pending = false;
                         if let (Some(bookmark), true) = (refreshed, same) {
                             if let Some(folder) = auto.folder.as_mut() {
                                 folder.bookmark = bookmark;
