@@ -163,6 +163,70 @@ impl crate::local::OwnerCheck for PhoneOwnerCheck {
     }
 }
 
+/// The export sheet and the file picker, through the system plugin.
+#[cfg(target_os = "ios")]
+struct PhoneFiles(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+#[async_trait::async_trait]
+impl crate::backup::Files for PhoneFiles {
+    fn available(&self) -> bool {
+        true
+    }
+
+    async fn share(&self, path: &std::path::Path) -> crate::backup::Shared {
+        use crate::backup::Shared;
+        let system = self.0.clone();
+        let path = path.to_string_lossy().into_owned();
+        match tauri::async_runtime::spawn_blocking(move || system.share(&path)).await {
+            Ok(Ok(device_system::Shared::Shared)) => Shared::Shared,
+            Ok(Ok(device_system::Shared::Cancelled)) => Shared::Cancelled,
+            Ok(Ok(device_system::Shared::Unavailable { message })) => Shared::Unavailable(message),
+            Ok(Err(error)) => {
+                eprintln!("the export sheet could not be shown: {error}");
+                Shared::Unavailable("the phone could not show the export sheet".into())
+            }
+            Err(error) => {
+                eprintln!("the export sheet could not be shown: {error}");
+                Shared::Unavailable("the phone could not show the export sheet".into())
+            }
+        }
+    }
+
+    async fn pick(&self) -> crate::backup::Picked {
+        use crate::backup::Picked;
+        let system = self.0.clone();
+        match tauri::async_runtime::spawn_blocking(move || system.pick_file()).await {
+            Ok(Ok(device_system::Picked::Picked { path })) => Picked::File(path.into()),
+            Ok(Ok(device_system::Picked::Cancelled)) => Picked::Cancelled,
+            Ok(Ok(device_system::Picked::Unavailable { message })) => Picked::Unavailable(message),
+            Ok(Err(error)) => {
+                eprintln!("the file picker could not be shown: {error}");
+                Picked::Unavailable("the phone could not show the file picker".into())
+            }
+            Err(error) => {
+                eprintln!("the file picker could not be shown: {error}");
+                Picked::Unavailable("the phone could not show the file picker".into())
+            }
+        }
+    }
+}
+
+/// Where exports are written before the export sheet offers them: the
+/// app's temporary directory, which no device backup holds, under complete
+/// file protection. If it cannot be protected, exports are not offered.
+#[cfg(target_os = "ios")]
+fn with_phone_files(shell: Shell, system: &device_system::System<tauri::Wry>) -> Shell {
+    let scratch = std::env::temp_dir().join("exports");
+    match system.protect(&scratch.to_string_lossy()) {
+        Ok(()) => shell.with_files(Arc::new(PhoneFiles(system.clone())), scratch),
+        Err(error) => {
+            eprintln!("the exports' directory could not be protected: {error}");
+            shell
+        }
+    }
+}
+
 /// The battery reports the phone keeps, read through the system plugin.
 #[cfg(target_os = "ios")]
 struct PhoneEnergy(device_system::System<tauri::Wry>);
@@ -572,6 +636,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                             .with_owner_check(Arc::new(PhoneOwnerCheck(system.clone())))
                             .with_energy(Arc::new(PhoneEnergy(system.clone())))
                             .on_local_change(Arc::new(move || changed.ask()));
+                        let opened = with_phone_files(opened, &system);
                         follow_system(system, opened.clone(), local_directory, diagnostics);
                         opened
                     }

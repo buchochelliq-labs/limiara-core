@@ -65,6 +65,7 @@ class SystemPlugin: Plugin {
     /// MetricKit's daily reports, kept on the phone (ADR 0024,
     /// `docs/operations/battery.md`).
     private let energy = EnergyReports()
+    private let sheets = FileSheets()
 
     override init() {
         super.init()
@@ -320,6 +321,18 @@ class SystemPlugin: Plugin {
     /// only, with measurements and the app's version.
     @objc public func energyReports(_ invoke: Invoke) {
         invoke.resolve(["reports": energy.summaries()])
+    }
+
+    /// Offers a file the app wrote through the export sheet.
+    @objc public func share(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(PathArgs.self)
+        sheets.share(invoke, path: args.path)
+    }
+
+    /// Asks the member to pick a file, and answers the path of the copy
+    /// the picker made.
+    @objc public func pickFile(_ invoke: Invoke) {
+        sheets.pick(invoke)
     }
 
     /// Writes the diagnostics the Settings app shows: a count, a time and

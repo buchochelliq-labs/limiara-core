@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useRef, useState, type FormEvent, type Re
 import {Alert, Button} from '../components/ui';
 import brandMark from '../assets/limiara-mark.svg';
 import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalPlugin, type LocalPluginList, type LocalWorkspaceList} from './session';
+import {LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
 import './device.css';
 
 /** How long after returning to the foreground the local list is read again. */
@@ -65,6 +66,16 @@ export type DeviceViewProps = {
   featuresError?: string;
   onShowFeatures?: (showing: boolean) => void;
   onSetPlugin?: (id: string, enabled: boolean) => void;
+  /** Backups and restore, where the device can show its export sheet and file picker. */
+  backupActions?: BackupActions;
+  /** The open local workspace's backups are shown. */
+  showingBackups?: boolean;
+  onShowBackups?: (showing: boolean) => void;
+  /** A recovery key is on screen: the bar waits until the member has kept it. */
+  showingKey?: boolean;
+  onKeyShown?: (shown: boolean) => void;
+  /** A backup was restored: the list is read again. */
+  onRestored?: () => void;
   children?: ReactNode;
 };
 
@@ -136,7 +147,7 @@ function when_(value: string | null): string | null {
 }
 
 /** The sign-in screen's local workspaces: open one, or create one. */
-function LocalWorkspaces({locals, localName = '', localOwner = '', localError, busy, creatingLocal, confirmingDelete, plugins, chosenPlugins, onChoosePlugin,
+function LocalWorkspaces({locals, localName = '', localOwner = '', localError, busy, creatingLocal, confirmingDelete, plugins, chosenPlugins, onChoosePlugin, backupActions, onRestored,
   onLocalNameChange, onLocalOwnerChange, onStartCreating, onStopCreating, onCreateLocal, onOpenLocal, onAskDelete, onDeleteLocal, onKeep}: DeviceViewProps) {
   if (!locals) return null;
   const submit = (event: FormEvent) => {
@@ -146,7 +157,9 @@ function LocalWorkspaces({locals, localName = '', localOwner = '', localError, b
   const unavailable = locals.unavailable !== null;
   return <section className="device-gate__local" aria-labelledby="device-local-title">
     <h2 id="device-local-title">Local workspaces</h2>
-    <p>A local workspace lives only on this device, with no server and no account. There is no backup yet: if this device is lost, so is the workspace.</p>
+    <p>A local workspace lives only on this device, with no server and no account. {locals.canExport && backupActions
+      ? 'Export a backup from the workspace’s Backups to keep a copy: if this device is lost, a workspace without one is lost with it.'
+      : 'There is no backup on this device: if it is lost, so is the workspace.'}</p>
     {unavailable && <Alert variant="warning" title="Local workspaces are unavailable on this device">{locals.unavailable}</Alert>}
     {localError && !creatingLocal && <p className="device-gate__error" role="alert">{localError}</p>}
     {locals.workspaces.length > 0 && <ul className="device-gate__locals">
@@ -161,6 +174,7 @@ function LocalWorkspaces({locals, localName = '', localOwner = '', localError, b
       </li>)}
     </ul>}
     {!unavailable && !creatingLocal && <Button variant="secondary" onClick={onStartCreating} disabled={busy}>Create a local workspace</Button>}
+    {!unavailable && !creatingLocal && locals.canExport && backupActions && <RestoreBackup actions={backupActions} disabled={busy} onRestored={() => onRestored?.()} />}
     {!unavailable && creatingLocal && <form className="device-gate__form" onSubmit={submit} noValidate aria-label="Create a local workspace">
       <label htmlFor="device-local-name">Workspace name</label>
       <input id="device-local-name" name="name" maxLength={80} required autoComplete="off" value={localName}
@@ -226,25 +240,30 @@ function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string; busy?
 
 /** The bar above a local workspace: close it, or delete it after the device's owner check. */
 function LocalBar(props: DeviceViewProps) {
-  const {status, busy, locals, localError, confirmingDelete, backupReminder, showingFeatures, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder, onShowFeatures} = props;
+  const {status, busy, locals, localError, confirmingDelete, backupReminder, showingFeatures, showingBackups, showingKey, backupActions, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder, onShowFeatures, onShowBackups, onKeyShown} = props;
+  const canBackUp = Boolean(locals?.canExport && backupActions);
+  // While a recovery key is shown, nothing may close the panel that holds it.
+  const waiting = busy || Boolean(showingKey);
   const id = status.localId;
   return <div className="device-bar" role="region" aria-label="This device">
     <p className="device-bar__summary"><strong>{status.workspace ?? 'Workspace'}</strong> · local workspace, only on this device</p>
     {backupReminder && <Alert variant="warning" title="There is no backup of this workspace">
-      It lives only on this device: if the device is lost, reset or replaced, the workspace is gone. You can turn this reminder off in the app’s settings.
+      It lives only on this device: if the device is lost, reset or replaced, the workspace is gone.{canBackUp ? ' Export a backup from Backups to keep a copy.' : ''} You can turn this reminder off in the app’s settings.
       {' '}<Button size="small" variant="secondary" onClick={onDismissReminder}>OK</Button>
     </Alert>}
     {localError && <p className="device-gate__error" role="alert">{localError}</p>}
     {id && confirmingDelete === id
       ? <DeleteConfirmation name={status.workspace ?? 'this workspace'} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
       : <>
-          <Button size="small" variant="secondary" onClick={onSignOut} disabled={busy}>Close</Button>
-          <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={busy}>Features</Button>
+          <Button size="small" variant="secondary" onClick={onSignOut} disabled={waiting}>Close</Button>
+          <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={waiting}>Features</Button>
+          {canBackUp && <Button size="small" variant="secondary" aria-expanded={showingBackups ?? false} onClick={() => onShowBackups?.(!showingBackups)} disabled={waiting}>Backups</Button>}
           {id && locals?.canDelete
-            ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={busy}>Delete this workspace…</Button>
+            ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={waiting}>Delete this workspace…</Button>
             : <span className="device-bar__note">Deleting needs this device's owner check: Face ID, Touch ID or a passcode.</span>}
         </>}
     {showingFeatures && <LocalFeatures {...props} />}
+    {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} onDone={() => onShowBackups?.(false)} onKeyShown={onKeyShown} />}
   </div>;
 }
 
@@ -315,6 +334,8 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
   const [unchosen, setUnchosen] = useState<string[]>([]);
   const [showingFeatures, setShowingFeatures] = useState(false);
   const [featuresError, setFeaturesError] = useState<string>();
+  const [showingBackups, setShowingBackups] = useState(false);
+  const [showingKey, setShowingKey] = useState(false);
   // The local workspace whose no-backup reminder was dismissed: each
   // opening shows it again.
   const [reminded, setReminded] = useState<string | null>(null);
@@ -351,6 +372,8 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     if (phase !== 'local') setReminded(null);
     setShowingFeatures(false);
     setFeaturesError(undefined);
+    setShowingBackups(false);
+    setShowingKey(false);
   }, [phase]);
   // What a new workspace can start with, or what is on in the open one.
   useEffect(() => {
@@ -478,7 +501,10 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     chosenPlugins={plugins?.plugins.map(plugin => plugin.id).filter(id => !unchosen.includes(id))}
     onChoosePlugin={(id, chosen) => setUnchosen(current => chosen ? current.filter(item => item !== id) : [...current.filter(item => item !== id), id])}
     onShowFeatures={showing => { setFeaturesError(undefined); setShowingFeatures(showing); }}
-    onSetPlugin={(id, enabled) => void setPlugin(id, enabled)}>
+    onSetPlugin={(id, enabled) => void setPlugin(id, enabled)}
+    backupActions={client} showingBackups={showingBackups} onShowBackups={setShowingBackups}
+    showingKey={showingKey} onKeyShown={setShowingKey}
+    onRestored={() => void readLocals()}>
     {children}
   </DeviceSessionView>;
 }

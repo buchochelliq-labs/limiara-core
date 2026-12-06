@@ -85,6 +85,8 @@ pub(crate) struct LocalRoutes<'a> {
     pub shell: &'a crate::Shell,
     pub controller: &'a Controller,
     pub owner: &'a dyn OwnerCheck,
+    /// The platform's file sheets, for exports and restore.
+    pub files: &'a crate::backup::FileState,
     /// Why local workspaces cannot be used on this device, if so.
     pub unavailable: Option<String>,
     /// Told after a create or a delete.
@@ -96,6 +98,21 @@ impl LocalRoutes<'_> {
         let path = request.uri().path();
         if path == PLUGINS_PATH {
             return self.plugins(request).await;
+        }
+        let route = path
+            .strip_prefix(LOCAL_PATH)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|rest| crate::backup::ROUTES.contains(rest))
+            .map(str::to_owned);
+        if let Some(route) = route {
+            if let Some(reason) = &self.unavailable {
+                return crate::problem(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "device.local_unavailable",
+                    reason,
+                );
+            }
+            return self.files_route(&route, request).await;
         }
         let id = match path.strip_prefix(LOCAL_PATH) {
             Some("") => None,
@@ -226,6 +243,9 @@ impl LocalRoutes<'_> {
             &json!({
                 "workspaces": listed,
                 "can_delete": self.owner.available().await,
+                // Exports and restore need the platform's file sheets, and
+                // exports the owner check too.
+                "can_export": self.files.ports.available(),
                 "unavailable": self.unavailable,
             }),
         )
@@ -272,18 +292,18 @@ impl LocalRoutes<'_> {
         }
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         if let Some(changed) = self.changed {
             changed();
         }
     }
 
-    async fn status(&self) -> Response<Vec<u8>> {
+    pub(crate) async fn status(&self) -> Response<Vec<u8>> {
         crate::json_response(StatusCode::OK, &self.shell.status().await)
     }
 }
 
-fn local_problem(error: &LocalError) -> Response<Vec<u8>> {
+pub(crate) fn local_problem(error: &LocalError) -> Response<Vec<u8>> {
     let status = match error {
         LocalError::Busy | LocalError::Missing => StatusCode::CONFLICT,
         LocalError::InvalidName | LocalError::InvalidOwnerName => StatusCode::BAD_REQUEST,

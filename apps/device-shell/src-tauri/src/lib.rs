@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub mod app;
+pub mod backup;
 pub mod energy;
 pub mod extend;
 pub mod fixture;
@@ -85,6 +86,8 @@ pub struct Shell {
     local_changed: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The phone's battery reports, where the platform keeps them.
     energy: Option<Arc<dyn energy::EnergySource>>,
+    /// The platform's file sheets, for manual exports and restore.
+    files: backup::FileState,
 }
 
 /// What the platform told the shell.
@@ -183,6 +186,7 @@ impl Shell {
             device: Arc::new(RwLock::new(DeviceState::default())),
             local_changed: None,
             energy: None,
+            files: backup::FileState::none(),
         }
     }
 
@@ -197,6 +201,14 @@ impl Shell {
     /// is refused.
     pub fn with_owner_check(mut self, owner: Arc<dyn local::OwnerCheck>) -> Self {
         self.owner = owner;
+        self
+    }
+
+    /// The platform's file sheets, and the app's own directory where
+    /// exports are written before they are offered. Without them, exports
+    /// and restore are refused.
+    pub fn with_files(mut self, files: Arc<dyn backup::Files>, scratch: PathBuf) -> Self {
+        self.files = backup::FileState::new(files, scratch);
         self
     }
 
@@ -281,6 +293,7 @@ impl Shell {
                 shell: self,
                 controller: &self.controller,
                 owner: self.owner.as_ref(),
+                files: &self.files,
                 unavailable,
                 changed: self.local_changed.as_deref(),
             };

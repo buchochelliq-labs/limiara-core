@@ -87,19 +87,19 @@ describe('device sign-in', () => {
   });
 
   it('offers local workspaces beside signing in', () => {
-    const html = render(signedOut, {locals: {workspaces: [notebook], canDelete: true, unavailable: null}});
+    const html = render(signedOut, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}});
     expect(html).toContain('Local workspaces');
     expect(html).toContain('lives only on this device');
-    expect(html).toContain('There is no backup yet');
+    expect(html).toContain('There is no backup on this device');
     expect(html).toContain('aria-label="Open Notebook"');
     expect(html).toContain('aria-label="Delete Notebook"');
     expect(html).toContain('Create a local workspace');
     // No owner check on the device: no delete offered.
-    expect(render(signedOut, {locals: {workspaces: [notebook], canDelete: false, unavailable: null}})).not.toContain('aria-label="Delete Notebook"');
+    expect(render(signedOut, {locals: {workspaces: [notebook], canDelete: false, canExport: false, unavailable: null}})).not.toContain('aria-label="Delete Notebook"');
   });
 
   it('creates a local workspace with labelled fields and inline errors', () => {
-    const html = render(signedOut, {locals: {workspaces: [], canDelete: true, unavailable: null}, creatingLocal: true, localError: 'Enter a name for the workspace.'});
+    const html = render(signedOut, {locals: {workspaces: [], canDelete: true, canExport: false, unavailable: null}, creatingLocal: true, localError: 'Enter a name for the workspace.'});
     expect(html).toContain('<label for="device-local-name">Workspace name</label>');
     expect(html).toContain('<label for="device-local-owner">Your name</label>');
     expect(html).toContain('aria-invalid="true"');
@@ -109,7 +109,7 @@ describe('device sign-in', () => {
   });
 
   it('says when local workspaces are unavailable, and offers nothing to open', () => {
-    const html = render(signedOut, {locals: {workspaces: [notebook], canDelete: true, unavailable: 'this phone could not protect them'}});
+    const html = render(signedOut, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: 'this phone could not protect them'}});
     expect(html).toContain('Local workspaces are unavailable on this device');
     expect(html).toContain('this phone could not protect them');
     expect(html).not.toContain('Create a local workspace');
@@ -117,17 +117,17 @@ describe('device sign-in', () => {
   });
 
   it('opens a local workspace under a bar to close or delete it', () => {
-    const html = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, unavailable: null}});
+    const html = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}});
     expect(html).toContain('workspace content');
     expect(html).toContain('local workspace, only on this device');
     expect(html).toContain('>Close<');
     expect(html).toContain('Delete this workspace…');
     expect(html).not.toContain('Sign out of this device');
-    const confirming = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, unavailable: null}, confirmingDelete: 'l1'});
+    const confirming = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}, confirmingDelete: 'l1'});
     expect(confirming).toContain('Delete “Notebook” and everything in it');
     expect(confirming).toContain('cannot be undone, and there is no backup');
     expect(confirming).toContain('Face ID, Touch ID or its passcode');
-    const noCheck = render(localOpen, {locals: {workspaces: [notebook], canDelete: false, unavailable: null}});
+    const noCheck = render(localOpen, {locals: {workspaces: [notebook], canDelete: false, canExport: false, unavailable: null}});
     expect(noCheck).not.toContain('Delete this workspace…');
     expect(noCheck).toContain('Deleting needs this device');
   });
@@ -153,7 +153,7 @@ describe('device sign-in', () => {
 
   it('reads and drives local workspaces through the shell', async () => {
     const list = localListFromApi({workspaces: [{id: 'l1', name: 'Notebook', owner_name: 'Ada', created_at: '2026-12-01T09:00:00Z', opened_at: null}, {id: 7}], can_delete: true, unavailable: null});
-    expect(list).toEqual({workspaces: [{...notebook, openedAt: null}], canDelete: true, unavailable: null});
+    expect(list).toEqual({workspaces: [{...notebook, openedAt: null}], canDelete: true, canExport: false, unavailable: null});
     const fetcher = respond(200, {phase: 'local', workspace: 'Notebook', local_id: 'l1', suggested_address: 'https://limiara.example/workspaces/w1'});
     const client = createDeviceSessionClient(fetcher);
     const status = await client.createLocal('Notebook', 'Ada');
@@ -165,6 +165,32 @@ describe('device sign-in', () => {
     expect(fetcher).toHaveBeenCalledWith('/api/device/local/a%2Fb', expect.objectContaining({method: 'DELETE'}));
     await expect(createDeviceSessionClient(respond(403, {code: 'device.owner_check_declined', detail: 'kept'})).deleteLocal('l1'))
       .rejects.toEqual(new DeviceSessionError('device.owner_check_declined', 'kept'));
+  });
+
+  it('exports and restores backups through the shell', async () => {
+    expect(localListFromApi({workspaces: [], can_delete: true, can_export: true, unavailable: null}).canExport).toBe(true);
+    const shared = respond(200, {outcome: 'shared', detail: null, recovery_key: 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789'});
+    expect(await createDeviceSessionClient(shared).exportBackup()).toEqual({outcome: 'shared', detail: null, recoveryKey: 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789'});
+    expect(shared).toHaveBeenCalledWith('/api/device/local/backup', expect.objectContaining({method: 'POST'}));
+    const odd = respond(200, {outcome: 'exploded'});
+    expect(await createDeviceSessionClient(odd).exportReadable()).toEqual({outcome: 'unavailable', detail: null, recoveryKey: null});
+    expect(odd).toHaveBeenCalledWith('/api/device/local/export', expect.objectContaining({method: 'POST'}));
+    const key = respond(200, {recovery_key: 'K'});
+    expect(await createDeviceSessionClient(key).newRecoveryKey()).toBe('K');
+    expect(key).toHaveBeenCalledWith('/api/device/local/recovery-key', expect.objectContaining({method: 'POST'}));
+    await expect(createDeviceSessionClient(respond(200, {})).newRecoveryKey()).rejects.toBeInstanceOf(DeviceSessionError);
+
+    const restored = respond(200, {restored: {id: 'l1', name: 'Notebook'}});
+    const client = createDeviceSessionClient(restored);
+    expect(await client.restoreBackup()).toEqual({id: 'l1', name: 'Notebook'});
+    expect(restored).toHaveBeenLastCalledWith('/api/device/local/restore', expect.objectContaining({method: 'POST', body: '{}'}));
+    await client.restoreBackup('K', true);
+    expect(restored).toHaveBeenLastCalledWith('/api/device/local/restore', expect.objectContaining({body: JSON.stringify({recovery_key: 'K', retry: true})}));
+    expect(await createDeviceSessionClient(respond(200, {restored: null})).restoreBackup()).toBeNull();
+    await client.forgetPickedBackup();
+    expect(restored).toHaveBeenLastCalledWith('/api/device/local/restore', expect.objectContaining({method: 'DELETE'}));
+    await expect(createDeviceSessionClient(respond(422, {code: 'local.recovery_key_needed', detail: 'enter it'})).restoreBackup())
+      .rejects.toEqual(new DeviceSessionError('local.recovery_key_needed', 'enter it'));
   });
 
   it('chooses and changes a local workspace’s plugins through the shell', async () => {
