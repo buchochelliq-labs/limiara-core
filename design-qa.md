@@ -1,4 +1,4 @@
-# Design QA — issue #97 application shell
+# Design QA — archived issue 97 application shell
 
 ## Comparison target
 
@@ -11,11 +11,11 @@
 
 ## Full-view comparison evidence
 
-The source and final desktop capture were opened together in one comparison pass. The implementation deliberately stops at the shell/content-slot boundary: the People list and record preview in the source belong to #98 and #100, while issue #97’s content canvas demonstrates a contribution-owned destination.
+The source and final desktop capture were opened together in one comparison pass. The implementation deliberately stops at the shell/content-slot boundary: the People list and record preview in the source belong to #54 and #45, while archived issue 97’s content canvas demonstrates a contribution-owned destination.
 
 - **Fonts and typography:** the implementation retains the source’s editorial Georgia display hierarchy and compact platform sans UI text. Heading weights, line height, and small uppercase module status preserve the same optical split without adding another font family.
 - **Spacing and layout rhythm:** the 112px ink rail, 72px workspace bar, active-module band, thin separators, workspace/search/account alignment, and 32px content inset closely follow the source. The empty right canvas is expected at this issue boundary rather than a missing shell region.
-- **Colors and visual tokens:** all surfaces use #96 semantic tokens: chalk canvas, ink rail/text, forest actions, sage active/focus accents, and restrained borders. No new feature-local palette was introduced.
+- **Colors and visual tokens:** all surfaces use archived issue 96 semantic tokens: chalk canvas, ink rail/text, forest actions, sage active/focus accents, and restrained borders. No new feature-local palette was introduced.
 - **Image quality and asset fidelity:** the Limiara mark is a project-bound raster asset derived from the selected source, placed on the same ink background. Phosphor supplies all interface icons; no CSS art, emoji, hand-authored SVG, or placeholder imagery appears.
 - **Copy and content:** shell copy names the active contribution and explains the host/plugin boundary without pretending the Contacts feature screens are implemented. Fixture names match the selected Northstar direction.
 - **Icons:** rail, workspace, search, help, account, action, and drawer icons use one consistent regular-stroke family, with the compact active state matching the source’s visual weight.
@@ -40,13 +40,13 @@ No actionable P0/P1/P2 findings remain.
 
 ## Open questions
 
-None for #97. Typed route registration, session expiry, and authoritative permission decisions remain explicitly coordinated with #33 and Gate 1 APIs.
+None for archived issue 97. Typed route registration, session expiry, and authoritative permission decisions remain explicitly coordinated with #7 and Gate 1 APIs.
 
 ## Comparison history
 
 - Pass 1: the shell matched the source hierarchy, but programmatic heading focus appeared on initial load and the primary action wrapped more tightly than the source. Initial-load focus was suppressed while route/workspace focus was preserved, and the page-action layout now enforces a single row.
 - Pass 2: the mobile drawer returned focus on Escape but did not yet keep Tab focus within its modal boundary. A keyboard focus loop was added for the drawer’s links, buttons, and workspace select.
-- Pass 3: no actionable P0/P1/P2 differences remained in the issue #97 shell scope; the desktop, mobile, and drawer files above are the final evidence.
+- Pass 3: no actionable P0/P1/P2 differences remained in the archived issue 97 shell scope; the desktop, mobile, and drawer files above are the final evidence.
 
 ## Implementation checklist
 

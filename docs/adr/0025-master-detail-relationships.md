@@ -3,7 +3,7 @@
 ## Status
 
 Accepted (2026-10-12). Builds on ADR 0015 (object engine) and ADR 0016
-(ownership and sharing). Part of epic #292 (issue #295, relationships).
+(ownership and sharing). Part of epic #125 (issue #169, relationships).
 Implemented in `platform_objects` (`FieldType::MasterDetail`, `sharing`,
 `access` and the record service), PostgreSQL migration 0028 and SQLite
 tenant step 0013. It changes the sharing boundary of ADR 0016: a detail
@@ -107,8 +107,8 @@ already.
 
 Tracked in `docs/roadmap/README.md`:
 
-- roll-up summary fields on masters (#295);
-- related lists and lookup filters (#295);
+- roll-up summary fields on masters (#169);
+- related lists and lookup filters (#169);
 - multi-level master-detail, moving details between masters as an opt-in field setting, and
   converting a lookup into a master-detail field on an object with records
   once every record has a master.

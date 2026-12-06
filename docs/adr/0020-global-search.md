@@ -3,7 +3,7 @@
 ## Status
 
 Accepted (2026-10-12). Builds on ADR 0015 (object engine), ADR 0016
-(sharing) and ADR 0019 (query language). Issue #305, part of epic #292.
+(sharing) and ADR 0019 (query language). Issue #143, part of epic #125.
 Implemented in `platform_objects::search`, migration 0019, `GET /search` and
 the shell search bar.
 
@@ -64,7 +64,7 @@ replace it later (§4).
   one when the term matches exactly rather than as a prefix; scores add up
   across terms. Results sort by score, then name, then ID. Recently viewed
   records are not boosted yet: that needs the recently viewed service
-  (#285) and is listed in the roadmap.
+  (#148) and is listed in the roadmap.
 
 ### 3. Permissions and sharing
 
@@ -75,7 +75,7 @@ replace it later (§4).
   Records in the recycle bin are never returned.
 - Results show the record name and the values of its searchable fields,
   which the caller can read because they can read the record. Field-level
-  security (#316) will remove fields the caller cannot read.
+  security (#174) will remove fields the caller cannot read.
 
 ### 4. Results and the API
 
@@ -124,6 +124,6 @@ tab per object. `/` and Ctrl+K (⌘K) focus it.
 
 - Searchable fields cost a few rows per record in `record_search_terms`.
 - Ranking is simple and explainable; relevance features (recency boosts,
-  synonyms, typo tolerance, highlighting on the server) remain open on #305
+  synonyms, typo tolerance, highlighting on the server) remain open on #143
   together with an external engine and plugin objects with typed stores
-  (Contacts) joining the index (#318).
+  (Contacts) joining the index (#149).

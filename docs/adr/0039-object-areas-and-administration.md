@@ -11,7 +11,7 @@ Decided by the product owner before design (2026-12-03):
 
 - Access can be granted on a named set of objects, an **area**, as well
   as on one object. "Group" is kept for sets of members (public groups,
-  #286).
+  #157).
 - An area grant carries every object flag, and adds to the object's own
   grant. Areas are flat. An object may be in several areas.
 - Every plugin gets an area holding all of its objects, kept in step on

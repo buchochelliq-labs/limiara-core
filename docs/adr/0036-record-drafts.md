@@ -399,7 +399,7 @@ drafts have no record and therefore no conflicts.
   characters; 1 MiB holds a full one with its start value and the rest of
   a form.
 - **Files and attachments are excluded.** The engine has no file field
-  today. When files arrive (#288), a draft keeps no file content and no
+  today. When files arrive (#192), a draft keeps no file content and no
   upload reference; the form says files must be added again after a
   restore.
 - The shell does not request persistent storage (`navigator.storage.persist()`),

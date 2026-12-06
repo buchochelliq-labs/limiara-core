@@ -1,6 +1,6 @@
 # Metadata catalogue and page resolution
 
-Issue #114 promotes the executable #112 spike into the production
+Archived issue 114 promotes the executable #65 spike into the production
 `ui-metadata` crate. The crate consumes the versioned contracts from
 `plugin-contract::ui`; it does not contain CRM resource names, persistence
 types, HTTP behavior, or React rendering.
@@ -17,7 +17,7 @@ An enabled package with a missing or disabled dependency fails resolution with
 a structured diagnostic.
 
 Package replacement and persistence are intentionally delegated to the plugin
-lifecycle work in #18 and #19. Callers should construct a candidate catalogue,
+lifecycle work in archived issues 18 and 19. Callers should construct a candidate catalogue,
 validate it, and swap it atomically only after plugin lifecycle checks pass.
 
 ## Deterministic layer order
@@ -49,5 +49,5 @@ retry with the prior publication as a rollback input.
 
 `ResolvedPage` records the selected variant, all source/dependency plugin
 versions, tenant publication versions, and a SHA-256 content hash over its
-canonical deterministic representation. Later API caching in #116 can use
+canonical deterministic representation. Later API caching in archived issue 116 can use
 these values without inventing a second composition model.

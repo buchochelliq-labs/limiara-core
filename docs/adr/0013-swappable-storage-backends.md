@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-10-11). Issue #279 tracks the work. The backend roles in
+Accepted (2026-10-11). Issue #115 tracks the work. The backend roles in
 section 2 are confirmed, including DuckDB for analytics and reporting only,
 never as the transactional store of a running service. The first slice
 (backend selection and the Contacts store on PostgreSQL and SQLite) is
@@ -157,11 +157,11 @@ generic record storage with typed pivots. For storage this means:
   plugin per backend. Typed plugin stores remain for plugins that need them.
 - **Order of work**: the record store lands on PostgreSQL and SQLite first
   (with the object engine), then the remaining kernel stores move to SQLite
-  (#282), so a single-node install runs the whole platform on one file per
+  (#155), so a single-node install runs the whole platform on one file per
   workspace.
 - **Analytics**: DuckDB reads the record, index and history tables (or
-  Parquet exports of them) for reports and dashboards (#284, #313).
-- **Object storage**: files, attachments and big objects (#329, #330, #288),
+  Parquet exports of them) for reports and dashboards (#183, #185).
+- **Object storage**: files, attachments and big objects (#198, #156, #192),
   never the transactional record store of a running service, matching
   Salesforce's split between its relational core and its file and big-object
   stores.
@@ -181,11 +181,11 @@ candidate until its adapter exists and passes.
 - SQLCipher Community Edition (BSD-style licence) for encryption at rest.
   Its key lives in the iOS Keychain or Android Keystore.
 - Planned: the app's sandboxed directory for files, through the file port
-  (#288), which does not exist yet.
+  (#192), which does not exist yet.
 
 **Self-hosted**, free software on the operator's own machine:
 - PostgreSQL for the record store, as today.
-- Planned for the file port (#288), which does not exist yet, in order of
+- Planned for the file port (#192), which does not exist yet, in order of
   preference:
   - local disk, the first adapter;
   - SeaweedFS (Apache 2.0), S3-compatible;
@@ -228,7 +228,7 @@ do not use Litestream. They back up to the member's own cloud through the
 engine's change stream instead (ADR 0024, "Backup to the member's own
 cloud").
 
-Follow-up, in #288 and #283:
+Follow-up, in #192 and #117:
 - an S3-compatible adapter for the file port, with its conformance suite
   run against SeaweedFS and Garage in CI;
 - a check that runs the PostgreSQL store suites against a managed provider
@@ -244,16 +244,16 @@ Follow-up, in #288 and #283:
 Implemented in the first slice:
 
 - Backend selection, capability declarations and startup validation
-  (`platform-storage`, `platform.database.backend`) (#280). Services refuse
+  (`platform-storage`, `platform.database.backend`) (#182). Services refuse
   to start on SQLite until every kernel store has a SQLite adapter, and say
   which store is missing.
-- Plugin manifest `[storage] backends` and registry enforcement (#280).
+- Plugin manifest `[storage] backends` and registry enforcement (#182).
 - SQLite workspace databases: one file per workspace, a checksummed
   migration ledger, kernel audit and outbox tables, `BEGIN IMMEDIATE` write
-  transactions (#281).
+  transactions (#142).
 - The Contacts store port, with the existing PostgreSQL adapter and a new
   SQLite adapter, both passing one conformance suite through the real
-  service (#281).
+  service (#142).
 
 The conformance suite found a PostgreSQL defect along the way: search and
 name ordering used `lower()`, which follows the database locale, so a
@@ -261,14 +261,14 @@ cluster initialised with the C locale did not match "ÉMILE" to "Émile" and
 could order names differently from the list cursors. Contacts now stores
 search keys the service computes, on both backends (Contacts migration 0007).
 
-Follow-up work, each in its own issue under #279:
+Follow-up work, each in its own issue under #115:
 
 - kernel stores on SQLite: identity and sessions, workspace access, registry
   and lifecycle, audit and outbox publishing, inbox, jobs, UI publications
   and layouts, and the Contacts worker contributions and extension host
-  port (#282);
-- the SQLite migration runner, operations guide and CI runs (#283);
-- DuckDB analytics (#284);
+  port (#155);
+- the SQLite migration runner, operations guide and CI runs (#117);
+- DuckDB analytics (#183);
 - evaluating object stores (on-device and cloud) for files, analytics and
   archives, and possibly as a transactional backend over an embedded engine
-  such as SlateDB (#288).
+  such as SlateDB (#192).

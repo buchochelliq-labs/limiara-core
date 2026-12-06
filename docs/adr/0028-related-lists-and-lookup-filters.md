@@ -3,8 +3,8 @@
 ## Status
 
 Accepted (2026-10-13). Builds on ADR 0025 (master-detail relationships),
-ADR 0019 (record query language) and ADR 0016 (sharing). Part of epic #292
-(issue #295, relationships). Implemented in `platform_objects::related`,
+ADR 0019 (record query language) and ADR 0016 (sharing). Part of epic #125
+(issue #169, relationships). Implemented in `platform_objects::related`,
 the API's related-list and candidate routes, PostgreSQL migration 0031 and
 SQLite tenant step 0016.
 

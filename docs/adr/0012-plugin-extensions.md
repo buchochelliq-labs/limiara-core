@@ -187,23 +187,23 @@ fields; administrators decide which to show.
 
 ## Implementation status
 
-Issue #271 tracks the work. Implemented and covered by unit, PostgreSQL and
+Issue #110 tracks the work. Implemented and covered by unit, PostgreSQL and
 HTTP acceptance tests (`scripts/test-plugin-runtime.sh`,
 `scripts/test-plugin-extensions-acceptance.sh`):
 
 - `[[extensions.fields]]` manifest declarations, including one plugin
-  extending several hosts (#272).
+  extending several hosts (#166).
 - The `platform-extensions` kernel crate: catalog, pause reasons, write
   validation into a patch only the kernel can build, read projection, list
-  filters, descriptors and the extension plan (#273).
+  filters, descriptors and the extension plan (#136).
 - Contacts as the first host: `extensions` columns, versioned and audited
-  writes, list filters (#274).
+  writes, list filters (#137).
 - API routes for descriptors, the extension plan, value writes, export and
-  removal, with projected values on every Contacts record response (#275).
+  removal, with projected values on every Contacts record response (#112).
 - The person record page panel for reading and editing extension fields
-  (#276).
+  (#168).
 - Removal with a 30-day retention window, export, reinstall, and a worker
-  purge through a host port with audit evidence (#277).
+  purge through a host port with audit evidence (#139).
 
 Descriptors are served by `GET .../extensions/fields` rather than merged into
 the UI resource metadata documents; merging them is a follow-up. Dropping an
@@ -212,7 +212,7 @@ migration mechanism.
 
 ## Follow-up work
 
-Tracked in issue #271 and `docs/roadmap/`.
+Tracked in issue #110 and `docs/roadmap/`.
 
 - Manifest schema for `[[extensions.*]]` and `[[objects]]`, with validation
   that rejects non-additive changes and missing `extension` dependencies.

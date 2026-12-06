@@ -3,7 +3,7 @@
 ## Status
 
 Accepted (2026-10-13). Builds on ADR 0025 (master-detail relationships) and
-ADR 0021 (stored formula values). Part of epic #292 (issue #295,
+ADR 0021 (stored formula values). Part of epic #125 (issue #169,
 relationships). Implemented in `platform_objects` (`FieldType::Rollup`,
 the record service), PostgreSQL migration 0029 and SQLite tenant step 0014.
 

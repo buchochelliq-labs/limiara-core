@@ -3,7 +3,7 @@
 ## Status
 
 Accepted (2026-10-12). Builds on ADR 0015 (object engine), ADR 0018
-(change data capture) and ADR 0022 (automation). Part of epic #292 (task:
+(change data capture) and ADR 0022 (automation). Part of epic #125 (task:
 integration APIs). Composite requests are implemented in
 `platform_objects::composite` and `POST /api/v1/workspaces/{id}/composite`.
 Bulk jobs (§2) are implemented in `platform_objects::bulk`, PostgreSQL

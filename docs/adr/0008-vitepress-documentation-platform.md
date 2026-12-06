@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted by spike #125 on 2026-07-16. Deployment remains a separate implementation slice.
+Accepted by the spike in archived issue 125 on 2026-07-16. Deployment remains a separate implementation slice.
 
 ## Context
 

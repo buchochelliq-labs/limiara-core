@@ -1,6 +1,6 @@
 # Limiara UI foundations
 
-**Status:** Initial light-theme foundation for issue #96
+**Status:** Initial light-theme foundation for archived issue 96
 
 **Visual source:** [Selected People workspace direction](./assets/contacts-people-workspace-direction.png)
 
@@ -18,7 +18,7 @@ The current light theme covers:
 - primary, hover, active, secondary-hover, and destructive action states;
 - typography, spacing, radii, borders, elevation, control sizing, focus, and motion.
 
-The palette uses warm chalk surfaces, deep ink text, forest actions, sage selection, and restrained amber/red feedback. Semantic aliases form the theming contract for the later user-selectable colour schemes tracked in #106.
+The palette uses warm chalk surfaces, deep ink text, forest actions, sage selection, and restrained amber/red feedback. Semantic aliases form the theming contract for the later user-selectable colour schemes tracked in #52.
 
 ## Typography
 

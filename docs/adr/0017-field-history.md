@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted (2026-10-11). Builds on ADR 0015 and ADR 0016. Issue #311, part of
-epic #292. Implemented in migration 0017, the engine's `track` and
+Accepted (2026-10-11). Builds on ADR 0015 and ADR 0016. Archived issue 311, part of
+epic #125. Implemented in migration 0017, the engine's `track` and
 `record_history`, `GET .../records/{id}/history` and the record page's
 History section. "Record activity" below adds a per-write activity log.
 
@@ -39,7 +39,7 @@ are, but it can follow the same discipline.
 4. **Read through the engine.** History is visible to callers who can see
    the record (ADR 0016), including records in the recycle bin. Entries of
    retired fields are hidden. Lookup values are named only when the caller
-   can see the target. Field-level security (#316) will hide entries for
+   can see the target. Field-level security (#174) will hide entries for
    fields the caller cannot read.
 5. **Retention follows the record.** History rows are removed with their
    record when it is purged; nothing else deletes them. Per-workspace
