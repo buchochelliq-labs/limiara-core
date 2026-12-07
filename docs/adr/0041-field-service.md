@@ -1,0 +1,684 @@
+# 0041: Field service
+
+## Status
+
+Proposed (2026-12-07). Builds on ADR 0005 (UI composition and extension
+security), ADR 0011 (the shell, Home and the `dashboard-card` slot),
+ADR 0015 (metadata-driven objects), ADR 0019 (the query language),
+ADR 0024 (Limiara on the device, §6 local-only capabilities), ADR 0030
+(content-free notifications), ADR 0032 (quick actions), ADR 0033 §2
+(plugin-declared objects), ADR 0034 (the assistant bridge), ADR 0035
+(Contacts on the object engine), ADR 0037 (the sales pipeline), ADR 0038
+(personal data protection), ADR 0039 (object areas) and ADR 0040 (plugin
+capability grants). This is a design; delivery slices are in §19.
+
+Decided by the product owner (2026-12-07):
+
+- **Field service comes first.** It is the first full application on the
+  engine, because there is a real customer for it. The Sales pipeline
+  (ADR 0037) continues, but field service work takes priority when the two
+  compete.
+- **Maps on the phone** are native: MapKit on iOS, through a native plugin
+  with a declared local capability, asking for an OS permission only when
+  one is used. **Directions** are handed to the member's chosen maps app
+  (Apple Maps, Google Maps or Waze) through each app's documented links,
+  with the address, and the coordinates when known. No map SDK is needed
+  for directions.
+- **Maps on the web** use a tile and map provider that the workspace
+  administrator configures. The map renderer is first-party code, bundled
+  and pinned at build time; only tiles and style data come from the
+  provider. With no provider configured there is no map view, and lists
+  and the calendar still work (§12).
+- **A customer-facing portal** (clients approving quotes, paying, booking)
+  is out of scope for this ADR and for the open core.
+- **Texts to customers** use no SMS provider. "On my way" opens the
+  phone's own Messages app with a prefilled message to the client's
+  number, which the member sends. A provider-backed messaging connector is
+  deferred.
+- **Apps** (added the same day): a member switches between apps, each
+  with its own navigation and home, and has a default. Sales, Service and
+  Visits come first. Apps are presentational and grant nothing.
+  Customers use an app as shipped, customise it through a workspace layer
+  that survives upgrades, or build their own (§6).
+
+## Context
+
+Field service businesses (trades, cleaning, maintenance, installers) take
+requests from clients, turn them into jobs, schedule visits, send people
+to the client's address, and record what was done. Comparable products
+put three things at the centre: a schedule (a calendar and a dispatch
+board), a technician's day on the phone (where to go next, how to get
+there, what to do), and a short path from a request to a paid invoice.
+
+The platform already carries most of this:
+
+- plugins declare engine objects in their manifests (ADR 0033 §2), with
+  tenancy, sharing, permissions, field-level security, validation,
+  automations, quick actions, audit, events, history, search, reports
+  and the device replica, without code of their own;
+- the path, the board and conversions (ADR 0037 §2 to §4) serve a job's
+  status and turning a request into a job;
+- the device replica works offline and queues changes (ADR 0024);
+- quick actions (ADR 0032) give one-tap status changes;
+- the assistant bridge (ADR 0034) lets a system assistant read and,
+  with confirmation, write.
+
+The pieces missing are mostly domain-neutral, and Sales needs them too:
+
+1. **An address field.** Addresses are text fields today, so nothing can
+   open them in a maps app, put them on a map or sort by locality.
+2. **A calendar view.** Object homes are a table or a board. Nothing
+   shows records on a day, a week or a month.
+3. **A Home built from cards.** ADR 0011 names the `dashboard-card`
+   slot, but no plugin can contribute a card, so Home lists features.
+4. **Apps.** Navigation is one list of every enabled feature. An office
+   worker and a technician need different views of the same workspace.
+5. **Maps.** There is no map, and the platform's rule against
+   third-party script in the authenticated origin (ADR 0005) rules out a
+   provider's hosted map script.
+
+CLAUDE.md keeps business capabilities out of the kernel. The field service
+objects are therefore a first-party, manifest-only plugin, like Sales, and
+the pieces above are platform features any object can use.
+
+## Decision
+
+### 1. Priority
+
+Field service is the first application to be delivered end to end on the
+engine. Where its slices and the Sales slices of ADR 0037 compete, field
+service goes first. Sales slices already under way are finished. Several
+pieces here (the address field, the calendar, Today cards and apps) serve
+Sales as much as field service.
+
+### 2. The address field
+
+The engine gains an `address` field type with structured parts:
+
+| Part | Type | Notes |
+| --- | --- | --- |
+| `line1` | text, up to 255 | |
+| `line2` | text, up to 255 | |
+| `locality` | text, up to 120 | town or city |
+| `region` | text, up to 120 | state, county or province |
+| `postcode` | text, up to 20 | kept as entered, no format check |
+| `country` | ISO 3166-1 alpha-2 code | optional; a workspace default may fill it |
+| `latitude` | decimal degrees, -90 to 90 | optional; set only with `longitude` |
+| `longitude` | decimal degrees, -180 to 180 | optional; set only with `latitude` |
+
+- **One field.** An address is one field with one set of read and write
+  permissions (ADR 0035 G5) and one classification (ADR 0038). A client's
+  address is personal data, and the Contacts addresses are classified so.
+- **Queries.** The query language (ADR 0019), reports, list filters and
+  sorting reach the parts as `field.locality`, `field.postcode` and so
+  on. Global search indexes the text parts, not the coordinates.
+- **Formulas.** Formulas read the parts the same way, and
+  `ADDRESSTEXT(field)` gives the address as one line.
+- **Storage.** Both stores keep each part typed, so the parts can be
+  filtered and sorted, with a tenant-first index on the postcode only
+  when the object asks for it. The device replica, the
+  history (ADR 0017), the change log and events carry the parts.
+- **Validation.** A required address needs `line1` or coordinates.
+  Coordinates out of range, or one without the other, are refused with
+  `validation.address_coordinates`.
+- **Forms.** The form shows the parts as labelled fields in the order
+  the country uses, falling back to the order above. On the phone they
+  stack in one column.
+- **Geocoding is deferred.** The engine never turns an address into
+  coordinates. Coordinates come from the member, an import or an
+  integration. Geocoding through a provider, or on the device, is a later
+  decision (open questions), because either sends the address to a third
+  party.
+- **Contacts.** People and organisations gain address fields when they
+  move to the engine (ADR 0035); until then, field service addresses
+  live on its own objects (§7).
+
+### 3. Open in Maps and directions
+
+Every address field offers **Open in Maps** and **Directions** on the
+record page, in lists and on cards, wherever the field is readable.
+
+- **Hand-off, not a map.** Both open the member's chosen maps app through
+  its documented link: Apple Maps (`maps.apple.com`), Google Maps (its
+  `api=1` map URLs) or Waze (`waze.com/ul`). The link carries the
+  address text, and the coordinates when known. Directions start from the
+  member's current position, which the maps app, not Limiara, works out.
+- **The shell builds the link.** Links are built by the shell from the
+  field's parts, each part encoded. Metadata never carries a URL
+  (ADR 0005), and a plugin cannot change where the link goes.
+- **The member chooses.** The choice is a personal setting, kept per
+  device, since the installed apps differ. On iOS, the app offers only
+  installed maps apps among the three, through the URL schemes it
+  declares it may query; Apple Maps is the default. On the web the same
+  three are offered, opening in a new tab, Google Maps by default.
+- **What leaves.** Opening a link sends the address to the chosen maps
+  provider, as the member's own act. Nothing is sent before the member
+  taps.
+- **Opening the link on the phone** uses the shell's link opener, which
+  opens only the links the shell builds: the three maps providers,
+  `tel:` and `sms:` (§9). It is not a capability a plugin holds.
+
+### 4. The calendar view
+
+An object home can show its records as a **calendar**, for any object with
+a `date` or `date_time` field.
+
+- **Declared fields.** The manifest names `calendar_start` and an
+  optional `calendar_end`; administrators may set them for custom objects
+  in the Object Manager. A `date` start shows an all-day entry. Without an
+  end, a `date_time` entry lasts an hour on the grid.
+- **Views.** Day, week and month on wide screens. On the phone the
+  calendar opens as an agenda list (one row per entry, grouped by day),
+  with a day view one tap away. The choice is remembered per object on
+  the device, as the board's is (ADR 0037 §3).
+- **Reading.** Entries come from the same list query as the table, over
+  the visible range, with the member's list filters. A range loads at most
+  500 entries; a range with more says so and asks for a narrower filter.
+  An optional colour-by picklist field colours entries by option.
+- **Rescheduling.** Dragging an entry to another time moves the start, and
+  the end by the same amount, through the normal update with the record's
+  version. A member who cannot edit both fields (permissions or
+  field-level security) sees no drag handle. On a conflict the entry
+  returns and a message says why. Keyboard and phone users get a
+  "Reschedule…" action with date and time fields; every move is
+  announced.
+- **Time zones.** Workspaces have no time zone yet (ADR 0019). The
+  calendar shows `date_time` values in the member's device time zone and
+  says which one. A workspace time zone is an open question.
+- **Offline.** The calendar reads and writes the replica like every list.
+
+### 5. Today: Home from cards
+
+Home becomes **Today**, built from cards in the `dashboard-card` slot of
+ADR 0011.
+
+- **Cards are declared, not coded.** A manifest declares
+  `[[dashboard_cards]]`: a name, a label, a query in the query language
+  over the plugin's objects or its dependencies', a presentation and a
+  target. Presentations are host components:
+  - `list` (up to ten records, with their name and up to three fields);
+  - `count` (a number, with an optional comparison period);
+  - `next` (one record, with its address actions and up to three quick
+    actions, for "what to do now");
+  - `report` (a saved report's chart, ADR 0027).
+- **Parameters.** Card queries may use `$me` (the signed-in member) and
+  date literals such as `TODAY()`. Nothing else is supplied to them.
+- **Access.** A card runs its query as the member, under sharing and
+  field-level security. A card whose objects the member cannot read is
+  not shown. A card never shows a count of records the member cannot
+  open.
+- **Order.** The app (§6) gives the cards and their order; a member may
+  reorder and hide cards (ADR 0011's personal layer), never add one they
+  cannot read.
+- **Workspace cards.** Administrators may add cards from saved reports.
+- **Offline.** On the device the cards are answered by the replica.
+- **Phone.** Cards stack in one column at 390 points wide; a `next` card
+  comes first and its actions are full-width buttons.
+
+### 6. Apps
+
+An **app** is a named, ordered set of navigation items with its own Today
+home. It is presentational only.
+
+- **It grants nothing.** An app never grants access. Items whose objects
+  the member cannot read are hidden, and a card's access is its own
+  (§5). ADR 0039 says areas are not navigation; apps are that separate
+  presentational layer, and never decide access.
+- **Declared by plugins.** A manifest may declare `[[apps]]`: a name, a
+  label, an icon, ordered items (the plugin's objects, its dependencies'
+  objects, saved reports, and views such as an object's calendar or map)
+  and the home's cards. Sales declares **Sales** (leads, opportunities,
+  pipeline and reports). Field Service declares **Service** (requests,
+  jobs, the schedule, the map; invoices later) and **Visits** (My day,
+  visits, the next job and directions).
+- **Three ways to use apps,** as objects and fields are customised
+  elsewhere:
+  - **As shipped.** A plugin's apps are fixed and change only when the
+    plugin is upgraded.
+  - **Customised.** A workspace customises a plugin app through a
+    workspace layer over it: rename it, reorder or hide items, add
+    workspace objects, pages and reports, and choose its home cards. The
+    layer survives plugin upgrades: items the upgrade adds appear at the
+    end, and items it removes leave the layer. "Reset to shipped" removes
+    the layer. A workspace may instead copy a plugin app into a workspace
+    app, which no longer follows upgrades.
+  - **Bespoke.** Administrators build workspace apps from scratch in
+    Settings, in an app builder: a name, an icon, items from any object,
+    page or report the platform exposes, home cards, the roles that see
+    the app, and the roles it is the default for.
+- **Customising never grants access.** Administrators with
+  `ui.metadata.manage` customise and build apps. Adding an item to an app
+  shows it only to members who can already read it; "the roles that see
+  it" decides whose launcher lists the app, nothing more.
+- **Metadata.** Apps and their layers are workspace metadata: versioned,
+  audited and published as events (`platform.ui.app-created.v1`,
+  `-updated.v1`, `-deleted.v1`, carrying ids and versions only), moving
+  the metadata version so devices refetch, and later moved between
+  environments with the rest (ADR 0039, solutions).
+- **Switching.** The launcher (its "Apps" heading) lists the apps the
+  member can use: those with at least one readable item. The rail shows
+  the current app's items. The top bar shows the current app's name. On
+  the phone the switcher is at the top of the navigation drawer.
+- **Default.** Administrators set a default app per role. A member may
+  choose their own default, kept on the server as a member preference so
+  it follows them across devices, and may override it on one device (for
+  example Visits on the phone, Service on the desktop). The app shown on
+  start is the first of: the device choice, the member's default, the
+  role default, the first app available. A role default the member cannot
+  use is skipped.
+- **Deep links.** A link to a record works whatever the current app. When
+  the current app does not include the record's object, the shell
+  switches to the first app that does, for this visit only, and the
+  default is unchanged. When no app includes it, the record opens with
+  the current app's navigation.
+- **Contributions.** The UI contribution endpoint carries the apps, their
+  items and cards, already filtered for the member, so the shell never
+  names a business plugin. The device bridge's contributions carry them
+  too.
+- **Without apps.** A workspace whose plugins declare no app gets one
+  "All features" app listing every enabled feature, as today.
+
+### 7. The Field Service plugin
+
+`plugins/field-service` (`platform.field_service`) is manifest-only, like
+Sales. It depends on Contacts, and on Activities as an optional
+dependency. Its lookups to people and organisations are engine lookups
+to `platform.contacts:person` and `platform.contacts:organisation`, so
+they wait for ADR 0035's migration as Sales' do; it never reads Contacts'
+tables.
+
+**Request** (`key_prefix = "req"`, public read sharing, history tracked):
+what a client asks for.
+
+- title (the record name), client (lookup to Person), organisation
+  (lookup to Organisation), description, address, preferred dates (text),
+  source (phone, email, web form, referral, other);
+- status, the path field: new, assessing; converted (positive), declined
+  (negative);
+- `converted_at` and `converted_job` (lookup).
+
+It declares a conversion (ADR 0037 §4) into a Job, mapping the client,
+organisation, address and description.
+
+**Job** (`key_prefix = "job"`, public read sharing, history tracked): the
+work agreed with a client.
+
+- title (the record name), client, organisation, site address (address),
+  description, instructions for the visit;
+- status, the path field: unscheduled, scheduled, in progress; done
+  (positive), cancelled (negative);
+- quote (lookup, once quotes exist, §14).
+
+**Visit** (`key_prefix = "vis"`, private sharing, history tracked): one
+trip to the client.
+
+- job (lookup to Job, required);
+- scheduled start and scheduled end (`date_time`, start required and
+  indexed), the calendar fields;
+- the **owner is the assigned member**: reassigning a visit is an owner
+  change, recorded and audited, which moves the visit to the new member's
+  replica;
+- address, filled from the job's site address when the visit is created
+  and editable for this visit;
+- status, the path field: scheduled, on the way, in progress; done
+  (positive), cancelled (negative);
+- `started_at`, `finished_at` (`date_time`), completion notes;
+- signature and photos once the file field (#198) exists: photos as a
+  file field, the signature as an image drawn on the device with a
+  first-party component, with the signer's name.
+
+**Checklist item** (`key_prefix = "chk"`, sharing controlled by its
+visit): a step to do on a visit.
+
+- visit (master-detail to Visit), label, position, done (boolean), note.
+
+The plugin also ships:
+
+- **Quick actions** on Visit (ADR 0032): On my way (status), Start
+  (status and `started_at`) and Done (status, `finished_at` and
+  completion notes), each offered only from the statuses before it.
+- **Validation:** a visit's end is after its start; Done needs every
+  required checklist item done.
+- **Rollups** on Job: visits scheduled, visits done, and the next visit's
+  start; a starting automation sets the job to scheduled when its first
+  visit is created.
+- **Reports:** visits by status this week, jobs done this month, requests
+  by source, and unscheduled jobs.
+- **Today cards** for each app (§5, §6): for Service, requests to assess,
+  unscheduled jobs and today's visits by member; for Visits, the next
+  visit and the rest of today.
+- **Areas and role templates** (ADR 0039): `platform.field_service:all`,
+  an Office template (read and edit on every field service object, view
+  all on visits) and a Technician template (read requests and jobs, read
+  and edit their own visits and checklist items). A template grants
+  nothing until a workspace adopts it.
+
+### 8. My day on the phone
+
+**My day** is the Visits app's Today home: the member's visits today,
+in order of start, with a `next` card on top.
+
+- **The next visit card** shows the client, the time, the address and the
+  job's instructions, with three full-width actions: **Navigate** (§3),
+  **On my way** (§9) and **Start**. Once started, the card shows the
+  checklist and **Done**.
+- **Always on the device.** An object may declare a **device pin**: a
+  query whose matching records the replica always keeps local, never
+  moved to cold storage (ADR 0024, "Tiered storage"). Visit pins
+  `owner = $me AND scheduled_start >= YESTERDAY() AND scheduled_start <
+  TODAY() + 8`, with their jobs and checklist items. So My day, the
+  addresses and the checklists work with no network.
+- **Offline changes.** Status changes, checklist ticks and notes queue
+  offline as ordinary record changes and are pushed in order. The times
+  set by Start and Done are the device's, marked as asserted by the
+  device (ADR 0024, "Trusted elapsed time").
+- **Conflicts.** If the office cancelled or reassigned a visit while the
+  member was offline, the push meets a conflict. The member sees the
+  office's change and their own, field by field, as for any record; a
+  visit no longer theirs leaves the replica once the change arrives, and
+  their unsent notes are kept as a draft (ADR 0036) to send to the office.
+- **Notifications** stay content-free (ADR 0030). A new or moved visit
+  wakes the device to sync; the member sees it in My day, never in a push
+  text.
+
+### 9. "On my way" texts
+
+**On my way** sets the visit's status, then opens the phone's own
+Messages app through an `sms:` link, in the form each OS documents, to
+the client's mobile number with a prefilled message. The member reads,
+changes and sends it; Limiara sends nothing.
+
+- **The message** comes from a workspace template with merge fields from
+  the visit, the job and the member (for example the member's first name
+  and the workspace name). It is plain text, at most 300 characters after
+  merging.
+- **The number** comes from a phone field the member can read. With no
+  readable number, the action still sets the status and says no message
+  could be prepared.
+- **Nothing is recorded as sent**, because the app cannot know. The status
+  change is recorded as usual. A member may log the text as an activity.
+- **On the web**, On my way sets the status only.
+- **A messaging connector** that sends texts through a provider, with
+  delivery status and replies, is deferred to its own ADR.
+
+### 10. Maps on the phone
+
+A first-party native plugin, `device-maps`, shows a native map: MapKit on
+iOS. Android follows with its own map when Android's field service work is
+picked up.
+
+- **Its capability.** It declares a new local capability, `device.map`:
+  showing a native map view over the web view, with pins for records the
+  web shell names by id. Like the other local capabilities, it grants
+  nothing in the workspace.
+- **Reading records.** The web shell passes the object, the record ids and
+  the address field. The plugin reads names and coordinates through the
+  engine as the signed-in member, so sharing, field-level security and the
+  offline lease decide what it shows. Records without coordinates are
+  listed under the map, not pinned.
+- **OS permission only when used.** Showing a map needs none. Showing the
+  member's own position needs the OS's when-in-use location permission,
+  asked the first time the member taps "Show where I am". The position
+  stays in the map view; it is never written to a record or sent.
+- **What leaves.** MapKit fetches map data for the area shown from Apple.
+  Pins and their labels are drawn on the device; record content is not
+  sent.
+- **Directions** from a pin use the hand-off of §3.
+- **Native code** maps the platform's calls onto bridge requests and back.
+  It holds no business logic and names no object.
+
+### 11. The map view on the web
+
+An object home can show its records on a **map**, for objects with an
+address field, when the workspace has a map provider (§12). Pins use the
+address's coordinates; records without them are listed beside the map. A
+pin opens a card with the record's name, up to three fields and the
+address actions. On the phone the web map is not offered; the device's
+native map is (§10).
+
+### 12. The map provider, and a narrowed boundary
+
+The platform's rule is that no third-party JavaScript runs in the
+authenticated web origin (ADR 0005, ADR 0011 §5). A provider's hosted map
+script would break it. This ADR keeps the rule and narrows what it
+allows for maps:
+
+- **The renderer is ours.** The web map uses MapLibre GL JS, open source,
+  added as a dependency at an exact version, bundled at build time into
+  the web build and updated only through the normal dependency review.
+  It runs in our origin as our code. The build uses MapLibre's
+  distribution for a strict content security policy, so no worker is
+  created from a `blob:` URL.
+- **Only data comes from the provider:** vector or raster tiles, the
+  style document, sprites and glyphs. A style document is data. It may
+  name only the configured provider's hosts; any other URL in it is
+  refused when the style is loaded.
+- **The administrator configures it.** A member with a new kernel
+  permission, `maps.settings.manage`, sets the provider: a style URL or a
+  tile URL template, the attribution text, and an API key. Attribution is
+  shown as text, with at most one `https` link to the provider's own host.
+  Every change is audited.
+- **The key stays on the server** where the provider allows it. The key
+  is held as a mediated secret reference, never returned by any route.
+  By default the server proxies the provider: the browser fetches tiles
+  from a first-party route under the workspace, and the server adds the
+  key and fetches from the configured hosts only. The page's content
+  security policy then does not change.
+- **The proxy is narrow.** It is open only to signed-in members of the
+  workspace, fetches only URLs built from the configured templates, over
+  `https`, from public addresses (private and loopback ranges are
+  refused), follows no redirect to another host, accepts only tile,
+  style, sprite and glyph media types, caps each response's size, and is
+  rate-limited per workspace. Its use is metered, not audited per tile.
+- **When the provider forbids proxying,** the browser must fetch from the
+  provider and hold a key. The trade-off is recorded here: that key is
+  visible to every member, so it must be a browser key the provider
+  restricts to the deployment's web origin and to reading map data, and
+  the provider learns members' addresses and which areas they view.
+  The web origin serves one document for every workspace of a
+  deployment, so the content security policy cannot follow one
+  workspace's choice. The deployment's operator lists the provider hosts
+  allowed for direct use; the policy's `connect-src`, `img-src` and
+  `font-src` are computed from that list, and a workspace may choose
+  direct mode only with a provider on it.
+- **No provider, no map.** Without a configured provider the map view
+  and map cards are not offered. Lists, the calendar, Today and the
+  address actions work as before.
+- **Desktop app.** The desktop shell shows the web map through the
+  server's proxy while online, under its own `default-src 'self'` policy;
+  direct mode is not offered there. Offline it shows the list.
+
+The roadmap's non-goal, "arbitrary third-party JavaScript in the
+authenticated web origin", stands. What changes is that third-party data
+(map tiles and styles) may now be fetched into the origin, through our
+proxy by default, or directly from hosts the operator lists.
+
+### 13. Location privacy
+
+- **No live location** is collected in any slice of this ADR. The member's
+  position is used only inside the native map (§10) and the maps app the
+  member opens (§3).
+- **Later features that share it** (geofenced time tracking, live
+  position on a dispatch board, §18) need each member's explicit opt-in,
+  which they can withdraw at any time. An administrator cannot opt a
+  member in. Sharing shows on the member's device while it is on, works
+  only during their working hours or a visit in progress, and keeps
+  positions for a bounded time set by the workspace and stated to the
+  member.
+- **Client addresses and coordinates** are personal data, classified
+  under ADR 0038 like any other.
+
+### 14. Quotes, invoices and payments
+
+- **Quotes** are those of ADR 0037 §10: products, price lists and quotes
+  with line items. A job gains a quote lookup when they exist, and a
+  quote may be converted into a job.
+- **Invoices and payments** (card payments, including on the phone, for
+  example through Stripe and Tap to Pay on iPhone) need their own ADR. They
+  are not in this one.
+
+### 15. Out of scope for the open core
+
+A customer-facing portal, where clients approve quotes, pay and book
+visits, is out of scope for this ADR and for the open core.
+
+### 16. Setup wizard and sample data
+
+- **First run.** A new workspace offers a short wizard: choose the kind of
+  business, enable the features it needs, import contacts from CSV with a
+  preview (#210), invite members, and create a first job. Every step can
+  be skipped and resumed later from Settings.
+- **Kinds of business are declared.** A manifest may declare a `[setup]`
+  entry: a label, the plugins it needs, its apps and its first-record step.
+  The shell names no business kind of its own.
+- **Through the normal paths.** Enabling goes through the installer, and
+  enabling is the grant of ADR 0040. Importing goes through the import job.
+  Inviting uses OIDC sign-in and creates no password. Each step needs the
+  permission it would need outside the wizard.
+- **Members.** A standalone workspace on the device skips inviting.
+- **Sample data.** A manifest may declare sample records as data. A
+  **sample workspace** is a separate workspace filled with them, so sample
+  records never mix with real ones. On the device it is a local standalone
+  workspace, as the demonstration workspace is.
+
+### 17. Later on iOS
+
+These come after the field service plugin and My day:
+
+- **A Live Activity** for the visit in progress: the client, the start
+  time and the elapsed time on the lock screen and in the Dynamic Island,
+  updated by the app on the device only. It is never updated by push,
+  since notifications carry no content (ADR 0030). A member setting shows
+  only "Visit in progress" and the time.
+- **A next-visit widget**, from the replica, through a native plugin with
+  `device.replica_changes`. The widget's snapshot (the next visit's
+  client, time and locality) is a copy outside the replica's protection,
+  handled as the OS index is (ADR 0034 §7): off unless the workspace
+  allows it, and removed on sign-out, wipe and a locked lease.
+- **App Intents:** "What's my next job?" through the assistant bridge
+  (`assistant.v1`). A manifest may declare **assistant shortcuts**, a
+  phrase and a query over exposed objects, which a native assistant
+  plugin offers without naming any object. This needs an amendment to
+  ADR 0034. Writes, such as "Start my visit", use the bridge's two-step,
+  confirmed writes, every time.
+- **CarPlay** is deferred.
+
+Each records the minimum iOS version it needs.
+
+### 18. Later for everyone
+
+- **A dispatch board:** members as rows, time as columns, with an
+  unscheduled jobs panel to drag from.
+- **Route optimisation** of a member's day, through a provider, as an
+  integration plugin.
+- **Geofenced time tracking,** under §13.
+- **Recurring jobs** and job templates with checklists.
+
+### 19. Slices
+
+1. **The address field and Open in Maps.** The type in the engine, both
+   stores, the query language, formulas, search, history, replicas and the
+   Object Manager; the form; Open in Maps and Directions on the web and in
+   the device shell with the per-device choice.
+2. **The calendar view.** `calendar_start` and `calendar_end`, day, week
+   and month, the phone's agenda, rescheduling with version checks and
+   field-level security.
+3. **Today and dashboard cards.** `[[dashboard_cards]]`, the four
+   presentations, workspace cards from reports, personal order, replica
+   answers.
+4. **Apps, part one** (#365). `[[apps]]` in manifests, the launcher,
+   rail, top bar and phone switcher, role, member and device defaults,
+   deep links, apps in the contribution endpoint and the bridge, and
+   Today per app. Sales declares its app.
+5. **Apps, part two: the app builder and the workspace layer.** Workspace
+   layers over plugin apps with "Reset to shipped", copying a plugin app,
+   bespoke apps built in Settings, and their metadata versions, audit and
+   events.
+6. **The Field Service plugin.** Request, Job, Visit and Checklist item,
+   the conversion, quick actions, validation, rollups, reports, apps,
+   cards, areas and role templates. The Contacts lookups follow ADR 0035's
+   migration, as Sales' do; signature and photos follow #198.
+7. **My day on the phone.** The Visits home, the next visit card, device
+   pins, On my way with `sms:` and the message template, offline queuing
+   and conflicts.
+8. **The web map.** The provider settings and permission, the proxy, the
+   bundled renderer, the style check, direct mode with the operator's host
+   list and the computed policy, the map view and map cards.
+9. **The native map on the phone.** `device-maps`, `device.map`, MapKit
+   with pins and "Show where I am".
+10. **Setup wizard and sample data.** `[setup]`, the wizard, CSV import
+    with preview, invitations, sample data and the sample workspace.
+11. **iOS later.** The Live Activity, the widget, assistant shortcuts with
+    the ADR 0034 amendment.
+12. **Later items** (§18), each with its own design note or ADR.
+
+Each slice:
+
+- runs on both stores (PostgreSQL and SQLite), with conformance tests on
+  both;
+- runs on the web and in the device shell over the replica;
+- keeps forced row-level security on every new tenant-scoped table, with
+  `tenant_id` and tenant-first indexes;
+- audits every administrative change and publishes versioned events;
+- has a Playwright journey at desktop width and at 390 points wide, with
+  denied, empty, loading and conflict states;
+- records any validation it cannot run here, with the command and what
+  blocked it.
+
+## Alternatives considered
+
+- **A field service module in the kernel.** Rejected: the kernel stays
+  domain-neutral, and every piece field service needs is useful to other
+  objects.
+- **A provider's hosted map script on the web.** Simplest, and how most
+  providers expect to be used. Rejected: it runs third-party code in the
+  authenticated origin, with every member's session.
+- **Maps in a sandboxed iframe** on another origin (ADR 0005's escape
+  hatch). Kept in reserve: it isolates the script, but pins and cards
+  would cross a message boundary, and keyboard and screen-reader use of
+  the map would suffer.
+- **An SMS provider for On my way.** Rejected for now: it needs a
+  provider, numbers, consent and costs, and the member's own phone already
+  sends texts.
+- **Apps as areas.** Rejected: ADR 0039 keeps access and navigation apart,
+  and changing a menu must never change access.
+- **A visit's assigned member as a separate lookup.** Rejected: owner
+  already drives private sharing, "mine" and the replica, so the owner is
+  the assignee.
+
+## Consequences
+
+- Every engine object gains an address type, a calendar view, cards and a
+  place in apps; Sales uses all four.
+- The content security policy of the web origin may now name map hosts,
+  from a deployment list, in direct mode only. The proxy is a new
+  outbound path from the server and is treated as one: narrow, metered and
+  reviewed.
+- A new local capability, `device.map`, and a new kernel permission,
+  `maps.settings.manage`.
+- Manifests grow `calendar_start` and `calendar_end`, `[[dashboard_cards]]`,
+  `[[apps]]`, device pins, `[setup]` and sample data; the manifest's limits
+  and installer checks extend to them.
+- Field service depends on ADR 0035's migration for its links to people
+  and organisations, as Sales does. Until then requests and jobs keep the
+  client's name and number in their own fields.
+- Sales slices not yet started wait while field service slices run.
+
+## Open questions
+
+- **Geocoding.** Should addresses gain coordinates automatically: on the
+  device through the OS (which sends the address to the platform's
+  provider), or on the server through the configured map provider? Either
+  needs the administrator's consent and a note to members.
+- **Workspace time zone.** Should the calendar, Today and "today's visits"
+  follow a workspace time zone rather than the device's, for members who
+  travel?
+- **The proxy's cost.** Proxied tiles pass through the deployment. Should
+  hosted deployments cache tiles, where providers allow it, and should a
+  workspace's map use count against a limit?
+- **Checklist templates.** Should job types with checklist templates come
+  with the plugin's first version, or with recurring jobs?
+- **Android.** When does Android's native map and My day follow?
+- **The customer's own words.** Which of request, job and visit does the
+  first customer use, and should labels be renamed per workspace (for
+  example "work order") from the start?
