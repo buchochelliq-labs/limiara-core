@@ -50,6 +50,11 @@ pub const PROBED_TENANTS: i64 = 50;
 /// The ledger's tenant for platform-wide rows.
 const LEDGER_TENANT: Uuid = Uuid::nil();
 
+/// The temporary role `infra/postgres/restore-backup.sh` loads a backup
+/// as. The script drops it when it ends; one still there means a restore
+/// did not finish, and it can log in and bypass row-level security.
+pub const RESTORE_ROLE: &str = "platform_restore";
+
 /// The extension guard's event triggers, from role provisioning.
 const GUARD_TRIGGERS: [&str; 2] = [
     "platform_refuse_extension_changes",
@@ -323,6 +328,20 @@ async fn role_findings(pool: &PgPool, findings: &mut Vec<Finding>) -> Result<(),
     .bind(&platform_roles)
     .fetch_all(pool)
     .await?;
+    let restore_role_left: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)")
+            .bind(RESTORE_ROLE)
+            .fetch_one(pool)
+            .await?;
+    if restore_role_left {
+        findings.push(Finding::new(
+            "preflight.restore_role_left",
+            format!(
+                "the role {RESTORE_ROLE} is still there: a restore did not finish, and it can log in and \
+                 bypass row-level security; drop the database, provision a new one and restore again"
+            ),
+        ));
+    }
     for (member, granted) in memberships {
         findings.push(Finding::new(
             "preflight.role_member",
@@ -406,9 +425,9 @@ async fn guard_findings(pool: &PgPool, findings: &mut Vec<Finding>) -> Result<()
     .fetch_all(pool)
     .await?;
     for name in GUARD_TRIGGERS {
-        let sound = rows
-            .iter()
-            .any(|(found, enabled, owned)| found == name && enabled == "O" && *owned);
+        let sound = rows.iter().any(|(found, enabled, owned)| {
+            found == name && matches!(enabled.as_str(), "O" | "A") && *owned
+        });
         if !sound {
             findings.push(Finding::new(
                 "preflight.guard_missing",
@@ -442,8 +461,8 @@ struct Relation {
 struct Probe {
     /// Whether the session sees any row.
     any_row: String,
-    /// Whether it sees a row of another workspace than `$1`. Two range
-    /// reads, so each is a short walk of the tenant-first index.
+    /// Whether it sees a row of another workspace than `$1`, or of none.
+    /// Range reads, so each is a short walk of the tenant-first index.
     other_tenant: String,
 }
 
@@ -468,7 +487,8 @@ async fn reachable_relations(pool: &PgPool) -> Result<Vec<Relation>, sqlx::Error
                                  namespace.nspname, relation.relname),
                pg_catalog.format(
                  'SELECT EXISTS (SELECT 1 FROM %1$I.%2$I WHERE tenant_id < $1) '
-                 'OR EXISTS (SELECT 1 FROM %1$I.%2$I WHERE tenant_id > $1)',
+                 'OR EXISTS (SELECT 1 FROM %1$I.%2$I WHERE tenant_id > $1) '
+                 'OR EXISTS (SELECT 1 FROM %1$I.%2$I WHERE tenant_id IS NULL)',
                  namespace.nspname, relation.relname),
                coalesce((
                  SELECT pg_catalog.string_agg(
@@ -571,6 +591,13 @@ async fn isolation_findings(
             .fetch_all(pool)
             .await?
     } else {
+        findings.push(Finding::new(
+            "preflight.tenants_unreadable",
+            format!(
+                "{APPLICATION_ROLE} cannot read public.tenants, so no workspace of its own was probed; \
+                 run the migrations and the role provisioning"
+            ),
+        ));
         Vec::new()
     };
     // For each table, the plugin contexts to try: none, and each plugin
@@ -671,10 +698,8 @@ async fn isolation_findings(
 /// The plugin ids a table's policies name: each quoted literal shaped like
 /// one (`platform.contacts`), other than the platform's own settings.
 pub fn plugin_ids_in(policies: &str) -> BTreeSet<String> {
-    policies
-        .split('\'')
-        .skip(1)
-        .step_by(2)
+    string_literals(policies)
+        .into_iter()
         .filter(|literal| {
             !literal.starts_with("app.")
                 && literal.contains('.')
@@ -688,8 +713,46 @@ pub fn plugin_ids_in(policies: &str) -> BTreeSet<String> {
                         })
                 })
         })
-        .map(str::to_owned)
         .collect()
+}
+
+/// The string literals in SQL as PostgreSQL prints an expression: each
+/// between single quotes, with a quote inside written twice. A quoted
+/// identifier, between double quotes, is skipped whole, so a single quote
+/// in a column's name does not start a literal.
+fn string_literals(sql: &str) -> Vec<String> {
+    let mut literals = Vec::new();
+    let mut characters = sql.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '"' {
+            loop {
+                match characters.next() {
+                    Some('"') if characters.peek() == Some(&'"') => {
+                        characters.next();
+                    }
+                    Some('"') | None => break,
+                    Some(_) => {}
+                }
+            }
+            continue;
+        }
+        if character != '\'' {
+            continue;
+        }
+        let mut literal = String::new();
+        loop {
+            match characters.next() {
+                Some('\'') if characters.peek() == Some(&'\'') => {
+                    characters.next();
+                    literal.push('\'');
+                }
+                Some('\'') | None => break,
+                Some(other) => literal.push(other),
+            }
+        }
+        literals.push(literal);
+    }
+    literals
 }
 
 /// Runs one probe under a savepoint, so a failure is the table's finding
@@ -944,6 +1007,13 @@ mod tests {
             vec!["acme.sales-pro".to_owned(), "platform.contacts".to_owned()]
         );
         assert!(plugin_ids_in("").is_empty());
+        // A quote in a quoted column name, or written twice inside an
+        // earlier literal, does not shift which pieces are literals.
+        let escaped = "(\"it's\" <> 'it''s') OR (current_setting('app.plugin_id'::text, true) = 'acme.sales'::text)";
+        assert_eq!(
+            plugin_ids_in(escaped).into_iter().collect::<Vec<_>>(),
+            vec!["acme.sales".to_owned()]
+        );
     }
 
     #[test]

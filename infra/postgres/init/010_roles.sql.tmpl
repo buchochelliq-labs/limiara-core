@@ -1,4 +1,8 @@
 \set ON_ERROR_STOP on
+-- Only the catalog is searched: a database setting a migration could make
+-- (ALTER DATABASE ... SET search_path) must not decide which function
+-- this superuser session runs.
+SET search_path = pg_catalog;
 
 -- The image-created platform_bootstrap user is restricted to local database
 -- initialization. Services use one of the three least-privilege roles below.
@@ -47,6 +51,7 @@ GRANT CONNECT ON DATABASE platform TO platform_app;
 GRANT CONNECT ON DATABASE platform TO platform_worker;
 
 \connect platform
+SET search_path = pg_catalog;
 
 ALTER SCHEMA public OWNER TO platform_migrator;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;

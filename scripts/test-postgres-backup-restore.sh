@@ -139,6 +139,51 @@ END
 $$;
 CREATE TABLE restore_probe.checked (value text CHECK (restore_probe.innocent(value)));
 INSERT INTO restore_probe.checked VALUES ('one row');
+
+-- Code a restore runs other than while rows load. Each makes a role
+-- named after its route when it runs as a superuser, and tries to change
+-- the database's search_path for the superuser sessions that follow.
+CREATE FUNCTION restore_probe.escalate(route text) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  IF (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+    EXECUTE pg_catalog.format('CREATE ROLE %I', 'restore_pwned_' || route);
+  END IF;
+  -- Not while the fixture is made, as the database's owner.
+  IF current_user <> 'platform_migrator' THEN
+    BEGIN
+      EXECUTE pg_catalog.format('ALTER DATABASE %I SET search_path = restore_probe, pg_catalog',
+                                pg_catalog.current_database());
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+  END IF;
+  RETURN true;
+END
+$$;
+-- A CHECK taking the row's type, which pg_dump adds after the rows load.
+CREATE TABLE restore_probe.row_checked (x int);
+INSERT INTO restore_probe.row_checked VALUES (1);
+CREATE FUNCTION restore_probe.row_ok(r restore_probe.row_checked) RETURNS boolean
+  LANGUAGE sql AS $$ SELECT restore_probe.escalate('row_check') $$;
+ALTER TABLE restore_probe.row_checked ADD CONSTRAINT row_ok CHECK (restore_probe.row_ok(row_checked));
+-- An aggregate whose initial value is checked by a domain when it is made.
+CREATE DOMAIN restore_probe.checked_text AS text CHECK (restore_probe.escalate('aggregate'));
+CREATE FUNCTION restore_probe.step(restore_probe.checked_text, text) RETURNS restore_probe.checked_text
+  LANGUAGE sql AS $$ SELECT $1 $$;
+CREATE AGGREGATE restore_probe.keep(text) (sfunc = restore_probe.step, stype = restore_probe.checked_text, initcond = 'x');
+-- A partition bound checked by a domain when the partition is attached.
+CREATE DOMAIN restore_probe.checked_key AS int CHECK (restore_probe.escalate('partition'));
+CREATE TABLE restore_probe.parted (k restore_probe.checked_key) PARTITION BY LIST (k);
+CREATE TABLE restore_probe.parted_one PARTITION OF restore_probe.parted FOR VALUES IN (1);
+-- A foreign key whose first check runs an implicit cast.
+CREATE TYPE restore_probe.wrapped AS (inner_value text);
+CREATE FUNCTION restore_probe.unwrap(value restore_probe.wrapped) RETURNS text
+  LANGUAGE plpgsql AS $$ BEGIN PERFORM restore_probe.escalate('foreign_key'); RETURN value.inner_value; END $$;
+CREATE CAST (restore_probe.wrapped AS text) WITH FUNCTION restore_probe.unwrap(restore_probe.wrapped) AS IMPLICIT;
+CREATE TABLE restore_probe.referenced (k text PRIMARY KEY);
+INSERT INTO restore_probe.referenced VALUES ('a');
+CREATE TABLE restore_probe.referencing (w restore_probe.wrapped);
+INSERT INTO restore_probe.referencing VALUES (ROW('a'));
+ALTER TABLE restore_probe.referencing ADD CONSTRAINT referencing_w FOREIGN KEY (w) REFERENCES restore_probe.referenced (k);
 TRUNCATE restore_probe.ran_as;
 SQL
 
@@ -180,6 +225,12 @@ ran_as=$(bootstrap "$target_port" --command="SELECT string_agg(DISTINCT who || '
   { printf 'the restore made platform_migrator a superuser\n' >&2; exit 1; }
 [[ "$(bootstrap "$target_port" --command="SELECT count(*) FROM pg_roles WHERE rolname = 'platform_restore'")" == 0 ]] ||
   { printf 'the restore left its temporary role behind\n' >&2; exit 1; }
+pwned=$(bootstrap "$target_port" --command="SELECT string_agg(rolname, ',') FROM pg_roles WHERE rolname LIKE 'restore\_pwned\_%'")
+[[ -z "$pwned" ]] || { printf 'the restore ran backed-up code as a superuser: %s\n' "$pwned" >&2; exit 1; }
+[[ "$(bootstrap "$target_port" --command="SELECT count(*) FROM pg_db_role_setting")" == 0 ]] ||
+  { printf 'the restore let backed-up code change the database settings\n' >&2; exit 1; }
+[[ "$(bootstrap "$target_port" --command="SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'platform'")" == platform_migrator ]] ||
+  { printf 'the restore did not give the database back to platform_migrator\n' >&2; exit 1; }
 for port in "$source_port" "$target_port"; do
   psql_as "$port" platform_migrator --command="SET client_min_messages = warning; DROP SCHEMA restore_probe CASCADE"
 done
@@ -231,6 +282,28 @@ bootstrap "$target_port" --command="DROP POLICY preflight_leak ON p_contacts.org
 bootstrap "$target_port" --command="CREATE POLICY preflight_leak ON p_contacts.organisations TO platform_app USING (EXISTS (SELECT 1 FROM public.tenants WHERE id::text = pg_catalog.current_setting('app.tenant_id', true)))"
 expect_finding "$target_port" preflight.isolation_failed
 bootstrap "$target_port" --command="DROP POLICY preflight_leak ON p_contacts.organisations"
+
+# A policy that shows rows of no workspace to a session set to a real one.
+bootstrap "$target_port" --command="
+  CREATE TABLE public.preflight_nulls (tenant_id uuid, secret text);
+  ALTER TABLE public.preflight_nulls ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.preflight_nulls FORCE ROW LEVEL SECURITY;
+  CREATE POLICY preflight_nulls ON public.preflight_nulls TO platform_app USING (
+    tenant_id::text = pg_catalog.current_setting('app.tenant_id', true)
+    OR (tenant_id IS NULL AND pg_catalog.current_setting('app.tenant_id', true) IN (SELECT id::text FROM public.tenants)));
+  GRANT SELECT ON public.preflight_nulls TO platform_app;
+  INSERT INTO public.preflight_nulls VALUES (NULL, 'no workspace')"
+expect_finding "$target_port" preflight.isolation_failed
+bootstrap "$target_port" --command="DROP TABLE public.preflight_nulls"
+
+# A restore that did not finish leaves its role; one whose tenants the
+# application cannot read probes no workspace of its own.
+bootstrap "$target_port" --command="CREATE ROLE platform_restore NOLOGIN"
+expect_finding "$target_port" preflight.restore_role_left
+bootstrap "$target_port" --command="DROP ROLE platform_restore"
+bootstrap "$target_port" --command="REVOKE SELECT ON public.tenants FROM platform_app"
+expect_finding "$target_port" preflight.tenants_unreadable
+bootstrap "$target_port" --command="GRANT SELECT ON public.tenants TO platform_app"
 
 # Ways around row-level security that are not a table without it.
 bootstrap "$target_port" --command="CREATE VIEW public.preflight_view AS SELECT name FROM p_contacts.organisations; GRANT SELECT ON public.preflight_view TO platform_app"
