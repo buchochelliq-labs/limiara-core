@@ -259,6 +259,13 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 
 **Outcome:** extend the platform beyond CRM while preserving plugin ownership and tenant isolation.
 
+- Address fields (ADR 0041, slice 1, delivered): a structured `address` field type on both stores, validated per part with an ISO 3166-1 country and optional coordinates, filtered by locality, region, postcode and country, searched by its text, read by formulas as one line, synced to devices, and in the web form ordered and labelled by country with an Open in Maps link. Follow-ups:
+  - the device shell's maps hand-off: a member's maps app preference on the phone (Apple Maps by default; Google Maps and Waze when installed, through `comgooglemaps://?daddr=` and `waze://?ll=` / `?q=`, with `LSApplicationQueriesSchemes` in the iOS `Info.plist` for `canOpenURL`), reached through the `system` native plugin so the web app's Open in Maps opens the chosen app; until then the phone opens the same https Maps link as the web;
+  - grouping and sorting by an address part in queries and reports, and selecting a part (`query.address_part_unsupported` today);
+  - formula functions that read one part (an `ADDRESS_PART(field, 'locality')`), beyond the address's one-line text;
+  - country-specific required parts enforced by the engine (the web form marks them, the engine requires none);
+  - masking an address whole (`••••`, coordinates included) once ADR 0038 §3 masking is in the engine; the web already shows a masked value without a Maps link;
+  - the assistant bridge filtering on address parts (it tests an address for a value only).
 - Jobs, visits, scheduling, dispatch, engineers, skills, territories, and availability.
 - Assets, inspections, planned maintenance, service history, customer sites, inventory, purchasing, and job parts.
 - Quote-to-job and contract/invoice integration points.
