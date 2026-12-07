@@ -735,6 +735,9 @@ fn required_permission(method: &str, path: &str) -> Option<&'static str> {
     if path.contains("/odata/") {
         return Some(PEOPLE_READ_PERMISSION);
     }
+    if path.ends_with("/devices/energy") {
+        return Some(crate::devices::DEVICE_ENERGY_READ_PERMISSION);
+    }
     if path.contains("/api-clients") {
         return Some(crate::api_clients::API_CLIENTS_MANAGE_PERMISSION);
     }
@@ -837,7 +840,7 @@ fn concealed_workspace() -> Response {
     .into_response()
 }
 
-fn permission_denied() -> Response {
+pub(crate) fn permission_denied() -> Response {
     problem(
         StatusCode::FORBIDDEN,
         "auth.permission_denied",

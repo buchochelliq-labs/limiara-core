@@ -1,0 +1,221 @@
+//! Real-PostgreSQL acceptance for the battery summaries devices share
+//! (migration 0060): a device stores its own days in its own workspace,
+//! never another's, a revoked device stores nothing, turning sharing off
+//! deletes and audits, and the worker purges days past retention through
+//! its routine only. Run with `bash scripts/test-plugin-runtime.sh`.
+
+use chrono::{Duration, Utc};
+use platform_db::{EnergyAction, EnergyDay, EnergyTotals};
+use sqlx::{postgres::PgPoolOptions, PgPool};
+use uuid::Uuid;
+
+async fn pool(variable: &str) -> PgPool {
+    let url = std::env::var(variable).unwrap_or_else(|_| panic!("{variable} is set"));
+    PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&url)
+        .await
+        .unwrap_or_else(|error| panic!("connect {variable}: {error}"))
+}
+
+async fn workspace(migrator: &PgPool, name: &str) -> (Uuid, Uuid) {
+    let tenant = Uuid::now_v7();
+    let user = Uuid::now_v7();
+    for statement in [
+        "INSERT INTO tenants (id, display_name) VALUES ($1, $3)",
+        "INSERT INTO users (id, display_name) VALUES ($2, $3)",
+        "INSERT INTO memberships (tenant_id, user_id) VALUES ($1, $2)",
+    ] {
+        sqlx::query(statement)
+            .bind(tenant)
+            .bind(user)
+            .bind(name)
+            .execute(migrator)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+    (tenant, user)
+}
+
+async fn device(migrator: &PgPool, tenant: Uuid, user: Uuid, revoked: bool) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO devices (tenant_id, id, user_id, name, platform, created_at, last_seen_at, \
+         revoked_at, revoked_reason) \
+         VALUES ($1, $2, $3, 'Phone', 'ios', now(), now(), \
+         CASE WHEN $4 THEN now() END, CASE WHEN $4 THEN 'revoked' END)",
+    )
+    .bind(tenant)
+    .bind(id)
+    .bind(user)
+    .bind(revoked)
+    .execute(migrator)
+    .await
+    .expect("device");
+    id
+}
+
+fn day(offset: i64, cpu_seconds: f64) -> EnergyDay {
+    EnergyDay {
+        day: Utc::now().date_naive() - Duration::days(offset),
+        app_version: "0.4.0".into(),
+        os_version: "18.2".into(),
+        model: "iPhone16,1".into(),
+        totals: EnergyTotals {
+            cpu_seconds,
+            ..EnergyTotals::default()
+        },
+        actions: vec![EnergyAction {
+            name: "sync_push".into(),
+            count: 3,
+            ..EnergyAction::default()
+        }],
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL: run scripts/test-plugin-runtime.sh"]
+async fn devices_share_their_own_days_and_the_worker_purges_old_ones() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let worker_pool = pool("PLATFORM_TEST_WORKER_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let (tenant, user) = workspace(&migrator, "Energy A").await;
+    let (other_tenant, other_user) = workspace(&migrator, "Energy B").await;
+    let phone = device(&migrator, tenant, user, false).await;
+    let revoked = device(&migrator, tenant, user, true).await;
+    let other_phone = device(&migrator, other_tenant, other_user, false).await;
+
+    // A device stores its days, and a day sent again replaces the first.
+    assert_eq!(
+        platform_db::store_device_energy(&app, tenant, phone, &[day(1, 1.0), day(0, 2.0)])
+            .await
+            .expect("store"),
+        Some(2)
+    );
+    platform_db::store_device_energy(&app, tenant, phone, &[day(0, 5.0)])
+        .await
+        .expect("store again");
+    let shared = platform_db::shared_device_energy(&app, tenant, day(30, 0.0).day)
+        .await
+        .expect("read");
+    assert_eq!(shared.len(), 2);
+    assert_eq!(shared[0].day, day(0, 0.0).day);
+    assert_eq!(shared[0].totals.cpu_seconds, 5.0);
+    assert_eq!(shared[0].actions[0].name, "sync_push");
+
+    // A revoked device stores nothing; another workspace's device is not
+    // this workspace's, so its tenant context cannot store for it.
+    assert_eq!(
+        platform_db::store_device_energy(&app, tenant, revoked, &[day(0, 1.0)])
+            .await
+            .expect("revoked"),
+        None
+    );
+    assert_eq!(
+        platform_db::store_device_energy(&app, tenant, other_phone, &[day(0, 1.0)])
+            .await
+            .expect("foreign"),
+        None
+    );
+    platform_db::store_device_energy(&app, other_tenant, other_phone, &[day(0, 9.0)])
+        .await
+        .expect("other store");
+    // Each workspace reads only its own.
+    let others = platform_db::shared_device_energy(&app, other_tenant, day(30, 0.0).day)
+        .await
+        .expect("other read");
+    assert_eq!(others.len(), 1);
+    assert_eq!(others[0].device, other_phone);
+    assert_eq!(
+        platform_db::shared_device_energy(&app, tenant, day(30, 0.0).day)
+            .await
+            .expect("read")
+            .len(),
+        2
+    );
+    // Without a tenant context, the application role sees no row.
+    let unscoped: i64 = sqlx::query_scalar("SELECT count(*) FROM device_energy_days")
+        .fetch_one(&app)
+        .await
+        .expect("unscoped");
+    assert_eq!(unscoped, 0);
+    // The worker role reaches the table only through its routine.
+    assert!(
+        sqlx::query("SELECT count(*) FROM device_energy_days")
+            .execute(&worker_pool)
+            .await
+            .is_err(),
+        "the worker role read device_energy_days directly"
+    );
+
+    // The worker deletes days past retention, in every workspace, and
+    // nothing newer.
+    sqlx::query(
+        "UPDATE device_energy_days SET day = day - 200 WHERE tenant_id = $1 AND device = $2 \
+         AND day = current_date - 1",
+    )
+    .bind(tenant)
+    .bind(phone)
+    .execute(&migrator)
+    .await
+    .expect("age");
+    let purged = worker::device_energy::purge_old_device_energy(&worker_pool)
+        .await
+        .expect("purge");
+    assert!(purged >= 1);
+    let left: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT device, current_date - day FROM device_energy_days WHERE tenant_id IN ($1, $2) \
+         ORDER BY 1",
+    )
+    .bind(tenant)
+    .bind(other_tenant)
+    .fetch_all(&migrator)
+    .await
+    .expect("left");
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|(_, age)| *age == 0));
+
+    // Turning sharing off deletes the device's days and audits it once.
+    let correlation = Uuid::now_v7();
+    assert_eq!(
+        platform_db::delete_device_energy(&app, tenant, phone, user, Some(correlation))
+            .await
+            .expect("delete"),
+        1
+    );
+    assert_eq!(
+        platform_db::delete_device_energy(&app, tenant, phone, user, None)
+            .await
+            .expect("delete again"),
+        0
+    );
+    let audited: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT action, target, metadata FROM audit_log WHERE tenant_id = $1 \
+         AND action = 'devices.energy.deleted'",
+    )
+    .bind(tenant)
+    .fetch_all(&migrator)
+    .await
+    .expect("audit");
+    assert_eq!(
+        audited,
+        vec![(
+            "devices.energy.deleted".to_owned(),
+            format!("device:{phone}"),
+            serde_json::json!({"days": 1})
+        )]
+    );
+    // Deleting a device deletes what it shared.
+    sqlx::query("DELETE FROM devices WHERE tenant_id = $1 AND id = $2")
+        .bind(other_tenant)
+        .bind(other_phone)
+        .execute(&migrator)
+        .await
+        .expect("delete device");
+    assert!(
+        platform_db::shared_device_energy(&app, other_tenant, day(30, 0.0).day)
+            .await
+            .expect("read")
+            .is_empty()
+    );
+}

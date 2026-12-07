@@ -643,3 +643,159 @@ mod tests {
         ));
     }
 }
+
+// --- Battery summaries ---------------------------------------------------------
+
+/// See the battery summaries members' devices share.
+pub(crate) const DEVICE_ENERGY_READ_PERMISSION: &str = "devices.energy.read";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EnergyUpload {
+    days: Vec<platform_db::EnergyDay>,
+}
+
+/// Stores the calling device's daily battery summaries, which its member
+/// chose to share. A day sent again replaces the one before.
+pub(crate) async fn share_energy(
+    State(state): State<AppState>,
+    Extension(principal): Extension<WorkspacePrincipal>,
+    body: Result<Json<EnergyUpload>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Some(device) = current(&principal) else {
+        return not_found();
+    };
+    let Ok(Json(upload)) = body else {
+        return invalid("validation.failed", "the request body is invalid");
+    };
+    if upload.days.is_empty() || upload.days.len() > platform_db::DEVICE_ENERGY_DAYS_MAX {
+        return invalid(
+            "devices.energy_days_invalid",
+            "send 1 to 31 days, each once",
+        );
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if !upload.days.iter().all(|day| seen.insert(day.day)) {
+        return invalid(
+            "devices.energy_days_invalid",
+            "send 1 to 31 days, each once",
+        );
+    }
+    let today = Utc::now().date_naive();
+    for day in &upload.days {
+        if let Err(reason) = day.validate(today) {
+            return invalid(
+                reason.code(),
+                "a day's summary is not one this server keeps",
+            );
+        }
+    }
+    let Some(pool) = state.pool.as_ref() else {
+        return unavailable();
+    };
+    match platform_db::store_device_energy(
+        pool,
+        principal.workspace.tenant_id,
+        device,
+        &upload.days,
+    )
+    .await
+    {
+        Ok(Some(stored)) => Json(json!({"stored": stored})).into_response(),
+        Ok(None) => not_found(),
+        Err(error) => {
+            tracing::error!(error = %error, "storing device battery summaries failed");
+            unavailable()
+        }
+    }
+}
+
+/// Deletes every summary the calling device shared: its member turned
+/// sharing off.
+pub(crate) async fn stop_energy(
+    State(state): State<AppState>,
+    Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(request_id): Extension<RequestId>,
+) -> Response {
+    let Some(device) = current(&principal) else {
+        return not_found();
+    };
+    let Some(pool) = state.pool.as_ref() else {
+        return unavailable();
+    };
+    match platform_db::delete_device_energy(
+        pool,
+        principal.workspace.tenant_id,
+        device,
+        principal.session.user.id,
+        Some(crate::correlation_id(&request_id)),
+    )
+    .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "deleting device battery summaries failed");
+            unavailable()
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct EnergyQuery {
+    days: Option<u32>,
+}
+
+/// The battery summaries the workspace's devices shared over the last
+/// `days` days (30 unless asked, at most 90), newest day first.
+pub(crate) async fn energy(
+    State(state): State<AppState>,
+    Extension(principal): Extension<WorkspacePrincipal>,
+    Query(query): Query<EnergyQuery>,
+) -> Response {
+    if !principal
+        .workspace
+        .permissions
+        .contains(DEVICE_ENERGY_READ_PERMISSION)
+    {
+        return crate::auth::permission_denied();
+    }
+    let retention = u32::try_from(platform_db::DEVICE_ENERGY_RETENTION_DAYS).unwrap_or(90);
+    let days = query.days.unwrap_or(30);
+    if days == 0 || days > retention {
+        return invalid("devices.energy_range_invalid", "days is 1 to 90");
+    }
+    let Some(pool) = state.pool.as_ref() else {
+        return unavailable();
+    };
+    let tenant_id = principal.workspace.tenant_id;
+    let since = Utc::now().date_naive() - Duration::days(i64::from(days) - 1);
+    match platform_db::shared_device_energy(pool, tenant_id, since).await {
+        Ok(rows) => {
+            let mut value = json!({
+                "days": days,
+                "retention_days": retention,
+                "data": rows.iter().map(|row| json!({
+                    "device": {
+                        "id": row.device,
+                        "name": row.device_name,
+                        "platform": row.platform,
+                        "member": crate::users::user_reference(Some(row.user_id)),
+                    },
+                    "day": row.day,
+                    "received_at": row.received_at,
+                    "app_version": row.app_version,
+                    "os_version": row.os_version,
+                    "model": row.model,
+                    "totals": row.totals,
+                    "actions": row.actions,
+                })).collect::<Vec<_>>(),
+            });
+            crate::users::name_record_users(&state, tenant_id, &mut value).await;
+            Json(value).into_response()
+        }
+        Err(error) => {
+            tracing::error!(error = %error, "reading device battery summaries failed");
+            unavailable()
+        }
+    }
+}

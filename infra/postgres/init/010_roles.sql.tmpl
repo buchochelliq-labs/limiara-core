@@ -155,6 +155,10 @@ SELECT 'GRANT EXECUTE ON FUNCTION public.platform_due_extension_purges(integer,i
 WHERE to_regprocedure('public.platform_due_extension_purges(integer,integer)') IS NOT NULL
 \gexec
 
+SELECT 'GRANT EXECUTE ON FUNCTION public.platform_purge_device_energy(integer,integer) TO platform_worker'
+WHERE to_regprocedure('public.platform_purge_device_energy(integer,integer)') IS NOT NULL
+\gexec
+
 -- Objects created by future core or plugin migrations inherit runtime access
 -- without granting ownership or DDL rights to the application role.
 ALTER DEFAULT PRIVILEGES FOR ROLE platform_migrator GRANT USAGE ON SCHEMAS TO platform_app;

@@ -146,14 +146,38 @@ Simulate MetricKit Payloads** delivers a sample.
 the system plugin's package already requires. Diagnostics need iOS 14 and
 are guarded with `@available(iOS 14.0, *)`.
 
+## Sharing with the workspace
+
+A member can share their phone's daily summaries with the workspace's
+server, so administrators can compare devices. The server half is built:
+
+- The phone sends each day's summary to `PUT /devices/current/energy`
+  with its own device token: the day's totals, each marked action's count,
+  processor time, writes, memory and duration, and which app version, iOS
+  version and phone model made them. Never a diagnostic's payload, a
+  record, an object's or workspace's name, or a person: the device and its
+  member come from the device's own row, not from what it sends.
+- The server keeps them in `device_energy_days`, one row per device and
+  day, under the workspace's row-level security. A day sent again replaces
+  the one before. Days are deleted after 90 days by the worker, and with
+  their device.
+- Administrators read them at `GET /devices/energy` with
+  `devices.energy.read`, which the administrator role has.
+- Turning sharing off deletes everything the device sent
+  (`DELETE /devices/current/energy`), and the deletion is audited. Sharing
+  is the member's choice for their phone, so stopping it takes back what
+  it gave.
+
+Still to come: the switch in the app, off by default, and the sending,
+and the administrators' page comparing devices per action and per day.
+
 ## Planned
 
 - **The reports in the app.** A page in the app shows the summaries per
   day and per action, with an Export button for the member to share the
   payloads.
-- **Opt-in sharing.** A per-device setting, off by default, sends the
-  daily summaries to the workspace's server, with no record data in them,
-  so administrators can compare devices.
+- **Opt-in sharing, in the app (#347).** The per-device switch, off by
+  default, the sending, and the administrators' page (see above).
 
 Both are on the roadmap under ADR 0024.
 

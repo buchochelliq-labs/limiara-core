@@ -1270,6 +1270,26 @@ server, the app locks its data until it signs in again.
   the device out, `PUT /devices/current/push` with `{"provider": "apns" |
   "fcm", "token": "…"}` sets where its push notifications go, and
   `DELETE /devices/current/push` stops them.
+- `PUT /devices/current/energy` stores the device's daily battery
+  summaries, once its member turned sharing on: `{"days": [...]}` with 1 to
+  31 days, each `{"day": "2026-12-07", "app_version", "os_version",
+  "model", "totals": {...}, "actions": [{"name", "count", "cpu_seconds",
+  "written_bytes", "average_memory_bytes", "average_seconds"}]}`. A day
+  sent again replaces the one before; days older than 90, or a day ahead of
+  tomorrow, are refused (`devices.energy_day_invalid`), as are labels with
+  other characters than a version or a model has
+  (`devices.energy_label_invalid`), negative or implausible measurements
+  (`devices.energy_measurement_invalid`) and more than 64 actions or one
+  named twice (`devices.energy_actions_invalid`). `DELETE
+  /devices/current/energy` deletes everything the device shared, which is
+  audited as `devices.energy.deleted`. Only a device's own token reaches
+  either.
+- `GET /devices/energy?days=30` answers the days the workspace's devices
+  shared over the last `days` days (1 to 90), newest first, each with its
+  `device` (`id`, `name`, `platform`, `member`). It needs
+  `devices.energy.read`, which the administrator role has; a device's
+  token is refused. Shared days are deleted after 90 days, and with their
+  device.
 
 A device with a push token gets a background notification when its
 workspace's change log or metadata version moves, at most once every

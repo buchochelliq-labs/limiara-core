@@ -240,6 +240,14 @@ async fn main() -> anyhow::Result<()> {
             axum::routing::put(devices::set_push).delete(devices::clear_push),
         )
         .route(
+            "/api/v1/workspaces/:workspace_id/devices/current/energy",
+            axum::routing::put(devices::share_energy).delete(devices::stop_energy),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/devices/energy",
+            get(devices::energy),
+        )
+        .route(
             "/api/v1/workspaces/:workspace_id/devices/:device/revoke",
             post(devices::revoke),
         )
@@ -499,6 +507,14 @@ async fn ui(
         .contains(users::MEMBERS_MANAGE_PERMISSION)
     {
         object_permissions.push(users::MEMBERS_MANAGE_PERMISSION.to_owned());
+    }
+    // The shell offers the devices' battery summaries to those who may
+    // read them.
+    if caller
+        .permissions
+        .contains(devices::DEVICE_ENERGY_READ_PERMISSION)
+    {
+        object_permissions.push(devices::DEVICE_ENERGY_READ_PERMISSION.to_owned());
     }
     // Object metadata changes navigation without changing plugin
     // activation, so it is part of the revision the shell revalidates.
