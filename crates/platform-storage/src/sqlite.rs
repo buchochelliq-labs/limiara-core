@@ -128,6 +128,13 @@ impl SqliteTenantDatabases {
     /// `migrations` are the plugin migrations to apply after the kernel's,
     /// in order.
     pub fn new(directory: impl Into<PathBuf>, migrations: &[TenantMigration]) -> Self {
+        // SQLCipher's OpenSSL would otherwise register a handler that frees
+        // its state when the process exits, while connections may still be
+        // closing on other threads and using it: a double free at exit
+        // (#308). OpenSSL keeps the choice its first initialisation makes,
+        // so it is made here, before any connection opens.
+        #[cfg(feature = "encryption")]
+        openssl_sys::init();
         let mut all = KERNEL_TENANT_MIGRATIONS.to_vec();
         all.extend_from_slice(migrations);
         Self {
