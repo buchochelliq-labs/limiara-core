@@ -776,8 +776,51 @@ Each slice:
 - audits every administrative change and publishes versioned events;
 - has a Playwright journey at desktop width and at 390 points wide, with
   denied, empty, loading and conflict states;
+- follows §20: formats from the member's locale, addresses by country,
+  strings ready for translation and layouts that flip right to left;
 - records any validation it cannot run here, with the command and what
   blocked it.
+
+### 20. Internationalisation
+
+Every slice is built for more than one language and country from the
+start, so field service never needs retrofitting. The full platform work
+(translated shell strings, the translation workbench, right-to-left
+layouts, locale-aware search) is #186; this section is what field service
+needs on its way there.
+
+- **Whose locale.** A member's language and region, kept apart from their
+  time zone (ADR 0019, #209). In the first version, a standalone workspace
+  on the phone, they are the device's: iOS's language and region settings,
+  read through the shell. Later a member may set them per workspace.
+- **No hard-coded format.** Dates, times, numbers, currencies, durations
+  and distances are formatted for the member's locale (in the web shell
+  through `Intl`, never a fixed locale such as `en-GB`): 12 or 24-hour
+  clocks, the first day of the week in the calendar (§4), decimal and
+  grouping marks, and kilometres or miles from the region.
+- **Addresses by country.** The address field (§2) keeps the same parts
+  everywhere, but the form orders and labels them by the address's
+  country (postcode or ZIP code, county, state or province, a region that
+  is required or not), and the display formats them the way that country
+  writes addresses. Country names come from the locale, not a list in
+  English. Hand-off links (§3) send the parts unchanged.
+- **Phone numbers** are stored in international form and shown in the
+  member's national form; "On my way" (§9) dials and texts the
+  international form.
+- **Strings.** New strings in the shell and in native code are written
+  for translation from the start: no text built by joining sentence
+  pieces, plurals through the platform's plural rules, and room for longer
+  words in buttons and cards at 390 points wide. Plugin-declared labels
+  (objects, fields, statuses, quick actions, cards, apps) are metadata that
+  the workbench of #186 translates. The arrival prompt (§13) and other
+  notifications are written by the phone in the member's language.
+- **Right to left.** Layouts use logical properties (start and end, not
+  left and right), so a right-to-left language flips correctly; the map
+  renderer's right-to-left text support is bundled (§12).
+- **Sorting and search** of client names follow the locale (#186).
+- **Languages** shipped first, and the order of later ones, are the
+  product owner's call (open questions). Until #186 lands, English is the
+  only shipped language, but nothing in field service assumes it.
 
 ## Alternatives considered
 
@@ -837,6 +880,8 @@ Each slice:
 - **Checklist templates.** Should job types with checklist templates come
   with the plugin's first version, or with recurring jobs?
 - **Android.** When does Android's native map and My day follow?
+- **Languages.** Which languages ship first, after English, and does the
+  first customer need any?
 - **The customer's own words.** Which of request, job and visit does the
   first customer use, and should labels be renamed per workspace (for
   example "work order") from the start?
