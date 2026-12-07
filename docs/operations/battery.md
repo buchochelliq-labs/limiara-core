@@ -144,13 +144,17 @@ the day after it starts measuring. In development, Xcode's **Debug →
 Simulate MetricKit Payloads** delivers a sample.
 
 Each daily summary also names the day its period began in the phone's
-calendar, and the phone's model identifier and iOS version as MetricKit's
-metadata gives them (`MXMetaData.deviceType` and `osVersion`), such as
-`iPhone16,1` and `iPhone OS 18.2 (22C152)`: never the name the owner gave
-the phone. When iOS leaves them out, and for reports kept before
-summaries carried them, the app uses the phone's own: its `hw.machine`
-identifier (`uname`; in the simulator, the phone it simulates) and
-`operatingSystemVersion`.
+calendar, and the phone's model identifier and iOS version from
+MetricKit's metadata (`MXMetaData.deviceType` and `osVersion`), such as
+`iPhone16,1` and `18.2`: never the name the owner gave the phone. When
+iOS leaves them out, and for reports kept before summaries carried them,
+the app uses the phone's own: its `hw.machine` identifier (`uname`; in
+the simulator, the phone it simulates) and `operatingSystemVersion`.
+The iOS version is always written as its number alone, without a `.0`
+patch: `iPhone OS 18.2 (22C152)`, `18.2.0` and `18.2` are all `18.2`,
+and `18.2.1` stays, so the administrators' page never shows one version
+as two. The phone writes it so, and the shell writes again whatever a
+report kept before said (`energy::os_version_number`).
 
 **Minimum iOS versions.** Daily metrics, signposts and `MXMetaData` need
 iOS 13, which the system plugin's package already requires; `uname` and

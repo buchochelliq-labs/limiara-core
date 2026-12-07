@@ -262,8 +262,25 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
     /// and later).
     static let osVersion: String = {
         let version = ProcessInfo.processInfo.operatingSystemVersion
-        return "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+        return version.patchVersion == 0
+            ? "\(version.majorVersion).\(version.minorVersion)"
+            : "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
     }()
+
+    /// The version number in what MetricKit says of the system, such as
+    /// `18.2` from `iPhone OS 18.2 (22C152)`, written like `osVersion`, so
+    /// one version is never counted as two. Nil when there is none.
+    static func versionNumber(_ text: String) -> String? {
+        for word in text.split(separator: " ") {
+            let parts = word.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count >= 2,
+                  parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) })
+            else { continue }
+            let kept = parts.count == 3 && parts[2] == "0" ? parts.prefix(2) : parts.prefix(3)
+            return kept.joined(separator: ".")
+        }
+        return nil
+    }
 
     /// JSON cannot hold infinities or NaN: they read as 0.
     private static func finite(_ value: Double) -> Double {
@@ -317,7 +334,7 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
             "end": iso.string(from: payload.timeStampEnd),
             "day": day(of: payload.timeStampBegin),
             "app_version": payload.latestApplicationVersion,
-            "os_version": meta?.osVersion ?? osVersion,
+            "os_version": meta.flatMap { versionNumber($0.osVersion) } ?? osVersion,
             "model": meta?.deviceType ?? model,
             "cpu_seconds": seconds(payload.cpuMetrics?.cumulativeCPUTime),
             "gpu_seconds": seconds(payload.gpuMetrics?.cumulativeGPUTime),

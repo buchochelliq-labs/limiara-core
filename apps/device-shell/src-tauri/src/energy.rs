@@ -206,12 +206,36 @@ fn report_day(metrics: &MetricsReport) -> Option<NaiveDate> {
         })
 }
 
+/// The version number in what the phone says of its system, written one
+/// way: `18.2` from `iPhone OS 18.2 (22C152)`, from `18.2.0` and from
+/// `18.2`; `18.2.1` stays. So the administrators' page never splits one
+/// version in two. Text with no version number is kept as it is.
+pub fn os_version_number(text: &str) -> String {
+    for word in text.split_whitespace() {
+        let parts: Vec<&str> = word.split('.').collect();
+        if parts.len() < 2
+            || !parts
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            continue;
+        }
+        let kept = if parts.len() == 3 && parts[2] == "0" {
+            2
+        } else {
+            parts.len().min(3)
+        };
+        return parts[..kept].join(".");
+    }
+    text.trim().to_owned()
+}
+
 /// One report's summary, before the day's reports are added up.
 fn summary(day: NaiveDate, metrics: &MetricsReport) -> EnergyDay {
     EnergyDay {
         day,
         app_version: metrics.app_version.clone(),
-        os_version: metrics.os_version.clone(),
+        os_version: os_version_number(&metrics.os_version),
         model: metrics.model.clone(),
         totals: EnergyTotals {
             cpu_seconds: metrics.cpu_seconds,
@@ -517,6 +541,16 @@ mod tests {
     }
 
     #[test]
+    fn one_ios_version_is_written_one_way() {
+        assert_eq!(os_version_number("iPhone OS 18.2 (22C152)"), "18.2");
+        assert_eq!(os_version_number("18.2.0"), "18.2");
+        assert_eq!(os_version_number("18.2"), "18.2");
+        assert_eq!(os_version_number("iPhone OS 18.2.1 (22C161)"), "18.2.1");
+        assert_eq!(os_version_number("18.2.1"), "18.2.1");
+        assert_eq!(os_version_number(" unknown "), "unknown");
+    }
+
+    #[test]
     fn a_day_ios_reported_twice_is_added_up() {
         let mut first = metrics(
             "2026-12-05T00:00:00Z",
@@ -531,7 +565,7 @@ mod tests {
             2.0,
         );
         for (report, (count, average, version)) in [
-            (&mut first, (1, 0.4, "18.2.0")),
+            (&mut first, (1, 0.4, "18.2")),
             (&mut second, (3, 0.8, "18.2.1")),
         ] {
             let EnergyReport::Metrics(metrics) = report else {
@@ -604,7 +638,7 @@ mod tests {
         );
         let day = &days[1];
         assert_eq!(day.model, "iPhone16,1");
-        assert_eq!(day.os_version, "iPhone OS 18.2 (22C152)");
+        assert_eq!(day.os_version, "18.2");
         assert_eq!(day.app_version, "0.4.0");
         assert_eq!(day.actions[0].name, "sync_push");
         assert_eq!(day.actions[0].count, 6);
