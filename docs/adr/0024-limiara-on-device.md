@@ -1233,8 +1233,13 @@ follow in the shell and the web app.
   - The controller then deletes the set's backups beyond the newest
     five, and partial copies of the set's backups that an earlier write
     left behind. It deletes only names it could have written for that
-    set: `backup-<set>-<key id>-<time>.workspace-backup`, with or without
-    `.partial`.
+    set as automatic backups:
+    `auto-backup-<set>-<key id>-<time>.workspace-backup`, with or without
+    `.partial`. A manual export is named without `auto-`, so one the
+    member saves in the same folder is never deleted. Restore reads the
+    key id from either name, so an automatic backup restores without its
+    recovery key on a device that holds the key. (Part 2 added the
+    prefix; the automatic backups named before it are left alone.)
   - The backup just written is always kept, even when the folder holds
     backups named later than it. That happens when the device's clock went
     back, or another device that restored the workspace backs up to the
@@ -1254,6 +1259,97 @@ follow in the shell and the web app.
 - **An older app** reads the list and ignores `auto_backup`, but drops it
   the next time it saves the list. Going back to an older app therefore
   turns automatic backups off; the backups already made stay.
+
+### Slice 3, part 2 as built: the shell and the app
+
+- **Routes.** `backup-folder` joins the shell's routes under
+  `/api/device/local/`. Like the others, the bridge does not answer it.
+
+  | Route | What it does |
+  | --- | --- |
+  | `GET backup-folder` | The open workspace's automatic backups: on or off, the folder's name, the last backup and the last failure. |
+  | `POST backup-folder` | Owner check, then the system's folder picker. The folder chosen gets a backup at once. Refused with `local.recovery_key_first` until the workspace has a backup key. Answers `chosen` or `cancelled`, with the status. |
+  | `DELETE backup-folder` | Turns automatic backups off. The backups already in the folder stay. No owner check: nothing leaves the device. |
+
+  The session status carries the same status as `auto_backup` while a
+  local workspace is open, so the bar shows it. The bookmark is never
+  answered.
+- **The folder picker** is `UIDocumentPickerViewController` for folders:
+  `forOpeningContentTypes: [.folder]` on iOS 14 and later, and the
+  `public.folder` document type in `.open` mode on iOS 13. While the
+  picker's access lasts, the Swift half makes a bookmark with
+  `.minimalBookmark`. It answers the bookmark in base64, with the
+  folder's name. The Rust half keeps nothing else of the folder.
+- **Writing** (`BackupFolder.swift`) runs on a serial queue of its own,
+  never on the main thread:
+  - It resolves the bookmark and starts the folder's security-scoped
+    access, which is stopped when the step ends. A bookmark that no
+    longer resolves, or access that is refused, answers `gone`.
+  - It copies the backup as `<name>.partial` under a coordinated write
+    (`forReplacing`). It then renames it to `<name>` under a coordinated
+    move, and lists the folder under a coordinated read
+    (`immediatelyAvailableMetadataOnly`).
+  - A partial copy is deleted if either step fails. A stale bookmark is
+    answered refreshed, and the controller saves it.
+  - Deleting is coordinated too (`forDeleting`), one file at a time, and
+    a file already gone is not an error.
+  - Names are checked as plain file names on both halves.
+  - iCloud keeps a file it has not downloaded as `.<name>.icloud`. The
+    listing answers it as `<name>`, and a delete removes the placeholder
+    too, so backups another device wrote, or that iCloud evicted, still
+    count among the five and are deleted in turn.
+  - The system's error text, which can name paths, is never passed on.
+    Errors become `gone` (no such file), `refused` (no permission, or a
+    read-only volume) or `failed` with a fixed message.
+  - A missing source file is checked first, so it cannot read as a
+    missing folder and turn backups off.
+- **One at a time.** A second folder picker is refused while one is
+  showing, so a folder picked in the first cannot answer the second. A
+  file provider can hold a write past the controller's two minutes. Until
+  it returns, the shell fails later writes and deletes at once
+  (`backup.failed`, retried at the next trigger) rather than queue them
+  behind it.
+- **Triggers.**
+  - *A change:* after each successful write through the bridge, and
+    after plugins are turned on or off, the shell asks for the `Changed`
+    trigger in a task of its own. The change's answer does not wait for
+    it, and while one is on its way, later changes ask for nothing more.
+  - *The background:* when the app goes to the background, the Swift
+    half asks iOS for background time
+    (`beginBackgroundTask(withName:expirationHandler:)`). It reports a
+    `background` event with an id, and the shell runs the `Background`
+    trigger on a thread of its own, then gives the time back with that
+    id. If iOS takes the time back first, the backup stays marked
+    `pending` and is made at the next trigger.
+  - *The phone locking meanwhile:* the copy is made while the workspace
+    is held, so closing its files for the lock waits until the copy
+    ends. On a large workspace, the copy can still be reading when
+    complete protection makes the file unreadable. The read then fails
+    and the backup is retried, as `backup.failed`; the backup made so far
+    is in the temporary directory and deleted, and nothing is written to
+    the workspace. Making the copy stop as the phone locks is follow-up
+    work.
+  - *Closing:* `close_local`, as in part 1.
+- **The app.**
+  - Backups offers "Back up automatically to a folder…" and, once
+    backups are on, shows the folder and the last backup, with "Change
+    the folder…" and "Turn automatic backups off".
+  - As with an export, the recovery key comes first: it is shown once,
+    and the folder picker opens only after the member says the key is
+    kept.
+  - The bar adds "backed up" and the time to its summary, and says why
+    the last backup failed and whether backups stopped.
+  - "There is no backup of this workspace" is no longer shown once
+    automatic backups are on.
+  - While a local workspace is open, the app reads the status again when
+    it comes back to the foreground, and once a minute, since the device
+    makes backups on its own.
+- **Turning backups off** does not wait for a backup already on its way
+  to the folder. That one backup still lands, and older ones are deleted
+  as usual. Backups stay off.
+- **Other platforms.** Android and the desktop keep `NoBackupFolders`
+  and have no folder picker. There, `POST backup-folder` answers
+  `device.files_unavailable`.
 
 ## Tiered storage (2026-12-06)
 

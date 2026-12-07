@@ -1552,13 +1552,13 @@ async fn only_carried_plugins_and_only_an_open_workspace() {
     phone.shut_down().await;
 }
 
-/// The backups in `folder`, by name, oldest first.
+/// The automatic backups in `folder`, by name, oldest first.
 fn backups_in(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .expect("folder")
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".workspace-backup"))
+        .filter(|name| name.starts_with("auto-") && name.ends_with(".workspace-backup"))
         .collect();
     names.sort();
     names
@@ -1609,6 +1609,17 @@ async fn automatic_backups_go_to_the_chosen_folder_and_the_newest_five_stay() {
     );
     assert!(backups_in(folder.path()).is_empty());
     let recovery = controller.new_recovery_key().await.expect("key");
+    // The member saves a manual export of this workspace in the same
+    // folder: it is older than every automatic backup, and stays.
+    let exports = tempfile::tempdir().expect("exports");
+    let manual = controller
+        .export_backup(exports.path())
+        .await
+        .expect("export")
+        .path;
+    let manual_name = manual.file_name().expect("name").to_owned();
+    std::fs::copy(&manual, folder.path().join(&manual_name)).expect("save");
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
 
     // Chosen: backed up at once.
     let status = controller
@@ -1644,8 +1655,10 @@ async fn automatic_backups_go_to_the_chosen_folder_and_the_newest_five_stay() {
     }
     let kept = backups_in(folder.path());
     assert_eq!(kept.len(), 5, "{kept:?}");
-    // Only the backups: the member's file stays, and no partial copy.
+    // Only the automatic backups: the member's files stay, their manual
+    // export too, and no partial copy is left.
     assert!(folder.path().join("notes.txt").exists());
+    assert!(folder.path().join(&manual_name).exists());
     assert!(!std::fs::read_dir(folder.path())
         .expect("folder")
         .filter_map(Result::ok)

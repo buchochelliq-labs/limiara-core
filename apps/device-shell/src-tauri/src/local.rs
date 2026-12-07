@@ -204,6 +204,7 @@ impl LocalRoutes<'_> {
             if let Err(error) = self.controller.set_local_plugins(&changes).await {
                 return local_problem(&error);
             }
+            self.shell.back_up_after_change();
         } else if request.method() != Method::GET {
             return crate::plain(StatusCode::METHOD_NOT_ALLOWED);
         }

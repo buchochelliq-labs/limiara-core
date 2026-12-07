@@ -15,6 +15,7 @@ tauri-plugin = { version = "2", features = ["build"] }
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+base64 = "0.22"
 tauri = { version = "2", features = [] }
 
 # Denied, not forbidden: the iOS plugin binding Tauri generates declares a

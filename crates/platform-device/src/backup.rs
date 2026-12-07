@@ -245,6 +245,17 @@ pub fn backup_file_name(stored: &StoredBackupKey, at: DateTime<Utc>) -> String {
     )
 }
 
+/// What an automatic backup's name starts with, before
+/// [`backup_file_name`]'s: only these are rotated in the folder, so a
+/// manual export the member saved there is never deleted.
+pub const AUTOMATIC_PREFIX: &str = "auto-";
+
+/// An automatic backup's file name: [`AUTOMATIC_PREFIX`], then a manual
+/// backup's name.
+pub fn automatic_backup_file_name(stored: &StoredBackupKey, at: DateTime<Utc>) -> String {
+    format!("{AUTOMATIC_PREFIX}{}", backup_file_name(stored, at))
+}
+
 /// Whether `text` is `length` lowercase hexadecimal digits.
 fn lower_hex(text: &str, length: usize) -> bool {
     text.len() == length
@@ -266,6 +277,8 @@ pub fn valid_set_id(id: &str) -> bool {
 /// The key id a backup's file name carries, if it is still named as the
 /// device named it.
 pub fn key_id_in_name(name: &str) -> Option<String> {
+    // An automatic backup's name is a manual one's after the prefix.
+    let name = name.strip_prefix(AUTOMATIC_PREFIX).unwrap_or(name);
     let stem = name.strip_suffix(&format!(".{BACKUP_EXTENSION}"))?;
     let mut parts = stem.split('-');
     let (Some("backup"), Some(set), Some(key), Some(_time), None) = (
@@ -629,6 +642,16 @@ mod tests {
             )
         );
         assert_eq!(key_id_in_name(&name).as_deref(), Some("0123456789abcdef"));
+        // An automatic backup's name holds its key id too, so it restores
+        // with a key the device holds.
+        let automatic = automatic_backup_file_name(&stored, at);
+        assert_eq!(automatic, format!("auto-{name}"));
+        assert_eq!(
+            key_id_in_name(&automatic).as_deref(),
+            Some("0123456789abcdef")
+        );
+        assert_eq!(key_id_in_name(&format!("auto-auto-{name}")), None);
+        assert_eq!(key_id_in_name(&format!("other-{name}")), None);
         assert_eq!(key_id_in_name("backup (1).workspace-backup"), None);
         assert_eq!(key_id_in_name("notes.txt"), None);
     }

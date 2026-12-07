@@ -17,6 +17,17 @@
 //!   a recovery key is sent with `"retry": true`, another file is picked,
 //!   or `DELETE` forgets it.
 //!
+//! - `GET /api/device/local/backup-folder`: the open workspace's automatic
+//!   backups: whether they are on, the folder's name, the last backup and
+//!   the last failure.
+//! - `POST /api/device/local/backup-folder`: after the owner check, the
+//!   system's folder picker; the folder chosen gets a backup at once, and
+//!   one each time the workspace changed and closes or the app goes to the
+//!   background, and once a day while it stays open. Refused with
+//!   `local.recovery_key_first` until the workspace has a backup key.
+//! - `DELETE /api/device/local/backup-folder`: turns automatic backups
+//!   off. The backups already in the folder stay.
+//!
 //! Every file is written by the shell, in a directory of its own that it
 //! empties after: no path ever comes from the web view. The file picked
 //! is the picker's own copy in the app's container, never the member's
@@ -51,8 +62,38 @@ pub enum Picked {
     Unavailable(String),
 }
 
+/// What the system's folder picker answered.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ChosenFolder {
+    /// The member chose a folder: the platform's bookmark to it, which the
+    /// shell never shows, and its name for display.
+    Chosen {
+        bookmark: Vec<u8>,
+        name: String,
+    },
+    Cancelled,
+    Unavailable(String),
+}
+
+/// The bookmark is never printed, only its length.
+impl std::fmt::Debug for ChosenFolder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chosen { bookmark, name } => formatter
+                .debug_struct("Chosen")
+                .field("bookmark", &format_args!("<{} bytes>", bookmark.len()))
+                .field("name", name)
+                .finish(),
+            Self::Cancelled => formatter.write_str("Cancelled"),
+            Self::Unavailable(detail) => {
+                formatter.debug_tuple("Unavailable").field(detail).finish()
+            }
+        }
+    }
+}
+
 /// The platform's file sheets: the export sheet ("Save to Files", AirDrop
-/// and the like) and the file picker.
+/// and the like), the file picker and the folder picker.
 #[async_trait]
 pub trait Files: Send + Sync {
     /// Whether the device can show them.
@@ -61,6 +102,11 @@ pub trait Files: Send + Sync {
     async fn share(&self, path: &Path) -> Shared;
     /// Asks the member to pick a backup file.
     async fn pick(&self) -> Picked;
+    /// Asks the member to choose a folder for automatic backups. A device
+    /// whose backups cannot go to a folder answers `Unavailable`.
+    async fn choose_folder(&self) -> ChosenFolder {
+        ChosenFolder::Unavailable("this device cannot back up to a folder".into())
+    }
 }
 
 /// A device without file sheets: exports and restore are refused.
@@ -82,7 +128,13 @@ impl Files for NoFiles {
 }
 
 /// The routes' names under `/api/device/local/`.
-pub(crate) const ROUTES: [&str; 4] = ["backup", "export", "recovery-key", "restore"];
+pub(crate) const ROUTES: [&str; 5] = [
+    "backup",
+    "backup-folder",
+    "export",
+    "recovery-key",
+    "restore",
+];
 
 /// What an export makes, before it is shared.
 enum Made {
@@ -116,6 +168,9 @@ impl LocalRoutes<'_> {
                 self.files.forget_picked().await;
                 crate::json_response(StatusCode::OK, &json!({}))
             }
+            ("backup-folder", Method::GET) => self.backup_folder_status().await,
+            ("backup-folder", Method::POST) => self.choose_backup_folder().await,
+            ("backup-folder", Method::DELETE) => self.stop_backups().await,
             _ => crate::plain(StatusCode::METHOD_NOT_ALLOWED),
         }
     }
@@ -257,6 +312,78 @@ impl LocalRoutes<'_> {
             Ok(recovery_key) => {
                 crate::json_response(StatusCode::OK, &json!({ "recovery_key": recovery_key }))
             }
+            Err(error) => local_problem(&error),
+        }
+    }
+
+    async fn backup_folder_status(&self) -> Response<Vec<u8>> {
+        match self.controller.backup_status().await {
+            Ok(status) => crate::json_response(StatusCode::OK, &json!({ "auto_backup": status })),
+            Err(error) => local_problem(&error),
+        }
+    }
+
+    /// Asks for the owner check, then the folder picker, and turns
+    /// automatic backups on with the folder chosen, which gets a backup at
+    /// once. Answers `{"outcome": "chosen" | "cancelled", "auto_backup"}`.
+    async fn choose_backup_folder(&self) -> Response<Vec<u8>> {
+        if !self.files.ports.available() {
+            return Self::files_unavailable();
+        }
+        let name = match self.open_name().await {
+            Ok(name) => name,
+            Err(response) => return response,
+        };
+        // As with a manual backup, the recovery key is made and shown
+        // first: an automatic backup never makes a key.
+        match self.controller.backup_key_id().await {
+            Ok(Some(_)) => {}
+            Ok(None) => return local_problem(&LocalError::RecoveryKeyFirst),
+            Err(error) => return local_problem(&error),
+        }
+        if let Err(response) = self
+            .owner_passes(
+                "Back up this local workspace automatically to a folder",
+                &name,
+            )
+            .await
+        {
+            return response;
+        }
+        let (bookmark, folder_name) = match self.files.ports.choose_folder().await {
+            ChosenFolder::Chosen { bookmark, name } => (bookmark, name),
+            ChosenFolder::Cancelled => {
+                return match self.controller.backup_status().await {
+                    Ok(status) => crate::json_response(
+                        StatusCode::OK,
+                        &json!({ "outcome": "cancelled", "auto_backup": status }),
+                    ),
+                    Err(error) => local_problem(&error),
+                }
+            }
+            ChosenFolder::Unavailable(detail) => {
+                return crate::problem(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "device.files_unavailable",
+                    &format!("the folder could not be chosen: {detail}"),
+                )
+            }
+        };
+        let folder = platform_device::auto_backup::BackupFolder::new(bookmark, &folder_name);
+        match self.controller.choose_backup_folder(folder).await {
+            Ok(status) => crate::json_response(
+                StatusCode::OK,
+                &json!({ "outcome": "chosen", "auto_backup": status }),
+            ),
+            Err(error) => local_problem(&error),
+        }
+    }
+
+    /// Turns automatic backups off; what is in the folder stays. No owner
+    /// check: nothing leaves the device.
+    async fn stop_backups(&self) -> Response<Vec<u8>> {
+        match self.controller.stop_backups().await {
+            Ok(status) => crate::json_response(StatusCode::OK, &json!({ "auto_backup": status })),
             Err(error) => local_problem(&error),
         }
     }

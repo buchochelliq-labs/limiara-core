@@ -3,14 +3,16 @@ import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {DeviceGate} from './DeviceGate';
-import {LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
-import {DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from './session';
+import {autoBackupProblem, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
+import {autoBackupFromApi, DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from './session';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
 const KEY = 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789';
-const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null};
+const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null};
 const localOpen: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'};
+const off: AutoBackupStatus = {on: false, folderName: null, lastBackupAt: null, failure: null};
+const backedUp: AutoBackupStatus = {on: true, folderName: 'Backups', lastBackupAt: '2026-12-07T09:30:00Z', failure: null};
 const notebook = {id: 'l1', name: 'Notebook', ownerName: 'Ada', createdAt: '2026-12-01T09:00:00Z', openedAt: null};
 
 function actions(overrides: Partial<BackupActions> = {}): BackupActions & {calls: string[]} {
@@ -27,6 +29,12 @@ function actions(overrides: Partial<BackupActions> = {}): BackupActions & {calls
     newRecoveryKey: vi.fn(async () => { calls.push('new_key'); return KEY; }),
     restoreBackup: vi.fn(async () => null),
     forgetPickedBackup: vi.fn(async () => undefined),
+    chooseBackupFolder: vi.fn(async () => {
+      if (!calls.includes('new_key')) throw new DeviceSessionError('local.recovery_key_first', 'make the recovery key first');
+      calls.push('folder');
+      return {outcome: 'chosen' as const, autoBackup: backedUp};
+    }),
+    stopBackups: vi.fn(async () => { calls.push('stop'); return off; }),
     ...overrides,
   };
 }
@@ -126,7 +134,73 @@ describe('a local workspace’s backups', () => {
   it('offers no export without the device’s owner check', async () => {
     await act(async () => root.render(<LocalBackups actions={actions()} canAsk={false} onDone={() => undefined} />));
     expect(button('Export a backup')?.disabled).toBe(true);
-    expect(container.textContent).toContain('Exports need this device’s owner check');
+    expect(button('Back up automatically to a folder…')?.disabled).toBe(true);
+    expect(container.textContent).toContain('Backups need this device’s owner check');
+  });
+});
+
+describe('automatic backups to a folder', () => {
+  it('makes the recovery key first, then asks for the folder once the member has kept it', async () => {
+    const device = actions();
+    const changed = vi.fn();
+    await act(async () => root.render(<LocalBackups actions={device} canAsk autoBackup={off} onAutoBackupChanged={changed} onDone={() => undefined} />));
+    expect(container.textContent).toContain('Choose a folder, such as one in iCloud Drive');
+    await click('Back up automatically to a folder…');
+    expect(device.calls).toEqual([]);
+    expect(container.textContent).toContain('write it down, then choose the folder');
+    await click('Make the recovery key');
+    expect(container.querySelector('[aria-label="Recovery key"]')?.textContent).toBe(KEY);
+    // No folder is asked for while the key is on screen.
+    expect(device.calls).toEqual(['new_key']);
+    await click('I have kept it');
+    expect(device.calls).toEqual(['new_key', 'folder']);
+    expect(container.textContent).toContain('Backed up to “Backups”. Later backups go there too.');
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
+  it('asks for no folder when the member does not make the recovery key', async () => {
+    const device = actions();
+    await act(async () => root.render(<LocalBackups actions={device} canAsk autoBackup={off} onDone={() => undefined} />));
+    await click('Back up automatically to a folder…');
+    await click('Not now');
+    expect(device.calls).toEqual([]);
+  });
+
+  it('shows where backups go, changes the folder and turns them off', async () => {
+    const device = actions({
+      chooseBackupFolder: vi.fn(async () => ({outcome: 'cancelled' as const, autoBackup: backedUp})),
+    });
+    const changed = vi.fn();
+    await act(async () => root.render(<LocalBackups actions={device} canAsk autoBackup={backedUp} onAutoBackupChanged={changed} onDone={() => undefined} />));
+    expect(container.textContent).toContain('On, to “Backups”: last backed up');
+    expect(container.textContent).toContain('The newest five backups are kept, and nothing else in the folder is touched.');
+    expect(button('Back up automatically to a folder…')).toBeUndefined();
+    await click('Change the folder…');
+    expect(container.textContent).toContain('No folder was chosen.');
+    await click('Turn automatic backups off');
+    expect(device.calls).toEqual(['stop']);
+    expect(container.textContent).toContain('Automatic backups are off. The backups already in the folder stay.');
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it('says why the last automatic backup failed, and whether they stopped', () => {
+    const failed = (code: string, stopped: boolean): AutoBackupStatus => ({...backedUp, on: !stopped, failure: {at: '2026-12-07T10:00:00Z', code, stopped}});
+    expect(autoBackupProblem(failed('backup.folder_gone', true))).toBe('Automatic backups are off: the folder “Backups” can no longer be reached. Choose a folder again in Backups.');
+    expect(autoBackupProblem(failed('backup.folder_refused', true))).toContain('refused the backup');
+    expect(autoBackupProblem(failed('backup.no_backup_key', false))).toContain('Make a new recovery key in Backups.');
+    expect(autoBackupProblem(failed('backup.failed', false))).toContain('The app tries again the next time.');
+    expect(autoBackupProblem(backedUp)).toBeUndefined();
+    expect(autoBackupProblem(null)).toBeUndefined();
+  });
+
+  it('reads the device’s answer strictly', () => {
+    expect(autoBackupFromApi({on: true, folder_name: 'Backups', last_backup_at: '2026-12-07T09:30:00Z', failure: null})).toEqual(backedUp);
+    expect(autoBackupFromApi({on: false, failure: {at: '2026-12-07T10:00:00Z', code: 'backup.folder_gone', stopped: true}}))
+      .toEqual({on: false, folderName: null, lastBackupAt: null, failure: {at: '2026-12-07T10:00:00Z', code: 'backup.folder_gone', stopped: true}});
+    // A failure without its time or code is not shown.
+    expect(autoBackupFromApi({on: 'yes', failure: {code: 'backup.failed'}})).toEqual(off);
+    expect(autoBackupFromApi(undefined)).toBeNull();
+    expect(autoBackupFromApi('on')).toBeNull();
   });
 });
 
@@ -209,6 +283,37 @@ describe('backups in the app', () => {
     expect(container.querySelector('#device-backups-title')).toBeNull();
     await act(async () => root.render(<DeviceGate key="restore" client={client(signedOut, able)}><p>workspace</p></DeviceGate>));
     expect(button('Restore from a backup')).toBeDefined();
+  });
+
+  it('shows the last automatic backup in the bar, and no reminder once they are on', async () => {
+    const able: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: true, unavailable: null};
+    await act(async () => root.render(<DeviceGate client={client({...localOpen, autoBackup: backedUp}, able)}><p>workspace</p></DeviceGate>));
+    expect(container.querySelector('.device-bar__summary')?.textContent).toMatch(/local workspace, only on this device · backed up /);
+    expect(container.textContent).not.toContain('There is no backup of this workspace');
+
+    await act(async () => root.render(<DeviceGate key="off" client={client({...localOpen, autoBackup: off}, able)}><p>workspace</p></DeviceGate>));
+    expect(container.querySelector('.device-bar__summary')?.textContent).not.toContain('backed up');
+    expect(container.textContent).toContain('There is no backup of this workspace');
+
+    const gone: AutoBackupStatus = {...off, folderName: 'Backups', failure: {at: '2026-12-07T10:00:00Z', code: 'backup.folder_gone', stopped: true}};
+    await act(async () => root.render(<DeviceGate key="gone" client={client({...localOpen, autoBackup: gone}, able)}><p>workspace</p></DeviceGate>));
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Automatic backups are off: the folder “Backups” can no longer be reached. Choose a folder again in Backups.');
+  });
+
+  it('reads the bar again once a folder is chosen', async () => {
+    const able: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: true, unavailable: null};
+    let current: DeviceStatus = {...localOpen, autoBackup: off};
+    const device = client(localOpen, able);
+    device.status = async () => current;
+    device.newRecoveryKey = async () => KEY;
+    device.chooseBackupFolder = async () => {
+      current = {...localOpen, autoBackup: backedUp};
+      return {outcome: 'chosen', autoBackup: backedUp};
+    };
+    await act(async () => root.render(<DeviceGate client={device}><p>workspace</p></DeviceGate>));
+    await click('Backups');
+    await click('Back up automatically to a folder…');
+    expect(container.querySelector('.device-bar__summary')?.textContent).toContain('backed up');
   });
 
   it('keeps the workspace open while a recovery key is on screen', async () => {

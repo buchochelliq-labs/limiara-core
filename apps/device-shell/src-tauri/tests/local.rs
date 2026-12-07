@@ -3,7 +3,7 @@
 //! deleted, every delete only after the phone's owner check passes.
 
 use async_trait::async_trait;
-use device_shell::backup::{Files, Picked, Shared};
+use device_shell::backup::{ChosenFolder, Files, Picked, Shared};
 use device_shell::local::{OwnerCheck, OwnerVerdict};
 use device_shell::{Asset, Shell};
 use http::{Request, Response};
@@ -78,7 +78,7 @@ fn shell(directory: &std::path::Path) -> Shell {
             local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
             local_keys: Arc::new(MemoryLocalKeys::default()),
             backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
-            backup_folders: Arc::new(platform_device::auto_backup::NoBackupFolders),
+            backup_folders: Arc::new(platform_device::auto_backup::DirectoryFolders),
             browser: Arc::new(NoBrowser),
             redirects: Arc::new(
                 LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
@@ -591,6 +591,10 @@ struct Sheets {
     pick: Mutex<Option<std::path::PathBuf>>,
     /// Where the picker's copies go, as iOS puts them in the app's container.
     inbox: std::path::PathBuf,
+    /// The folder the folder picker answers; `None` cancels.
+    folder: Mutex<Option<std::path::PathBuf>>,
+    /// How many times the folder picker was shown.
+    folder_asked: AtomicUsize,
 }
 
 impl Sheets {
@@ -605,6 +609,8 @@ impl Sheets {
             shared: Mutex::new(Vec::new()),
             pick: Mutex::new(None),
             inbox,
+            folder: Mutex::new(None),
+            folder_asked: AtomicUsize::new(0),
         })
     }
 
@@ -648,6 +654,29 @@ impl Files for Sheets {
             None => Picked::Cancelled,
         }
     }
+
+    async fn choose_folder(&self) -> ChosenFolder {
+        self.folder_asked.fetch_add(1, Ordering::SeqCst);
+        match self.folder.lock().expect("folder").clone() {
+            // `DirectoryFolders` reads the bookmark as the folder's path.
+            Some(folder) => ChosenFolder::Chosen {
+                bookmark: folder.to_string_lossy().into_owned().into_bytes(),
+                name: "Backups\u{202e}".into(),
+            },
+            None => ChosenFolder::Cancelled,
+        }
+    }
+}
+
+fn backups_in(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .expect("folder")
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".workspace-backup"))
+        .collect();
+    names.sort();
+    names
 }
 
 fn scratch_files(scratch: &std::path::Path) -> usize {
@@ -853,4 +882,142 @@ fn an_earlier_runs_exports_are_deleted_at_start() {
     let _shell = shell(directory.path()).with_files(Sheets::new(directory.path()), scratch.clone());
     assert!(scratch.is_dir(), "the directory, and its protection, stay");
     assert_eq!(scratch_files(&scratch), 0);
+}
+
+#[tokio::test]
+async fn automatic_backups_are_turned_on_after_the_owner_check_and_follow_the_workspace() {
+    let directory = tempfile::tempdir().expect("dir");
+    let owner = Scripted::new(OwnerVerdict::Passed);
+    let sheets = Sheets::new(directory.path());
+    let folder = directory.path().join("Backups");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("notes.txt"), "mine").expect("write");
+    let shell = shell(directory.path())
+        .with_owner_check(owner.clone())
+        .with_files(sheets.clone(), directory.path().join("scratch"));
+    let id = create(&shell, "Notebook").await;
+
+    // Off until a folder is chosen, and the bar is told so.
+    let status = json_body(&send(&shell, "GET", "/api/device/local/backup-folder", None).await);
+    assert_eq!(status["auto_backup"]["on"], false);
+    let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert_eq!(session["auto_backup"]["on"], false);
+
+    // No backup key yet: its recovery key comes first, before the owner
+    // check or the folder picker.
+    let first = send(&shell, "POST", "/api/device/local/backup-folder", None).await;
+    assert_eq!(first.status(), 409);
+    assert_eq!(json_body(&first)["code"], "local.recovery_key_first");
+    assert!(owner.asked().is_empty());
+    assert_eq!(sheets.folder_asked.load(Ordering::SeqCst), 0);
+    let key = send(&shell, "POST", "/api/device/local/recovery-key", None).await;
+    assert_eq!(key.status(), 200);
+
+    // Declined: no folder is asked for.
+    owner.answer(OwnerVerdict::Declined);
+    let declined = send(&shell, "POST", "/api/device/local/backup-folder", None).await;
+    assert_eq!(declined.status(), 403);
+    assert_eq!(sheets.folder_asked.load(Ordering::SeqCst), 0);
+    let asked = owner.asked();
+    assert_eq!(
+        asked.last().map(String::as_str),
+        Some("Back up this local workspace automatically to a folder: Notebook")
+    );
+
+    // Cancelled in the picker: still off.
+    owner.answer(OwnerVerdict::Passed);
+    let cancelled = send(&shell, "POST", "/api/device/local/backup-folder", None).await;
+    assert_eq!(cancelled.status(), 200);
+    let cancelled = json_body(&cancelled);
+    assert_eq!(cancelled["outcome"], "cancelled");
+    assert_eq!(cancelled["auto_backup"]["on"], false);
+    assert!(backups_in(&folder).is_empty());
+
+    // Chosen: backed up at once. The folder's name is shown without its
+    // invisible formatting, and the bookmark never.
+    *sheets.folder.lock().expect("folder") = Some(folder.clone());
+    let chosen = send(&shell, "POST", "/api/device/local/backup-folder", None).await;
+    assert_eq!(chosen.status(), 200, "{}", json_body(&chosen));
+    let chosen = json_body(&chosen);
+    assert_eq!(chosen["outcome"], "chosen");
+    assert_eq!(chosen["auto_backup"]["on"], true);
+    assert_eq!(chosen["auto_backup"]["folder_name"], "Backups");
+    assert!(chosen["auto_backup"]["last_backup_at"].is_string());
+    assert_eq!(chosen["auto_backup"]["failure"], Value::Null);
+    assert!(!chosen.to_string().contains(&*folder.to_string_lossy()));
+    assert_eq!(backups_in(&folder).len(), 1);
+    let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert_eq!(session["auto_backup"]["folder_name"], "Backups");
+    assert!(!session.to_string().contains(&*folder.to_string_lossy()));
+
+    // Closed unchanged: no new backup.
+    send(&shell, "DELETE", "/api/device/session", None).await;
+    shell.backups_settled().await;
+    assert_eq!(backups_in(&folder).len(), 1);
+
+    // A plugin turned off is a change: closing backs it up.
+    let opened = send(&shell, "POST", &format!("/api/device/local/{id}"), None).await;
+    assert_eq!(opened.status(), 200);
+    let plugins = json_body(&send(&shell, "GET", "/api/device/local/plugins", None).await);
+    let plugin = plugins["plugins"]
+        .as_array()
+        // The last one: nothing installed before it depends on it.
+        .and_then(|plugins| {
+            plugins
+                .iter()
+                .rev()
+                .find(|plugin| plugin["enabled"] == true)
+        })
+        .and_then(|plugin| plugin["id"].as_str())
+        .expect("an enabled plugin")
+        .to_owned();
+    let changed = send(
+        &shell,
+        "PUT",
+        "/api/device/local/plugins",
+        Some(json!({"enabled": {plugin: false}})),
+    )
+    .await;
+    assert_eq!(changed.status(), 200, "{}", json_body(&changed));
+    shell.backups_settled().await;
+    // Not a day old yet: the change waits for the close.
+    assert_eq!(backups_in(&folder).len(), 1);
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    send(&shell, "DELETE", "/api/device/session", None).await;
+    shell.backups_settled().await;
+    assert_eq!(backups_in(&folder).len(), 2);
+
+    // Turned off: no owner check, and the backups stay.
+    send(&shell, "POST", &format!("/api/device/local/{id}"), None).await;
+    let asked = owner.asked().len();
+    let stopped = send(&shell, "DELETE", "/api/device/local/backup-folder", None).await;
+    assert_eq!(stopped.status(), 200);
+    assert_eq!(json_body(&stopped)["auto_backup"]["on"], false);
+    assert_eq!(owner.asked().len(), asked);
+    assert_eq!(backups_in(&folder).len(), 2);
+    assert!(folder.join("notes.txt").exists());
+
+    // Closed, there is no workspace to set up, and nothing is asked.
+    send(&shell, "DELETE", "/api/device/session", None).await;
+    shell.backups_settled().await;
+    for method in ["GET", "POST", "DELETE"] {
+        let closed = send(&shell, method, "/api/device/local/backup-folder", None).await;
+        assert_eq!(closed.status(), 409, "{method}");
+        assert_eq!(json_body(&closed)["code"], "local.not_open");
+    }
+    assert_eq!(owner.asked().len(), asked);
+    let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert!(session.get("auto_backup").is_none(), "{session}");
+}
+
+#[tokio::test]
+async fn a_folder_cannot_be_chosen_without_file_sheets() {
+    let directory = tempfile::tempdir().expect("dir");
+    let owner = Scripted::new(OwnerVerdict::Passed);
+    let shell = shell(directory.path()).with_owner_check(owner.clone());
+    create(&shell, "Notebook").await;
+    let refused = send(&shell, "POST", "/api/device/local/backup-folder", None).await;
+    assert_eq!(refused.status(), 503);
+    assert_eq!(json_body(&refused)["code"], "device.files_unavailable");
+    assert!(owner.asked().is_empty());
 }

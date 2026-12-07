@@ -183,10 +183,13 @@ pub fn due(trigger: BackupTrigger, auto: &AutoBackup, changed: bool, now: DateTi
     }
 }
 
-/// A backup's file name, parsed: its set, and the time it was made as
-/// written in the name.
+/// An automatic backup's file name, parsed: its set, and the time it was
+/// made as written in the name. A manual export's name, without
+/// [`crate::backup::AUTOMATIC_PREFIX`], is not one.
 fn parse_name(name: &str) -> Option<(&str, &str)> {
-    let stem = name.strip_suffix(&format!(".{}", crate::backup::BACKUP_EXTENSION))?;
+    let stem = name
+        .strip_prefix(crate::backup::AUTOMATIC_PREFIX)?
+        .strip_suffix(&format!(".{}", crate::backup::BACKUP_EXTENSION))?;
     let mut parts = stem.split('-');
     let (Some("backup"), Some(set), Some(key), Some(time), None) = (
         parts.next(),
@@ -207,7 +210,8 @@ fn parse_name(name: &str) -> Option<(&str, &str)> {
 /// of `set` beyond the newest [`KEEP`], counting `newest` itself, and
 /// partial copies of the set's backups that an earlier write left behind.
 /// Nothing when `newest` is not among them, never `newest`, and never a
-/// file this device did not name for `set`.
+/// file this device did not name for `set` as an automatic backup: a
+/// manual export saved in the folder stays.
 ///
 /// `newest` is always kept, even when backups named later than it are
 /// there: the device's clock went back, or another device restored the
@@ -437,7 +441,7 @@ mod tests {
     }
 
     fn name(set: &str, time: &str) -> String {
-        format!("backup-{set}-0123456789abcdef-{time}.workspace-backup")
+        format!("auto-backup-{set}-0123456789abcdef-{time}.workspace-backup")
     }
 
     #[test]
@@ -505,7 +509,12 @@ mod tests {
             stale.clone(),
             format!("{}.partial", name("ffffffff", "20200101T000000000Z")),
             name(set, "not-a-time"),
-            "backup-0a1b2c3d-0123456789abcdef-20200101T000000000Z.workspace-backup.zip".into(),
+            "auto-backup-0a1b2c3d-0123456789abcdef-20200101T000000000Z.workspace-backup.zip".into(),
+            // The member's own exports of this set, older than any: kept.
+            "backup-0a1b2c3d-0123456789abcdef-20200101T000000000Z.workspace-backup".into(),
+            "backup-0a1b2c3d-0123456789abcdef-20200101T000000000Z.workspace-backup.partial".into(),
+            "auto-auto-backup-0a1b2c3d-0123456789abcdef-20200101T000000000Z.workspace-backup"
+                .into(),
         ]);
         let mut deleted = superseded(&names, set, &newest);
         deleted.sort();

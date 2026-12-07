@@ -40,5 +40,8 @@
 
 .device-bar__backups { flex-basis: 100%; display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-raised); }
 .device-bar__backups h2 { margin: 0; font-size: 1rem; }
+.device-bar__auto-backup { display: grid; gap: var(--space-1); }
+.device-bar__auto-backup h3 { margin: 0; font-size: 0.95rem; }
+.device-bar__auto-backup p { margin: 0; }
 .device-backup__key code { display: inline-block; padding: var(--space-1) var(--space-2); font-size: 1.1rem; letter-spacing: 0.05em; user-select: all; overflow-wrap: anywhere; }
 .device-gate__restore { display: grid; gap: var(--space-2); margin-top: var(--space-3); justify-items: start; }
