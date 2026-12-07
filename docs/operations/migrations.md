@@ -30,38 +30,59 @@ and exits before the migration owner applies SQL. It never blanket-grants over
 existing plugin objects, so deliberate plugin table and function ACLs survive
 credential rotation.
 
-## What a plugin migration may not do
+## Extensions and what a plugin migration may not do
 
-Only the platform's own migrations may create, alter or drop PostgreSQL
-extensions, so a plugin can never install database code. The core's first
-migration creates `pgcrypto`. The runner refuses a plugin migration in two
-steps, and applies nothing of it when either refuses:
+Only the bootstrap role installs, updates or removes PostgreSQL extensions, so
+a plugin can never install database code. The `provision-db-roles` service
+runs as the bootstrap superuser before every `migrate` run. It installs
+`pgcrypto`, the one extension the core needs, and the database guard
+described below. When a future core version needs another extension, it is
+added to `infra/postgres/init/010_roles.sql.tmpl`, not to a migration.
 
-1. Before applying it, the runner reads the file with
-   `infra/postgres/check-plugin-migration.awk` and refuses it with
-   `plugin_migration_refused`, naming each line, when it holds any of these:
-   - a `CREATE EXTENSION`, `ALTER EXTENSION` or `DROP EXTENSION` statement;
-   - transaction control: `BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`,
-     `ABORT`, `SAVEPOINT`, `RELEASE` or `PREPARE TRANSACTION`. Each
-     migration is applied in one transaction with its ledger row, so a
-     statement that ended that transaction would commit part of it;
-   - a psql meta-command, which is a backslash outside a string.
+The guard is two event triggers, `platform_refuse_extension_changes` and
+`platform_refuse_extension_drops`. They refuse `CREATE EXTENSION`,
+`ALTER EXTENSION` and `DROP EXTENSION` from any session whose login role is
+not a superuser, whatever runs the statement: a migration, a `DO` block, SQL
+built at run time, or a runtime role. The statement fails with
+`extension changes are refused` and its transaction rolls back.
+`CREATE EXTENSION IF NOT EXISTS` passes when the extension is already
+installed, which is what the core's first migration runs.
 
-   The check reads SQL tokens, so it ignores letter case, spacing, line
-   breaks and comments. It does not match words inside comments, quoted
-   strings or quoted identifiers. It does read the bodies of functions and
-   `DO` blocks, so an extension statement in one is refused too.
-2. Inside the migration's transaction, the runner compares the installed
-   extensions before and after: their names, versions, configuration
-   tables and member objects. If anything changed, it raises
-   `plugin_migration_refused` and the transaction rolls back. This also
-   covers statements built at run time, which the file check cannot read.
+The guard's function lives in the `platform_guard` schema, which belongs to
+the bootstrap role, so the roles it refuses cannot replace it. Only a
+superuser can alter or drop an event trigger, or set
+`session_replication_role`, which would turn the triggers off.
 
-`bash scripts/check-plugin-migrations.sh` runs the same file check over
-every plugin migration in the checkout. CI runs it from
+The runner also reads each plugin migration before applying it
+(`infra/postgres/check-plugin-migration.awk`). It refuses the migration with
+`plugin_migration_refused`, naming each line, when it holds any of these:
+
+- an extension statement;
+- transaction control: `BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`,
+  `ABORT`, `SAVEPOINT`, `RELEASE` or `PREPARE TRANSACTION`. Each migration is
+  applied in one transaction with its ledger row, so a statement that ended
+  that transaction would commit part of it without that row;
+- `LOAD`;
+- a psql meta-command.
+
+The check reads SQL tokens, so it ignores letter case, spacing, line breaks
+and comments. It does not match words inside comments, quoted strings or
+quoted identifiers. It does read the bodies of functions and `DO` blocks.
+This check gives an early answer that names the line; it is not the
+boundary. The guard enforces extensions in the database. A plugin migration
+reaches the server as one command string that psql sends without reading it
+for meta-commands, so a backslash command in one is a syntax error.
+
+`bash scripts/check-plugin-migrations.sh` runs the same file check over every
+plugin migration in the checkout. CI runs it from
 `scripts/test-plugin-migration-check.sh`, which also tests the check against
-its fixtures with the system's awk and with BusyBox's. BusyBox's awk is the
-one the migration image runs.
+its fixtures, both with the system's awk and with BusyBox's, the awk the
+migration image runs. `scripts/test-postgres-migrations.sh` tests the runner
+and the guard against a database.
+
+Plugin migrations still run as `platform_migrator`, which owns the database
+and the migration ledger. Running them as a role that owns neither is a
+follow-up ([#348](https://github.com/buchochelliq-labs/limiara-core/issues/348)).
 
 ## Tenant-RLS assurance rollout
 

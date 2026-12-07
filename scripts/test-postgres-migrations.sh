@@ -92,8 +92,9 @@ grep -q "failed to apply test.failure/0001_failure.sql" <<<"$failure_output"
 "${psql_bootstrap[@]}" --command="SELECT to_regclass('public.failed_migration_probe') IS NULL" | grep -qx t
 "${psql_bootstrap[@]}" --command="SELECT count(*) FROM plugin_migration_ledger WHERE plugin_id = 'test.failure'" | grep -qx 0
 
-# A plugin migration may not create, alter or drop an extension (#337). The
-# runner refuses one that names the statement before applying anything...
+# Only the bootstrap role may create, alter or drop an extension (#337). The
+# runner refuses a plugin migration that names the statement before applying
+# anything...
 mkdir -p "$fixture_root/extension/crates/platform-db" "$fixture_root/extension/plugins/extension/migrations"
 cp -R crates/platform-db/migrations "$fixture_root/extension/crates/platform-db/"
 printf 'id = "test.extension"\n' > "$fixture_root/extension/plugins/extension/plugin.toml"
@@ -111,8 +112,8 @@ grep -q "0001_extension.sql:2: CREATE EXTENSION is not allowed in a plugin migra
 if grep -q "applying migration: test.extension/" <<<"$extension_output"; then exit 1; fi
 "${psql_bootstrap[@]}" --command="SELECT to_regclass('public.extension_migration_probe') IS NULL AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = 'citext')" | grep -qx t
 
-# ...and, inside the migration's transaction, one that changes the installed
-# extensions however it was written: here SQL built at run time.
+# ...and the database refuses one built at run time, which no reading of the
+# file can find, so the whole migration rolls back.
 printf 'CREATE TABLE extension_migration_probe (id integer);\nDO $$ BEGIN EXECUTE %s || %s; END $$;\n' "'CREATE EXT'" "'ENSION citext'" > "$fixture_root/extension/plugins/extension/migrations/0001_extension.sql"
 set +e
 extension_output=$("${docker_path_env[@]}" "${compose[@]}" run --rm --no-deps \
@@ -122,10 +123,24 @@ extension_output=$("${docker_path_env[@]}" "${compose[@]}" run --rm --no-deps \
 extension_status=$?
 set -e
 [[ $extension_status -ne 0 ]]
-grep -q "plugin_migration_refused: the migration changed the installed extensions" <<<"$extension_output"
+grep -q "extension changes are refused: only the bootstrap role may create, alter or drop extensions" <<<"$extension_output"
 grep -q "failed to apply test.extension/0001_extension.sql" <<<"$extension_output"
 "${psql_bootstrap[@]}" --command="SELECT to_regclass('public.extension_migration_probe') IS NULL AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = 'citext')" | grep -qx t
 "${psql_bootstrap[@]}" --command="SELECT count(*) FROM plugin_migration_ledger WHERE plugin_id = 'test.extension'" | grep -qx 0
+
+# The migration role itself cannot change extensions or remove the guard;
+# the bootstrap role can install one.
+psql_migrator=("${compose[@]}" exec --no-TTY --env PGPASSWORD="${PLATFORM_MIGRATOR_PASSWORD:-platform_migrator}" postgres psql --host 127.0.0.1 --username platform_migrator --dbname platform --set=ON_ERROR_STOP=1 --tuples-only --no-align)
+"${psql_migrator[@]}" --command="SELECT 1" | grep -qx 1
+for statement in "CREATE EXTENSION citext" "DROP EXTENSION pgcrypto" \
+  "DROP FUNCTION platform_guard.refuse_extension_changes() CASCADE" \
+  "SET session_replication_role = replica"; do
+  if "${psql_migrator[@]}" --command="$statement" >/dev/null 2>&1; then
+    printf 'platform_migrator could run: %s\n' "$statement" >&2
+    exit 1
+  fi
+done
+"${psql_bootstrap[@]}" --command="CREATE EXTENSION citext; DROP EXTENSION citext" >/dev/null
 
 # Existing PostgreSQL volumes do not replay image entrypoint scripts. Recreate
 # the pre-0009 state without platform_worker, then prove the Compose one-shot

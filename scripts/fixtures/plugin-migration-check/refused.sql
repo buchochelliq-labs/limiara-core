@@ -27,3 +27,9 @@ ABORT;
 PREPARE TRANSACTION 'x';
 \! id
 SELECT 1; \set ON_ERROR_STOP off
+SELECT $é$ ' $é$;
+COMMIT;
+SELECT 1$$ ' $$;
+CREATE EXTENSION after_a_number;
+LOAD 'plugins/x';
+-- '

@@ -5,14 +5,21 @@
 # Prints one `FILE:LINE: ...` line for each refused statement and exits 1
 # when it finds one. A plugin migration may not:
 #
-# - create, alter or drop an extension. Only the platform's own migrations
-#   may install database code (#337);
+# - create, alter or drop an extension. Only the bootstrap role may install
+#   database code (#337);
 # - end, roll back or restart the transaction the runner applies it in
 #   (BEGIN, START, COMMIT, END, ROLLBACK, ABORT, SAVEPOINT, RELEASE,
-#   PREPARE TRANSACTION), which would commit part of it before the
-#   runner's own checks, or apply it without its ledger row;
-# - hold a psql meta-command (a backslash outside a string), which could
-#   run a shell, read another file or turn off ON_ERROR_STOP.
+#   PREPARE TRANSACTION), which would commit part of it without its ledger
+#   row;
+# - LOAD a shared library;
+# - hold a psql meta-command (a backslash outside a string).
+#
+# This check is the early, readable answer, not the boundary. The database
+# itself refuses extension changes from every role but the bootstrap
+# superuser (the event trigger in init/010_roles.sql.tmpl), and the runner
+# sends a plugin migration to the server as one command string, which psql
+# does not read for meta-commands (run-migrations.sh). A tokenizer can be
+# fooled by SQL it reads differently from PostgreSQL, and those two cannot.
 #
 # The words are matched as SQL tokens: in any letter case, across spaces,
 # newlines and comments, and not inside a comment, a quoted string or a
@@ -21,13 +28,9 @@
 # statement in one is refused (their BEGIN and END are PL/pgSQL blocks, not
 # transactions). Every file is read twice, once with standard strings and
 # once with backslash escapes in all strings (as `standard_conforming_strings
-# = off` would read them), and a statement either reading finds is refused,
-# so a quote cannot hide one.
-#
-# This is the static half of the check. The migration runner also refuses
-# a plugin migration that changes the installed extensions however it was
-# written (run-migrations.sh), since SQL built at run time cannot be read
-# here. Plain POSIX awk: it runs in the migration image's BusyBox.
+# = off` would read them), and a statement either reading finds is refused.
+# Plain POSIX awk, read byte by byte (LC_ALL=C): it runs in the migration
+# image's BusyBox.
 
 function emit(token, line, first) {
   tokens++
@@ -50,7 +53,10 @@ function lex(sql, line, backslashes, top,    size, i, c, pair, word, word_line, 
   while (i <= size) {
     c = substr(sql, i, 1)
     if (state == "code") {
-      if (c ~ /[A-Za-z0-9_]/ || (c == "$" && word != "")) {
+      # Identifiers may hold any byte above ASCII and, after their first
+      # character, a dollar sign; a number ends at one, as `1$$` is a
+      # number and a dollar quote.
+      if (c ~ /[A-Za-z0-9_\200-\377]/ || (c == "$" && word != "" && word !~ /^[0-9]/)) {
         if (word == "") word_line = line
         word = word c
         i++
@@ -71,7 +77,7 @@ function lex(sql, line, backslashes, top,    size, i, c, pair, word, word_line, 
       if (c == "\"") { state = "identifier"; i++; continue }
       if (c == "$") {
         rest = substr(sql, i)
-        if (match(rest, /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/)) {
+        if (match(rest, /^\$([A-Za-z_\200-\377][A-Za-z0-9_\200-\377]*)?\$/)) {
           tag_length = RLENGTH
           opening = substr(rest, 1, tag_length)
           close_at = index(substr(rest, tag_length + 1), opening)
@@ -171,6 +177,8 @@ function check(file, sql,    reading, i, word, next_word) {
         refuse(file, token_line[i], "a psql meta-command is not allowed in a plugin migration")
       else if (token_first[i] && (word == "BEGIN" || word == "START" || word == "COMMIT" || word == "END" || word == "ROLLBACK" || word == "ABORT" || word == "SAVEPOINT" || word == "RELEASE" || (word == "PREPARE" && next_word == "TRANSACTION")))
         refuse(file, token_line[i], word " is not allowed in a plugin migration: the runner applies each one in a single transaction")
+      else if (token_first[i] && word == "LOAD")
+        refuse(file, token_line[i], "LOAD is not allowed in a plugin migration")
     }
   }
 }

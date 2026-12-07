@@ -22,3 +22,6 @@ scripts/fixtures/plugin-migration-check/refused.sql:26: ABORT is not allowed in 
 scripts/fixtures/plugin-migration-check/refused.sql:27: PREPARE is not allowed in a plugin migration: the runner applies each one in a single transaction
 scripts/fixtures/plugin-migration-check/refused.sql:28: a psql meta-command is not allowed in a plugin migration
 scripts/fixtures/plugin-migration-check/refused.sql:29: a psql meta-command is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:31: COMMIT is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:33: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:34: LOAD is not allowed in a plugin migration

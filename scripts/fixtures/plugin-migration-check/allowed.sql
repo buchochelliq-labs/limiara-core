@@ -17,3 +17,6 @@ SELECT CASE WHEN true THEN 1 ELSE 0 END;
 PREPARE probe AS SELECT 1;
 SELECT 'C:\path', E'\\';
 CREATE TABLE commits (begin_at timestamptz, "end" int);
+SELECT $é$ it's text $é$;
+SELECT café$x FROM t;
+SELECT 1 AS load;

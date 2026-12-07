@@ -2,10 +2,10 @@
 # Refuses extension statements, transaction control and psql meta-commands
 # (infra/postgres/check-plugin-migration.awk) in every plugin migration of the
 # checkout (or of the tree given as the first argument). The platform's own
-# migrations under crates/platform-db/migrations may create extensions and
-# are not read. The migration runner applies the same check, and refuses a
-# plugin migration that changes the installed extensions however it is
-# written (infra/postgres/run-migrations.sh).
+# migrations under crates/platform-db/migrations
+# are not read. The migration runner applies the same check; the database
+# itself refuses extension changes from every role but the bootstrap
+# superuser (infra/postgres/init/010_roles.sql.tmpl).
 set -Eeuo pipefail
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
