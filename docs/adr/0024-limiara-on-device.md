@@ -1179,6 +1179,82 @@ backups need the same recovery key.
   with no backup waiting, and `local.recovery_key_first` means the
   workspace's recovery key must be made before its first backup.
 
+### Slice 3, part 1 as built: the controller
+
+Automatic backups are decided and written in `platform-device`. The
+folder picker, the bookmark, the background trigger and the bar's status
+follow in the shell and the web app.
+
+- **The folder** is kept in the workspace's entry in the keychain list,
+  as `auto_backup`: the platform's bookmark (base64), the folder's name
+  for display, when the last backup was completed, and why the last
+  attempt failed.
+  - It never goes into a backup's manifest.
+  - A restored workspace starts without one, whatever its manifest
+    says.
+  - The bookmark is never printed or shown.
+- **Turning backups on** (`choose_backup_folder`) is refused with
+  `local.recovery_key_first` until the workspace has a backup key, and
+  backs up at once. An automatic backup never makes a key, since its
+  recovery key would never be shown.
+- **When a backup is due.** A change is whatever the shell reports after
+  a write through the bridge, or a plugin turned on or off. A workspace
+  also counts as changed when:
+  - it was never backed up;
+  - its last attempt failed;
+  - its entry is marked `pending`. The mark is set when the app shuts
+    down with a change not yet backed up, and while a backup is on its
+    way to the folder, so a quit or a crash in between leaves it to be
+    made again.
+
+  | Trigger | Backs up when |
+  | --- | --- |
+  | The folder is chosen | always |
+  | The workspace closes | it changed |
+  | The app goes to the background | it changed |
+  | A change while it stays open | it changed, the last backup is a day old, and no attempt failed in the last hour |
+
+- **Writing.**
+  - The backup is made in a directory of its own under the app's
+    temporary directory, which is deleted afterwards. Whatever a backup
+    cut short left there is deleted at the next launch.
+  - Only the copy is made while the workspace is held. The folder is
+    written afterwards, one backup at a time, and each step may take at
+    most two minutes. A slow provider therefore never holds the
+    workspace, a lock of the phone or a delete.
+  - Closing returns once the copy is made and the workspace is closed.
+    The folder is written in a task of its own. At shut-down such a task
+    gets ten seconds before it is stopped, and its backup is still
+    marked `pending`.
+  - The platform's `BackupFolders` copies it into the folder as
+    `<name>.partial` and renames it once complete. It answers the
+    folder's file names, and a refreshed bookmark when the old one was
+    stale.
+  - The controller then deletes the set's backups beyond the newest
+    five, and partial copies of the set's backups that an earlier write
+    left behind. It deletes only names it could have written for that
+    set: `backup-<set>-<key id>-<time>.workspace-backup`, with or without
+    `.partial`.
+  - The backup just written is always kept, even when the folder holds
+    backups named later than it. That happens when the device's clock went
+    back, or another device that restored the workspace backs up to the
+    same folder. A restored workspace continues the set, so two such
+    devices share one set of five.
+- **Failures.**
+
+  | Code | Meaning | Backups |
+  | --- | --- | --- |
+  | `backup.folder_gone` | The folder can no longer be reached. | Turned off |
+  | `backup.folder_refused` | The folder refused the write. | Turned off |
+  | `backup.no_backup_key` | The workspace has no backup key. | Stay on |
+  | `backup.failed` | Anything else, such as a full device or a locked phone. | Stay on, and the next trigger tries again |
+
+  A failure is kept until a backup succeeds or a folder is chosen again.
+  It never holds a close.
+- **An older app** reads the list and ignores `auto_backup`, but drops it
+  the next time it saves the list. Going back to an older app therefore
+  turns automatic backups off; the backups already made stay.
+
 ## Tiered storage (2026-12-06)
 
 Proposed, to be built after the backup slices above: #330 is the object

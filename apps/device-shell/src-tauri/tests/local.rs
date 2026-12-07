@@ -78,6 +78,7 @@ fn shell(directory: &std::path::Path) -> Shell {
             local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
             local_keys: Arc::new(MemoryLocalKeys::default()),
             backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+            backup_folders: Arc::new(platform_device::auto_backup::NoBackupFolders),
             browser: Arc::new(NoBrowser),
             redirects: Arc::new(
                 LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
