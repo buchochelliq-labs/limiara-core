@@ -420,6 +420,12 @@ fn json_value(value: Option<&Json>, field_type: FieldType) -> Value {
                 Value::Multi(items)
             }
         }
+        // An address reads as its one-line text (ADR 0041), so CONTAINS,
+        // BEGINS and ISBLANK take it.
+        FieldType::Address => match crate::address::text(value) {
+            line if line.is_empty() => Value::Null,
+            line => Value::Text(line),
+        },
         _ => value
             .as_str()
             .map_or(Value::Null, |text| Value::Text(text.to_owned())),

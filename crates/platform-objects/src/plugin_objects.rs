@@ -1091,7 +1091,7 @@ fn field_update(
         update.indexed = Some(declared.indexed);
         changed = true;
     }
-    let searchable = declared.searchable && declared.field_type.is_textual();
+    let searchable = declared.searchable && declared.field_type.may_be_searchable();
     if searchable != existing.searchable {
         update.searchable = Some(declared.searchable);
         changed = true;

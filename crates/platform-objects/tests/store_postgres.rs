@@ -414,6 +414,50 @@ async fn postgres_store_adds_extension_fields_to_host_objects() {
 
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_keeps_addresses() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Addresses')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::addresses::run(store, tenant).await;
+
+    // Events and audit name the address field, never its parts or
+    // coordinates (ADR 0041; ADR 0015 §5).
+    let named: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox WHERE tenant_id = $1 \
+         AND event_type = 'platform.objects.record-updated.v1' \
+         AND envelope->'payload'->'changed_fields' ? 'custom:home'",
+    )
+    .bind(tenant)
+    .fetch_one(&migrator)
+    .await
+    .expect("events");
+    assert!(named >= 2, "updates name the field");
+    for query in [
+        "SELECT envelope::text FROM outbox WHERE tenant_id = $1",
+        "SELECT to_jsonb(audit_log)::text FROM audit_log WHERE tenant_id = $1",
+    ] {
+        let rows: Vec<String> = sqlx::query_scalar(query)
+            .bind(tenant)
+            .fetch_all(&migrator)
+            .await
+            .expect("rows");
+        assert!(!rows.is_empty(), "{query}");
+        for row in &rows {
+            for text in conformance::addresses::PART_TEXTS {
+                assert!(!row.contains(text), "{text} in {row}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_store_keeps_text_lists() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;

@@ -364,6 +364,8 @@ pub enum ObjectFieldType {
     RelatedTo,
     /// Free-form tags (ADR 0035 G7).
     TextList,
+    /// A postal address with optional coordinates (ADR 0041).
+    Address,
 }
 
 impl ObjectFieldType {
@@ -386,7 +388,14 @@ impl ObjectFieldType {
             Self::Lookup => "lookup",
             Self::RelatedTo => "related_to",
             Self::TextList => "text_list",
+            Self::Address => "address",
         }
+    }
+
+    /// Whether a field of the type may feed full-text search: text, and
+    /// an address through its lines (ADR 0041).
+    pub fn may_be_searchable(self) -> bool {
+        self.is_textual() || self == Self::Address
     }
 
     fn is_picklist(self) -> bool {
@@ -1023,6 +1032,8 @@ fn preset_fits(field: &ObjectFieldDecl, value: &Value) -> bool {
         }),
         // A record id belongs to one workspace; a manifest cannot know it.
         ObjectFieldType::Lookup | ObjectFieldType::RelatedTo => false,
+        // An address is a record's own data, never a preset (ADR 0041).
+        ObjectFieldType::Address => false,
     }
 }
 
@@ -1095,8 +1106,8 @@ fn validate_field(
     if field.unique && !kind.may_be_unique() {
         return Err("only text, email, phone, URL and number fields can be unique");
     }
-    if field.searchable && !kind.is_textual() {
-        return Err("only text fields can be searchable");
+    if field.searchable && !kind.may_be_searchable() {
+        return Err("only text and address fields can be searchable");
     }
     if kind.is_picklist() {
         if field.options.is_empty() || field.options.len() > MAX_PLUGIN_FIELD_OPTIONS {

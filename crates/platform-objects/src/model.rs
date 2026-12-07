@@ -117,10 +117,14 @@ pub enum FieldType {
     /// Free-form tags (ADR 0035 G7): up to 50 distinct values of up to 80
     /// characters, compared without case.
     TextList,
+    /// A postal address (ADR 0041): street lines, locality, region,
+    /// postcode, an ISO 3166-1 alpha-2 country and optional coordinates,
+    /// stored as one object and indexed per part.
+    Address,
 }
 
 impl FieldType {
-    pub const ALL: [FieldType; 19] = [
+    pub const ALL: [FieldType; 20] = [
         Self::Text,
         Self::LongText,
         Self::Email,
@@ -140,6 +144,7 @@ impl FieldType {
         Self::Rollup,
         Self::RelatedTo,
         Self::TextList,
+        Self::Address,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -163,6 +168,7 @@ impl FieldType {
             Self::Rollup => "rollup",
             Self::RelatedTo => "related_to",
             Self::TextList => "text_list",
+            Self::Address => "address",
         }
     }
 
@@ -204,9 +210,19 @@ impl FieldType {
     }
 
     /// Picklists are always indexed, as Salesforce filters on them by
-    /// default, and so are text lists, per value (ADR 0035 G7).
+    /// default, and so are text lists, per value (ADR 0035 G7), and
+    /// addresses, per part (ADR 0041).
     pub fn always_indexed(self) -> bool {
-        matches!(self, Self::Picklist | Self::MultiPicklist | Self::TextList)
+        matches!(
+            self,
+            Self::Picklist | Self::MultiPicklist | Self::TextList | Self::Address
+        )
+    }
+
+    /// Whether the field's text may feed full-text search: the textual
+    /// types, and addresses through their lines (ADR 0041).
+    pub fn may_be_searchable(self) -> bool {
+        self.is_textual() || self == Self::Address
     }
 }
 

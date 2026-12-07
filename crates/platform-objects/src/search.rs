@@ -76,11 +76,23 @@ pub fn search_terms(
     for field in object.fields.iter().filter(|field| {
         field.is_active()
             && field.searchable
-            && field.field_type.is_textual()
+            && field.field_type.may_be_searchable()
             && field.read_permission.is_none()
     }) {
-        let Some(text) = values.get(&field.api_name).and_then(Value::as_str) else {
+        let Some(value) = values.get(&field.api_name) else {
             continue;
+        };
+        // An address is searched by its text, its coordinates left out
+        // (ADR 0041).
+        let address;
+        let text = if field.field_type == FieldType::Address {
+            address = crate::address::text(value);
+            address.as_str()
+        } else {
+            let Some(text) = value.as_str() else {
+                continue;
+            };
+            text
         };
         for term in tokens(text) {
             add(term, FIELD_WEIGHT, &mut order);

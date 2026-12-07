@@ -713,6 +713,8 @@ pub fn normalise(field: &FieldDefinition, value: &Value) -> Result<Option<Value>
             Ok(Some(Value::Array(ordered)))
         }
         FieldType::TextList => text_list(field, value),
+        FieldType::Address => crate::address::normalise(value)
+            .map_err(|error| issue(field, error.code(), error.detail())),
         FieldType::Lookup | FieldType::MasterDetail | FieldType::RelatedTo => {
             let text = value
                 .as_str()
@@ -1031,6 +1033,11 @@ pub fn index_values(field: &FieldDefinition, value: &Value) -> Vec<IndexValue> {
             .filter_map(Value::as_str)
             .map(|item| IndexValue::Text(name_key(item)))
             .collect(),
+        // One row per indexed part, under the part's name (ADR 0041).
+        (FieldType::Address, Value::Object(_)) => crate::address::index_keys(value)
+            .into_iter()
+            .map(IndexValue::Text)
+            .collect(),
         (FieldType::Picklist, Value::String(text)) => vec![IndexValue::Text(text.clone())],
         (kind, Value::String(text)) if kind.is_textual() => vec![IndexValue::Text(name_key(text))],
         (kind, Value::Number(number)) if kind.is_numeric() => number
@@ -1074,6 +1081,14 @@ pub fn filter_value(field: &FieldDefinition, raw: &str) -> Result<IndexValue, Va
             .map_err(|_| issue(field, "records.filter_value", "filter with a number"))?,
         FieldType::MultiPicklist | FieldType::TextList => {
             Value::Array(vec![Value::String(raw.to_owned())])
+        }
+        // A part is filtered through the query language (ADR 0041).
+        FieldType::Address => {
+            return Err(issue(
+                field,
+                "records.filter_value",
+                "filter an address on one of its parts with a query, such as WHERE field.locality = 'Paris'",
+            ))
         }
         _ => Value::String(raw.to_owned()),
     };
