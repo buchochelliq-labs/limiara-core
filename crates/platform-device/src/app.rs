@@ -739,6 +739,8 @@ pub struct Controller {
     energy_wanted: std::sync::atomic::AtomicBool,
     /// A share started after a sync is still running.
     energy_running: std::sync::atomic::AtomicBool,
+    /// How many shares run in tasks of their own.
+    energy_tasks: watch::Sender<usize>,
 }
 
 /// What sharing the battery summaries did since the workspace opened: kept
@@ -887,6 +889,7 @@ impl Controller {
             energy_runtime: Mutex::new(EnergyRuntime::default()),
             energy_wanted: std::sync::atomic::AtomicBool::new(false),
             energy_running: std::sync::atomic::AtomicBool::new(false),
+            energy_tasks: watch::channel(0).0,
             sync_gate: watch::channel(true).0,
             metered: std::sync::atomic::AtomicBool::new(false),
             sync_on_mobile_data: std::sync::atomic::AtomicBool::new(true),
@@ -1743,13 +1746,16 @@ impl Controller {
     }
 
     /// Turns sharing the battery summaries with the open workspace on or
-    /// off, keeps the choice with the stored session, and acts on it now:
-    /// on sends the days the server lacks; off stops sending at once and
-    /// asks the server to delete what this device sent. Offline, the
-    /// deletion stays pending, stored, and is asked again after later
-    /// syncs until the server confirms it.
+    /// off, keeps the choice with the stored session, and answers with it
+    /// at once. A change is acted on in a task of its own: on sends the
+    /// days the server lacks; off stops sending at once and asks the
+    /// server to delete what this device sent. Asking for the setting it
+    /// already has starts nothing, except off with a deletion still
+    /// pending, which asks for it again. Offline, the deletion stays
+    /// pending, stored, and is asked again after later syncs until the
+    /// server confirms it.
     pub async fn set_energy_sharing(
-        &self,
+        self: &Arc<Self>,
         on: bool,
     ) -> Result<EnergySharingStatus, EnergySharingError> {
         if self.energy_days.get().is_none() {
@@ -1758,12 +1764,13 @@ impl Controller {
         let Some(sink) = self.open_sink().await else {
             return Err(EnergySharingError::SignedOut);
         };
-        {
+        let act = {
             let mut stored = sink.stored.lock().await;
             if sink.closed.load(Ordering::SeqCst) {
                 return Err(EnergySharingError::SignedOut);
             }
-            if stored.energy.on != on {
+            let changed = stored.energy.on != on;
+            if changed {
                 let mut energy = stored.energy.clone();
                 energy.on = on;
                 if !on {
@@ -1781,9 +1788,37 @@ impl Controller {
                 stored.energy.on || stored.energy.deletion_pending,
                 Ordering::SeqCst,
             );
+            changed || (!on && stored.energy.deletion_pending)
+        };
+        if act {
+            self.spawn_energy(true);
         }
-        self.share_energy(true).await;
         Ok(self.energy_sharing().await)
+    }
+
+    /// Runs one share in a task of its own, counted until it ends: forced
+    /// for a changed setting, or the round `share_energy_when_due` marked
+    /// running, which it unmarks when done.
+    fn spawn_energy(self: &Arc<Self>, force: bool) {
+        self.energy_tasks.send_modify(|tasks| *tasks += 1);
+        let controller = self.clone();
+        tokio::spawn(async move {
+            controller.share_energy(force).await;
+            if !force {
+                controller.energy_running.store(false, Ordering::SeqCst);
+            }
+            controller
+                .energy_tasks
+                .send_modify(|tasks| *tasks = tasks.saturating_sub(1));
+        });
+    }
+
+    /// Waits until no share runs in a task of its own: for tests, which
+    /// otherwise could not tell when one ends.
+    #[doc(hidden)]
+    pub async fn energy_settled(&self) {
+        let mut tasks = self.energy_tasks.subscribe();
+        let _ = tasks.wait_for(|tasks| *tasks == 0).await;
     }
 
     /// Shares the battery summaries, or sends a pending deletion, if the
@@ -1800,11 +1835,7 @@ impl Controller {
         {
             return;
         }
-        let controller = self.clone();
-        tokio::spawn(async move {
-            controller.share_energy(false).await;
-            controller.energy_running.store(false, Ordering::SeqCst);
-        });
+        self.spawn_energy(false);
     }
 
     fn energy_due(&self) -> bool {
@@ -3777,6 +3808,7 @@ mod tests {
             opened_on(directory.path(), workspace, &format!("http://{address}")).await;
         controller.set_energy_days(Arc::new(OneDay));
         controller.set_energy_sharing(true).await.expect("on");
+        controller.energy_settled().await;
         let status = controller.energy_sharing().await;
         assert_eq!(status.problem.as_deref(), Some("device.energy_day_invalid"));
         assert_eq!(status.sent_days, 1, "kept as settled");

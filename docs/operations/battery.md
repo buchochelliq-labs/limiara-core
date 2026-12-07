@@ -229,10 +229,13 @@ sign-out notice says so, and the days stay until the device is revoked on
 the web or, at most, until they are 90 days old. A wipe asks nothing: it
 follows the server revoking the device, which deleted them.
 
-- Turning sharing on sends, at once, each completed day the phone keeps
-  that the server does not hold as it is: one summary a day, the one that
-  covered most of the day when iOS sent two, shaped to the server's checks
-  (`platform_sync::EnergyDay::fitted`).
+- Turning sharing on is stored and answered at once; right after, in a
+  task of its own, the phone sends each completed day it keeps that the
+  server does not hold as it is: one summary a day, shaped to the
+  server's checks (`platform_sync::EnergyDay::fitted`). The page reads the
+  setting again a few seconds later to show what was sent. Asking for the
+  setting the phone already has starts nothing, except off with a
+  deletion still pending, which asks for it again.
 - After that the phone looks for new days after a foreground sync, and
   when the app comes back to the foreground, at most every six hours, or
   five minutes after an attempt that failed. Nothing runs on a timer, and
@@ -240,7 +243,8 @@ follows the server revoking the device, which deleted them.
 - A day is remembered by a digest of what was sent, so it is sent again
   only if its summary changed; sending a day again is harmless, as the
   server replaces it. A day the server refuses is remembered too, so it
-  is not sent again as it is, and its code shows as the `problem`.
+  is not sent again as it is, and its code shows as the `problem`; the
+  attempt still counts as done, so the next comes six hours later.
 - Turning sharing off stops sending at once, even offline, and stores a
   pending deletion. The app sends `DELETE /devices/current/energy` then,
   and again after later syncs until the server confirms it. An upload

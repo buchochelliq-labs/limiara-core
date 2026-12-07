@@ -838,9 +838,12 @@ async fn battery_days_are_shared_only_once_turned_on_and_taken_back() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(server.calls.lock().expect("calls").is_empty());
 
-    // On: the days go at once, and are kept as sent with the session.
+    // On: the answer comes at once, the days go right after, and are kept
+    // as sent with the session.
     let status = phone.set_energy_sharing(true).await.expect("on");
     assert!(status.on);
+    phone.energy_settled().await;
+    let status = phone.energy_sharing().await;
     assert_eq!(status.sent_days, 2);
     assert_eq!(status.problem, None);
     assert!(status.last_sent_at.is_some());
@@ -852,15 +855,13 @@ async fn battery_days_are_shared_only_once_turned_on_and_taken_back() {
     assert!(saved.energy.on);
     assert_eq!(saved.energy.sent.len(), 2);
 
-    // Asking again sends nothing the server has; a new day goes alone.
-    phone.set_energy_sharing(true).await.expect("on");
-    assert_eq!(server.calls.lock().expect("calls").len(), 1);
+    // Asking again changes nothing, so starts no exchange: a new day
+    // waits for the next round after a sync.
     kept.0.lock().expect("days").push(energy_day(today, 3.0));
-    phone.set_energy_sharing(true).await.expect("on");
-    assert_eq!(
-        server.calls.lock().expect("calls").last(),
-        Some(&Some(vec![today.to_string()]))
-    );
+    let status = phone.set_energy_sharing(true).await.expect("on");
+    assert_eq!(status.sent_days, 2);
+    phone.energy_settled().await;
+    assert_eq!(server.calls.lock().expect("calls").len(), 1);
 
     // Off while the server cannot be reached: sending stops at once, and
     // the deletion stays pending, stored.
@@ -869,15 +870,21 @@ async fn battery_days_are_shared_only_once_turned_on_and_taken_back() {
     assert!(!status.on);
     assert!(status.deletion_pending);
     assert_eq!(status.sent_days, 0);
+    phone.energy_settled().await;
+    let status = phone.energy_sharing().await;
+    assert!(status.deletion_pending);
     assert!(status.problem.is_some());
     let saved = vault.load().await.expect("vault").expect("session");
     assert!(!saved.energy.on);
     assert!(saved.energy.deletion_pending);
     let calls = server.calls.lock().expect("calls").len();
 
-    // Reachable again: the deletion goes, and nothing is sent.
+    // Reachable again: asking for off with the deletion pending sends
+    // it, and nothing else.
     server.down.store(false, Ordering::SeqCst);
-    let status = phone.set_energy_sharing(false).await.expect("off");
+    phone.set_energy_sharing(false).await.expect("off");
+    phone.energy_settled().await;
+    let status = phone.energy_sharing().await;
     assert!(!status.deletion_pending);
     assert_eq!(status.problem, None);
     let after = server.calls.lock().expect("calls").clone();
@@ -895,6 +902,7 @@ async fn battery_days_are_shared_only_once_turned_on_and_taken_back() {
 
     // Signing out forgets sharing with the session.
     phone.set_energy_sharing(true).await.expect("on");
+    phone.energy_settled().await;
     phone.sign_out().await;
     assert!(vault.load().await.expect("vault").is_none());
     assert!(!phone.energy_sharing().await.available);
@@ -917,11 +925,13 @@ async fn signing_out_deletes_the_shared_days_or_says_they_stay() {
         )
         .await;
         let today = chrono::Utc::now().date_naive();
-        phone.set_energy_days(Arc::new(KeptDays(std::sync::Mutex::new(vec![
-            energy_day(today - chrono::Duration::days(1), 1.0),
-        ]))));
+        phone.set_energy_days(Arc::new(KeptDays(std::sync::Mutex::new(vec![energy_day(
+            today - chrono::Duration::days(1),
+            1.0,
+        )]))));
         phone.resume().await;
         phone.set_energy_sharing(true).await.expect("on");
+        phone.energy_settled().await;
         server.down.store(down, Ordering::SeqCst);
         phone.sign_out().await;
         let notice = phone.status().await.notice.unwrap_or_default();

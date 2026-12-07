@@ -277,7 +277,10 @@ impl EnergyDays for ShareableDays {
 }
 
 /// Answers `GET` and `PUT {"on": bool}` on `/api/device/energy/sharing`.
-pub async fn sharing(request: &Request<Vec<u8>>, controller: &Controller) -> Response<Vec<u8>> {
+pub async fn sharing(
+    request: &Request<Vec<u8>>,
+    controller: &Arc<Controller>,
+) -> Response<Vec<u8>> {
     let status = match *request.method() {
         Method::GET => controller.energy_sharing().await,
         Method::PUT => {

@@ -2,7 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {BatteryReports, BatteryUse, duration, ShareWithWorkspace, size} from './BatteryReports';
+import {BatteryReports, BatteryUse, duration, ShareWithWorkspace, sharingRereadMs, size} from './BatteryReports';
 import {createEnergyClient, energyExportFromApi, energyReportsFromApi, energySharingFromApi, EnergyError, type EnergyClient, type EnergyReports, type EnergySharing} from './energy';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -320,6 +320,39 @@ describe('sharing battery use with the workspace', () => {
     await act(async () => button('Try again').click());
     await act(async () => release());
     expect(toggle().checked).toBe(false);
+  });
+
+  it('answers a change at once, then reads again a moment later to show what was sent', async () => {
+    vi.useFakeTimers();
+    try {
+      const sent = {...off, on: true, sentDays: 2, lastSentAt: '2026-12-07T08:00:00Z'};
+      const energy = client({
+        setSharing: vi.fn(async () => ({...off, on: true})),
+        sharing: vi.fn(async () => off),
+      });
+      await render(<ShareWithWorkspace client={energy} />);
+      await act(async () => toggle().click());
+      await act(async () => { await Promise.resolve(); });
+      expect(toggle().disabled).toBe(false);
+      expect(container.querySelector('[role="status"]')?.textContent).toContain('sent in a moment');
+      expect(energy.sharing).toHaveBeenCalledTimes(1);
+
+      vi.mocked(energy.sharing).mockImplementation(async () => sent);
+      await act(async () => { vi.advanceTimersByTime(sharingRereadMs); });
+      await act(async () => { await Promise.resolve(); });
+      expect(energy.sharing).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain('the workspace holds 2 days from this phone');
+
+      // A failed read keeps what is shown.
+      vi.mocked(energy.sharing).mockImplementation(async () => { throw new EnergyError('device.unavailable', 'no'); });
+      await act(async () => toggle().click());
+      await act(async () => { vi.advanceTimersByTime(sharingRereadMs); });
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector('input[role="switch"]')).not.toBeNull();
+      expect(container.textContent).not.toContain('could not be read');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('says when the last attempt failed and the app will try again', async () => {

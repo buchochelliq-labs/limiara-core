@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Alert, Button} from '../components/ui';
 import {EnergyError, type ActionEnergy, type DiagnosticsReport, type EnergyClient, type EnergyReports, type EnergySharing, type MetricsReport} from './energy';
 
@@ -70,9 +70,12 @@ function sharingMessage(error: unknown): string {
 function sharingState(sharing: EnergySharing): string {
   if (sharing.deletionPending) return 'Sharing is off. What this phone sent is deleted from the workspace as soon as the phone reaches its server.';
   if (!sharing.on) return 'Not shared.';
-  if (sharing.sentDays === 0) return 'Shared. The first summary is sent after iOS delivers its next report.';
+  if (sharing.sentDays === 0) return 'Shared. The completed days this phone keeps are sent in a moment, then each new day after iOS delivers its report.';
   return `Shared: the workspace holds ${plural(sharing.sentDays, 'day', 'days')} from this phone${sharing.lastSentAt ? `, last sent ${new Date(sharing.lastSentAt).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}` : ''}.`;
 }
+
+/** How long after a change the page reads the setting again, to show what the phone sent meanwhile. */
+export const sharingRereadMs = 3000;
 
 /**
  * The member's choice to share this phone's daily summaries with the workspace it is signed in to. Shown only
@@ -97,11 +100,29 @@ export function ShareWithWorkspace({client, disabled}: {client: EnergyClient; di
     return () => controller.abort();
   }, [read]);
 
+  // The phone answers a change at once and sends or deletes right after: one quiet read a little later shows how
+  // that went. A read that fails keeps what is shown.
+  const reread = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(reread.current);
+    };
+  }, []);
+
   const change = async (on: boolean) => {
     setSaving(true);
     setSaveError(undefined);
+    clearTimeout(reread.current);
     try {
       setSharing(await client.setSharing(on));
+      reread.current = setTimeout(() => {
+        client.sharing()
+          .then(answer => { if (mounted.current) setSharing(answer); })
+          .catch(() => undefined);
+      }, sharingRereadMs);
     } catch (reason) {
       setSaveError(sharingMessage(reason));
     } finally {
