@@ -229,15 +229,17 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
     private static let iso = ISO8601DateFormatter()
 
     /// The calendar day a period began on, in the phone's own calendar and
-    /// time zone, as `yyyy-MM-dd`: the day a shared summary is filed under.
-    private static let dayFormatter: DateFormatter = {
+    /// its time zone now, as `yyyy-MM-dd`: the day a shared summary is
+    /// filed under. A formatter per use, in the auto-updating zone, so a
+    /// change of time zone while the app runs is never missed.
+    private static func day(of date: Date) -> String {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone.current
+        formatter.timeZone = TimeZone.autoupdatingCurrent
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
+        return formatter.string(from: date)
+    }
 
     /// The phone's model identifier, such as `iPhone16,1` (the kernel's
     /// `hw.machine`), never the name its owner gave it. The simulator
@@ -313,7 +315,7 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
             "kind": "metrics",
             "begin": iso.string(from: payload.timeStampBegin),
             "end": iso.string(from: payload.timeStampEnd),
-            "day": dayFormatter.string(from: payload.timeStampBegin),
+            "day": day(of: payload.timeStampBegin),
             "app_version": payload.latestApplicationVersion,
             "os_version": meta?.osVersion ?? osVersion,
             "model": meta?.deviceType ?? model,

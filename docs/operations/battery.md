@@ -232,7 +232,14 @@ follows the server revoking the device, which deleted them.
 - Turning sharing on is stored and answered at once; right after, in a
   task of its own, the phone sends each completed day it keeps that the
   server does not hold as it is: one summary a day, shaped to the
-  server's checks (`platform_sync::EnergyDay::fitted`). The page reads the
+  server's checks (`platform_sync::EnergyDay::fitted`). A report belongs
+  to the day its period began on in the phone's calendar and its time
+  zone at the time; when iOS sent more than one for a day, as after a
+  change of time zone, they are added up (averages weighted by runs) and
+  carry the latest one's app version, iOS version and model. A day with a
+  report still running is not sent yet. Reports kept before they carried
+  their day are filed by the UTC date their period began on, and added
+  up like any other; that touches only days kept before the update. The page reads the
   setting again a few seconds later to show what was sent. Asking for the
   setting the phone already has starts nothing, except off with a
   deletion still pending, which asks for it again.
