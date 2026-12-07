@@ -946,11 +946,13 @@ async fn signing_out_deletes_the_shared_days_or_says_they_stay() {
 }
 
 /// A vault whose saves take a while once `slow` is set, as a keychain
-/// under load can.
+/// under load can, saying when one has started; and that panics on saving
+/// battery days sent while `panic_on_sent` is set.
 #[derive(Default)]
 struct SlowVault {
     inner: MemoryVault,
     slow: std::sync::atomic::AtomicBool,
+    panic_on_sent: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -960,6 +962,11 @@ impl SessionVault for SlowVault {
     }
 
     async fn save(&self, session: &StoredSession) -> Result<(), platform_device::app::VaultError> {
+        if self.panic_on_sent.load(std::sync::atomic::Ordering::SeqCst)
+            && !session.energy.sent.is_empty()
+        {
+            panic!("the vault failed while saving the days sent");
+        }
         if self.slow.load(std::sync::atomic::Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
@@ -997,6 +1004,56 @@ async fn a_save_under_way_cannot_outlive_sign_out() {
         vault.load().await.expect("vault").is_none(),
         "the session was stored again after sign-out"
     );
+    phone.shut_down().await;
+}
+
+/// A share that panics is still uncounted and unmarked: sharing goes on
+/// after it, and waiting for shares to settle ends.
+#[tokio::test]
+async fn a_share_that_panics_does_not_stop_sharing() {
+    use std::sync::atomic::Ordering;
+    let workspace = Uuid::now_v7();
+    let (address, server) = energy_server(workspace).await;
+    let directory = tempfile::tempdir().expect("dir");
+    let vault = Arc::new(SlowVault::default());
+    vault
+        .save(&stored(format!("http://{address}"), workspace))
+        .await
+        .expect("saved");
+    let phone = controller_over(directory.path(), vault.clone(), "ios");
+    let today = chrono::Utc::now().date_naive();
+    let kept = Arc::new(KeptDays(std::sync::Mutex::new(vec![energy_day(
+        today - chrono::Duration::days(3),
+        1.0,
+    )])));
+    phone.set_energy_days(kept.clone());
+    phone.resume().await;
+    vault.panic_on_sent.store(true, Ordering::SeqCst);
+    let settled = || async {
+        tokio::time::timeout(Duration::from_secs(10), phone.energy_settled())
+            .await
+            .expect("the shares settled")
+    };
+    // Turned on: the forced share panics after its upload.
+    phone.set_energy_sharing(true).await.expect("on");
+    settled().await;
+    // A round after a sync panics the same way.
+    kept.0
+        .lock()
+        .expect("days")
+        .push(energy_day(today - chrono::Duration::days(2), 2.0));
+    phone.share_energy_when_due();
+    settled().await;
+    assert_eq!(server.calls.lock().expect("calls").len(), 2);
+    // The next round still runs.
+    vault.panic_on_sent.store(false, Ordering::SeqCst);
+    kept.0
+        .lock()
+        .expect("days")
+        .push(energy_day(today - chrono::Duration::days(1), 3.0));
+    phone.share_energy_when_due();
+    settled().await;
+    assert_eq!(server.calls.lock().expect("calls").len(), 3);
     phone.shut_down().await;
 }
 

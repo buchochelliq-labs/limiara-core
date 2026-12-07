@@ -743,6 +743,28 @@ pub struct Controller {
     energy_tasks: watch::Sender<usize>,
 }
 
+/// One share running in a task of its own: dropped when the task ends,
+/// however it ends, it uncounts the share and, for a round
+/// `share_energy_when_due` started, unmarks it, so a panic can neither
+/// stop sharing until the app restarts nor hold `energy_settled` forever.
+struct EnergyTask {
+    controller: Arc<Controller>,
+    round: bool,
+}
+
+impl Drop for EnergyTask {
+    fn drop(&mut self) {
+        if self.round {
+            self.controller
+                .energy_running
+                .store(false, Ordering::SeqCst);
+        }
+        self.controller
+            .energy_tasks
+            .send_modify(|tasks| *tasks = tasks.saturating_sub(1));
+    }
+}
+
 /// What sharing the battery summaries did since the workspace opened: kept
 /// in memory only.
 #[derive(Debug, Default)]
@@ -1801,15 +1823,15 @@ impl Controller {
     /// running, which it unmarks when done.
     fn spawn_energy(self: &Arc<Self>, force: bool) {
         self.energy_tasks.send_modify(|tasks| *tasks += 1);
-        let controller = self.clone();
+        // Uncounted, and the round unmarked, however the share ends: done,
+        // panicked or aborted.
+        let task = EnergyTask {
+            controller: self.clone(),
+            round: !force,
+        };
         tokio::spawn(async move {
-            controller.share_energy(force).await;
-            if !force {
-                controller.energy_running.store(false, Ordering::SeqCst);
-            }
-            controller
-                .energy_tasks
-                .send_modify(|tasks| *tasks = tasks.saturating_sub(1));
+            task.controller.share_energy(force).await;
+            drop(task);
         });
     }
 
