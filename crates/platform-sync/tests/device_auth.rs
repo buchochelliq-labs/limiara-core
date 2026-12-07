@@ -9,8 +9,8 @@ use axum::{Form, Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use platform_sync::{
-    AccessToken, AuthError, DeviceSession, PushProvider, Registration, SignIn, SyncError,
-    TokenClient, TokenSink, Tokens,
+    AccessToken, AuthError, DeviceSession, EnergyAction, EnergyDay, EnergyError, EnergyTotals,
+    PushProvider, Registration, SignIn, SyncError, TokenClient, TokenSink, Tokens,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,9 @@ struct Server {
     revoked: Mutex<bool>,
     /// The push registration each call left, with the token it came with.
     push: Mutex<Vec<(String, Option<Value>)>>,
+    /// The battery days each upload carried (`None` for a deletion), with
+    /// the token it came with.
+    energy: Mutex<Vec<(String, Option<Value>)>>,
 }
 
 fn tokens(n: usize) -> Value {
@@ -149,6 +152,48 @@ async fn clear_push(
     axum::http::StatusCode::NO_CONTENT
 }
 
+async fn set_energy(
+    State(server): State<Arc<Server>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> (axum::http::StatusCode, Json<Value>) {
+    let days = body["days"].as_array().cloned().unwrap_or_default();
+    // As the server does: a label it does not keep is refused.
+    if days.iter().any(|day| day["model"] == "refused") {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"code": "devices.energy_label_invalid", "detail": "no"})),
+        );
+    }
+    if days.iter().any(|day| day["model"] == "broken") {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"code": "service.unavailable"})),
+        );
+    }
+    server
+        .energy
+        .lock()
+        .expect("lock")
+        .push((bearer(&headers), Some(body)));
+    (
+        axum::http::StatusCode::OK,
+        Json(json!({"stored": days.len()})),
+    )
+}
+
+async fn clear_energy(
+    State(server): State<Arc<Server>>,
+    headers: axum::http::HeaderMap,
+) -> axum::http::StatusCode {
+    server
+        .energy
+        .lock()
+        .expect("lock")
+        .push((bearer(&headers), None));
+    axum::http::StatusCode::NO_CONTENT
+}
+
 async fn serve(server: Arc<Server>) -> String {
     let app = Router::new()
         .route("/oauth/token", post(token))
@@ -159,6 +204,10 @@ async fn serve(server: Arc<Server>) -> String {
         .route(
             "/api/v1/workspaces/:workspace/devices/current/push",
             put(set_push).delete(clear_push),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace/devices/current/energy",
+            put(set_energy).delete(clear_energy),
         )
         .with_state(server);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -271,6 +320,131 @@ async fn the_device_tells_the_server_where_to_push() {
             ),
             ("Bearer access-0".to_owned(), None),
         ]
+    );
+}
+
+fn energy_day(day: &str, model: &str) -> EnergyDay {
+    EnergyDay {
+        day: day.parse().expect("day"),
+        app_version: "0.4.0".into(),
+        os_version: "18.2 (22C152)".into(),
+        model: model.into(),
+        totals: EnergyTotals {
+            cpu_seconds: 42.5,
+            ..EnergyTotals::default()
+        },
+        actions: vec![EnergyAction {
+            name: "sync_push".into(),
+            count: 12,
+            cpu_seconds: 3.2,
+            ..EnergyAction::default()
+        }],
+    }
+}
+
+#[tokio::test]
+async fn the_device_shares_its_battery_days_and_takes_them_back() {
+    let server = Arc::new(Server::default());
+    let base = serve(server.clone()).await;
+    let (client, tokens) = signed_in(&server, &base).await;
+    let days = [
+        energy_day("2026-12-05", "iPhone16,1"),
+        energy_day("2026-12-06", "iPhone16,1"),
+    ];
+    let stored = client
+        .set_energy(&tokens.access_token, WORKSPACE, &days)
+        .await
+        .expect("shared");
+    assert_eq!(stored, 2);
+    client
+        .clear_energy(&tokens.access_token, WORKSPACE)
+        .await
+        .expect("cleared");
+    let calls = server.energy.lock().expect("lock").clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "Bearer access-0");
+    let body = calls[0].1.clone().expect("an upload");
+    assert_eq!(body["days"][0]["day"], "2026-12-05");
+    assert_eq!(body["days"][0]["model"], "iPhone16,1");
+    assert_eq!(body["days"][1]["actions"][0]["name"], "sync_push");
+    // Only what the server's schema takes.
+    let mut keys: Vec<String> = body["days"][0]
+        .as_object()
+        .expect("a day")
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "actions",
+            "app_version",
+            "day",
+            "model",
+            "os_version",
+            "totals"
+        ]
+    );
+    assert_eq!(calls[1], ("Bearer access-0".to_owned(), None));
+}
+
+#[tokio::test]
+async fn a_refused_or_failed_upload_says_which() {
+    let server = Arc::new(Server::default());
+    let base = serve(server.clone()).await;
+    let (client, tokens) = signed_in(&server, &base).await;
+    let refused = client
+        .set_energy(
+            &tokens.access_token,
+            WORKSPACE,
+            &[energy_day("2026-12-05", "refused")],
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(EnergyError::Refused { code }) if code == "devices.energy_label_invalid"),
+        "{refused:?}"
+    );
+    let failed = client
+        .set_energy(
+            &tokens.access_token,
+            WORKSPACE,
+            &[energy_day("2026-12-05", "broken")],
+        )
+        .await;
+    assert!(
+        matches!(
+            &failed,
+            Err(EnergyError::Auth(AuthError::Server { status: 503, .. }))
+        ),
+        "{failed:?}"
+    );
+    // Nothing, or a day twice, is never sent.
+    assert!(matches!(
+        client
+            .set_energy(&tokens.access_token, WORKSPACE, &[])
+            .await,
+        Err(EnergyError::Days)
+    ));
+    let twice = [
+        energy_day("2026-12-05", "iPhone16,1"),
+        energy_day("2026-12-05", "iPhone16,1"),
+    ];
+    assert!(matches!(
+        client
+            .set_energy(&tokens.access_token, WORKSPACE, &twice)
+            .await,
+        Err(EnergyError::Days)
+    ));
+    assert!(server.energy.lock().expect("lock").is_empty());
+    // An unreachable server is worth trying again later.
+    let unreachable = TokenClient::new("http://127.0.0.1:9").expect("client");
+    let offline = unreachable
+        .clear_energy(&tokens.access_token, WORKSPACE)
+        .await;
+    assert!(
+        matches!(&offline, Err(error) if error.code() == "device.energy_unreachable"),
+        "{offline:?}"
     );
 }
 
