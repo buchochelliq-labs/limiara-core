@@ -18,8 +18,9 @@ use async_trait::async_trait;
 use platform_device::app::{
     LocalKeyStore, LocalWorkspace, LocalWorkspaces, SessionVault, StoredSession, VaultError,
 };
-use platform_device::backup::{BackupKey, BackupKeyStore, StoredBackupKey};
+use platform_device::backup::{BackupKey, BackupKeyStore, SharedBackupKeys, StoredBackupKey};
 use platform_device::{DatabaseKey, DatabaseKeys, KeyError};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The keychain service every entry is filed under.
@@ -277,9 +278,20 @@ impl LocalKeyStore for LocalKeys {
 /// A local workspace's backup key, under a name of its own
 /// ([`backup_entry`]), and again under its key id ([`backup_id_entry`]) so
 /// a backup restores without its recovery key (ADR 0024, "Export to Files
-/// and backup to a folder").
-#[derive(Debug, Clone)]
-pub struct BackupKeys(pub Keychain);
+/// and backup to a folder"); and, where the device has one, the store the
+/// member's other devices share.
+#[derive(Clone)]
+pub struct BackupKeys(pub Keychain, pub Option<Arc<dyn SharedBackupKeys>>);
+
+impl std::fmt::Debug for BackupKeys {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackupKeys")
+            .field("keychain", &self.0)
+            .field("shared", &self.1.is_some())
+            .finish()
+    }
+}
 
 fn backup_entry(workspace: Uuid) -> String {
     format!("local-backup-key-{workspace}")
@@ -383,6 +395,120 @@ impl BackupKeyStore for BackupKeys {
         Keychain::delete(&self.0, backup_entry(workspace))
             .await
             .map_err(|_| KeyError::Unavailable)
+    }
+
+    fn shared(&self) -> Option<Arc<dyn SharedBackupKeys>> {
+        self.1.clone()
+    }
+}
+
+/// iCloud Keychain (ADR 0024, "Keys"): backup keys kept as keychain items
+/// that iCloud Keychain syncs to the member's other Apple devices on the
+/// same account. Each holds one backup key, under its id, and nothing
+/// else: no workspace's name or id. The items are readable only while the
+/// device is unlocked, the default for an item that syncs.
+#[cfg(target_os = "ios")]
+#[derive(Debug, Clone)]
+pub struct ICloudKeychain {
+    service: String,
+}
+
+#[cfg(target_os = "ios")]
+impl Default for ICloudKeychain {
+    fn default() -> Self {
+        Self {
+            service: SERVICE.to_owned(),
+        }
+    }
+}
+
+/// The synced item's account: the key id, checked, so no text from a file
+/// name reaches it.
+#[cfg(target_os = "ios")]
+fn shared_entry(key_id: &str) -> Option<String> {
+    platform_device::backup::valid_key_id(key_id).then(|| format!("shared-backup-key-{key_id}"))
+}
+
+#[cfg(target_os = "ios")]
+impl ICloudKeychain {
+    /// Runs `work` off the async runtime, since the Security framework
+    /// blocks, with the options for `account`'s item. Only items that sync:
+    /// the device's own entries are never read, written or deleted here.
+    /// The options are made on the blocking thread, as they cannot move
+    /// between threads.
+    async fn call<T: Send + 'static>(
+        &self,
+        account: String,
+        work: impl FnOnce(security_framework::passwords::PasswordOptions) -> Result<T, KeyError>
+            + Send
+            + 'static,
+    ) -> Result<T, KeyError> {
+        let service = self.service.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut options = security_framework::passwords::PasswordOptions::new_generic_password(
+                &service, &account,
+            );
+            options.set_access_synchronized(Some(true));
+            work(options)
+        })
+        .await
+        .map_err(|_| KeyError::Unavailable)?
+    }
+}
+
+/// The Security framework's "no such item".
+#[cfg(target_os = "ios")]
+const ITEM_NOT_FOUND: i32 = -25300;
+
+#[cfg(target_os = "ios")]
+#[async_trait]
+impl SharedBackupKeys for ICloudKeychain {
+    async fn put(&self, key: &BackupKey) -> Result<(), KeyError> {
+        let account = shared_entry(&key.id).ok_or(KeyError::Unavailable)?;
+        let secret = hex(key.key.as_bytes());
+        self.call(account, move |options| {
+            security_framework::passwords::set_generic_password_options(secret.as_bytes(), options)
+                .map_err(|_| KeyError::Unavailable)
+        })
+        .await
+    }
+
+    async fn find(&self, key_id: &str) -> Result<Option<DatabaseKey>, KeyError> {
+        let Some(account) = shared_entry(key_id) else {
+            return Ok(None);
+        };
+        let found = self
+            .call(
+                account,
+                |options| match security_framework::passwords::generic_password(options) {
+                    Ok(bytes) => Ok(Some(bytes)),
+                    Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
+                    Err(_) => Err(KeyError::Unavailable),
+                },
+            )
+            .await?;
+        match found {
+            Some(bytes) => std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(unhex)
+                .map(|bytes| Some(DatabaseKey::from_bytes(bytes)))
+                .ok_or(KeyError::Unavailable),
+            None => Ok(None),
+        }
+    }
+
+    async fn remove(&self, key_id: &str) -> Result<(), KeyError> {
+        let Some(account) = shared_entry(key_id) else {
+            return Ok(());
+        };
+        self.call(account, |options| {
+            match security_framework::passwords::delete_generic_password_options(options) {
+                Ok(()) => Ok(()),
+                Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
+                Err(_) => Err(KeyError::Unavailable),
+            }
+        })
+        .await
     }
 }
 

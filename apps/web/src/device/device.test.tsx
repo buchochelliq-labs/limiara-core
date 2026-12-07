@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from 'vitest';
 import {DeviceSessionView, type DeviceViewProps} from './DeviceGate';
 import {createDeviceSessionClient, DeviceSessionError, inDeviceShell, localListFromApi, statusFromApi, workspaceAddress, type DeviceStatus} from './session';
 
-const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null};
+const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null, keySharing: null};
 const notebook = {id: 'l1', name: 'Notebook', ownerName: 'Ada', createdAt: '2026-12-01T09:00:00Z', openedAt: '2026-12-03T09:00:00Z'};
 const localOpen: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'};
 const ready: DeviceStatus = {...signedOut, phase: 'ready', server: 'https://limiara.example.com', workspace: 'Engines', member: 'Ada', lastSyncedAt: '2026-11-03T09:00:00Z', lease: {expiresAt: '2026-11-17T09:00:00Z', locked: false}};
@@ -144,6 +144,11 @@ describe('device sign-in', () => {
     expect(read).toMatchObject({syncHeldFor: 'power', remindNoBackup: false, defaultOwnerName: 'Ada Lovelace'});
     // Unknown holds read as none; the reminder is on unless turned off.
     expect(statusFromApi({sync_held_for: 'tide'})).toMatchObject({syncHeldFor: null, remindNoBackup: true, defaultOwnerName: null});
+    // Whether the backup key is in iCloud Keychain: only a boolean counts.
+    expect(statusFromApi({phase: 'local', key_sharing: true}).keySharing).toBe(true);
+    expect(statusFromApi({phase: 'local', key_sharing: false}).keySharing).toBe(false);
+    expect(statusFromApi({phase: 'local', key_sharing: 'yes'}).keySharing).toBeNull();
+    expect(statusFromApi({phase: 'local'}).keySharing).toBeNull();
   });
 
   it('reminds there is no backup when a local workspace opens', () => {

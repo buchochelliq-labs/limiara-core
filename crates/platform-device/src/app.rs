@@ -169,6 +169,10 @@ pub struct LocalWorkspace {
     /// bookmark and how the last backup went. Never in a backup's manifest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_backup: Option<crate::auto_backup::AutoBackup>,
+    /// Its backup key is also kept where the member's other devices find
+    /// it (ADR 0024, "Keys"). Never in a backup's manifest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_shared: bool,
 }
 
 /// The keychain entry that lists the device's local workspaces, apart
@@ -488,6 +492,8 @@ pub enum LocalError {
     PluginRefused,
     #[error("make this workspace's recovery key first, then back it up")]
     RecoveryKeyFirst,
+    #[error("this device cannot keep backup keys for your other devices")]
+    KeySharingUnavailable,
 }
 
 impl LocalError {
@@ -509,6 +515,7 @@ impl LocalError {
             Self::UnknownPlugin => "local.plugin_unknown",
             Self::PluginRefused => "local.plugin_refused",
             Self::RecoveryKeyFirst => "local.recovery_key_first",
+            Self::KeySharingUnavailable => "local.key_sharing_unavailable",
         }
     }
 }
@@ -1954,6 +1961,7 @@ impl Controller {
             created_at: now,
             opened_at: Some(now),
             auto_backup: None,
+            key_shared: false,
         };
         // The key first: a workspace in the list always had one made.
         self.services
@@ -2281,7 +2289,12 @@ impl Controller {
             .wipe(id)
             .await
             .map_err(|error| LocalError::Storage(error.to_string()))?;
-        // Its backups then need their recovery key to be restored.
+        // Its backups then need their recovery key to be restored, on
+        // this device and the member's others.
+        let entry = workspaces.iter().find(|local| local.id == id);
+        if entry.is_some_and(|entry| entry.key_shared) {
+            self.unshare_backup_key(id).await?;
+        }
         self.services
             .backup_keys
             .forget(id)
@@ -2327,11 +2340,115 @@ impl Controller {
     /// it, to be shown once. Later backups use the new key; earlier ones
     /// still need the old recovery key. The shell asks for the device's
     /// owner check first.
+    ///
+    /// When the workspace's key is shared with the member's other devices,
+    /// the new key replaces it there. If that fails, sharing is turned off
+    /// rather than leaving the old key as the one other devices find.
     pub async fn new_recovery_key(&self) -> Result<String, LocalError> {
         let open = self.local_open.lock().await;
         let workspace = self.open_entry(&open).await?;
-        let (recovery_key, _) = self.make_backup_key(workspace.id).await?;
+        let previous = if workspace.key_shared {
+            self.services
+                .backup_keys
+                .get(workspace.id)
+                .await
+                .map_err(|error| LocalError::Storage(error.to_string()))?
+        } else {
+            None
+        };
+        let (recovery_key, stored) = self.make_backup_key(workspace.id).await?;
+        if workspace.key_shared {
+            let shared = self.services.backup_keys.shared();
+            let replaced = match &shared {
+                Some(shared) => shared.put(&stored.key).await.is_ok(),
+                None => false,
+            };
+            if let (Some(shared), Some(previous)) = (&shared, previous) {
+                if previous.key.id != stored.key.id {
+                    let _ = shared.remove(&previous.key.id).await;
+                }
+            }
+            if !replaced {
+                let _ = self.set_key_shared(workspace.id, false).await;
+            }
+        }
         Ok(recovery_key)
+    }
+
+    /// Whether the open local workspace's backup key is kept where the
+    /// member's other devices find it; `None` on a device that cannot.
+    pub async fn key_sharing(&self) -> Result<Option<bool>, LocalError> {
+        let open = self.local_open.lock().await;
+        let workspace = self.open_entry(&open).await?;
+        Ok(self
+            .services
+            .backup_keys
+            .shared()
+            .map(|_| workspace.key_shared))
+    }
+
+    /// Keeps the open local workspace's backup key where the member's other
+    /// devices find it, or, with `on` false, removes it from there. Refused
+    /// until the workspace has a backup key. The shell asks for the
+    /// device's owner check before turning it on.
+    pub async fn share_backup_key(&self, on: bool) -> Result<bool, LocalError> {
+        let open = self.local_open.lock().await;
+        let workspace = self.open_entry(&open).await?;
+        let shared = self
+            .services
+            .backup_keys
+            .shared()
+            .ok_or(LocalError::KeySharingUnavailable)?;
+        let stored = self
+            .services
+            .backup_keys
+            .get(workspace.id)
+            .await
+            .map_err(|error| LocalError::Storage(error.to_string()))?;
+        match (on, stored) {
+            (true, None) => return Err(LocalError::RecoveryKeyFirst),
+            (true, Some(stored)) => shared
+                .put(&stored.key)
+                .await
+                .map_err(|error| LocalError::Storage(error.to_string()))?,
+            (false, Some(stored)) => shared
+                .remove(&stored.key.id)
+                .await
+                .map_err(|error| LocalError::Storage(error.to_string()))?,
+            (false, None) => {}
+        }
+        self.set_key_shared(workspace.id, on).await?;
+        Ok(on)
+    }
+
+    /// Removes a workspace's backup key from the shared store, where the
+    /// device has one.
+    async fn unshare_backup_key(&self, workspace: Uuid) -> Result<(), LocalError> {
+        let storage = |error: KeyError| LocalError::Storage(error.to_string());
+        let Some(shared) = self.services.backup_keys.shared() else {
+            return Ok(());
+        };
+        if let Some(stored) = self
+            .services
+            .backup_keys
+            .get(workspace)
+            .await
+            .map_err(storage)?
+        {
+            shared.remove(&stored.key.id).await.map_err(storage)?;
+        }
+        Ok(())
+    }
+
+    /// Records in the workspace's entry whether its key is shared.
+    async fn set_key_shared(&self, id: Uuid, shared: bool) -> Result<(), LocalError> {
+        let mut workspaces = self.read_local_list().await?;
+        let entry = workspaces
+            .iter_mut()
+            .find(|local| local.id == id)
+            .ok_or(LocalError::NotOpen)?;
+        entry.key_shared = shared;
+        self.save_local_list(&workspaces).await
     }
 
     /// Makes and keeps a new backup key, returning its recovery key and
@@ -2422,6 +2539,7 @@ impl Controller {
             workspace: LocalWorkspace {
                 opened_at: None,
                 auto_backup: None,
+                key_shared: false,
                 ..workspace.clone()
             },
         };
@@ -2715,6 +2833,7 @@ impl Controller {
         let storage = |error: KeyError| LocalError::Storage(error.to_string());
         // The key, and the id it is known by: derived from the recovery
         // key, or the one the file's name gave to find a held key.
+        let mut from_shared = false;
         let (key_id, key) = match recovery_key.map(str::trim).filter(|text| !text.is_empty()) {
             Some(text) => {
                 let derived = crate::backup::RecoveryKey::parse(text)
@@ -2729,13 +2848,24 @@ impl Controller {
                     .and_then(|name| name.to_str())
                     .and_then(crate::backup::key_id_in_name)
                     .ok_or(LocalError::RecoveryKeyNeeded)?;
-                let held = self
-                    .services
-                    .backup_keys
-                    .find(&id)
-                    .await
-                    .map_err(storage)?
-                    .ok_or(LocalError::RecoveryKeyNeeded)?;
+                let held = match self.services.backup_keys.find(&id).await.map_err(storage)? {
+                    Some(held) => held,
+                    // Kept by the member's other device.
+                    None => {
+                        let shared = self
+                            .services
+                            .backup_keys
+                            .shared()
+                            .ok_or(LocalError::RecoveryKeyNeeded)?;
+                        let found = shared
+                            .find(&id)
+                            .await
+                            .map_err(storage)?
+                            .ok_or(LocalError::RecoveryKeyNeeded)?;
+                        from_shared = true;
+                        found
+                    }
+                };
                 (id, held)
             }
         };
@@ -2767,8 +2897,10 @@ impl Controller {
         workspace.name = local_name(&workspace.name).ok_or(LocalError::NotABackup)?;
         workspace.owner_name = local_name(&workspace.owner_name).ok_or(LocalError::NotABackup)?;
         workspace.opened_at = None;
-        // A folder is this device's own choice, never a backup's.
+        // A folder is this device's own choice, never a backup's. A key
+        // found where other devices share it stays shared, and says so.
         workspace.auto_backup = None;
+        workspace.key_shared = from_shared;
         let id = workspace.id;
         let mut workspaces = self.read_local_list().await?;
         let replica = self

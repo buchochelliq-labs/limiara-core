@@ -234,6 +234,15 @@ impl crate::backup::Files for PhoneFiles {
     }
 }
 
+/// Where backup keys can be kept for the member's other devices: iCloud
+/// Keychain on a phone (ADR 0024, "Keys"); nowhere on other devices yet.
+fn shared_backup_keys() -> Option<Arc<dyn platform_device::backup::SharedBackupKeys>> {
+    #[cfg(target_os = "ios")]
+    return Some(Arc::new(crate::keychain::ICloudKeychain::default()));
+    #[cfg(not(target_os = "ios"))]
+    None
+}
+
 /// The folder automatic backups go to, through the system plugin, which
 /// resolves the bookmark and writes under file coordination.
 #[cfg(target_os = "ios")]
@@ -757,7 +766,10 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     vault: keychain.clone(),
                     local_workspaces: keychain.clone(),
                     local_keys: Arc::new(crate::keychain::LocalKeys((*keychain).clone())),
-                    backup_keys: Arc::new(crate::keychain::BackupKeys((*keychain).clone())),
+                    backup_keys: Arc::new(crate::keychain::BackupKeys(
+                        (*keychain).clone(),
+                        shared_backup_keys(),
+                    )),
                     backup_folders,
                     keys: keychain,
                     browser,

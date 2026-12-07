@@ -270,7 +270,7 @@ function LocalBar(props: DeviceViewProps) {
         </>}
     {showingFeatures && <LocalFeatures {...props} />}
     {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} autoBackup={status.autoBackup}
-      onAutoBackupChanged={onRefresh} onDone={() => onShowBackups?.(false)} onKeyShown={onKeyShown} />}
+      onAutoBackupChanged={onRefresh} keySharing={status.keySharing} onKeySharingChanged={onRefresh} onDone={() => onShowBackups?.(false)} onKeyShown={onKeyShown} />}
   </div>;
 }
 
@@ -316,7 +316,7 @@ function localMessage(error: DeviceSessionError): string {
   }
 }
 
-const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null};
+const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null, keySharing: null};
 
 /**
  * Shows the app's sign-in until a workspace is open on the device, then the

@@ -29,6 +29,11 @@ export type DeviceStatus = {
   localId: string | null;
   /** The open local workspace's automatic backups; null when none is open. */
   autoBackup: AutoBackupStatus | null;
+  /**
+   * Whether the open local workspace's backup key is in iCloud Keychain; null when none is open or the device
+   * cannot keep keys there.
+   */
+  keySharing: boolean | null;
 };
 
 /** A local workspace's automatic backups to a folder (ADR 0024, "Automatic backups"). */
@@ -130,6 +135,13 @@ export type DeviceSessionClient = {
   chooseBackupFolder(): Promise<ChosenBackupFolder>;
   /** Turns automatic backups off; the backups in the folder stay. */
   stopBackups(): Promise<AutoBackupStatus>;
+  /**
+   * After the owner check, keeps the open local workspace's backup key in iCloud Keychain, so the member's other
+   * Apple devices restore its backups without the recovery key. Answers whether it is kept there.
+   */
+  shareBackupKey(): Promise<boolean>;
+  /** Removes the open local workspace's backup key from iCloud Keychain. Answers whether it is still kept there. */
+  unshareBackupKey(): Promise<boolean>;
 };
 
 export const sessionPath = '/api/device/session';
@@ -140,6 +152,7 @@ export const localExportPath = '/api/device/local/export';
 export const localRecoveryKeyPath = '/api/device/local/recovery-key';
 export const localRestorePath = '/api/device/local/restore';
 export const localBackupFolderPath = '/api/device/local/backup-folder';
+export const localBackupKeySharingPath = '/api/device/local/backup-key-sharing';
 
 /** Whether the page runs inside the native device shell's own origin. */
 export function inDeviceShell(location?: Pick<Location, 'protocol' | 'hostname'>): boolean {
@@ -163,7 +176,7 @@ type ApiStatus = {
   last_synced_at?: unknown; sync_error?: unknown;
   lease?: {expires_at?: unknown; locked?: unknown} | null;
   sync_held?: unknown; sync_held_for?: unknown; suggested_address?: unknown; local_id?: unknown;
-  remind_no_backup?: unknown; default_owner_name?: unknown; auto_backup?: unknown;
+  remind_no_backup?: unknown; default_owner_name?: unknown; auto_backup?: unknown; key_sharing?: unknown;
 };
 
 type ApiLocal = {id?: unknown; name?: unknown; owner_name?: unknown; created_at?: unknown; opened_at?: unknown};
@@ -191,6 +204,7 @@ export function statusFromApi(body: ApiStatus): DeviceStatus {
     defaultOwnerName: text(body.default_owner_name),
     localId: text(body.local_id),
     autoBackup: autoBackupFromApi(body.auto_backup),
+    keySharing: typeof body.key_sharing === 'boolean' ? body.key_sharing : null,
   };
 }
 
@@ -291,5 +305,7 @@ export function createDeviceSessionClient(fetcher: typeof fetch = fetch): Device
       return {outcome: body.outcome === 'chosen' ? 'chosen' : 'cancelled', autoBackup: autoBackupFromApi(body.auto_backup) ?? offStatus};
     },
     stopBackups: async () => autoBackupFromApi((await call(localBackupFolderPath, {method: 'DELETE'})).auto_backup) ?? offStatus,
+    shareBackupKey: async () => (await call(localBackupKeySharingPath, {method: 'POST'})).key_sharing === true,
+    unshareBackupKey: async () => (await call(localBackupKeySharingPath, {method: 'DELETE'})).key_sharing === true,
   };
 }

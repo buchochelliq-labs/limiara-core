@@ -3,7 +3,7 @@ import {Alert, Button} from '../components/ui';
 import {DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type ExportOutcome, type RestoredWorkspace} from './session';
 
 /** What the backup panel and the restore flow ask of the device (ADR 0024, "Export to Files and backup to a folder"). */
-export type BackupActions = Pick<DeviceSessionClient, 'exportBackup' | 'exportReadable' | 'newRecoveryKey' | 'restoreBackup' | 'forgetPickedBackup' | 'chooseBackupFolder' | 'stopBackups'>;
+export type BackupActions = Pick<DeviceSessionClient, 'exportBackup' | 'exportReadable' | 'newRecoveryKey' | 'restoreBackup' | 'forgetPickedBackup' | 'chooseBackupFolder' | 'stopBackups' | 'shareBackupKey' | 'unshareBackupKey'>;
 
 function when(value: string): string {
   return new Date(value).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
@@ -50,6 +50,7 @@ export function backupMessage(reason: unknown): string {
     case 'local.backup_too_new': return 'A newer version of the app made this backup. Update the app, then restore it.';
     case 'local.recovery_key_first': return 'Make this workspace’s recovery key first, then back it up.';
     case 'local.backup_already_here': return 'This workspace is already on this device. Delete it first, then restore the backup.';
+    case 'local.key_sharing_unavailable': return 'This device cannot keep keys in iCloud Keychain.';
     default: return sentence(reason.message);
   }
 }
@@ -73,26 +74,30 @@ export function RecoveryKeyNotice({recoveryKey, onKept}: {recoveryKey: string; o
   </Alert>;
 }
 
-type Confirming = 'readable' | 'new_key' | 'first_key' | null;
+type Confirming = 'readable' | 'new_key' | 'first_key' | 'share_key' | null;
 
 /** Refusals that come before any folder is asked for, so nothing changed. */
 const refusedFirst = new Set(['local.recovery_key_first', 'local.not_open', 'device.owner_check_declined', 'device.owner_check_unavailable', 'device.files_unavailable']);
 
 /** What waits for the first recovery key to be kept. */
-type AfterKey = 'export' | 'folder' | null;
+type AfterKey = 'export' | 'folder' | 'share' | null;
 
 /**
  * The open local workspace's backups: automatic backups to a folder, an encrypted backup, the records as
  * spreadsheets, and a new recovery key. Each but turning automatic backups off asks for the device's owner
  * check; the system's own sheets let the member choose where files go.
  */
-export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, onDone, onKeyShown}: {
+export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, keySharing, onKeySharingChanged, onDone, onKeyShown}: {
   actions: BackupActions;
   canAsk: boolean;
   /** The workspace's automatic backups, as the device last said. */
   autoBackup?: AutoBackupStatus | null;
   /** Told after automatic backups were turned on, changed or off, so the bar reads them again. */
   onAutoBackupChanged?: () => void;
+  /** Whether the backup key is in iCloud Keychain; null or absent where the device cannot keep it there. */
+  keySharing?: boolean | null;
+  /** Told after the backup key was put in iCloud Keychain or removed, so the screen reads it again. */
+  onKeySharingChanged?: () => void;
   onDone: () => void;
   /**
    * Told as soon as a recovery key is being made, and again once the member has kept it (or making it failed),
@@ -149,6 +154,22 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
       throw reason;
     }
   }, 'folder');
+  const shareKey = () => act(async () => {
+    try {
+      await actions.shareBackupKey();
+      setMessage('The backup key is in iCloud Keychain. Keep the recovery key all the same.');
+    } finally {
+      onKeySharingChanged?.();
+    }
+  }, 'share');
+  const unshareKey = () => act(async () => {
+    try {
+      await actions.unshareBackupKey();
+      setMessage('The backup key was removed from iCloud Keychain. Your other devices need the recovery key to restore these backups.');
+    } finally {
+      onKeySharingChanged?.();
+    }
+  });
   const stopAutomatic = () => act(async () => {
     await actions.stopBackups();
     setMessage('Automatic backups are off. The backups already in the folder stay.');
@@ -183,6 +204,7 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
     setAfterKey(null);
     if (then === 'export') void exportBackup();
     else if (then === 'folder') void chooseFolder();
+    else if (then === 'share') void shareKey();
   };
   const problem = autoBackupProblem(autoBackup ?? null);
 
@@ -197,6 +219,12 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
         : <p className="device-gate__hint">Choose a folder, such as one in iCloud Drive, and the workspace is backed up there whenever it changed. The newest five backups are kept.</p>}
       {problem && <p className="device-gate__error" role="alert">{problem}</p>}
     </div>
+    {keySharing != null && <div className="device-bar__auto-backup" role="group" aria-labelledby="device-key-sharing-title">
+      <h3 id="device-key-sharing-title">iCloud Keychain</h3>
+      {keySharing
+        ? <p>On: this workspace’s backup key is in iCloud Keychain, so your other Apple devices signed in to the same Apple Account restore its backups without the recovery key.</p>
+        : <p className="device-gate__hint">Keep this workspace’s backup key in iCloud Keychain, and your other Apple devices signed in to the same Apple Account restore its backups without the recovery key.</p>}
+    </div>}
     {recoveryKey && <RecoveryKeyNotice recoveryKey={recoveryKey} onKept={kept} />}
     {message && <p role="status">{message}</p>}
     {error && <p className="device-gate__error" role="alert">{error}</p>}
@@ -206,8 +234,13 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
       <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Keep</Button>
     </div>}
     {confirming === 'first_key' && <div className="device-bar__confirm" role="group" aria-label="Make the recovery key">
-      <span>Backups of this workspace need a recovery key. The app shows it once: write it down, then {firstKeyFor === 'folder' ? 'choose the folder' : 'the backup is exported'}. The device asks for Face ID, Touch ID or its passcode first.</span>
+      <span>Backups of this workspace need a recovery key. The app shows it once: write it down, then {firstKeyFor === 'folder' ? 'choose the folder' : firstKeyFor === 'share' ? 'the key goes to iCloud Keychain' : 'the backup is exported'}. The device asks for Face ID, Touch ID or its passcode first.</span>
       <Button size="small" loading={busy} onClick={() => void firstKey()}>Make the recovery key</Button>
+      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Not now</Button>
+    </div>}
+    {confirming === 'share_key' && <div className="device-bar__confirm" role="group" aria-label="Confirm keeping the backup key in iCloud Keychain">
+      <span>Anyone who can unlock one of your Apple devices signed in to the same Apple Account can then read this workspace’s backups. The device asks for Face ID, Touch ID or its passcode first.</span>
+      <Button size="small" loading={busy} onClick={() => void shareKey()}>Keep it in iCloud Keychain</Button>
       <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Not now</Button>
     </div>}
     {confirming === 'new_key' && <div className="device-bar__confirm" role="group" aria-label="Confirm making a new recovery key">
@@ -224,6 +257,8 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
         : <Button size="small" disabled={busy || !canAsk} onClick={() => void chooseFolder()}>Back up automatically to a folder…</Button>}
       <Button size="small" loading={busy} disabled={!canAsk} onClick={() => void exportBackup()}>Export a backup</Button>
       <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => setConfirming('readable')}>Export as spreadsheets…</Button>
+      {keySharing === true && <Button size="small" variant="quiet" disabled={busy} onClick={() => void unshareKey()}>Remove the key from iCloud Keychain</Button>}
+      {keySharing === false && <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => setConfirming('share_key')}>Keep the key in iCloud Keychain…</Button>}
       <Button size="small" variant="quiet" disabled={busy || !canAsk} onClick={() => setConfirming('new_key')}>Make a new recovery key…</Button>
       <Button size="small" variant="secondary" disabled={busy} onClick={onDone}>Done</Button>
     </div>}

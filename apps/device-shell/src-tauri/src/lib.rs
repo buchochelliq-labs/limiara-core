@@ -488,6 +488,11 @@ impl Shell {
         if let Ok(backup) = self.controller.backup_status().await {
             status["auto_backup"] = json!(backup);
         }
+        // Whether its backup key is in iCloud Keychain; absent on a device
+        // without it.
+        if let Ok(Some(shared)) = self.controller.key_sharing().await {
+            status["key_sharing"] = Value::Bool(shared);
+        }
         status
     }
 }
