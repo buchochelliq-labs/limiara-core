@@ -7,43 +7,51 @@
 # Connects with the libpq variables (PGHOST, PGPORT, PGDATABASE, PGUSER,
 # PGPASSWORD) as the bootstrap superuser. PGDATABASE defaults to platform.
 #
-# No code the backup holds runs as a superuser or as platform_migrator. A
-# plugin migration runs as platform_migrator and can leave functions
-# behind that creating an object, loading a row or checking a constraint
-# runs: a CHECK, a domain's check, an aggregate's initial value, a
-# partition bound, a cast a foreign key uses. So the superuser restores
-# nothing itself. It makes a temporary role, platform_restore, that logs in
-# as itself and restores everything with --no-owner: it is not a superuser
-# and is no member of platform_migrator, so it owns what it restores and
-# code the backup runs gets its rights only. It bypasses row-level
-# security so it can load every workspace's rows. At the end the superuser
-# hands everything it owns to platform_migrator, drops it, and checks that
-# the restored schema is the backup's, so nothing the backup ran while it
-# loaded (a policy, a grant, an object) is left behind.
+# A backup is code as well as rows: its functions, checks, triggers and
+# policies run once it is restored. So before anything of it is loaded,
+# its schema must be exactly what this install's migrations make, as far
+# as the backup's migration ledger says it went: the restore migrates a
+# reference database, a copy of the clean install, as platform_migrator,
+# with the migrations under PLATFORM_MIGRATIONS_ROOT for the plugins in
+# PLATFORM_ENABLED_PLUGINS (the same settings as run-migrations.sh), and
+# compares the two. A backup with any object, grant, policy or function
+# body that the migrations do not make is refused, and the target is left
+# as it was. PLATFORM_MIGRATOR_PASSWORD is platform_migrator's password,
+# for that migration.
 #
-# What provisioning made platform_migrator own here, the public schema,
-# is platform_restore's while it restores, so it may create objects in it.
+# What loads, then, is the migrations' own code, and it still never runs
+# as a superuser or as platform_migrator while it loads. The superuser
+# restores nothing itself. It makes a temporary role, platform_restore,
+# that logs in as itself and restores everything with --no-owner: it is not
+# a superuser and is no member of platform_migrator, so it owns what it
+# restores and code that runs gets its rights only. It bypasses row-level
+# security so it can load every workspace's rows.
 #
 # platform_restore logs in only while a section restores, with a new
-# password each time, and a backup that changes its password gains
-# nothing. It is a member of platform_migrator, without SET, only to apply
-# the backup's default privileges, before it owns anything and runs no
-# code. While the restore runs, the database belongs to the bootstrap
-# role, so backed-up code cannot change the database's settings for the
-# superuser sessions that follow, and no role the platform uses may carry
-# settings of its own. The role expires after RESTORE_HOURS (12) hours,
-# in case its cleanup cannot run, and preflight refuses a server where it
-# is left. Its password never reaches the server's log or a command line.
+# password each time; the restore fails if anything changed that password
+# or still holds a session once a section ends. It is a member of
+# platform_migrator, without SET, only to apply the backup's default
+# privileges, the first step. While the restore runs, the database belongs
+# to the bootstrap role and no other role may connect to it, so backed-up
+# code cannot change the database's settings for the superuser sessions
+# that follow, and no service sees a database that is not yet checked.
+# The role expires after RESTORE_HOURS (12) hours, in case its cleanup
+# cannot run, and preflight refuses a server where it is left. Its
+# password never reaches the server's log or a command line.
 #
-# Only what platform_migrator owns is restored, with the pgcrypto
-# extension and casts. The extension guard, roles and anything else a
-# superuser owns come from provisioning, never from the backup. The dump
-# itself must be one this platform's backup made: its statements run as
-# written, which is why `api restore-check` compares it with the backup's
-# manifest first.
+# Once loaded, platform_restore hands everything to platform_migrator and
+# is dropped, and the restore checks again: no settings, extensions, large
+# objects or event triggers changed, the ledger is the reference's and the
+# schema is the reference's. Only then does the database go back to
+# platform_migrator with its connection grants. A restore that fails or
+# is refused once it has started leaves the database taking no
+# connections: drop it, provision a new one and do not use the backup
+# until you know why.
 #
-# A restore that fails part way leaves a partial database: drop it,
-# provision a new one and run this again.
+# Only what platform_migrator owns is restored, with casts. The extension
+# guard, roles, extensions and anything else a superuser owns come from
+# provisioning, never from the backup. `api restore-check` compares the
+# dump with the backup's manifest first.
 set -Eeuo pipefail
 
 if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
@@ -55,6 +63,11 @@ loader=platform_restore
 owner=platform_migrator
 database="${PGDATABASE:-platform}"
 hours="${RESTORE_HOURS:-12}"
+reference="${database}_restore_reference"
+migrations_root="${PLATFORM_MIGRATIONS_ROOT:-/workspace}"
+enabled_plugins="${PLATFORM_ENABLED_PLUGINS-contacts}"
+script_directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+: "${PLATFORM_MIGRATOR_PASSWORD:?PLATFORM_MIGRATOR_PASSWORD is required: the reference database is migrated as platform_migrator}"
 case "$hours" in '' | *[!0-9]*) echo "RESTORE_HOURS must be a whole number" >&2; exit 2 ;; esac
 
 # The bootstrap role's sessions: settings a database or role could carry
@@ -64,6 +77,13 @@ superuser() {
   PGOPTIONS="$options" psql --quiet --no-psqlrc --set=ON_ERROR_STOP=1 --dbname="$database" \
     --set=loader="$loader" --set=owner="$owner" --set=database="$database" "$@"
 }
+# The same, connected to the maintenance database: to make, close or drop
+# a database, nothing may be connected to it.
+maintenance() {
+  PGOPTIONS="$options" psql --quiet --no-psqlrc --set=ON_ERROR_STOP=1 \
+    --dbname="${RESTORE_MAINTENANCE_DATABASE:-postgres}" \
+    --set=database="$database" --set=reference="$reference" --set=owner="$owner" "$@"
+}
 
 bootstrap=$(superuser --tuples-only --no-align --command='SELECT current_user')
 if [ "$(superuser --tuples-only --no-align --command="SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) current_user")" != t ]; then
@@ -72,6 +92,10 @@ if [ "$(superuser --tuples-only --no-align --command="SELECT rolsuper FROM pg_ca
 fi
 if [ "$(superuser --tuples-only --no-align --command="SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) '$loader'")" != 0 ]; then
   echo "$loader already exists: an earlier restore did not finish; drop it and start from a clean install" >&2
+  exit 1
+fi
+if [ "$(superuser --tuples-only --no-align --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname OPERATOR(pg_catalog.=) '$reference'")" != 0 ]; then
+  echo "$reference already exists: an earlier restore did not finish; drop it" >&2
   exit 1
 fi
 
@@ -127,7 +151,11 @@ SELECT pg_catalog.concat_ws(',',
            AND owned.dbid OPERATOR(pg_catalog.=) 0
            AND NOT (owned.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_database'::pg_catalog.regclass
                     AND owned.objid OPERATOR(pg_catalog.=) (SELECT oid FROM pg_catalog.pg_database WHERE datname OPERATOR(pg_catalog.=) :'database')))
-       THEN 'platform_migrator owns another database or tablespace' END)
+       THEN 'platform_migrator owns another database or tablespace' END,
+  CASE WHEN EXISTS (
+         SELECT 1 FROM pg_catalog.pg_stat_activity
+         WHERE datname OPERATOR(pg_catalog.=) :'database' AND pid OPERATOR(pg_catalog.<>) pg_catalog.pg_backend_pid())
+       THEN 'something else is connected to the database; stop the services first' END)
 SQL
 )
 if [ -n "$preconditions" ]; then
@@ -138,20 +166,21 @@ fi
 work=$(mktemp -d)
 released=0
 started=0
-# Hands what platform_restore owns to platform_migrator, drops it and
-# gives the database back.
+reference_made=0
+# Hands what platform_restore owns to platform_migrator and drops it. The
+# database stays the bootstrap role's, closed to the services, until the
+# result is checked.
 release() {
   superuser <<'SQL' >/dev/null
 SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) :'loader') AS loader_exists \gset
 \if :loader_exists
-ALTER ROLE :"loader" NOLOGIN;
+ALTER ROLE :"loader" NOLOGIN PASSWORD NULL;
 SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity
   WHERE usename OPERATOR(pg_catalog.=) :'loader';
 REASSIGN OWNED BY :"loader" TO :"owner";
 DROP OWNED BY :"loader";
 DROP ROLE :"loader";
 \endif
-ALTER DATABASE :"database" OWNER TO :"owner";
 SQL
   released=1
 }
@@ -159,21 +188,27 @@ SQL
 # backup's code left: no one may use it. The database goes back to the
 # bootstrap role and takes no connections; drop it.
 quarantine() {
-  PGOPTIONS="$options" psql --quiet --no-psqlrc --set=ON_ERROR_STOP=1 \
-    --dbname="${RESTORE_MAINTENANCE_DATABASE:-postgres}" \
-    --set=database="$database" --set=bootstrap="$bootstrap" <<'SQL' >/dev/null
+  if maintenance --set=bootstrap="$bootstrap" <<'SQL' >/dev/null; then
 ALTER DATABASE :"database" OWNER TO :"bootstrap";
 ALTER DATABASE :"database" ALLOW_CONNECTIONS false;
 SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity
   WHERE datname OPERATOR(pg_catalog.=) :'database' AND pid OPERATOR(pg_catalog.<>) pg_catalog.pg_backend_pid();
 SQL
-  echo "$database takes no connections now: drop it, provision a new one and do not use this backup until you know why it failed" >&2
+    echo "$database takes no connections now: drop it, provision a new one and do not use this backup until you know why it failed" >&2
+  else
+    echo "could not close $database: do not start the services; as the bootstrap role, run ALTER DATABASE $database ALLOW_CONNECTIONS false, then drop it" >&2
+    return 1
+  fi
 }
 cleanup() {
   status=$?
   trap - EXIT
-  if [ "$released" = 0 ]; then release || status=1; fi
+  if [ "$started" = 1 ] && [ "$released" = 0 ]; then release || status=1; fi
   if [ "$status" != 0 ] && [ "$started" = 1 ]; then quarantine || status=1; fi
+  if [ "$reference_made" = 1 ]; then
+    maintenance --command="DROP DATABASE IF EXISTS \"$reference\" WITH (FORCE)" >/dev/null ||
+      { echo "could not drop $reference: drop it as the bootstrap role" >&2; status=1; }
+  fi
   rm -rf "$work"
   exit "$status"
 }
@@ -210,6 +245,103 @@ if [ -n "$missing" ]; then
   echo "the backup needs extensions this install does not have: $missing; install them as the bootstrap role first" >&2
   exit 1
 fi
+
+# A schema-only script of DUMP's restorable entries, as NAME. Newer
+# releases frame it with a random \restrict key: one fixed key makes every
+# script alike, and the header's server and pg_dump versions, which say
+# nothing of the schema, are left out. No other line is skipped.
+restrict=()
+if pg_restore --help | grep -q -- '--restrict-key'; then
+  restrict=(--restrict-key="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')")
+fi
+schema() {
+  mkdir "$work/$2"
+  pg_restore --list "$1" | contents "$work/$2" "" > "$work/$2.list"
+  touch "$work/$2/defaults"
+  cat "$work/$2/defaults" >> "$work/$2.list"
+  pg_restore --schema-only --no-owner --use-list="$work/$2.list" "${restrict[@]}" --file="$work/$2.raw" "$1"
+  awk 'header && /^-- Dumped (from database|by pg_dump) version / { next } /^SET / { header = 0 } { print }' header=1 \
+    "$work/$2.raw" > "$work/$2.sql"
+}
+# The ledger rows a backup holds, as "PLUGIN MIGRATION CHECKSUM" lines,
+# and the migrations to run for them, as "PLUGIN/MIGRATION" lines. Only
+# the platform's own ledger rows, in the names run-migrations.sh accepts.
+pg_restore --data-only --schema=public --table=plugin_migration_ledger --file="$work/ledger.data" "$dump"
+if ! awk -v ledger="$work/ledger.wanted" -v only="$work/only" '
+    copying && $0 == "\\." { copying = 0; next }
+    copying {
+      n = split($0, field, "\t")
+      if (n != columns) { bad = 1; next }
+      tenant = field[index_of["tenant_id"]]; plugin = field[index_of["plugin_id"]]
+      migration = field[index_of["migration_id"]]; checksum = field[index_of["checksum"]]
+      if (tenant != "00000000-0000-0000-0000-000000000000" || plugin !~ /^[a-z0-9.-]+$/ ||
+          migration !~ /^[A-Za-z0-9._-]+$/ || checksum !~ /^[0-9a-f]+$/ || length(checksum) != 64) { bad = 1; next }
+      print plugin " " migration " " checksum > ledger
+      print plugin "/" migration > only
+      rows++
+      next
+    }
+    /^COPY public\.plugin_migration_ledger \(/ {
+      found++
+      list = $0; sub(/^[^(]*\(/, "", list); sub(/\).*$/, "", list)
+      columns = split(list, name, ", ")
+      for (i = 1; i <= columns; i++) index_of[name[i]] = i
+      if (!("tenant_id" in index_of) || !("plugin_id" in index_of) || !("migration_id" in index_of) || !("checksum" in index_of)) bad = 1
+      copying = 1
+    }
+    END { exit !(found == 1 && !bad && rows > 0) }
+  ' "$work/ledger.data"; then
+  echo "the backup has no migration ledger this platform could write: do not use it" >&2
+  exit 1
+fi
+LC_ALL=C sort -o "$work/ledger.wanted" "$work/ledger.wanted"
+
+# The reference: a copy of this clean install, migrated as far as the
+# backup was, by platform_migrator and the same runner as an upgrade.
+maintenance <<'SQL' >/dev/null
+CREATE DATABASE :"reference" TEMPLATE :"database" OWNER :"owner";
+REVOKE ALL ON DATABASE :"reference" FROM PUBLIC;
+SQL
+reference_made=1
+if ! PGDATABASE="$reference" PGUSER="$owner" PGPASSWORD="$PLATFORM_MIGRATOR_PASSWORD" PGHOST="${PGHOST-}" \
+  PGOPTIONS="-c statement_timeout=0 -c lock_timeout=0 -c default_transaction_read_only=off" \
+  PLATFORM_MIGRATIONS_ROOT="$migrations_root" PLATFORM_ENABLED_PLUGINS="$enabled_plugins" \
+  PLATFORM_MIGRATIONS_ONLY="$work/only" \
+  sh "$script_directory/run-migrations.sh" > "$work/reference.log" 2>&1; then
+  cat "$work/reference.log" >&2
+  echo "could not migrate a reference database for the backup: check PLATFORM_MIGRATIONS_ROOT and PLATFORM_ENABLED_PLUGINS" >&2
+  exit 1
+fi
+ledger_of() {
+  PGOPTIONS="$options" psql --quiet --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align --dbname="$1" \
+    --command="SELECT plugin_id OPERATOR(pg_catalog.||) ' ' OPERATOR(pg_catalog.||) migration_id OPERATOR(pg_catalog.||) ' ' OPERATOR(pg_catalog.||) checksum FROM public.plugin_migration_ledger" |
+    LC_ALL=C sort
+}
+ledger_of "$reference" > "$work/ledger.reference"
+if ! diff -u "$work/ledger.wanted" "$work/ledger.reference" > "$work/ledger.diff"; then
+  cat "$work/ledger.diff" >&2
+  echo "the backup ran migrations this install does not have, or other versions of them: install the version and plugins the backup was made with (PLATFORM_MIGRATIONS_ROOT, PLATFORM_ENABLED_PLUGINS)" >&2
+  exit 1
+fi
+PGOPTIONS="$options" pg_dump --format=custom --schema-only --dbname="$reference" --file="$work/reference.dump"
+schema "$work/reference.dump" reference
+schema "$dump" backup
+if ! diff -u "$work/reference.sql" "$work/backup.sql" > "$work/schema.diff"; then
+  cat "$work/schema.diff" >&2
+  echo "the backup's schema differs from what this install's migrations make: do not use this backup" >&2
+  exit 1
+fi
+
+# The database's grants, given back once the restore is checked. Until
+# then only platform_restore may connect.
+superuser --tuples-only --no-align <<'SQL' > "$work/grants.sql"
+SELECT pg_catalog.format('GRANT %s ON DATABASE %I TO %s%s;', acl.privilege_type, :'database',
+         CASE WHEN acl.grantee OPERATOR(pg_catalog.=) 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(acl.grantee)) END,
+         CASE WHEN acl.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+FROM pg_catalog.pg_database AS d,
+     pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) AS acl
+WHERE d.datname OPERATOR(pg_catalog.=) :'database' AND acl.grantee OPERATOR(pg_catalog.<>) d.datdba;
+SQL
 
 # Nothing may change the settings of the database or of the platform's
 # roles while backed-up code runs; there must be none to start with, as on
@@ -252,28 +384,62 @@ superuser --set=until="$until" --set=bootstrap="$bootstrap" <<'SQL' >/dev/null
 CREATE ROLE :"loader" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT BYPASSRLS
   CONNECTION LIMIT 1 VALID UNTIL :'until';
 ALTER DATABASE :"database" OWNER TO :"bootstrap";
+SELECT pg_catalog.format('REVOKE ALL ON DATABASE %I FROM %s', :'database',
+         CASE WHEN acl.grantee OPERATOR(pg_catalog.=) 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(acl.grantee)) END)
+FROM pg_catalog.pg_database AS d,
+     pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) AS acl
+WHERE d.datname OPERATOR(pg_catalog.=) :'database' AND acl.grantee OPERATOR(pg_catalog.<>) d.datdba
+GROUP BY acl.grantee
+\gexec
 GRANT CREATE, CONNECT, TEMPORARY ON DATABASE :"database" TO :"loader";
 REASSIGN OWNED BY :"owner" TO :"loader";
 SQL
 
-# Lets platform_restore log in, with a new password, for one pg_restore.
+# Lets platform_restore log in, with a new password, for one pg_restore,
+# and records a digest of what the server keeps of it.
 password=
+verifier=
 open_loader() {
   password=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-  RESTORE_PASSWORD="$password" superuser "$@" <<'SQL' >/dev/null
+  verifier=$(RESTORE_PASSWORD="$password" superuser --tuples-only --no-align "$@" <<'SQL'
 SET pg_stat_statements.track_utility = off;
 \getenv password RESTORE_PASSWORD
 ALTER ROLE :"loader" RESET ALL;
 ALTER ROLE :"loader" IN DATABASE :"database" RESET ALL;
 ALTER ROLE :"loader" LOGIN PASSWORD :'password';
+SELECT pg_catalog.md5(rolpassword) FROM pg_catalog.pg_authid WHERE rolname OPERATOR(pg_catalog.=) :'loader';
 SQL
+)
 }
+# Ends the role's sessions and logins. Code that ran as it could have set
+# its password, to log in as it once pg_restore let go of its one
+# connection: the restore fails if the password is not the one it set.
 close_loader() {
-  superuser <<'SQL' >/dev/null
+  local now
+  now=$(superuser --tuples-only --no-align <<'SQL'
 ALTER ROLE :"loader" NOLOGIN;
 SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity
-  WHERE usename OPERATOR(pg_catalog.=) :'loader';
+  WHERE usename OPERATOR(pg_catalog.=) 'platform_restore';
+DO $wait$
+BEGIN
+  FOR attempt IN 1..100 LOOP
+    EXIT WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity
+                          WHERE usename OPERATOR(pg_catalog.=) 'platform_restore');
+    PERFORM pg_catalog.pg_sleep(0.1);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity WHERE usename OPERATOR(pg_catalog.=) 'platform_restore') THEN
+    RAISE EXCEPTION 'platform_restore still has a session';
+  END IF;
+END
+$wait$;
+SELECT pg_catalog.md5(rolpassword) FROM pg_catalog.pg_authid WHERE rolname OPERATOR(pg_catalog.=) :'loader';
+ALTER ROLE :"loader" PASSWORD NULL;
 SQL
+)
+  if [ "$now" != "$verifier" ]; then
+    echo "the backup changed the temporary role's password while it restored: do not use this backup" >&2
+    exit 1
+  fi
 }
 as_loader() {
   local list=$1
@@ -286,8 +452,8 @@ as_loader() {
 }
 
 # Default privileges for platform_migrator need its privileges, not its
-# identity: a membership without SET, while the database holds nothing of
-# the backup's and so nothing can run.
+# identity: a membership without SET, for this step alone. It restores no
+# object, so nothing of the backup's runs in it.
 if [ -s "$work/defaults" ]; then
   superuser --command="GRANT \"$owner\" TO \"$loader\" WITH INHERIT TRUE, SET FALSE" >/dev/null
   as_loader "$work/defaults"
@@ -310,25 +476,25 @@ if ! diff -u "$work/fixed.before" "$work/fixed.after" > "$work/fixed.diff"; then
   exit 1
 fi
 
-# The restored schema must be the backup's: what the backup ran while it
-# loaded may not have added a policy, a grant or an object.
-schema() {
-  pg_restore --list "$1" | contents "$work/$2" "" > "$work/$2.list"
-  touch "$work/$2/defaults"
-  cat "$work/$2/defaults" >> "$work/$2.list"
-  pg_restore --schema-only --use-list="$work/$2.list" "${restrict[@]}" --file=- "$1"
-}
-# Newer releases frame their output with a random \restrict key: one fixed
-# key makes both sides alike, and no line of the output is skipped.
-restrict=()
-if pg_restore --help | grep -q -- '--restrict-key'; then
-  restrict=(--restrict-key="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')")
-fi
-mkdir "$work/expected" "$work/restored"
-PGOPTIONS="$options" pg_dump --format=custom --schema-only --dbname="$database" --file="$work/restored.dump"
-if ! diff -u <(schema "$dump" expected) <(schema "$work/restored.dump" restored) > "$work/schema.diff"; then
-  cat "$work/schema.diff" >&2
-  echo "the restored schema differs from the backup's: drop the database and do not use this backup" >&2
+# What loaded must still be the reference: the same ledger, and nothing
+# the code that ran while it loaded added (a policy, a grant, an object).
+ledger_of "$database" > "$work/ledger.restored"
+if ! diff -u "$work/ledger.reference" "$work/ledger.restored" > "$work/ledger.diff"; then
+  cat "$work/ledger.diff" >&2
+  echo "the restored migration ledger differs from the backup's: do not use this backup" >&2
   exit 1
 fi
+PGOPTIONS="$options" pg_dump --format=custom --schema-only --dbname="$database" --file="$work/restored.dump"
+schema "$work/restored.dump" restored
+if ! diff -u "$work/reference.sql" "$work/restored.sql" > "$work/schema.diff"; then
+  cat "$work/schema.diff" >&2
+  echo "the restored schema differs from what this install's migrations make: drop the database and do not use this backup" >&2
+  exit 1
+fi
+
+# Checked: the database goes back to platform_migrator, with its grants.
+superuser <<'SQL' >/dev/null
+ALTER DATABASE :"database" OWNER TO :"owner";
+SQL
+superuser --file="$work/grants.sql" >/dev/null
 echo "restored $dump"

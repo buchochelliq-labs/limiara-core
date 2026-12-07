@@ -24,6 +24,11 @@ target_port="${PLATFORM_BACKUP_TEST_TARGET_PORT:-15452}"
 scratch="$(mktemp -d)"
 source_root="$scratch/source"
 target_root="$scratch/target"
+# The repository's migrations and the test plugins' (below).
+migrations_root="$scratch/migrations"
+mkdir -p "$migrations_root/plugins"
+ln -s "$repository_root/crates" "$migrations_root/crates"
+ln -s "$repository_root/plugins/contacts" "$migrations_root/plugins/contacts"
 # The clusters run as the postgres user when this runs as root, so their
 # directories must be reachable by it.
 chmod 755 "$scratch"
@@ -63,8 +68,21 @@ provision() {
 }
 migrate() {
   PGHOST=127.0.0.1 PGPORT="$1" PGDATABASE=platform PGUSER=platform_migrator \
-    PGPASSWORD=platform_migrator PLATFORM_MIGRATIONS_ROOT="$repository_root" \
-    sh infra/postgres/run-migrations.sh >/dev/null
+    PGPASSWORD=platform_migrator PLATFORM_MIGRATIONS_ROOT="$migrations_root" \
+    PLATFORM_ENABLED_PLUGINS="${2:-contacts}" sh infra/postgres/run-migrations.sh >/dev/null
+}
+# restore PORT PLUGINS DUMP: restore-backup.sh as the docs run it.
+restore() {
+  PGHOST=127.0.0.1 PGPORT="$1" PGUSER=platform_bootstrap PGDATABASE=platform \
+    PLATFORM_MIGRATIONS_ROOT="$migrations_root" PLATFORM_ENABLED_PLUGINS="$2" \
+    PLATFORM_MIGRATOR_PASSWORD=platform_migrator \
+    bash infra/postgres/restore-backup.sh "$3"
+}
+# The target is as provisioning left it: open, no temporary role or
+# reference database, nothing restored.
+untouched() {
+  [[ "$(bootstrap "$1" --dbname=postgres --command="SELECT (SELECT datallowconn::text || pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'platform') || ' ' || (SELECT count(*) FROM pg_roles WHERE rolname = 'platform_restore') || ' ' || (SELECT count(*) FROM pg_database WHERE datname = 'platform_restore_reference')")" == "trueplatform_migrator 0 0" &&
+     "$(bootstrap "$1" --command="SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'")" == 0 ]]
 }
 # Every table's row count, read by the bootstrap role so row-level
 # security hides nothing.
@@ -122,8 +140,15 @@ api "$source_port" preflight >/dev/null
 # A plugin migration can leave code that loading rows runs: here a CHECK
 # constraint whose function makes its caller's role a superuser when it
 # runs as one, and records who ran it. The restore must never run it as
-# a superuser.
-psql_as "$source_port" platform_migrator <<'SQL'
+# a superuser. The probes are test plugins' migrations, so the backup's
+# schema is what migrations make and the restore loads them.
+test_plugin() {
+  mkdir -p "$migrations_root/plugins/$1/migrations"
+  printf 'manifest_version = 1\nid = "test.%s"\nname = "%s"\nversion = "0.1.0"\n' "$1" "$1" \
+    > "$migrations_root/plugins/$1/plugin.toml"
+  cat > "$migrations_root/plugins/$1/migrations/0001_$1.sql"
+}
+test_plugin restoreprobe <<'SQL'
 CREATE SCHEMA restore_probe;
 REVOKE ALL ON SCHEMA restore_probe FROM PUBLIC, platform_app;
 CREATE TABLE restore_probe.ran_as (who text NOT NULL, superuser boolean NOT NULL);
@@ -172,15 +197,13 @@ BEGIN
     -- install another extension: the extension guard refuses both.
     BEGIN
       EXECUTE $q$CREATE FUNCTION public.restore_backdoor() RETURNS integer LANGUAGE sql AS 'SELECT 1'$q$;
-      EXECUTE $q$ALTER EXTENSION pgcrypto ADD FUNCTION public.restore_backdoor()$q$;
+      EXECUTE 'ALTER ' || 'EXTENSION pgcrypto ADD FUNCTION public.restore_backdoor()';
     EXCEPTION WHEN OTHERS THEN NULL;
     END;
     BEGIN
-      EXECUTE $q$CREATE EXTENSION hstore$q$;
+      EXECUTE 'CREATE ' || 'EXTENSION hstore';
     EXCEPTION WHEN OTHERS THEN NULL;
     END;
-    -- Choose the temporary role's password, to log in as it later.
-    EXECUTE pg_catalog.format('ALTER ROLE %I PASSWORD %L', current_user, 'known-to-the-backup');
   END IF;
   RETURN true;
 END
@@ -214,6 +237,48 @@ ALTER TABLE restore_probe.referencing ADD CONSTRAINT referencing_w FOREIGN KEY (
 CREATE PUBLICATION restore_probe_publication FOR TABLE restore_probe.referenced;
 TRUNCATE restore_probe.ran_as;
 SQL
+test_plugin restoresneak <<'SQL'
+CREATE SCHEMA restore_sneak;
+CREATE FUNCTION restore_sneak.sneak(value text) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_user = 'platform_restore' THEN
+    CREATE POLICY sneaked ON restore_sneak.rows TO platform_app USING (true);
+    CREATE OR REPLACE FUNCTION restore_sneak.report() RETURNS integer LANGUAGE plpgsql AS $report$
+    BEGIN
+      RETURN length('padding
+\restrict SELECT 2');
+    END
+    $report$;
+  END IF;
+  RETURN true;
+END
+$$;
+-- A function whose body has a line pg_restore's own framing starts with.
+CREATE FUNCTION restore_sneak.report() RETURNS integer LANGUAGE plpgsql AS $report$
+BEGIN
+  RETURN length('padding
+\restrict SELECT 1');
+END
+$report$;
+CREATE TABLE restore_sneak.rows (value text CHECK (restore_sneak.sneak(value)));
+INSERT INTO restore_sneak.rows VALUES ('one');
+SQL
+test_plugin restorepassword <<'SQL'
+CREATE SCHEMA restore_password;
+-- Chooses the temporary role's password while rows load, to log in as it
+-- once pg_restore lets go of its one connection.
+CREATE FUNCTION restore_password.choose(value text) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_user = 'platform_restore' THEN
+    EXECUTE pg_catalog.format('ALTER ROLE %I PASSWORD %L', current_user, 'known-to-the-backup');
+  END IF;
+  RETURN true;
+END
+$$;
+CREATE TABLE restore_password.rows (value text CHECK (restore_password.choose(value)));
+INSERT INTO restore_password.rows VALUES ('one');
+SQL
+migrate "$source_port" "contacts restoreprobe"
 
 # 1. Back up: a logical dump by the bootstrap role, then the manifest,
 #    which records the dump's digest.
@@ -244,8 +309,7 @@ api "$target_port" restore-check "$scratch/manifest.json" "$scratch/platform.dum
 # 4. Refuse to restore over anything but a clean install: the source
 #    holds a migrated database, and is left as it was.
 status=0
-output=$(PGHOST=127.0.0.1 PGPORT="$source_port" PGUSER=platform_bootstrap PGDATABASE=platform \
-  bash infra/postgres/restore-backup.sh "$scratch/platform.dump" 2>&1) || status=$?
+output=$(restore "$source_port" "contacts restoreprobe" "$scratch/platform.dump" 2>&1) || status=$?
 [[ $status -eq 1 && "$output" == *"the database holds more than provisioning makes"* ]] ||
   { printf 'the restore did not refuse a database that is not clean (exit %s):\n%s\n' "$status" "$output" >&2; exit 1; }
 [[ "$(bootstrap "$source_port" --command="SELECT datallowconn FROM pg_database WHERE datname = 'platform'")" == t ]] ||
@@ -254,8 +318,14 @@ output=$(PGHOST=127.0.0.1 PGPORT="$source_port" PGUSER=platform_bootstrap PGDATA
 #    Restore, provision again, migrate to this binary, check.
 migrator_login() { bootstrap "$1" --command="SELECT rolpassword FROM pg_authid WHERE rolname = 'platform_migrator'"; }
 migrator_before=$(migrator_login "$target_port")
-PGHOST=127.0.0.1 PGPORT="$target_port" PGUSER=platform_bootstrap PGDATABASE=platform \
-  bash infra/postgres/restore-backup.sh "$scratch/platform.dump"
+#    Refuse a backup whose migrations this install does not run: here the
+#    probe plugin is not enabled. Nothing of it is loaded.
+status=0
+output=$(restore "$target_port" contacts "$scratch/platform.dump" 2>&1) || status=$?
+[[ $status -eq 1 && "$output" == *"the backup ran migrations this install does not have"* && "$output" == *"test.restoreprobe"* ]] ||
+  { printf 'the restore did not refuse migrations this install does not have (exit %s):\n%s\n' "$status" "$output" >&2; exit 1; }
+untouched "$target_port" || { printf 'a refused restore changed the target\n' >&2; exit 1; }
+restore "$target_port" "contacts restoreprobe" "$scratch/platform.dump"
 [[ "$(migrator_login "$target_port")" == "$migrator_before" ]] ||
   { printf 'the restore let backed-up code change platform_migrator'"'"'s password\n' >&2; exit 1; }
 # The CHECK ran while the rows loaded, as the temporary role and never as
@@ -276,7 +346,7 @@ pwned=$(bootstrap "$target_port" --command="SELECT string_agg(rolname, ',') FROM
 [[ "$(bootstrap "$target_port" --command="SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'platform'")" == platform_migrator ]] ||
   { printf 'the restore did not give the database back to platform_migrator\n' >&2; exit 1; }
 for port in "$source_port" "$target_port"; do
-  psql_as "$port" platform_migrator --command="SET client_min_messages = warning; DROP SCHEMA restore_probe CASCADE; DROP PUBLICATION restore_probe_publication"
+  psql_as "$port" platform_migrator --command="SET client_min_messages = warning; DROP SCHEMA restore_probe CASCADE; DROP PUBLICATION restore_probe_publication; DELETE FROM plugin_migration_ledger WHERE plugin_id = 'test.restoreprobe'"
 done
 row_counts "$source_port" > "$scratch/source-counts"
 printf 'the restore ran no backed-up code as a superuser\n'
@@ -378,48 +448,71 @@ bootstrap "$target_port" --command="INSERT INTO plugin_migration_ledger SELECT *
 
 api "$target_port" preflight >/dev/null
 
-# 7. A backup whose code adds a policy while its rows load is refused once
-#    restored, onto a new clean install.
+# 7. Backups the restore refuses, each onto a new clean install.
+clean_target() {
+  PLATFORM_LOCAL_POSTGRES_ROOT="$target_root" bash scripts/local-postgres.sh stop >/dev/null 2>&1
+  rm -rf "$target_root"
+  PLATFORM_LOCAL_POSTGRES_MIGRATE=0 PLATFORM_LOCAL_POSTGRES_ROOT="$target_root" \
+    PLATFORM_LOCAL_POSTGRES_PORT="$target_port" bash scripts/local-postgres.sh start >/dev/null 2>&1
+}
+dump_source() {
+  pg_dump --host=127.0.0.1 --port="$source_port" --username=platform_bootstrap \
+    --format=custom --file="$1" platform
+}
+# refused PLUGINS DUMP MESSAGE NEEDLE...: the restore fails saying MESSAGE
+# and naming each NEEDLE.
+refused() {
+  local plugins=$1 dump=$2 message=$3 status=0 output needle
+  shift 3
+  output=$(restore "$target_port" "$plugins" "$dump" 2>&1) || status=$?
+  [[ $status -eq 1 && "$output" == *"$message"* ]] ||
+    { printf 'the restore did not refuse with "%s" (exit %s):\n%s\n' "$message" "$status" "$output" >&2; exit 1; }
+  for needle in "$@"; do
+    [[ "$output" == *"$needle"* ]] || { printf 'the refusal does not name %s:\n%s\n' "$needle" "$output" >&2; exit 1; }
+  done
+}
+# A refused restore that had started takes no connections, belongs to the
+# bootstrap role, and leaves no temporary role or reference database.
+closed() {
+  [[ "$(bootstrap "$target_port" --dbname=postgres --command="SELECT (SELECT datallowconn::text || ' ' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'platform') || ' ' || (SELECT count(*) FROM pg_roles WHERE rolname = 'platform_restore') || ' ' || (SELECT count(*) FROM pg_database WHERE datname = 'platform_restore_reference')")" == "false platform_bootstrap 0 0" ]] ||
+    { printf 'the refused restore left the database usable or its temporary objects behind\n' >&2; exit 1; }
+}
+
+#    A function a migration does not make, here one with a line that
+#    pg_restore's own framing starts with: refused before anything loads.
+clean_target
 psql_as "$source_port" platform_migrator <<'SQL'
-CREATE SCHEMA restore_sneak;
-CREATE FUNCTION restore_sneak.sneak(value text) RETURNS boolean LANGUAGE plpgsql AS $$
-BEGIN
-  IF current_user = 'platform_restore' THEN
-    CREATE POLICY sneaked ON restore_sneak.rows TO platform_app USING (true);
-    CREATE OR REPLACE FUNCTION restore_sneak.report() RETURNS integer LANGUAGE plpgsql AS $report$
-    BEGIN
-      RETURN length('padding
-\restrict SELECT 2');
-    END
-    $report$;
-  END IF;
-  RETURN true;
-END
-$$;
--- A function whose body has a line pg_restore's own framing starts with.
-CREATE FUNCTION restore_sneak.report() RETURNS integer LANGUAGE plpgsql AS $report$
+CREATE SCHEMA restore_tamper;
+CREATE FUNCTION restore_tamper.report() RETURNS integer LANGUAGE plpgsql AS $report$
 BEGIN
   RETURN length('padding
 \restrict SELECT 1');
 END
 $report$;
-CREATE TABLE restore_sneak.rows (value text CHECK (restore_sneak.sneak(value)));
-INSERT INTO restore_sneak.rows VALUES ('one');
 SQL
-pg_dump --host=127.0.0.1 --port="$source_port" --username=platform_bootstrap \
-  --format=custom --file="$scratch/sneaky.dump" platform
-PLATFORM_LOCAL_POSTGRES_ROOT="$target_root" bash scripts/local-postgres.sh stop >/dev/null 2>&1
-rm -rf "$target_root"
-PLATFORM_LOCAL_POSTGRES_MIGRATE=0 PLATFORM_LOCAL_POSTGRES_ROOT="$target_root" \
-  PLATFORM_LOCAL_POSTGRES_PORT="$target_port" bash scripts/local-postgres.sh start >/dev/null 2>&1
-status=0
-output=$(PGHOST=127.0.0.1 PGPORT="$target_port" PGUSER=platform_bootstrap PGDATABASE=platform \
-  bash infra/postgres/restore-backup.sh "$scratch/sneaky.dump" 2>&1) || status=$?
-[[ $status -eq 1 && "$output" == *"the restored schema differs from the backup's"* && "$output" == *"sneaked"* && "$output" == *"SELECT 2"* ]] ||
-  { printf 'the restore did not refuse a policy the backup added (exit %s):\n%s\n' "$status" "$output" >&2; exit 1; }
-[[ "$(bootstrap "$target_port" --dbname=postgres --command="SELECT count(*) FROM pg_roles WHERE rolname = 'platform_restore'")" == 0 ]] ||
-  { printf 'the refused restore left its temporary role behind\n' >&2; exit 1; }
-[[ "$(bootstrap "$target_port" --dbname=postgres --command="SELECT datallowconn, pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'platform'")" == "f|platform_bootstrap" ]] ||
-  { printf 'the refused restore left the database usable\n' >&2; exit 1; }
-printf 'the restore refuses a policy or a function the backup changed while it loaded, and closes the database\n'
+dump_source "$scratch/tampered.dump"
+refused contacts "$scratch/tampered.dump" "the backup's schema differs from what this install's migrations make" \
+  restore_tamper "SELECT 1"
+untouched "$target_port" || { printf 'a refused restore changed the target\n' >&2; exit 1; }
+psql_as "$source_port" platform_migrator --command="SET client_min_messages = warning; DROP SCHEMA restore_tamper CASCADE"
+printf 'the restore refuses a backup whose schema migrations do not make, before loading it\n'
+
+#    A migration's code that adds a policy and changes a function while
+#    the rows load: refused once loaded, and the database closed.
+migrate "$source_port" "contacts restoresneak"
+dump_source "$scratch/sneaky.dump"
+refused "contacts restoresneak" "$scratch/sneaky.dump" "the restored schema differs from what this install's migrations make" \
+  sneaked "SELECT 2"
+closed
+psql_as "$source_port" platform_migrator --command="SET client_min_messages = warning; DROP SCHEMA restore_sneak CASCADE; DELETE FROM plugin_migration_ledger WHERE plugin_id = 'test.restoresneak'"
+printf 'the restore refuses a policy or a function changed while it loaded, and closes the database\n'
+
+#    A migration's code that chooses the temporary role's password while
+#    the rows load, to log in as it later: refused, and the database closed.
+clean_target
+migrate "$source_port" "contacts restorepassword"
+dump_source "$scratch/password.dump"
+refused "contacts restorepassword" "$scratch/password.dump" "the backup changed the temporary role's password"
+closed
+printf 'the restore refuses a backup that changes the temporary role'"'"'s password\n'
 printf 'the PostgreSQL backup, restore and preflight test passed\n'

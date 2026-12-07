@@ -3,14 +3,18 @@ set -eu
 
 export LC_ALL=C
 
-: "${PGHOST:?PGHOST is required}"
+: "${PGHOST?PGHOST is required}"
 : "${PGDATABASE:?PGDATABASE is required}"
 : "${PGUSER:?PGUSER is required}"
-: "${PGPASSWORD:?PGPASSWORD is required}"
+: "${PGPASSWORD?PGPASSWORD is required}"
 
 workspace="${PLATFORM_MIGRATIONS_ROOT:-/workspace}"
 enabled_plugins="${PLATFORM_ENABLED_PLUGINS-contacts}"
 ledger_tenant="00000000-0000-0000-0000-000000000000"
+# A file of PLUGIN_ID/MIGRATION_ID lines: only those migrations run. The
+# restore uses it to migrate a reference database as far as a backup was
+# (restore-backup.sh).
+only="${PLATFORM_MIGRATIONS_ONLY:-}"
 # The extension check ships with this script, never with the migrations it
 # reads, so a migrations root cannot bring its own.
 script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -41,6 +45,10 @@ apply_migration() {
   case "$migration_id" in
     *[!A-Za-z0-9._-]*|'') fail "invalid migration filename '$migration_id'" ;;
   esac
+
+  if [ -n "$only" ] && ! grep -qxF -- "$plugin_id/$migration_id" "$only"; then
+    return
+  fi
 
   checksum=$(sha256sum "$migration_file" | awk '{print $1}')
   ledger_exists=$(sql --command="SELECT to_regclass('public.plugin_migration_ledger') IS NOT NULL")
