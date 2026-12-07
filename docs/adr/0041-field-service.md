@@ -41,6 +41,25 @@ Decided by the product owner (2026-12-07):
   Customers use an app as shipped, customise it through a workspace layer
   that survives upgrades, or build their own (§6).
 
+Security review (2026-12-07), folded into this proposal:
+
+- Address storage follows ADR 0038: history masks the parts, and the
+  change log, events and the outbox carry ids only (§2).
+- A masked address is masked whole, and links, pins and texts are built
+  only from values the member can read (§2, §3, §9, §10, §11).
+- Cards and calendar colours that depend on an unreadable field are not
+  shown (§4, §5); the launcher shows nothing from an app the member
+  cannot use (§6).
+- The map proxy reaches only operator-listed hosts, rewrites style URLs,
+  keeps the key out of responses and logs, and sends inert responses;
+  the renderer loads no script from elsewhere; direct mode is audited and
+  shown to members (§12).
+- Link parts are cleaned before encoding (§3, §9); device pins never
+  override the lease, wipe or loss of access (§8); the Live Activity is
+  minimal by default and App Intents need an unlocked device (§17).
+- Server geocoding is a purpose and a processor under ADR 0038, with a
+  workspace opt-in (open questions).
+
 ## Context
 
 Field service businesses (trades, cleaning, maintenance, installers) take
@@ -109,6 +128,10 @@ The engine gains an `address` field type with structured parts:
 - **One field.** An address is one field with one set of read and write
   permissions (ADR 0035 G5) and one classification (ADR 0038). A client's
   address is personal data, and the Contacts addresses are classified so.
+- **Masking.** An address the member cannot read is masked whole
+  (`••••`), coordinates included; no part is kept. This adds the address
+  to ADR 0038 §3's masks by field type. In queries, filters, sorts and
+  reports a masked address behaves as a field the member does not have.
 - **Queries.** The query language (ADR 0019), reports, list filters and
   sorting reach the parts as `field.locality`, `field.postcode` and so
   on. Global search indexes the text parts, not the coordinates.
@@ -116,8 +139,11 @@ The engine gains an `address` field type with structured parts:
   `ADDRESSTEXT(field)` gives the address as one line.
 - **Storage.** Both stores keep each part typed, so the parts can be
   filtered and sorted, with a tenant-first index on the postcode only
-  when the object asks for it. The device replica, the
-  history (ADR 0017), the change log and events carry the parts.
+  when the object asks for it. The device replica carries the parts,
+  masked under ADR 0038 §9 as any value is. History (ADR 0017) carries
+  the parts, masked under ADR 0038 §3. The change log, events and the
+  outbox name the field and carry ids only, never address parts or
+  coordinates.
 - **Validation.** A required address needs `line1` or coordinates.
   Coordinates out of range, or one without the other, are refused with
   `validation.address_coordinates`.
@@ -137,6 +163,9 @@ The engine gains an `address` field type with structured parts:
 
 Every address field offers **Open in Maps** and **Directions** on the
 record page, in lists and on cards, wherever the field is readable.
+They are built only from values the member can read, never from a masked
+value: a member who may reveal the address reveals it first (ADR 0038 §4),
+and the action is offered after that.
 
 - **Hand-off, not a map.** Both open the member's chosen maps app through
   its documented link: Apple Maps (`maps.apple.com`), Google Maps (its
@@ -144,8 +173,10 @@ record page, in lists and on cards, wherever the field is readable.
   address text, and the coordinates when known. Directions start from the
   member's current position, which the maps app, not Limiara, works out.
 - **The shell builds the link.** Links are built by the shell from the
-  field's parts, each part encoded. Metadata never carries a URL
-  (ADR 0005), and a plugin cannot change where the link goes.
+  field's parts. Control characters and bidirectional formatting
+  characters are removed from each part, then each part is encoded.
+  Metadata never carries a URL (ADR 0005), and a plugin cannot change
+  where the link goes. Web links open with `rel="noopener noreferrer"`.
 - **The member chooses.** The choice is a personal setting, kept per
   device, since the installed apps differ. On iOS, the app offers only
   installed maps apps among the three, through the URL schemes it
@@ -174,7 +205,9 @@ a `date` or `date_time` field.
 - **Reading.** Entries come from the same list query as the table, over
   the visible range, with the member's list filters. A range loads at most
   500 entries; a range with more says so and asks for a narrower filter.
-  An optional colour-by picklist field colours entries by option.
+  An optional colour-by picklist field colours entries by option; for a
+  member who cannot read that field, entries are not coloured and no
+  legend is shown.
 - **Rescheduling.** Dragging an entry to another time moves the start, and
   the end by the same amount, through the normal update with the record's
   version. A member who cannot edit both fields (permissions or
@@ -205,8 +238,11 @@ ADR 0011.
   date literals such as `TODAY()`. Nothing else is supplied to them.
 - **Access.** A card runs its query as the member, under sharing and
   field-level security. A card whose objects the member cannot read is
-  not shown. A card never shows a count of records the member cannot
-  open.
+  not shown. A card whose query, or comparison period, filters, sorts,
+  groups or colours on a field the member cannot read is not shown
+  either: the condition is never dropped to make the card work, since
+  filtering on a value is a way of reading it (ADR 0038 §3). A card never
+  shows a count of records the member cannot open.
 - **Order.** The app (§6) gives the cards and their order; a member may
   reorder and hide cards (ADR 0011's personal layer), never add one they
   cannot read.
@@ -256,7 +292,9 @@ home. It is presentational only.
   the metadata version so devices refetch, and later moved between
   environments with the rest (ADR 0039, solutions).
 - **Switching.** The launcher (its "Apps" heading) lists the apps the
-  member can use: those with at least one readable item. The rail shows
+  member can use: those with at least one readable item. It shows no
+  app, item or count from an app the member cannot use. A saved report
+  in an app follows the report's own sharing (ADR 0027). The rail shows
   the current app's items. The top bar shows the current app's name. On
   the phone the switcher is at the top of the navigation drawer.
 - **Default.** Administrators set a default app per role. A member may
@@ -368,6 +406,12 @@ in order of start, with a `next` card on top.
   `owner = $me AND scheduled_start >= YESTERDAY() AND scheduled_start <
   TODAY() + 8`, with their jobs and checklist items. So My day, the
   addresses and the checklists work with no network.
+- **Pins keep nothing the member may not have.** A pin decides only where
+  a record is kept on the device, never whether it is there: the offline
+  lease still locks the replica, a wipe still deletes it, and a record
+  the member loses access to still leaves. A pin's query has a record cap
+  (500 by default), checked when the plugin is installed; a manifest whose
+  pin cannot be bounded is refused.
 - **Offline changes.** Status changes, checklist ticks and notes queue
   offline as ordinary record changes and are pushed in order. The times
   set by Start and Done are the device's, marked as asserted by the
@@ -390,11 +434,15 @@ changes and sends it; Limiara sends nothing.
 
 - **The message** comes from a workspace template with merge fields from
   the visit, the job and the member (for example the member's first name
-  and the workspace name). It is plain text, at most 300 characters after
-  merging.
-- **The number** comes from a phone field the member can read. With no
-  readable number, the action still sets the status and says no message
-  could be prepared.
+  and the workspace name). Merge fields resolve under the member's own
+  access: a field the member cannot read, or can see only masked, is left
+  empty, and nothing masked is ever put in a message. It is plain text, at
+  most 300 characters after merging, with control and bidirectional
+  formatting characters removed before it is encoded.
+- **The number** comes from a phone field the member can read, never a
+  masked one, and is reduced to a leading `+` and digits. With no readable
+  number, the action still sets the status and says no message could be
+  prepared.
 - **Nothing is recorded as sent**, because the app cannot know. The status
   change is recorded as usual. A member may log the text as an activity.
 - **On the web**, On my way sets the status only.
@@ -414,8 +462,9 @@ picked up.
 - **Reading records.** The web shell passes the object, the record ids and
   the address field. The plugin reads names and coordinates through the
   engine as the signed-in member, so sharing, field-level security and the
-  offline lease decide what it shows. Records without coordinates are
-  listed under the map, not pinned.
+  offline lease decide what it shows. Only coordinates the member can
+  read are pinned; a masked address is never pinned or labelled. Records
+  without readable coordinates are listed under the map, not pinned.
 - **OS permission only when used.** Showing a map needs none. Showing the
   member's own position needs the OS's when-in-use location permission,
   asked the first time the member taps "Show where I am". The position
@@ -431,7 +480,9 @@ picked up.
 
 An object home can show its records on a **map**, for objects with an
 address field, when the workspace has a map provider (§12). Pins use the
-address's coordinates; records without them are listed beside the map. A
+address's coordinates, only where the member can read them; records
+without readable coordinates are listed beside the map, and a masked
+address is never pinned. A
 pin opens a card with the record's name, up to three fields and the
 address actions. On the phone the web map is not offered; the device's
 native map is (§10).
@@ -447,29 +498,49 @@ allows for maps:
   added as a dependency at an exact version, bundled at build time into
   the web build and updated only through the normal dependency review.
   It runs in our origin as our code. The build uses MapLibre's
-  distribution for a strict content security policy, so no worker is
-  created from a `blob:` URL.
+  distribution for a strict content security policy: its worker is a
+  file of our own build, served from our origin (`worker-src 'self'`),
+  never created from a `blob:` URL. The right-to-left text plugin, if
+  used, is bundled the same way. MapLibre is never given a script URL.
 - **Only data comes from the provider:** vector or raster tiles, the
   style document, sprites and glyphs. A style document is data. It may
   name only the configured provider's hosts; any other URL in it is
-  refused when the style is loaded.
+  refused when the style is loaded. In proxy mode the server rewrites
+  every style, sprite, glyph and tile URL in the style to the proxy
+  route and strips any key from it, so the browser never sees the key or
+  the provider's address.
 - **The administrator configures it.** A member with a new kernel
   permission, `maps.settings.manage`, sets the provider: a style URL or a
   tile URL template, the attribution text, and an API key. Attribution is
   shown as text, with at most one `https` link to the provider's own host.
-  Every change is audited.
+  Every change is audited. Choosing direct mode (below) is audited as its
+  own change, and members are shown that map data comes straight from the
+  provider.
 - **The key stays on the server** where the provider allows it. The key
   is held as a mediated secret reference, never returned by any route.
   By default the server proxies the provider: the browser fetches tiles
   from a first-party route under the workspace, and the server adds the
-  key and fetches from the configured hosts only. The page's content
-  security policy then does not change.
-- **The proxy is narrow.** It is open only to signed-in members of the
-  workspace, fetches only URLs built from the configured templates, over
-  `https`, from public addresses (private and loopback ranges are
-  refused), follows no redirect to another host, accepts only tile,
-  style, sprite and glyph media types, caps each response's size, and is
-  rate-limited per workspace. Its use is metered, not audited per tile.
+  key and fetches from the configured hosts only. The key is removed from
+  logs, traces and error bodies, and any cache is keyed by workspace, so
+  one workspace's tiles or style never answer another's. The page's
+  content security policy then does not change.
+- **The proxy is narrow.**
+  - **Who:** only signed-in members of the workspace, rate-limited per
+    member and per workspace. Its use is metered, not audited per tile.
+  - **Where:** like direct mode, only hosts on the operator's list, over
+    `https`, by URLs built from the configured templates. `{z}`, `{x}`
+    and `{y}` must be integers in range for the zoom; font stacks and
+    sprite names must be ones the loaded style names.
+  - **Which addresses:** the check is made on the address actually
+    connected to, after resolution, so a name that resolves elsewhere
+    later (DNS rebinding) is caught. Private, loopback, link-local and
+    cloud metadata ranges are refused, in IPv4, IPv6 and IPv4-mapped IPv6
+    forms. No redirect is followed to another host.
+  - **What comes back:** only tile, style, sprite and glyph media types;
+    `image/svg+xml`, HTML and script types are refused. Each response is
+    capped in size after decompression. Answers carry
+    `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
+    sandbox`, and never a `Set-Cookie`.
 - **When the provider forbids proxying,** the browser must fetch from the
   provider and hold a key. The trade-off is recorded here: that key is
   visible to every member, so it must be a browser key the provider
@@ -478,7 +549,7 @@ allows for maps:
   The web origin serves one document for every workspace of a
   deployment, so the content security policy cannot follow one
   workspace's choice. The deployment's operator lists the provider hosts
-  allowed for direct use; the policy's `connect-src`, `img-src` and
+  allowed, for both modes; the policy's `connect-src`, `img-src` and
   `font-src` are computed from that list, and a workspace may choose
   direct mode only with a provider on it.
 - **No provider, no map.** Without a configured provider the map view
@@ -545,11 +616,12 @@ visits, is out of scope for this ADR and for the open core.
 
 These come after the field service plugin and My day:
 
-- **A Live Activity** for the visit in progress: the client, the start
-  time and the elapsed time on the lock screen and in the Dynamic Island,
-  updated by the app on the device only. It is never updated by push,
-  since notifications carry no content (ADR 0030). A member setting shows
-  only "Visit in progress" and the time.
+- **A Live Activity** for the visit in progress, on the lock screen and
+  in the Dynamic Island. It shows only "Visit in progress" and the elapsed
+  time, unless the workspace allows more (the client and the start time),
+  and never a masked value. It is updated by the app on the device only,
+  never by push, since notifications carry no content (ADR 0030). Like
+  the widget, it ends on sign-out, wipe and a locked lease.
 - **A next-visit widget**, from the replica, through a native plugin with
   `device.replica_changes`. The widget's snapshot (the next visit's
   client, time and locality) is a copy outside the replica's protection,
@@ -560,7 +632,8 @@ These come after the field service plugin and My day:
   phrase and a query over exposed objects, which a native assistant
   plugin offers without naming any object. This needs an amendment to
   ADR 0034. Writes, such as "Start my visit", use the bridge's two-step,
-  confirmed writes, every time.
+  confirmed writes, every time. Intents that read or write records need
+  the device unlocked (the intent's authentication policy on iOS).
 - **CarPlay** is deferred.
 
 Each records the minimum iOS version it needs.
@@ -669,7 +742,9 @@ Each slice:
 - **Geocoding.** Should addresses gain coordinates automatically: on the
   device through the OS (which sends the address to the platform's
   provider), or on the server through the configured map provider? Either
-  needs the administrator's consent and a note to members.
+  needs the administrator's consent and a note to members. Server
+  geocoding would make the provider a processor and geocoding a purpose
+  under ADR 0038, and would need a workspace opt-in.
 - **Workspace time zone.** Should the calendar, Today and "today's visits"
   follow a workspace time zone rather than the device's, for members who
   travel?
