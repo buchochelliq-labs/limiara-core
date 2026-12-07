@@ -180,7 +180,9 @@ write-ahead log, not only to when a dump was taken.
 
    1. It reads the backup's migration ledger. Every row must be the
       platform's own, naming a migration in the form `run-migrations.sh`
-      accepts.
+      accepts, and for the platform and each plugin the rows must be its
+      first migrations, in order: a ledger that skips one and keeps a
+      later one is refused, since the reference would skip it too.
    2. It copies the clean install into a reference database,
       `platform_restore_reference`, and migrates it as
       `platform_migrator`, with `run-migrations.sh`, the migrations under
@@ -191,12 +193,18 @@ write-ahead log, not only to when a dump was taken.
    3. The reference's ledger must be the backup's, with the same
       checksums: the install has every migration the backup ran, in the
       same version.
-   4. The backup's schema must be the reference's: every object, grant,
-      default privilege, policy and function body, compared as
-      `pg_restore` writes them out, with nothing skipped but the dump's
-      server and `pg_dump` versions. If anything differs, the restore
-      names it and stops before it loads anything, and the target is as it
-      was.
+   4. Everything the backup would run must be what the reference's own
+      dump runs: every object, grant, default privilege, policy and
+      function body, and also each table's `COPY` statement, each
+      sequence's `setval` and every other entry, compared as `pg_restore`
+      writes them out. A schema-only comparison would miss a statement
+      hidden in an entry that only restores with the rows. What is not
+      compared is what is not code: the rows each `COPY` loads, which
+      `pg_restore` sends as data, the value a sequence is set to, and the
+      dump's server and `pg_dump` versions. If anything differs, the
+      restore names it and stops before it loads anything, and the target
+      is as it was. Nothing is dropped first: the target is a clean
+      install.
 
    What then loads is the migrations' own code, and it still never runs
    as a superuser or as `platform_migrator` while it loads. Loading a row
@@ -234,18 +242,24 @@ write-ahead log, not only to when a dump was taken.
       step its sessions are ended and waited for, and the restore fails
       if its password is not the one it set: code that chose its password
       could otherwise log in as it in the moment between `pg_restore`
-      letting go of its one connection and the login being taken away. A
-      role that only switched to it with `SET ROLE` could switch back.
+      letting go of its one connection and the login being taken away. It
+      also fails if the role left a prepared transaction, which outlives
+      its sessions. A role that only switched to it with `SET ROLE` could
+      switch back.
    5. The superuser gives what `platform_restore` owns to
       `platform_migrator` and drops the role. Its own sessions take their
       role, `search_path` and other settings from the client, not the
       database.
    6. It checks the result before anything may connect: no settings,
       extensions, extension members, large objects or event triggers
-      changed, the restored ledger is the reference's, and the restored
-      schema is the reference's. Code that ran while the rows loaded could
-      have added a policy or a grant to a table it owned; if anything
-      differs, the restore fails and names it.
+      changed, the restored schema is the reference's, and only then the
+      restored ledger is the reference's. Code that ran while the rows
+      loaded could have added a policy or a grant to a table it owned, or
+      put a view in a table's place; if anything differs, the restore fails
+      and names it. The superuser reads a ledger only with `COPY ... TO`,
+      which reads a plain table's values and refuses a view, so no
+      function runs as the superuser that reads it, in the restored
+      database or in the reference.
    7. Only then does the database go back to `platform_migrator`, with the
       connection grants it had. The reference database is dropped either
       way.
@@ -311,8 +325,10 @@ disposable clusters, using `scripts/local-postgres.sh`. It then checks that:
   superuser, a leftover `platform_restore`, an unreadable workspace list
   and one with row-level security;
 - a backup with a function no migration makes, whose body has a line like
-  pg_restore's own framing, is refused before anything loads, and the
-  target is left as it was;
+  pg_restore's own framing, a backup whose table of contents hides a
+  statement in a table's `COPY` statement, and a backup whose ledger skips
+  a core migration are each refused before anything loads, and the target
+  is left as it was;
 - a migration's code that adds a policy and changes a function while the
   rows load, or that chooses the temporary role's password, is refused
   once loaded, leaves no temporary role or reference database, and leaves

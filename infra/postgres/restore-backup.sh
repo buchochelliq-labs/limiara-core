@@ -177,6 +177,9 @@ SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catal
 ALTER ROLE :"loader" NOLOGIN PASSWORD NULL;
 SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity
   WHERE usename OPERATOR(pg_catalog.=) :'loader';
+SELECT pg_catalog.format('ROLLBACK PREPARED %L', gid) FROM pg_catalog.pg_prepared_xacts
+  WHERE owner OPERATOR(pg_catalog.=) :'loader' AND database OPERATOR(pg_catalog.=) :'database'
+\gexec
 REASSIGN OWNED BY :"loader" TO :"owner";
 DROP OWNED BY :"loader";
 DROP ROLE :"loader";
@@ -246,55 +249,85 @@ if [ -n "$missing" ]; then
   exit 1
 fi
 
-# A schema-only script of DUMP's restorable entries, as NAME. Newer
-# releases frame it with a random \restrict key: one fixed key makes every
-# script alike, and the header's server and pg_dump versions, which say
-# nothing of the schema, are left out. No other line is skipped.
+# The script DUMP's restorable entries make, as NAME.sql, with every
+# statement pg_restore would run: the objects, the COPY statements, the
+# sequence positions and the post-data entries. What is not compared is
+# only what is not code: the rows each COPY loads (pg_restore sends them as
+# data, never as statements), the values a sequence is set to, and the
+# server and pg_dump versions in the header. A setval of any other shape is
+# compared as written. Newer releases frame the script with a random
+# \restrict key: one fixed key makes every script alike. With
+# --schema-only, the objects alone.
 restrict=()
 if pg_restore --help | grep -q -- '--restrict-key'; then
   restrict=(--restrict-key="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')")
 fi
-schema() {
-  mkdir "$work/$2"
-  pg_restore --list "$1" | contents "$work/$2" "" > "$work/$2.list"
-  touch "$work/$2/defaults"
-  cat "$work/$2/defaults" >> "$work/$2.list"
-  pg_restore --schema-only --no-owner --use-list="$work/$2.list" "${restrict[@]}" --file="$work/$2.raw" "$1"
-  awk 'header && /^-- Dumped (from database|by pg_dump) version / { next } /^SET / { header = 0 } { print }' header=1 \
-    "$work/$2.raw" > "$work/$2.sql"
+script() {
+  local dump=$1 name=$2
+  shift 2
+  mkdir -p "$work/$name"
+  pg_restore --list "$dump" | contents "$work/$name" "" > "$work/$name.list"
+  touch "$work/$name/defaults"
+  cat "$work/$name/defaults" >> "$work/$name.list"
+  pg_restore --no-owner --use-list="$work/$name.list" "${restrict[@]}" "$@" --file=- "$dump" |
+    awk '
+      copying { if ($0 == "\\.") { copying = 0; print } ; next }
+      header && /^-- Dumped (from database|by pg_dump) version / { next }
+      /^SET / { header = 0 }
+      /^COPY .* FROM stdin;$/ { print; copying = 1; next }
+      /^SELECT pg_catalog\.setval\(\x27[A-Za-z0-9_."]+\x27, -?[0-9]+, (true|false)\);$/ {
+        sub(/, -?[0-9]+, (true|false)\);$/, ", ?, ?);")
+      }
+      { print }
+    ' header=1 > "$work/$name.sql"
 }
-# The ledger rows a backup holds, as "PLUGIN MIGRATION CHECKSUM" lines,
-# and the migrations to run for them, as "PLUGIN/MIGRATION" lines. Only
-# the platform's own ledger rows, in the names run-migrations.sh accepts.
+# Ledger rows, read from COPY text on standard input, as "PLUGIN
+# MIGRATION CHECKSUM" lines: only the platform's own rows, in the names
+# run-migrations.sh accepts. Fails on any other row, or on none.
+ledger_rows() {
+  awk '
+    {
+      if (split($0, field, "\t") != 4) { bad = 1; next }
+      if (field[1] != "00000000-0000-0000-0000-000000000000" || field[2] !~ /^[a-z0-9.-]+$/ ||
+          field[3] !~ /^[A-Za-z0-9._-]+$/ || field[4] !~ /^[0-9a-f]+$/ || length(field[4]) != 64) { bad = 1; next }
+      print field[2] " " field[3] " " field[4]
+      rows++
+    }
+    END { exit !(!bad && rows > 0) }
+  ' | LC_ALL=C sort
+}
+# A database's ledger, read with COPY: it reads a plain table's values and
+# refuses anything else (a view a migration put in its place), so no
+# function runs as the superuser that reads it.
+ledger_of() {
+  PGOPTIONS="$options" psql --quiet --no-psqlrc --set=ON_ERROR_STOP=1 --dbname="$1" \
+    --command="COPY public.plugin_migration_ledger (tenant_id, plugin_id, migration_id, checksum) TO STDOUT" |
+    ledger_rows
+}
+# The backup's ledger rows, and the migrations to run for them.
 pg_restore --data-only --schema=public --table=plugin_migration_ledger --file="$work/ledger.data" "$dump"
-if ! awk -v ledger="$work/ledger.wanted" -v only="$work/only" '
+if ! awk '
     copying && $0 == "\\." { copying = 0; next }
     copying {
       n = split($0, field, "\t")
       if (n != columns) { bad = 1; next }
-      tenant = field[index_of["tenant_id"]]; plugin = field[index_of["plugin_id"]]
-      migration = field[index_of["migration_id"]]; checksum = field[index_of["checksum"]]
-      if (tenant != "00000000-0000-0000-0000-000000000000" || plugin !~ /^[a-z0-9.-]+$/ ||
-          migration !~ /^[A-Za-z0-9._-]+$/ || checksum !~ /^[0-9a-f]+$/ || length(checksum) != 64) { bad = 1; next }
-      print plugin " " migration " " checksum > ledger
-      print plugin "/" migration > only
-      rows++
+      print field[at["tenant_id"]] "\t" field[at["plugin_id"]] "\t" field[at["migration_id"]] "\t" field[at["checksum"]]
       next
     }
     /^COPY public\.plugin_migration_ledger \(/ {
       found++
       list = $0; sub(/^[^(]*\(/, "", list); sub(/\).*$/, "", list)
       columns = split(list, name, ", ")
-      for (i = 1; i <= columns; i++) index_of[name[i]] = i
-      if (!("tenant_id" in index_of) || !("plugin_id" in index_of) || !("migration_id" in index_of) || !("checksum" in index_of)) bad = 1
+      for (i = 1; i <= columns; i++) at[name[i]] = i
+      if (!("tenant_id" in at) || !("plugin_id" in at) || !("migration_id" in at) || !("checksum" in at)) bad = 1
       copying = 1
     }
-    END { exit !(found == 1 && !bad && rows > 0) }
-  ' "$work/ledger.data"; then
+    END { exit !(found == 1 && !bad) }
+  ' "$work/ledger.data" | ledger_rows > "$work/ledger.wanted"; then
   echo "the backup has no migration ledger this platform could write: do not use it" >&2
   exit 1
 fi
-LC_ALL=C sort -o "$work/ledger.wanted" "$work/ledger.wanted"
+awk '{ print $1 "/" $2 }' "$work/ledger.wanted" > "$work/only"
 
 # The reference: a copy of this clean install, migrated as far as the
 # backup was, by platform_migrator and the same runner as an upgrade.
@@ -312,20 +345,19 @@ if ! PGDATABASE="$reference" PGUSER="$owner" PGPASSWORD="$PLATFORM_MIGRATOR_PASS
   echo "could not migrate a reference database for the backup: check PLATFORM_MIGRATIONS_ROOT and PLATFORM_ENABLED_PLUGINS" >&2
   exit 1
 fi
-ledger_of() {
-  PGOPTIONS="$options" psql --quiet --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align --dbname="$1" \
-    --command="SELECT plugin_id OPERATOR(pg_catalog.||) ' ' OPERATOR(pg_catalog.||) migration_id OPERATOR(pg_catalog.||) ' ' OPERATOR(pg_catalog.||) checksum FROM public.plugin_migration_ledger" |
-    LC_ALL=C sort
-}
-ledger_of "$reference" > "$work/ledger.reference"
+if ! ledger_of "$reference" > "$work/ledger.reference"; then
+  echo "could not read the reference database's migration ledger" >&2
+  exit 1
+fi
 if ! diff -u "$work/ledger.wanted" "$work/ledger.reference" > "$work/ledger.diff"; then
   cat "$work/ledger.diff" >&2
   echo "the backup ran migrations this install does not have, or other versions of them: install the version and plugins the backup was made with (PLATFORM_MIGRATIONS_ROOT, PLATFORM_ENABLED_PLUGINS)" >&2
   exit 1
 fi
-PGOPTIONS="$options" pg_dump --format=custom --schema-only --dbname="$reference" --file="$work/reference.dump"
-schema "$work/reference.dump" reference
-schema "$dump" backup
+PGOPTIONS="$options" pg_dump --format=custom --dbname="$reference" --file="$work/reference.dump"
+script "$work/reference.dump" reference
+script "$work/reference.dump" reference-schema --schema-only
+script "$dump" backup
 if ! diff -u "$work/reference.sql" "$work/backup.sql" > "$work/schema.diff"; then
   cat "$work/schema.diff" >&2
   echo "the backup's schema differs from what this install's migrations make: do not use this backup" >&2
@@ -432,12 +464,18 @@ BEGIN
   END IF;
 END
 $wait$;
-SELECT pg_catalog.md5(rolpassword) FROM pg_catalog.pg_authid WHERE rolname OPERATOR(pg_catalog.=) :'loader';
+SELECT pg_catalog.md5(rolpassword) OPERATOR(pg_catalog.||) ' ' OPERATOR(pg_catalog.||)
+       (SELECT count(*) FROM pg_catalog.pg_prepared_xacts WHERE owner OPERATOR(pg_catalog.=) :'loader')::pg_catalog.text
+  FROM pg_catalog.pg_authid WHERE rolname OPERATOR(pg_catalog.=) :'loader';
 ALTER ROLE :"loader" PASSWORD NULL;
 SQL
 )
-  if [ "$now" != "$verifier" ]; then
+  if [ "${now% *}" != "$verifier" ]; then
     echo "the backup changed the temporary role's password while it restored: do not use this backup" >&2
+    exit 1
+  fi
+  if [ "${now##* }" != 0 ]; then
+    echo "the backup left a prepared transaction while it restored: do not use this backup" >&2
     exit 1
   fi
 }
@@ -459,7 +497,7 @@ if [ -s "$work/defaults" ]; then
   as_loader "$work/defaults"
   superuser --command="REVOKE \"$owner\" FROM \"$loader\"" >/dev/null
 fi
-as_loader "$work/restore.list" --clean --if-exists --section=pre-data
+as_loader "$work/restore.list" --section=pre-data
 as_loader "$work/restore.list" --section=data
 as_loader "$work/restore.list" --section=post-data
 release
@@ -476,19 +514,20 @@ if ! diff -u "$work/fixed.before" "$work/fixed.after" > "$work/fixed.diff"; then
   exit 1
 fi
 
-# What loaded must still be the reference: the same ledger, and nothing
-# the code that ran while it loaded added (a policy, a grant, an object).
-ledger_of "$database" > "$work/ledger.restored"
-if ! diff -u "$work/ledger.reference" "$work/ledger.restored" > "$work/ledger.diff"; then
-  cat "$work/ledger.diff" >&2
-  echo "the restored migration ledger differs from the backup's: do not use this backup" >&2
-  exit 1
-fi
+# What loaded must still be the reference: nothing the code that ran
+# while it loaded added (a policy, a grant, an object), checked before
+# anything reads the restored tables, and the same ledger.
 PGOPTIONS="$options" pg_dump --format=custom --schema-only --dbname="$database" --file="$work/restored.dump"
-schema "$work/restored.dump" restored
-if ! diff -u "$work/reference.sql" "$work/restored.sql" > "$work/schema.diff"; then
+script "$work/restored.dump" restored --schema-only
+if ! diff -u "$work/reference-schema.sql" "$work/restored.sql" > "$work/schema.diff"; then
   cat "$work/schema.diff" >&2
   echo "the restored schema differs from what this install's migrations make: drop the database and do not use this backup" >&2
+  exit 1
+fi
+if ! ledger_of "$database" > "$work/ledger.restored" ||
+  ! diff -u "$work/ledger.reference" "$work/ledger.restored" > "$work/ledger.diff"; then
+  cat "$work/ledger.diff" >&2 2>/dev/null || true
+  echo "the restored migration ledger differs from the backup's: do not use this backup" >&2
   exit 1
 fi
 

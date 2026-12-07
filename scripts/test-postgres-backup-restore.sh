@@ -478,9 +478,36 @@ closed() {
     { printf 'the refused restore left the database usable or its temporary objects behind\n' >&2; exit 1; }
 }
 
+clean_target
+#    A statement hidden where a schema-only script never shows it: here a
+#    table's COPY statement in the dump's table of contents, changed in
+#    place. Refused before anything loads.
+python3 - "$scratch/platform.dump" "$scratch/copy.dump" <<'PY'
+import re
+import sys
+
+data = open(sys.argv[1], "rb").read()
+found = re.search(rb"COPY public\.tenants \([^)]*\) FROM stdin;\n", data)
+statement = b"DROP TABLE public.tenants; --"
+padding = len(found.group(0)) - len(statement) - 1
+open(sys.argv[2], "wb").write(data[: found.start()] + statement + b" " * padding + b"\n" + data[found.end() :])
+PY
+refused "contacts restoreprobe" "$scratch/copy.dump" "the backup's schema differs from what this install's migrations make" \
+  "DROP TABLE public.tenants"
+untouched "$target_port" || { printf 'a refused restore changed the target\n' >&2; exit 1; }
+printf 'the restore refuses a statement hidden in a COPY statement, before loading it\n'
+
+#    A ledger that skips a migration and keeps the later ones, so the
+#    reference would skip it too: refused before anything loads.
+bootstrap "$source_port" --command="CREATE TABLE public.kept_ledger AS SELECT * FROM plugin_migration_ledger WHERE plugin_id = 'platform.core' AND migration_id = '0011_rbac_tenant_rls.sql'; DELETE FROM plugin_migration_ledger WHERE plugin_id = 'platform.core' AND migration_id = '0011_rbac_tenant_rls.sql'"
+dump_source "$scratch/gap.dump"
+bootstrap "$source_port" --command="INSERT INTO plugin_migration_ledger SELECT * FROM public.kept_ledger; DROP TABLE public.kept_ledger"
+refused contacts "$scratch/gap.dump" "could not migrate a reference database" "migration_gap"
+untouched "$target_port" || { printf 'a refused restore changed the target\n' >&2; exit 1; }
+printf 'the restore refuses a ledger that skips a migration\n'
+
 #    A function a migration does not make, here one with a line that
 #    pg_restore's own framing starts with: refused before anything loads.
-clean_target
 psql_as "$source_port" platform_migrator <<'SQL'
 CREATE SCHEMA restore_tamper;
 CREATE FUNCTION restore_tamper.report() RETURNS integer LANGUAGE plpgsql AS $report$

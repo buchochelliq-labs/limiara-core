@@ -13,8 +13,11 @@ enabled_plugins="${PLATFORM_ENABLED_PLUGINS-contacts}"
 ledger_tenant="00000000-0000-0000-0000-000000000000"
 # A file of PLUGIN_ID/MIGRATION_ID lines: only those migrations run. The
 # restore uses it to migrate a reference database as far as a backup was
-# (restore-backup.sh).
+# (restore-backup.sh). For the platform and each plugin they must be its
+# first migrations, in order: one that skips a migration and runs a later
+# one is refused.
 only="${PLATFORM_MIGRATIONS_ONLY:-}"
+stopped_plugin=""
 # The extension check ships with this script, never with the migrations it
 # reads, so a migrations root cannot bring its own.
 script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -46,8 +49,13 @@ apply_migration() {
     *[!A-Za-z0-9._-]*|'') fail "invalid migration filename '$migration_id'" ;;
   esac
 
-  if [ -n "$only" ] && ! grep -qxF -- "$plugin_id/$migration_id" "$only"; then
-    return
+  if [ -n "$only" ]; then
+    if ! grep -qxF -- "$plugin_id/$migration_id" "$only"; then
+      stopped_plugin=$plugin_id
+      return
+    fi
+    [ "$stopped_plugin" != "$plugin_id" ] ||
+      fail "migration_gap: $plugin_id/$migration_id follows a migration of $plugin_id that is not listed"
   fi
 
   checksum=$(sha256sum "$migration_file" | awk '{print $1}')
