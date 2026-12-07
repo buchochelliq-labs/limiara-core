@@ -7,11 +7,16 @@
 //!   first;
 //! - shows the export sheet and the file picker, for a local workspace's
 //!   manual exports and restore (`FileSheets.swift`);
+//! - shows the folder picker, keeps nothing of the folder but the bookmark
+//!   it hands back, and writes and deletes backups in that folder under
+//!   file coordination, for automatic backups (`BackupFolder.swift`);
 //! - gives a directory complete file protection, so its files cannot be
 //!   read while the phone is locked;
 //! - reports, through [`System::next`], whether the network is metered,
 //!   whether the phone is charging, when protected files become unreadable
-//!   and readable again, and when the app's settings change;
+//!   and readable again, when the app goes to the background (holding a
+//!   little background time until the app says it is done), and when the
+//!   app's settings change;
 //! - reads the app's settings, which the Settings app shows from the
 //!   app's Settings bundle;
 //! - writes the diagnostics the Settings app shows: counts and times,
@@ -98,6 +103,10 @@ pub enum Event {
     ProtectedData { available: bool },
     /// The member changed the app's settings.
     Preferences(Preferences),
+    /// The app went to the background. The phone holds a little time
+    /// until `System::background_done` is called with this `id`, or until
+    /// iOS takes it back.
+    Background { id: u64 },
 }
 
 /// What the owner check answered.
@@ -130,6 +139,120 @@ pub enum Picked {
     Picked { path: String },
     Cancelled,
     Unavailable { message: String },
+}
+
+/// What the folder picker answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderPick {
+    /// The member chose a folder: the platform's bookmark to it, which
+    /// only the platform reads, and its name for display.
+    Chosen {
+        bookmark: Vec<u8>,
+        name: String,
+    },
+    Cancelled,
+    Unavailable {
+        message: String,
+    },
+}
+
+/// Why the phone could not use a chosen folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderProblem {
+    /// The bookmark no longer resolves, or the folder is gone.
+    Gone,
+    /// The folder refused the write.
+    Refused,
+    /// Anything else, with the platform's reason.
+    Failed(String),
+}
+
+/// What a write left in the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderWritten {
+    /// The names of the files in the folder after the write.
+    pub names: Vec<String>,
+    /// A new bookmark, when the old one resolved but was stale.
+    pub refreshed: Option<Vec<u8>>,
+}
+
+fn decoded(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
+}
+
+fn problem_from(answer: &serde_json::Value) -> FolderProblem {
+    match answer.get("outcome").and_then(serde_json::Value::as_str) {
+        Some("gone") => FolderProblem::Gone,
+        Some("refused") => FolderProblem::Refused,
+        _ => FolderProblem::Failed(
+            answer
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("the phone answered something else")
+                .to_owned(),
+        ),
+    }
+}
+
+/// The folder picker's answer, as the Swift half sends it: `chosen` with
+/// the bookmark in base64 and the folder's name. A choice without both is
+/// not a choice.
+pub fn folder_pick_from(answer: &serde_json::Value) -> FolderPick {
+    let text = |key: &str| answer.get(key).and_then(serde_json::Value::as_str);
+    match text("outcome") {
+        Some("chosen") => match (text("bookmark").and_then(decoded), text("name")) {
+            (Some(bookmark), Some(name)) if !bookmark.is_empty() && !name.is_empty() => {
+                FolderPick::Chosen {
+                    bookmark,
+                    name: name.to_owned(),
+                }
+            }
+            _ => FolderPick::Unavailable {
+                message: "the phone did not answer a folder".into(),
+            },
+        },
+        Some("cancelled") => FolderPick::Cancelled,
+        _ => FolderPick::Unavailable {
+            message: text("message")
+                .unwrap_or("the folder picker could not be shown")
+                .to_owned(),
+        },
+    }
+}
+
+/// A write's answer: `written` with the folder's file names, and a
+/// refreshed bookmark if the old one was stale; or why it failed.
+pub fn folder_write_from(answer: &serde_json::Value) -> Result<FolderWritten, FolderProblem> {
+    if answer.get("outcome").and_then(serde_json::Value::as_str) != Some("written") {
+        return Err(problem_from(answer));
+    }
+    let names = answer
+        .get("names")
+        .and_then(serde_json::Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let refreshed = answer
+        .get("refreshed")
+        .and_then(serde_json::Value::as_str)
+        .and_then(decoded)
+        .filter(|bookmark| !bookmark.is_empty());
+    Ok(FolderWritten { names, refreshed })
+}
+
+/// A delete's answer: `deleted`, or why it failed.
+pub fn folder_delete_from(answer: &serde_json::Value) -> Result<(), FolderProblem> {
+    if answer.get("outcome").and_then(serde_json::Value::as_str) == Some("deleted") {
+        Ok(())
+    } else {
+        Err(problem_from(answer))
+    }
 }
 
 /// The diagnostics the Settings app shows.
@@ -273,8 +396,8 @@ type Done = serde::de::IgnoredAny;
 #[cfg(target_os = "ios")]
 mod ios {
     use super::{
-        Diagnostics, Done, EnergyReport, Event, OwnerCheck, Picked, Preferences, Shared,
-        SystemError,
+        Diagnostics, Done, EnergyReport, Event, FolderPick, FolderProblem, FolderWritten,
+        OwnerCheck, Picked, Preferences, Shared, SystemError,
     };
     use serde::{Deserialize, Serialize};
     use tauri::Runtime;
@@ -287,6 +410,29 @@ mod ios {
     #[derive(Serialize)]
     struct Path<'a> {
         path: &'a str,
+    }
+
+    fn encoded(bytes: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[derive(Serialize)]
+    struct Background {
+        id: u64,
+    }
+
+    #[derive(Serialize)]
+    struct FolderWrite<'a> {
+        bookmark: String,
+        path: &'a str,
+        name: &'a str,
+    }
+
+    #[derive(Serialize)]
+    struct FolderDelete<'a> {
+        bookmark: String,
+        names: &'a [String],
     }
 
     #[derive(Deserialize)]
@@ -365,6 +511,63 @@ mod ios {
         pub fn pick_file(&self) -> Result<Picked, SystemError> {
             self.0
                 .run_mobile_plugin::<Picked>("pickFile", ())
+                .map_err(failed)
+        }
+
+        /// Asks the member to choose a folder through the system's
+        /// picker, and answers a bookmark to it.
+        pub fn choose_folder(&self) -> Result<FolderPick, SystemError> {
+            self.0
+                .run_mobile_plugin::<serde_json::Value>("chooseFolder", ())
+                .map(|answer| super::folder_pick_from(&answer))
+                .map_err(failed)
+        }
+
+        /// Copies the file at `path` into the folder `bookmark` names, as
+        /// `<name>.partial` renamed to `name` once complete.
+        pub fn write_to_folder(
+            &self,
+            bookmark: &[u8],
+            path: &str,
+            name: &str,
+        ) -> Result<Result<FolderWritten, FolderProblem>, SystemError> {
+            self.0
+                .run_mobile_plugin::<serde_json::Value>(
+                    "writeToFolder",
+                    FolderWrite {
+                        bookmark: encoded(bookmark),
+                        path,
+                        name,
+                    },
+                )
+                .map(|answer| super::folder_write_from(&answer))
+                .map_err(failed)
+        }
+
+        /// Deletes the files `names` from the folder `bookmark` names.
+        pub fn delete_from_folder(
+            &self,
+            bookmark: &[u8],
+            names: &[String],
+        ) -> Result<Result<(), FolderProblem>, SystemError> {
+            self.0
+                .run_mobile_plugin::<serde_json::Value>(
+                    "deleteFromFolder",
+                    FolderDelete {
+                        bookmark: encoded(bookmark),
+                        names,
+                    },
+                )
+                .map(|answer| super::folder_delete_from(&answer))
+                .map_err(failed)
+        }
+
+        /// Gives back the background time the phone held when the app
+        /// went to the background.
+        pub fn background_done(&self, id: u64) -> Result<(), SystemError> {
+            self.0
+                .run_mobile_plugin::<Done>("backgroundDone", Background { id })
+                .map(|_| ())
                 .map_err(failed)
         }
 
@@ -482,7 +685,80 @@ mod tests {
     }
 
     #[test]
+    fn the_folder_calls_answers_read_as_outcomes() {
+        // "bookmark" in base64 is "Ym9va21hcms=".
+        assert_eq!(
+            folder_pick_from(
+                &json!({"outcome": "chosen", "bookmark": "Ym9va21hcms=", "name": "Backups"})
+            ),
+            FolderPick::Chosen {
+                bookmark: b"bookmark".to_vec(),
+                name: "Backups".into()
+            }
+        );
+        assert_eq!(
+            folder_pick_from(&json!({"outcome": "cancelled"})),
+            FolderPick::Cancelled
+        );
+        // A choice without a readable bookmark or a name is not a choice.
+        for answer in [
+            json!({"outcome": "chosen", "bookmark": "not base64!", "name": "Backups"}),
+            json!({"outcome": "chosen", "bookmark": "", "name": "Backups"}),
+            json!({"outcome": "chosen", "bookmark": "Ym9va21hcms="}),
+            json!({"outcome": "chosen", "bookmark": "Ym9va21hcms=", "name": ""}),
+            json!({"outcome": "maybe"}),
+        ] {
+            assert!(
+                matches!(folder_pick_from(&answer), FolderPick::Unavailable { .. }),
+                "{answer}"
+            );
+        }
+
+        assert_eq!(
+            folder_write_from(
+                &json!({"outcome": "written", "names": ["a", "b"], "refreshed": "Ym9va21hcms="})
+            ),
+            Ok(FolderWritten {
+                names: vec!["a".into(), "b".into()],
+                refreshed: Some(b"bookmark".to_vec())
+            })
+        );
+        assert_eq!(
+            folder_write_from(&json!({"outcome": "written", "names": []})),
+            Ok(FolderWritten {
+                names: vec![],
+                refreshed: None
+            })
+        );
+        assert_eq!(
+            folder_write_from(&json!({"outcome": "gone"})),
+            Err(FolderProblem::Gone)
+        );
+        assert_eq!(
+            folder_write_from(&json!({"outcome": "refused"})),
+            Err(FolderProblem::Refused)
+        );
+        assert_eq!(
+            folder_write_from(&json!({"outcome": "failed", "message": "full"})),
+            Err(FolderProblem::Failed("full".into()))
+        );
+        assert_eq!(folder_delete_from(&json!({"outcome": "deleted"})), Ok(()));
+        assert_eq!(
+            folder_delete_from(&json!({"outcome": "gone"})),
+            Err(FolderProblem::Gone)
+        );
+        assert!(matches!(
+            folder_delete_from(&serde_json::Value::Null),
+            Err(FolderProblem::Failed(_))
+        ));
+    }
+
+    #[test]
     fn the_swift_halfs_events_read_as_events() {
+        assert_eq!(
+            serde_json::from_value::<Event>(json!({"kind": "background", "id": 3})).ok(),
+            Some(Event::Background { id: 3 })
+        );
         assert_eq!(
             serde_json::from_value::<Event>(json!({"kind": "network", "metered": true})).ok(),
             Some(Event::Network { metered: true })

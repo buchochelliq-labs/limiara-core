@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useRef, useState, type FormEvent, type Re
 import {Alert, Button} from '../components/ui';
 import brandMark from '../assets/limiara-mark.svg';
 import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalPlugin, type LocalPluginList, type LocalWorkspaceList} from './session';
-import {LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
+import {autoBackupProblem, autoBackupSummary, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
 import './device.css';
 
 /** How long after returning to the foreground the local list is read again. */
@@ -10,6 +10,9 @@ export const LOCALS_RECHECK_MS = 2_000;
 
 /** Sent on the window when the open workspace's features change, so the shell reads its navigation again. */
 export const FEATURES_CHANGED_EVENT = 'limiara:features-changed';
+
+/** How often a local workspace's bar reads its automatic backups again. */
+export const LOCAL_REFRESH_MS = 60_000;
 
 /** How soon before the offline limit the app starts warning. */
 const LEASE_WARNING_MS = 2 * 24 * 3600 * 1000;
@@ -76,6 +79,8 @@ export type DeviceViewProps = {
   onKeyShown?: (shown: boolean) => void;
   /** A backup was restored: the list is read again. */
   onRestored?: () => void;
+  /** Read the device's state again, as after automatic backups were turned on or off. */
+  onRefresh?: () => void;
   children?: ReactNode;
 };
 
@@ -240,15 +245,16 @@ function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string; busy?
 
 /** The bar above a local workspace: close it, or delete it after the device's owner check. */
 function LocalBar(props: DeviceViewProps) {
-  const {status, busy, locals, localError, confirmingDelete, backupReminder, showingFeatures, showingBackups, showingKey, backupActions, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder, onShowFeatures, onShowBackups, onKeyShown} = props;
+  const {status, busy, locals, localError, confirmingDelete, backupReminder, showingFeatures, showingBackups, showingKey, backupActions, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder, onShowFeatures, onShowBackups, onKeyShown, onRefresh} = props;
   const canBackUp = Boolean(locals?.canExport && backupActions);
   // While a recovery key is shown, nothing may close the panel that holds it.
   const waiting = busy || Boolean(showingKey);
   const id = status.localId;
   return <div className="device-bar" role="region" aria-label="This device">
-    <p className="device-bar__summary"><strong>{status.workspace ?? 'Workspace'}</strong> · local workspace, only on this device</p>
+    <p className="device-bar__summary"><strong>{status.workspace ?? 'Workspace'}</strong> · local workspace, only on this device{autoBackupSummary(status.autoBackup) ? ` · ${autoBackupSummary(status.autoBackup)}` : ''}</p>
+    {autoBackupProblem(status.autoBackup) && !showingBackups && <p className="device-gate__error" role="alert">{autoBackupProblem(status.autoBackup)}</p>}
     {backupReminder && <Alert variant="warning" title="There is no backup of this workspace">
-      It lives only on this device: if the device is lost, reset or replaced, the workspace is gone.{canBackUp ? ' Export a backup from Backups to keep a copy.' : ''} You can turn this reminder off in the app’s settings.
+      It lives only on this device: if the device is lost, reset or replaced, the workspace is gone.{canBackUp ? ' Turn on automatic backups, or export a backup, from Backups to keep a copy.' : ''} You can turn this reminder off in the app’s settings.
       {' '}<Button size="small" variant="secondary" onClick={onDismissReminder}>OK</Button>
     </Alert>}
     {localError && <p className="device-gate__error" role="alert">{localError}</p>}
@@ -263,7 +269,8 @@ function LocalBar(props: DeviceViewProps) {
             : <span className="device-bar__note">Deleting needs this device's owner check: Face ID, Touch ID or a passcode.</span>}
         </>}
     {showingFeatures && <LocalFeatures {...props} />}
-    {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} onDone={() => onShowBackups?.(false)} onKeyShown={onKeyShown} />}
+    {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} autoBackup={status.autoBackup}
+      onAutoBackupChanged={onRefresh} onDone={() => onShowBackups?.(false)} onKeyShown={onKeyShown} />}
   </div>;
 }
 
@@ -309,7 +316,7 @@ function localMessage(error: DeviceSessionError): string {
   }
 }
 
-const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null};
+const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null};
 
 /**
  * Shows the app's sign-in until a workspace is open on the device, then the
@@ -415,6 +422,22 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     };
   }, [phase, readLocals]);
 
+  // A local workspace's bar shows its automatic backups, which the device
+  // makes on its own: read again when the app comes back to the foreground,
+  // and now and then while it stays open.
+  useEffect(() => {
+    if (phase !== 'local') return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    const interval = window.setInterval(() => void refresh(), LOCAL_REFRESH_MS);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(interval);
+    };
+  }, [phase, refresh]);
+
   // Quick while the browser or the first sync is under way, slow once open.
   useEffect(() => {
     if (!phase || phase === 'signed_out' || phase === 'demo' || phase === 'local') return;
@@ -478,7 +501,7 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     onSignOut={() => void run(() => client.signOut())}
     locals={locals} localName={localName} localOwner={localOwner} localError={localError}
     creatingLocal={creatingLocal} confirmingDelete={confirmingDelete}
-    backupReminder={status.phase === 'local' && status.remindNoBackup && reminded !== status.localId}
+    backupReminder={status.phase === 'local' && status.remindNoBackup && !status.autoBackup?.on && reminded !== status.localId}
     onDismissReminder={() => setReminded(status.localId)}
     onLocalNameChange={setLocalName} onLocalOwnerChange={setLocalOwner}
     onStartCreating={() => { setLocalError(undefined); setCreatingLocal(true); }}
@@ -504,7 +527,8 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     onSetPlugin={(id, enabled) => void setPlugin(id, enabled)}
     backupActions={client} showingBackups={showingBackups} onShowBackups={setShowingBackups}
     showingKey={showingKey} onKeyShown={setShowingKey}
-    onRestored={() => void readLocals()}>
+    onRestored={() => void readLocals()}
+    onRefresh={() => void refresh()}>
     {children}
   </DeviceSessionView>;
 }

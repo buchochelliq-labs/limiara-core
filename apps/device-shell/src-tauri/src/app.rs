@@ -193,6 +193,28 @@ impl crate::backup::Files for PhoneFiles {
         }
     }
 
+    async fn choose_folder(&self) -> crate::backup::ChosenFolder {
+        use crate::backup::ChosenFolder;
+        let system = self.0.clone();
+        match tauri::async_runtime::spawn_blocking(move || system.choose_folder()).await {
+            Ok(Ok(device_system::FolderPick::Chosen { bookmark, name })) => {
+                ChosenFolder::Chosen { bookmark, name }
+            }
+            Ok(Ok(device_system::FolderPick::Cancelled)) => ChosenFolder::Cancelled,
+            Ok(Ok(device_system::FolderPick::Unavailable { message })) => {
+                ChosenFolder::Unavailable(message)
+            }
+            Ok(Err(error)) => {
+                eprintln!("the folder picker could not be shown: {error}");
+                ChosenFolder::Unavailable("the phone could not show the folder picker".into())
+            }
+            Err(error) => {
+                eprintln!("the folder picker could not be shown: {error}");
+                ChosenFolder::Unavailable("the phone could not show the folder picker".into())
+            }
+        }
+    }
+
     async fn pick(&self) -> crate::backup::Picked {
         use crate::backup::Picked;
         let system = self.0.clone();
@@ -207,6 +229,94 @@ impl crate::backup::Files for PhoneFiles {
             Err(error) => {
                 eprintln!("the file picker could not be shown: {error}");
                 Picked::Unavailable("the phone could not show the file picker".into())
+            }
+        }
+    }
+}
+
+/// The folder automatic backups go to, through the system plugin, which
+/// resolves the bookmark and writes under file coordination.
+#[cfg(target_os = "ios")]
+struct PhoneFolders(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+fn folder_error(
+    problem: device_system::FolderProblem,
+) -> platform_device::auto_backup::FolderError {
+    use platform_device::auto_backup::FolderError;
+    match problem {
+        device_system::FolderProblem::Gone => FolderError::Gone,
+        device_system::FolderProblem::Refused => FolderError::Refused,
+        device_system::FolderProblem::Failed(message) => FolderError::Failed(message),
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[async_trait::async_trait]
+impl platform_device::auto_backup::BackupFolders for PhoneFolders {
+    async fn write(
+        &self,
+        bookmark: &[u8],
+        file: &std::path::Path,
+        name: &str,
+    ) -> Result<platform_device::auto_backup::FolderWrite, platform_device::auto_backup::FolderError>
+    {
+        use platform_device::auto_backup::{FolderError, FolderWrite};
+        let system = self.0.clone();
+        let bookmark = bookmark.to_vec();
+        let path = file.to_string_lossy().into_owned();
+        let name = name.to_owned();
+        match tauri::async_runtime::spawn_blocking(move || {
+            system.write_to_folder(&bookmark, &path, &name)
+        })
+        .await
+        {
+            Ok(Ok(Ok(written))) => Ok(FolderWrite {
+                names: written.names,
+                refreshed: written.refreshed,
+            }),
+            Ok(Ok(Err(problem))) => Err(folder_error(problem)),
+            Ok(Err(error)) => {
+                eprintln!("the backup folder could not be written: {error}");
+                Err(FolderError::Failed(
+                    "the phone could not write to the folder".into(),
+                ))
+            }
+            Err(error) => {
+                eprintln!("the backup folder could not be written: {error}");
+                Err(FolderError::Failed(
+                    "the phone could not write to the folder".into(),
+                ))
+            }
+        }
+    }
+
+    async fn delete(
+        &self,
+        bookmark: &[u8],
+        names: &[String],
+    ) -> Result<(), platform_device::auto_backup::FolderError> {
+        use platform_device::auto_backup::FolderError;
+        let system = self.0.clone();
+        let bookmark = bookmark.to_vec();
+        let names = names.to_vec();
+        match tauri::async_runtime::spawn_blocking(move || {
+            system.delete_from_folder(&bookmark, &names)
+        })
+        .await
+        {
+            Ok(Ok(outcome)) => outcome.map_err(folder_error),
+            Ok(Err(error)) => {
+                eprintln!("old backups could not be deleted: {error}");
+                Err(FolderError::Failed(
+                    "the phone could not delete from the folder".into(),
+                ))
+            }
+            Err(error) => {
+                eprintln!("old backups could not be deleted: {error}");
+                Err(FolderError::Failed(
+                    "the phone could not delete from the folder".into(),
+                ))
             }
         }
     }
@@ -327,6 +437,7 @@ fn follow_system(
                         }
                     }
                 }
+                Ok(Event::Background { id }) => back_up_in_background(&system, controller, id),
                 Ok(Event::Preferences(preferences)) => {
                     apply_sync_preferences(&controller, &preferences);
                     apply_shell_preferences(&shell, &preferences);
@@ -344,6 +455,37 @@ fn follow_system(
     let _ = std::thread::Builder::new()
         .name("system".into())
         .spawn(follow);
+}
+
+/// The app went to the background: backs the open local workspace up if
+/// it changed, then gives back the time the phone held. On a thread of its
+/// own, so the phone locking meanwhile still closes the workspace's files
+/// at once. If iOS takes the time back first, the backup stays marked
+/// pending and the next trigger makes it.
+#[cfg(target_os = "ios")]
+fn back_up_in_background(
+    system: &device_system::System<tauri::Wry>,
+    controller: Arc<Controller>,
+    id: u64,
+) {
+    let system = system.clone();
+    let spawned = std::thread::Builder::new()
+        .name("background backup".into())
+        .spawn(move || {
+            let outcome = tauri::async_runtime::block_on(
+                controller.auto_backup(platform_device::auto_backup::BackupTrigger::Background),
+            );
+            // A failure is kept for the bar; the code is all that is logged.
+            if let Err(error) = outcome {
+                eprintln!("the background backup could not start: {}", error.code());
+            }
+            if let Err(error) = system.background_done(id) {
+                eprintln!("the background time could not be given back: {error}");
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("the background backup could not start: {error}");
+    }
 }
 
 /// Debug builds: grants the route probe what it declared and hands it each
@@ -563,6 +705,16 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 Some(system) => protect_local(system, &local_directory),
                 None => Some("the app's system plugin did not start".to_owned()),
             };
+            // Automatic backups go to a folder only where the platform
+            // can reach one (ADR 0024, "Automatic backups").
+            let backup_folders: Arc<dyn platform_device::auto_backup::BackupFolders> =
+                Arc::new(platform_device::auto_backup::NoBackupFolders);
+            #[cfg(target_os = "ios")]
+            let backup_folders: Arc<dyn platform_device::auto_backup::BackupFolders> = match &system
+            {
+                Some(system) => Arc::new(PhoneFolders(system.clone())),
+                None => backup_folders,
+            };
             let controller = Controller::new(
                 directory.join("workspaces"),
                 AppSettings {
@@ -575,7 +727,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     local_workspaces: keychain.clone(),
                     local_keys: Arc::new(crate::keychain::LocalKeys((*keychain).clone())),
                     backup_keys: Arc::new(crate::keychain::BackupKeys((*keychain).clone())),
-                    backup_folders: Arc::new(platform_device::auto_backup::NoBackupFolders),
+                    backup_folders,
                     keys: keychain,
                     browser,
                     redirects,

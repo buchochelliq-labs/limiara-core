@@ -27,7 +27,23 @@ export type DeviceStatus = {
   defaultOwnerName: string | null;
   /** The open local workspace's id. */
   localId: string | null;
+  /** The open local workspace's automatic backups; null when none is open. */
+  autoBackup: AutoBackupStatus | null;
 };
+
+/** A local workspace's automatic backups to a folder (ADR 0024, "Automatic backups"). */
+export type AutoBackupStatus = {
+  /** Backups go to a folder. */
+  on: boolean;
+  /** The folder's name, for display. */
+  folderName: string | null;
+  lastBackupAt: string | null;
+  /** Why the last backup failed, until one succeeds. */
+  failure: {at: string; code: string; stopped: boolean} | null;
+};
+
+/** What choosing a folder did: the picker can be cancelled. */
+export type ChosenBackupFolder = {outcome: 'chosen' | 'cancelled'; autoBackup: AutoBackupStatus};
 
 export type SyncHold = 'mobile_data' | 'power';
 
@@ -107,6 +123,13 @@ export type DeviceSessionClient = {
   restoreBackup(recoveryKey?: string, retry?: boolean): Promise<RestoredWorkspace | null>;
   /** Forgets a backup picked for a restore that waits for its recovery key. */
   forgetPickedBackup(): Promise<void>;
+  /**
+   * After the owner check, the device's folder picker: the folder chosen gets a backup at once and the
+   * open local workspace's automatic backups from then on.
+   */
+  chooseBackupFolder(): Promise<ChosenBackupFolder>;
+  /** Turns automatic backups off; the backups in the folder stay. */
+  stopBackups(): Promise<AutoBackupStatus>;
 };
 
 export const sessionPath = '/api/device/session';
@@ -116,6 +139,7 @@ export const localBackupPath = '/api/device/local/backup';
 export const localExportPath = '/api/device/local/export';
 export const localRecoveryKeyPath = '/api/device/local/recovery-key';
 export const localRestorePath = '/api/device/local/restore';
+export const localBackupFolderPath = '/api/device/local/backup-folder';
 
 /** Whether the page runs inside the native device shell's own origin. */
 export function inDeviceShell(location?: Pick<Location, 'protocol' | 'hostname'>): boolean {
@@ -139,7 +163,7 @@ type ApiStatus = {
   last_synced_at?: unknown; sync_error?: unknown;
   lease?: {expires_at?: unknown; locked?: unknown} | null;
   sync_held?: unknown; sync_held_for?: unknown; suggested_address?: unknown; local_id?: unknown;
-  remind_no_backup?: unknown; default_owner_name?: unknown;
+  remind_no_backup?: unknown; default_owner_name?: unknown; auto_backup?: unknown;
 };
 
 type ApiLocal = {id?: unknown; name?: unknown; owner_name?: unknown; created_at?: unknown; opened_at?: unknown};
@@ -166,8 +190,25 @@ export function statusFromApi(body: ApiStatus): DeviceStatus {
     remindNoBackup: body.remind_no_backup !== false,
     defaultOwnerName: text(body.default_owner_name),
     localId: text(body.local_id),
+    autoBackup: autoBackupFromApi(body.auto_backup),
   };
 }
+
+export function autoBackupFromApi(value: unknown): AutoBackupStatus | null {
+  if (!value || typeof value !== 'object') return null;
+  const body = value as Record<string, unknown>;
+  const failure = body.failure && typeof body.failure === 'object' ? body.failure as Record<string, unknown> : null;
+  const failedAt = text(failure?.at);
+  const code = text(failure?.code);
+  return {
+    on: body.on === true,
+    folderName: text(body.folder_name),
+    lastBackupAt: text(body.last_backup_at),
+    failure: failedAt && code ? {at: failedAt, code, stopped: failure?.stopped === true} : null,
+  };
+}
+
+const offStatus: AutoBackupStatus = {on: false, folderName: null, lastBackupAt: null, failure: null};
 
 export function localListFromApi(body: {workspaces?: unknown; can_delete?: unknown; can_export?: unknown; unavailable?: unknown}): LocalWorkspaceList {
   const workspaces = Array.isArray(body.workspaces) ? body.workspaces as ApiLocal[] : [];
@@ -245,5 +286,10 @@ export function createDeviceSessionClient(fetcher: typeof fetch = fetch): Device
       body: JSON.stringify({...(recoveryKey ? {recovery_key: recoveryKey} : {}), ...(retry ? {retry: true} : {})}),
     })),
     forgetPickedBackup: async () => { await call(localRestorePath, {method: 'DELETE'}); },
+    chooseBackupFolder: async () => {
+      const body = await call(localBackupFolderPath, {method: 'POST'});
+      return {outcome: body.outcome === 'chosen' ? 'chosen' : 'cancelled', autoBackup: autoBackupFromApi(body.auto_backup) ?? offStatus};
+    },
+    stopBackups: async () => autoBackupFromApi((await call(localBackupFolderPath, {method: 'DELETE'})).auto_backup) ?? offStatus,
   };
 }

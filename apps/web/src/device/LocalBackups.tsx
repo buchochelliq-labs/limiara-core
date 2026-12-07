@@ -1,9 +1,36 @@
 import React, {useState, type FormEvent} from 'react';
 import {Alert, Button} from '../components/ui';
-import {DeviceSessionError, type DeviceSessionClient, type ExportOutcome, type RestoredWorkspace} from './session';
+import {DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type ExportOutcome, type RestoredWorkspace} from './session';
 
 /** What the backup panel and the restore flow ask of the device (ADR 0024, "Export to Files and backup to a folder"). */
-export type BackupActions = Pick<DeviceSessionClient, 'exportBackup' | 'exportReadable' | 'newRecoveryKey' | 'restoreBackup' | 'forgetPickedBackup'>;
+export type BackupActions = Pick<DeviceSessionClient, 'exportBackup' | 'exportReadable' | 'newRecoveryKey' | 'restoreBackup' | 'forgetPickedBackup' | 'chooseBackupFolder' | 'stopBackups'>;
+
+function when(value: string): string {
+  return new Date(value).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+}
+
+/** The folder, in quotes, or a plain name when the device gave none. */
+const folderOf = (status: AutoBackupStatus) => status.folderName ? `“${status.folderName}”` : 'the chosen folder';
+
+/** The bar's line about automatic backups, or nothing while they are off and nothing failed. */
+export function autoBackupSummary(status: AutoBackupStatus | null): string | undefined {
+  if (!status?.on) return undefined;
+  return status.lastBackupAt ? `backed up ${when(status.lastBackupAt)}` : 'not backed up yet';
+}
+
+/** Why the last automatic backup failed, in the member's words; nothing when it did not. */
+export function autoBackupProblem(status: AutoBackupStatus | null): string | undefined {
+  const failure = status?.failure;
+  if (!status || !failure) return undefined;
+  switch (failure.code) {
+    case 'backup.folder_gone': return `Automatic backups are off: the folder ${folderOf(status)} can no longer be reached. Choose a folder again in Backups.`;
+    case 'backup.folder_refused': return `Automatic backups are off: the folder ${folderOf(status)} refused the backup. Choose a folder again in Backups.`;
+    case 'backup.no_backup_key': return 'The last automatic backup was not made: this workspace has no backup key. Make a new recovery key in Backups.';
+    default: return failure.stopped
+      ? 'Automatic backups are off: the last one failed. Choose a folder again in Backups.'
+      : `The last automatic backup failed ${when(failure.at)}. The app tries again the next time.`;
+  }
+}
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1) + (text.endsWith('.') ? '' : '.');
 
@@ -21,7 +48,7 @@ export function backupMessage(reason: unknown): string {
     case 'local.recovery_key_invalid': return 'That is not a recovery key. It has 32 letters and digits, in eight groups of four.';
     case 'local.backup_unreadable': return 'The recovery key is wrong, or the file is not a backup.';
     case 'local.backup_too_new': return 'A newer version of the app made this backup. Update the app, then restore it.';
-    case 'local.recovery_key_first': return 'Make this workspace’s recovery key first, then export a backup.';
+    case 'local.recovery_key_first': return 'Make this workspace’s recovery key first, then back it up.';
     case 'local.backup_already_here': return 'This workspace is already on this device. Delete it first, then restore the backup.';
     default: return sentence(reason.message);
   }
@@ -48,13 +75,24 @@ export function RecoveryKeyNotice({recoveryKey, onKept}: {recoveryKey: string; o
 
 type Confirming = 'readable' | 'new_key' | 'first_key' | null;
 
+/** Refusals that come before any folder is asked for, so nothing changed. */
+const refusedFirst = new Set(['local.recovery_key_first', 'local.not_open', 'device.owner_check_declined', 'device.owner_check_unavailable', 'device.files_unavailable']);
+
+/** What waits for the first recovery key to be kept. */
+type AfterKey = 'export' | 'folder' | null;
+
 /**
- * The open local workspace's backups: an encrypted backup, the records as spreadsheets, and a new recovery key.
- * Each asks for the device's owner check, then the export sheet lets the member choose where the file goes.
+ * The open local workspace's backups: automatic backups to a folder, an encrypted backup, the records as
+ * spreadsheets, and a new recovery key. Each but turning automatic backups off asks for the device's owner
+ * check; the system's own sheets let the member choose where files go.
  */
-export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
+export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, onDone, onKeyShown}: {
   actions: BackupActions;
   canAsk: boolean;
+  /** The workspace's automatic backups, as the device last said. */
+  autoBackup?: AutoBackupStatus | null;
+  /** Told after automatic backups were turned on, changed or off, so the bar reads them again. */
+  onAutoBackupChanged?: () => void;
   onDone: () => void;
   /**
    * Told as soon as a recovery key is being made, and again once the member has kept it (or making it failed),
@@ -66,14 +104,15 @@ export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
   const [recoveryKey, setRecoveryKey] = useState<string>();
-  const [backupAfterKey, setBackupAfterKey] = useState(false);
+  const [afterKey, setAfterKey] = useState<AfterKey>(null);
+  const [firstKeyFor, setFirstKeyFor] = useState<AfterKey>(null);
   const [confirming, setConfirming] = useState<Confirming>(null);
 
   const showKey = (key: string) => {
     setRecoveryKey(key);
     onKeyShown?.(true);
   };
-  const act = async (action: () => Promise<void>) => {
+  const act = async (action: () => Promise<void>, firstKeyThen: AfterKey = 'export') => {
     setBusy(true);
     setMessage(undefined);
     setError(undefined);
@@ -81,8 +120,10 @@ export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
     try {
       await action();
     } catch (reason) {
-      if (reason instanceof DeviceSessionError && reason.code === 'local.recovery_key_first') setConfirming('first_key');
-      else setError(backupMessage(reason));
+      if (reason instanceof DeviceSessionError && reason.code === 'local.recovery_key_first') {
+        setFirstKeyFor(firstKeyThen);
+        setConfirming('first_key');
+      } else setError(backupMessage(reason));
     } finally {
       setBusy(false);
     }
@@ -93,6 +134,26 @@ export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
     if (outcome.recoveryKey) showKey(outcome.recoveryKey);
   });
   const exportReadable = () => act(async () => setMessage(outcomeMessage('export', await actions.exportReadable())));
+  const chooseFolder = () => act(async () => {
+    try {
+      const chosen = await actions.chooseBackupFolder();
+      if (chosen.outcome === 'chosen') {
+        setMessage(chosen.autoBackup.failure
+          ? undefined
+          : `Backed up to ${folderOf(chosen.autoBackup)}. Later backups go there too.`);
+      } else setMessage('No folder was chosen.');
+      onAutoBackupChanged?.();
+    } catch (reason) {
+      // Refused after the folder was chosen, the folder may be set already.
+      if (!(reason instanceof DeviceSessionError) || !refusedFirst.has(reason.code)) onAutoBackupChanged?.();
+      throw reason;
+    }
+  }, 'folder');
+  const stopAutomatic = () => act(async () => {
+    await actions.stopBackups();
+    setMessage('Automatic backups are off. The backups already in the folder stay.');
+    onAutoBackupChanged?.();
+  });
   // The shell stores the key before answering it, so from the request on the
   // panel must stay until the key is shown and kept.
   const makeKey = async () => {
@@ -108,23 +169,34 @@ export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
     await makeKey();
     setMessage('Later backups use the new recovery key. Earlier backups still need the old one.');
   });
-  const firstKey = () => act(async () => {
-    await makeKey();
-    setBackupAfterKey(true);
-  });
+  const firstKey = () => {
+    const then = firstKeyFor;
+    return act(async () => {
+      await makeKey();
+      setAfterKey(then);
+    });
+  };
   const kept = () => {
     setRecoveryKey(undefined);
     onKeyShown?.(false);
-    if (backupAfterKey) {
-      setBackupAfterKey(false);
-      void exportBackup();
-    }
+    const then = afterKey;
+    setAfterKey(null);
+    if (then === 'export') void exportBackup();
+    else if (then === 'folder') void chooseFolder();
   };
+  const problem = autoBackupProblem(autoBackup ?? null);
 
   return <section className="device-bar__backups" aria-labelledby="device-backups-title">
     <h2 id="device-backups-title">Backups</h2>
     <p className="device-gate__hint">A backup is encrypted, and you choose where it goes: Files, iCloud Drive or another app. Restore it from the sign-in screen, on this device or another.</p>
-    {!canAsk && <p className="device-gate__hint">Exports need this device’s owner check: Face ID, Touch ID or a passcode.</p>}
+    {!canAsk && <p className="device-gate__hint">Backups need this device’s owner check: Face ID, Touch ID or a passcode.</p>}
+    <div className="device-bar__auto-backup" role="group" aria-labelledby="device-auto-backup-title">
+      <h3 id="device-auto-backup-title">Automatic backups</h3>
+      {autoBackup?.on
+        ? <p>On, to {folderOf(autoBackup)}: {autoBackup.lastBackupAt ? `last backed up ${when(autoBackup.lastBackupAt)}` : 'not backed up yet'}. The workspace is backed up when it changed and closes or the app goes to the background, and at least once a day while it stays open. The newest five backups are kept, and nothing else in the folder is touched.</p>
+        : <p className="device-gate__hint">Choose a folder, such as one in iCloud Drive, and the workspace is backed up there whenever it changed. The newest five backups are kept.</p>}
+      {problem && <p className="device-gate__error" role="alert">{problem}</p>}
+    </div>
     {recoveryKey && <RecoveryKeyNotice recoveryKey={recoveryKey} onKept={kept} />}
     {message && <p role="status">{message}</p>}
     {error && <p className="device-gate__error" role="alert">{error}</p>}
@@ -134,7 +206,7 @@ export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
       <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Keep</Button>
     </div>}
     {confirming === 'first_key' && <div className="device-bar__confirm" role="group" aria-label="Make the recovery key">
-      <span>Backups of this workspace need a recovery key. The app shows it once: write it down, then the backup is exported. The device asks for Face ID, Touch ID or its passcode first.</span>
+      <span>Backups of this workspace need a recovery key. The app shows it once: write it down, then {firstKeyFor === 'folder' ? 'choose the folder' : 'the backup is exported'}. The device asks for Face ID, Touch ID or its passcode first.</span>
       <Button size="small" loading={busy} onClick={() => void firstKey()}>Make the recovery key</Button>
       <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Not now</Button>
     </div>}
@@ -144,6 +216,12 @@ export function LocalBackups({actions, canAsk, onDone, onKeyShown}: {
       <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Keep</Button>
     </div>}
     {!confirming && !recoveryKey && <div className="device-gate__actions">
+      {autoBackup?.on
+        ? <>
+            <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => void chooseFolder()}>Change the folder…</Button>
+            <Button size="small" variant="quiet" disabled={busy} onClick={() => void stopAutomatic()}>Turn automatic backups off</Button>
+          </>
+        : <Button size="small" disabled={busy || !canAsk} onClick={() => void chooseFolder()}>Back up automatically to a folder…</Button>}
       <Button size="small" loading={busy} disabled={!canAsk} onClick={() => void exportBackup()}>Export a backup</Button>
       <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => setConfirming('readable')}>Export as spreadsheets…</Button>
       <Button size="small" variant="quiet" disabled={busy || !canAsk} onClick={() => setConfirming('new_key')}>Make a new recovery key…</Button>

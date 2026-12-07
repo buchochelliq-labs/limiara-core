@@ -88,6 +88,9 @@ pub struct Shell {
     energy: Option<Arc<dyn energy::EnergySource>>,
     /// The platform's file sheets, for manual exports and restore.
     files: backup::FileState,
+    /// An automatic backup after a change is on its way: later changes
+    /// do not ask for another until it is done.
+    backup_asked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What the platform told the shell.
@@ -187,7 +190,42 @@ impl Shell {
             local_changed: None,
             energy: None,
             files: backup::FileState::none(),
+            backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// After a change to the open local workspace, backs it up to its
+    /// folder if one is due (at most once a day, ADR 0024, "Automatic
+    /// backups"), in a task of its own: the change's answer never waits for
+    /// it. While one is on its way, later changes ask for nothing more;
+    /// closing and going to the background catch them.
+    pub(crate) fn back_up_after_change(&self) {
+        use std::sync::atomic::Ordering;
+        if self.backup_asked.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let controller = self.controller.clone();
+        let asked = self.backup_asked.clone();
+        tokio::spawn(async move {
+            let outcome = controller
+                .auto_backup(platform_device::auto_backup::BackupTrigger::Changed)
+                .await;
+            asked.store(false, Ordering::SeqCst);
+            // A failure is kept for the bar; the code is all that is logged.
+            if let Err(error) = outcome {
+                eprintln!("an automatic backup could not start: {}", error.code());
+            }
+        });
+    }
+
+    /// Waits for an automatic backup asked for after a change, for tests.
+    #[doc(hidden)]
+    pub async fn backups_settled(&self) {
+        use std::sync::atomic::Ordering;
+        while self.backup_asked.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        self.controller.backups_written().await;
     }
 
     /// Calls `listener` after a local workspace is created or deleted, as
@@ -336,6 +374,7 @@ impl Shell {
             if writes && response.status().is_success() {
                 // The foreground sync pushes the change after a pause.
                 self.controller.local_change();
+                self.back_up_after_change();
             }
             return secure(no_store(response));
         }
@@ -444,6 +483,10 @@ impl Shell {
                 status["default_owner_name"] = Value::String(name.clone());
             }
             status["remind_no_backup"] = Value::Bool(device.remind_no_backup);
+        }
+        // The open local workspace's automatic backups, for its bar.
+        if let Ok(backup) = self.controller.backup_status().await {
+            status["auto_backup"] = json!(backup);
         }
         status
     }

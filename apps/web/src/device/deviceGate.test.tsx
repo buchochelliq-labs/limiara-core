@@ -7,7 +7,7 @@ import type {DeviceSessionClient, DeviceStatus, LocalPluginList, LocalWorkspaceL
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
-const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null};
+const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null};
 const notebook = {id: 'l1', name: 'Notebook', ownerName: 'Ada', createdAt: '2026-12-01T09:00:00Z', openedAt: null};
 
 const carried = [
@@ -31,6 +31,8 @@ function client(lists: LocalWorkspaceList[]): DeviceSessionClient & {reads: () =
     newRecoveryKey: async () => 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789',
     restoreBackup: async () => null,
     forgetPickedBackup: async () => undefined,
+    chooseBackupFolder: async () => ({outcome: 'cancelled', autoBackup: {on: false, folderName: null, lastBackupAt: null, failure: null}}),
+    stopBackups: async () => ({on: false, folderName: null, lastBackupAt: null, failure: null}),
   };
 }
 

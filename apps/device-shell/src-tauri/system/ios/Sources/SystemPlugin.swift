@@ -14,6 +14,10 @@ class PathArgs: Decodable {
     let path: String
 }
 
+class BackgroundArgs: Decodable {
+    let id: Int
+}
+
 class DiagnosticsArgs: Decodable {
     let local_workspaces: Int
     let last_synced_at: String?
@@ -66,6 +70,11 @@ class SystemPlugin: Plugin {
     /// `docs/operations/battery.md`).
     private let energy = EnergyReports()
     private let sheets = FileSheets()
+    private let folder = BackupFolder()
+    /// The background time held for each time the app went to the
+    /// background, by the id its event carried. Main thread only.
+    private var backgroundTasks: [Int: UIBackgroundTaskIdentifier] = [:]
+    private var backgroundCount = 0
 
     override init() {
         super.init()
@@ -114,6 +123,15 @@ class SystemPlugin: Plugin {
             ) { [weak self] _ in
                 self?.emit(["kind": "protected_data", "available": true])
             })
+        // Going to the background: a little time is held so the app can
+        // back up a changed local workspace, until it says it is done or
+        // iOS takes the time back.
+        observers.append(
+            center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.wentToBackground()
+            })
         observers.append(
             center.addObserver(
                 forName: UserDefaults.didChangeNotification, object: nil, queue: nil
@@ -149,6 +167,27 @@ class SystemPlugin: Plugin {
         lock.unlock()
         if changed {
             emit(["kind": "power", "charging": charging])
+        }
+    }
+
+    /// Main thread only.
+    private func wentToBackground() {
+        backgroundCount += 1
+        let id = backgroundCount
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Back up a local workspace") {
+            [weak self] in
+            self?.endBackground(id)
+        }
+        if task != .invalid {
+            backgroundTasks[id] = task
+        }
+        emit(["kind": "background", "id": id])
+    }
+
+    /// Main thread only.
+    private func endBackground(_ id: Int) {
+        if let task = backgroundTasks.removeValue(forKey: id) {
+            UIApplication.shared.endBackgroundTask(task)
         }
     }
 
@@ -333,6 +372,32 @@ class SystemPlugin: Plugin {
     /// the picker made.
     @objc public func pickFile(_ invoke: Invoke) {
         sheets.pick(invoke)
+    }
+
+    /// Asks the member to choose a folder for automatic backups, and
+    /// answers a bookmark to it.
+    @objc public func chooseFolder(_ invoke: Invoke) {
+        folder.choose(invoke)
+    }
+
+    /// Copies a backup the app wrote into the chosen folder.
+    @objc public func writeToFolder(_ invoke: Invoke) throws {
+        folder.write(invoke, try invoke.parseArgs(FolderWriteArgs.self))
+    }
+
+    /// Deletes backups from the chosen folder.
+    @objc public func deleteFromFolder(_ invoke: Invoke) throws {
+        folder.delete(invoke, try invoke.parseArgs(FolderDeleteArgs.self))
+    }
+
+    /// Gives back the background time held when the app went to the
+    /// background with this id.
+    @objc public func backgroundDone(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(BackgroundArgs.self)
+        DispatchQueue.main.async { [weak self] in
+            self?.endBackground(args.id)
+            invoke.resolve()
+        }
     }
 
     /// Writes the diagnostics the Settings app shows: a count, a time and

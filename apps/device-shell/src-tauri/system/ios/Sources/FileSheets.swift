@@ -13,7 +13,7 @@ final class FileSheets: NSObject, UIDocumentPickerDelegate {
     /// The view controller on top, to present from. None while it is
     /// appearing or going away: UIKit would drop a presentation then, and
     /// the call would never be answered.
-    private static func presenter() -> UIViewController? {
+    static func presenter() -> UIViewController? {
         let windows = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
