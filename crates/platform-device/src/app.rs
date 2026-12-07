@@ -77,6 +77,10 @@ const PROFILE_EVERY: Duration = Duration::from_secs(15 * 60);
 const HELD_CHECK_EVERY: Duration = PROFILE_EVERY;
 /// How long sign-out waits for the server before it wipes anyway.
 const SIGN_OUT_WAIT: Duration = Duration::from_secs(10);
+/// How much of [`SIGN_OUT_WAIT`] asking the server to delete the battery
+/// days may take, waiting for a stopped share to let go included, so the
+/// sign-out itself is always sent.
+const SIGN_OUT_ENERGY_WAIT: Duration = Duration::from_secs(5);
 /// The largest redirect request the loopback listener reads.
 const REDIRECT_MAX: usize = 8 * 1024;
 /// How often the app rereads the offline lease at most, so the change feed
@@ -741,6 +745,8 @@ pub struct Controller {
     energy_running: std::sync::atomic::AtomicBool,
     /// How many shares run in tasks of their own.
     energy_tasks: watch::Sender<usize>,
+    /// The shares running in tasks of their own, which sign-out stops.
+    energy_shares: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
 /// One share running in a task of its own: dropped when the task ends,
@@ -912,6 +918,7 @@ impl Controller {
             energy_wanted: std::sync::atomic::AtomicBool::new(false),
             energy_running: std::sync::atomic::AtomicBool::new(false),
             energy_tasks: watch::channel(0).0,
+            energy_shares: Mutex::new(Vec::new()),
             sync_gate: watch::channel(true).0,
             metered: std::sync::atomic::AtomicBool::new(false),
             sync_on_mobile_data: std::sync::atomic::AtomicBool::new(true),
@@ -1829,10 +1836,24 @@ impl Controller {
             controller: self.clone(),
             round: !force,
         };
-        tokio::spawn(async move {
+        let share = tokio::spawn(async move {
             task.controller.share_energy(force).await;
             drop(task);
         });
+        if let Ok(mut shares) = self.energy_shares.lock() {
+            shares.retain(|share| !share.is_finished());
+            shares.push(share.abort_handle());
+        }
+    }
+
+    /// Stops every share running in a task of its own: an upload under way
+    /// is dropped, and with it `energy_lock`, as the task ends.
+    fn stop_energy_shares(&self) {
+        if let Ok(mut shares) = self.energy_shares.lock() {
+            for share in shares.drain(..) {
+                share.abort();
+            }
+        }
     }
 
     /// Waits until no share runs in a task of its own: for tests, which
@@ -2227,13 +2248,22 @@ impl Controller {
             stored.energy.on || stored.energy.deletion_pending
         };
         let mut energy_deleted = !shared;
+        // An upload under way is stopped rather than waited for: it could
+        // spend the whole wait, and then neither the deletion nor the
+        // sign-out would be sent.
+        self.stop_energy_shares();
         let reached = tokio::time::timeout(SIGN_OUT_WAIT, async {
             let token = active.session.access().await.ok()?;
             let client = active.session.client();
             if !energy_deleted {
-                // After any upload under way, never before it.
-                let _exchange = self.energy_lock.lock().await;
-                energy_deleted = client.clear_energy(&token, active.workspace).await.is_ok();
+                // After the stopped upload lets go, never before it; on a
+                // budget of its own, so the sign-out is still sent.
+                energy_deleted = tokio::time::timeout(SIGN_OUT_ENERGY_WAIT, async {
+                    let _exchange = self.energy_lock.lock().await;
+                    client.clear_energy(&token, active.workspace).await.is_ok()
+                })
+                .await
+                .unwrap_or(false);
             }
             client.sign_out(&token, active.workspace).await.ok()
         })

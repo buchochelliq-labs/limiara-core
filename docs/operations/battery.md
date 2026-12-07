@@ -228,7 +228,10 @@ belong to that workspace. Signing out, a wipe and a revocation delete the
 session, and with it sharing. The server deletes what a device sent when
 it revokes it: from Settings → Devices on the web, or at a sign-out it
 hears. Signing out with sharing on, or with a deletion pending, first asks
-the server to delete those days; when the server cannot be reached, the
+the server to delete those days: it stops an upload under way rather than
+wait for it, and gives the deletion at most five of the ten seconds it
+waits for the server, so the sign-out itself is always sent; when the
+server cannot be reached, the
 sign-out notice says so, and the days stay until the device is revoked on
 the web or, at most, until they are 90 days old. A wipe asks nothing: it
 follows the server revoking the device, which deleted them.

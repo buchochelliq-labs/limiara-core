@@ -728,6 +728,12 @@ struct EnergyServer {
     /// Answer `503` to everything about battery days and to sign-out, as
     /// while offline.
     down: std::sync::atomic::AtomicBool,
+    /// Hold each upload far longer than a sign-out waits.
+    stall: std::sync::atomic::AtomicBool,
+    /// Notified as each upload arrives.
+    uploading: tokio::sync::Notify,
+    /// Each deletion of the days and each sign-out heard, in order.
+    heard: std::sync::Mutex<Vec<&'static str>>,
 }
 
 async fn energy_server(workspace: Uuid) -> (std::net::SocketAddr, Arc<EnergyServer>) {
@@ -755,6 +761,10 @@ async fn energy_server(workspace: Uuid) -> (std::net::SocketAddr, Arc<EnergyServ
             axum::routing::put(
                 |State(seen): State<Arc<EnergyServer>>,
                  axum::Json(body): axum::Json<serde_json::Value>| async move {
+                    seen.uploading.notify_one();
+                    if seen.stall.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_secs(120)).await;
+                    }
                     if seen.down.load(Ordering::SeqCst) {
                         return (
                             StatusCode::SERVICE_UNAVAILABLE,
@@ -780,6 +790,7 @@ async fn energy_server(workspace: Uuid) -> (std::net::SocketAddr, Arc<EnergyServ
                     return StatusCode::SERVICE_UNAVAILABLE;
                 }
                 seen.calls.lock().expect("calls").push(None);
+                seen.heard.lock().expect("heard").push("delete days");
                 StatusCode::NO_CONTENT
             }),
         )
@@ -789,6 +800,7 @@ async fn energy_server(workspace: Uuid) -> (std::net::SocketAddr, Arc<EnergyServ
                 if seen.down.load(Ordering::SeqCst) {
                     StatusCode::SERVICE_UNAVAILABLE
                 } else {
+                    seen.heard.lock().expect("heard").push("sign out");
                     StatusCode::NO_CONTENT
                 }
             }),
@@ -943,6 +955,52 @@ async fn signing_out_deletes_the_shared_days_or_says_they_stay() {
         }
         phone.shut_down().await;
     }
+}
+
+/// An upload under way when the member signs out is stopped: it cannot
+/// spend the time sign-out allows, so the deletion and then the sign-out
+/// still reach the server.
+#[tokio::test]
+async fn signing_out_stops_an_upload_under_way() {
+    use std::sync::atomic::Ordering;
+    let workspace = Uuid::now_v7();
+    let (address, server) = energy_server(workspace).await;
+    let directory = tempfile::tempdir().expect("dir");
+    let (phone, vault) = controller_on(
+        directory.path(),
+        stored(format!("http://{address}"), workspace),
+        "ios",
+    )
+    .await;
+    let today = chrono::Utc::now().date_naive();
+    phone.set_energy_days(Arc::new(KeptDays(std::sync::Mutex::new(vec![energy_day(
+        today - chrono::Duration::days(1),
+        1.0,
+    )]))));
+    phone.resume().await;
+    server.stall.store(true, Ordering::SeqCst);
+    phone.set_energy_sharing(true).await.expect("on");
+    server.uploading.notified().await;
+    let started = tokio::time::Instant::now();
+    phone.sign_out().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "sign-out waited {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        *server.heard.lock().expect("heard"),
+        ["delete days", "sign out"]
+    );
+    assert_eq!(
+        phone.status().await.notice.as_deref(),
+        Some("Signed out. This device's copy of the workspace was deleted.")
+    );
+    assert!(vault.load().await.expect("vault").is_none());
+    tokio::time::timeout(Duration::from_secs(5), phone.energy_settled())
+        .await
+        .expect("the stopped share is uncounted");
+    phone.shut_down().await;
 }
 
 /// A vault whose saves take a while once `slow` is set, as a keychain
