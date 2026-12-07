@@ -75,8 +75,69 @@ if [ "$(superuser --tuples-only --no-align --command="SELECT count(*) FROM pg_ca
   exit 1
 fi
 
+# A clean, provisioned install: the extension guard in place, nothing in
+# the database but what provisioning makes, and nothing else of
+# platform_migrator's on the server that the restore would hand over.
+preconditions=$(superuser --tuples-only --no-align <<'SQL'
+SELECT pg_catalog.concat_ws(',',
+  CASE WHEN (SELECT count(*) FROM pg_catalog.pg_event_trigger AS trigger
+             JOIN pg_catalog.pg_roles AS owner ON owner.oid OPERATOR(pg_catalog.=) trigger.evtowner
+             JOIN pg_catalog.pg_proc AS function ON function.oid OPERATOR(pg_catalog.=) trigger.evtfoid
+             JOIN pg_catalog.pg_roles AS function_owner ON function_owner.oid OPERATOR(pg_catalog.=) function.proowner
+             WHERE trigger.evtname OPERATOR(pg_catalog.=) ANY (ARRAY['platform_refuse_extension_changes', 'platform_refuse_extension_drops']::pg_catalog.name[])
+               AND trigger.evtenabled OPERATOR(pg_catalog.=) ANY (ARRAY['O', 'A']::"char"[])
+               AND owner.rolsuper AND function_owner.rolsuper) OPERATOR(pg_catalog.<>) 2
+       THEN 'the extension guard is missing or disabled' END,
+  CASE WHEN EXISTS (
+         SELECT 1 FROM pg_catalog.pg_namespace AS namespace
+         WHERE namespace.nspname OPERATOR(pg_catalog.<>) ALL (ARRAY['pg_catalog', 'information_schema', 'pg_toast', 'public', 'platform_guard']::pg_catalog.name[])
+           AND namespace.nspname OPERATOR(pg_catalog.!~) '^pg_(temp|toast_temp)_'
+         UNION ALL
+         SELECT 1 FROM pg_catalog.pg_class AS relation
+         WHERE relation.relnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS member
+                           WHERE member.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+                             AND member.objid OPERATOR(pg_catalog.=) relation.oid
+                             AND member.deptype OPERATOR(pg_catalog.=) 'e')
+         UNION ALL
+         SELECT 1 FROM pg_catalog.pg_proc AS function
+         WHERE function.pronamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS member
+                           WHERE member.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+                             AND member.objid OPERATOR(pg_catalog.=) function.oid
+                             AND member.deptype OPERATOR(pg_catalog.=) 'e')
+         UNION ALL
+         SELECT 1 FROM pg_catalog.pg_type AS type
+         WHERE type.typnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS member
+                           WHERE member.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_type'::pg_catalog.regclass
+                             AND member.objid OPERATOR(pg_catalog.=) type.oid
+                             AND member.deptype OPERATOR(pg_catalog.=) 'e')
+         UNION ALL SELECT 1 FROM pg_catalog.pg_largeobject_metadata
+         UNION ALL SELECT 1 FROM pg_catalog.pg_publication
+         UNION ALL SELECT 1 FROM pg_catalog.pg_policy
+         UNION ALL SELECT 1 FROM pg_catalog.pg_extension
+           WHERE extname OPERATOR(pg_catalog.<>) ALL (ARRAY['plpgsql', 'pgcrypto']::pg_catalog.name[]))
+       THEN 'the database holds more than provisioning makes' END,
+  CASE WHEN EXISTS (
+         SELECT 1 FROM pg_catalog.pg_shdepend AS owned
+         WHERE owned.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_authid'::pg_catalog.regclass
+           AND owned.refobjid OPERATOR(pg_catalog.=) (SELECT oid FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) :'owner')
+           AND owned.deptype OPERATOR(pg_catalog.=) 'o'
+           AND owned.dbid OPERATOR(pg_catalog.=) 0
+           AND NOT (owned.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_database'::pg_catalog.regclass
+                    AND owned.objid OPERATOR(pg_catalog.=) (SELECT oid FROM pg_catalog.pg_database WHERE datname OPERATOR(pg_catalog.=) :'database')))
+       THEN 'platform_migrator owns another database or tablespace' END)
+SQL
+)
+if [ -n "$preconditions" ]; then
+  echo "restore onto a clean install, provisioned with infra/postgres/init/010_roles.sh: $preconditions" >&2
+  exit 1
+fi
+
 work=$(mktemp -d)
 released=0
+started=0
 # Hands what platform_restore owns to platform_migrator, drops it and
 # gives the database back.
 release() {
@@ -94,26 +155,38 @@ ALTER DATABASE :"database" OWNER TO :"owner";
 SQL
   released=1
 }
+# A restore that failed, or whose result is refused, may hold what the
+# backup's code left: no one may use it. The database goes back to the
+# bootstrap role and takes no connections; drop it.
+quarantine() {
+  PGOPTIONS="$options" psql --quiet --no-psqlrc --set=ON_ERROR_STOP=1 \
+    --dbname="${RESTORE_MAINTENANCE_DATABASE:-postgres}" \
+    --set=database="$database" --set=bootstrap="$bootstrap" <<'SQL' >/dev/null
+ALTER DATABASE :"database" OWNER TO :"bootstrap";
+ALTER DATABASE :"database" ALLOW_CONNECTIONS false;
+SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity
+  WHERE datname OPERATOR(pg_catalog.=) :'database' AND pid OPERATOR(pg_catalog.<>) pg_catalog.pg_backend_pid();
+SQL
+  echo "$database takes no connections now: drop it, provision a new one and do not use this backup until you know why it failed" >&2
+}
 cleanup() {
   status=$?
   trap - EXIT
   if [ "$released" = 0 ]; then release || status=1; fi
+  if [ "$status" != 0 ] && [ "$started" = 1 ]; then quarantine || status=1; fi
   rm -rf "$work"
   exit "$status"
 }
 trap cleanup EXIT
 
-# The table of contents, keeping what platform_migrator owns, pgcrypto
-# and casts (which have no owner; making one needs to own its types).
-# Default privileges are applied on their own, first.
-# Writes the default privileges to DIR/defaults; VERBOSE says what was
-# left out.
+# The table of contents, keeping what platform_migrator owns and casts
+# (which have no owner; making one needs to own its types). Extensions
+# come from provisioning. Writes the default privileges, applied on their
+# own and first, to DIR/defaults; VERBOSE says what was left out.
 contents() {
   awk -v owner="$owner" -v defaults="$1/defaults" -v verbose="$2" '
     /^;/ || NF == 0 { next }
     $4 == "DEFAULT" && $5 == "ACL" { if ($NF == owner) print > defaults; else skipped++; next }
-    $4 == "EXTENSION" && $5 == "-" && $6 == "pgcrypto" { print; next }
-    $4 == "COMMENT" && $6 == "EXTENSION" && $7 == "pgcrypto" { print; next }
     $4 == "CAST" && $5 == "-" { print; next }
     $4 == "EVENT" { skipped++; next }
     $NF == owner { print; next }
@@ -121,8 +194,22 @@ contents() {
     END { if (skipped && verbose) printf "%d entries not owned by %s were left out\n", skipped, owner > "/dev/stderr" }
   '
 }
-pg_restore --list "$dump" | contents "$work" verbose > "$work/restore.list"
+pg_restore --list "$dump" > "$work/contents"
+contents "$work" verbose < "$work/contents" > "$work/restore.list"
 touch "$work/defaults"
+if awk '$4 == "BLOB" || $4 == "BLOBS" { found = 1 } END { exit !found }' "$work/contents"; then
+  echo "the backup holds large objects, which the platform never makes: do not use it" >&2
+  exit 1
+fi
+# Every extension the backup has must be installed already: only the
+# bootstrap role installs extensions, through provisioning.
+awk '$4 == "EXTENSION" && $5 == "-" { print $6 }' "$work/contents" | sort -u > "$work/extensions.wanted"
+superuser --tuples-only --no-align --command='SELECT extname FROM pg_catalog.pg_extension' | sort -u > "$work/extensions.installed"
+missing=$(comm -23 "$work/extensions.wanted" "$work/extensions.installed" | tr '\n' ' ')
+if [ -n "$missing" ]; then
+  echo "the backup needs extensions this install does not have: $missing; install them as the bootstrap role first" >&2
+  exit 1
+fi
 
 # Nothing may change the settings of the database or of the platform's
 # roles while backed-up code runs; there must be none to start with, as on
@@ -140,7 +227,27 @@ if [ "$(settings)" != 0 ]; then
   exit 1
 fi
 
+# What only the bootstrap role changes: extensions and their members, large
+# objects and event triggers. Backed-up code may change none of them.
+fixed() {
+  superuser --tuples-only --no-align <<'SQL'
+SELECT 'extension ' OPERATOR(pg_catalog.||) extname::pg_catalog.text OPERATOR(pg_catalog.||) ' ' OPERATOR(pg_catalog.||) extversion
+  FROM pg_catalog.pg_extension
+UNION ALL
+SELECT 'member ' OPERATOR(pg_catalog.||) pg_catalog.pg_describe_object(classid, objid, objsubid)
+  FROM pg_catalog.pg_depend WHERE deptype OPERATOR(pg_catalog.=) 'e'
+UNION ALL
+SELECT 'large object ' OPERATOR(pg_catalog.||) oid::pg_catalog.text FROM pg_catalog.pg_largeobject_metadata
+UNION ALL
+SELECT 'event trigger ' OPERATOR(pg_catalog.||) evtname::pg_catalog.text OPERATOR(pg_catalog.||) ' ' OPERATOR(pg_catalog.||) evtenabled::pg_catalog.text
+  FROM pg_catalog.pg_event_trigger
+ORDER BY 1;
+SQL
+}
+fixed > "$work/fixed.before"
+
 until=$(date -u -d "+$hours hours" '+%Y-%m-%d %H:%M:%S+00')
+started=1
 superuser --set=until="$until" --set=bootstrap="$bootstrap" <<'SQL' >/dev/null
 CREATE ROLE :"loader" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT BYPASSRLS
   CONNECTION LIMIT 1 VALID UNTIL :'until';
@@ -157,6 +264,7 @@ open_loader() {
 SET pg_stat_statements.track_utility = off;
 \getenv password RESTORE_PASSWORD
 ALTER ROLE :"loader" RESET ALL;
+ALTER ROLE :"loader" IN DATABASE :"database" RESET ALL;
 ALTER ROLE :"loader" LOGIN PASSWORD :'password';
 SQL
 }
@@ -195,14 +303,27 @@ if [ "$(settings)" != 0 ]; then
   exit 1
 fi
 
+fixed > "$work/fixed.after"
+if ! diff -u "$work/fixed.before" "$work/fixed.after" > "$work/fixed.diff"; then
+  cat "$work/fixed.diff" >&2
+  echo "the backup changed extensions, large objects or event triggers while it was restored: do not use this backup" >&2
+  exit 1
+fi
+
 # The restored schema must be the backup's: what the backup ran while it
 # loaded may not have added a policy, a grant or an object.
 schema() {
   pg_restore --list "$1" | contents "$work/$2" "" > "$work/$2.list"
   touch "$work/$2/defaults"
   cat "$work/$2/defaults" >> "$work/$2.list"
-  pg_restore --schema-only --use-list="$work/$2.list" --file=- "$1" | grep -v '^\\\(un\)\?restrict '
+  pg_restore --schema-only --use-list="$work/$2.list" "${restrict[@]}" --file=- "$1"
 }
+# Newer releases frame their output with a random \restrict key: one fixed
+# key makes both sides alike, and no line of the output is skipped.
+restrict=()
+if pg_restore --help | grep -q -- '--restrict-key'; then
+  restrict=(--restrict-key="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')")
+fi
 mkdir "$work/expected" "$work/restored"
 PGOPTIONS="$options" pg_dump --format=custom --schema-only --dbname="$database" --file="$work/restored.dump"
 if ! diff -u <(schema "$dump" expected) <(schema "$work/restored.dump" restored) > "$work/schema.diff"; then

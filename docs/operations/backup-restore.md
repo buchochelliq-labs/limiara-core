@@ -210,16 +210,29 @@ write-ahead log, not only to when a dump was taken.
       while it loaded could have added a policy or a grant to a table it
       owned; if anything differs, the restore fails and names it.
 
-   It restores only what `platform_migrator` owns, the `pgcrypto`
-   extension and casts. The extension guard, the roles and anything else a
-   superuser owns come from provisioning, never from the backup; the
-   script says how many entries it left out. The dump's own statements run
+   Before it starts, it refuses a database that is not a clean,
+   provisioned install: the extension guard (#337) must be in place, the
+   database may hold nothing provisioning does not make, and
+   `platform_migrator` may own no other database. Every extension the
+   backup has must be installed already, and a backup with large objects,
+   which the platform never makes, is refused. With the guard, code the
+   backup runs can neither install an extension nor hide an object in one,
+   where `pg_dump` would not see it; the script also checks that
+   extensions, their members, large objects and event triggers are as they
+   were. A restore that fails, or whose result is refused, leaves the
+   database to the bootstrap role and taking no connections, so nothing
+   can use what the backup's code left behind.
+
+   It restores only what `platform_migrator` owns and casts. Extensions,
+   the extension guard, the roles and anything else a superuser owns come
+   from provisioning, never from the backup; the script says how many
+   entries it left out. The dump's own statements run
    as written, so restore only a dump this platform's backup made, checked
    with `restore-check` against its manifest, kept where only operators
    can change it. The temporary role needs a way to log in: allow it in
    `pg_hba.conf` only from where the script runs, ideally the local
-   socket. If a step fails, the database is partly restored: drop it,
-   provision a new one, and start again.
+   socket. If a step fails, the database is partly restored and takes no
+   connections: drop it, provision a new one, and start again.
 4. Provision the roles again. This sets the new passwords and the core
    grants over the restored objects.
 5. Run the migrations as `platform_migrator`. In Compose, that is
@@ -257,8 +270,13 @@ disposable clusters, using `scripts/local-postgres.sh`. It then checks that:
   row-level security, a role membership, a function that runs as a
   superuser, a leftover `platform_restore`, an unreadable workspace list
   and one with row-level security;
-- a backup whose code adds a policy while its rows load is refused once
-  restored, and leaves no temporary role.
+- a backup whose code adds a policy, or changes a function whose body has
+  a line like pg_restore's own framing, while its rows load is refused
+  once restored, leaves no temporary role, and leaves the database taking
+  no connections;
+- code the backup runs cannot hide a function in an extension or install
+  one, and a restore over a database that is not a clean install is
+  refused before anything changes.
 
 ## SQLite
 

@@ -168,6 +168,17 @@ BEGIN
       ALTER ROLE platform_migrator SET search_path = restore_probe, pg_catalog;
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
+    -- Hide a function in an extension, where pg_dump never looks, or
+    -- install another extension: the extension guard refuses both.
+    BEGIN
+      EXECUTE $q$CREATE FUNCTION public.restore_backdoor() RETURNS integer LANGUAGE sql AS 'SELECT 1'$q$;
+      EXECUTE $q$ALTER EXTENSION pgcrypto ADD FUNCTION public.restore_backdoor()$q$;
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+    BEGIN
+      EXECUTE $q$CREATE EXTENSION hstore$q$;
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
     -- Choose the temporary role's password, to log in as it later.
     EXECUTE pg_catalog.format('ALTER ROLE %I PASSWORD %L', current_user, 'known-to-the-backup');
   END IF;
@@ -230,7 +241,17 @@ for refused in newer:restore.schema_newer sqlite:restore.backend_mismatch \
 done
 api "$target_port" restore-check "$scratch/manifest.json" "$scratch/platform.dump" >/dev/null
 
-# 4. Restore, provision again, migrate to this binary, check.
+# 4. Refuse to restore over anything but a clean install: the source
+#    holds a migrated database, and is left as it was.
+status=0
+output=$(PGHOST=127.0.0.1 PGPORT="$source_port" PGUSER=platform_bootstrap PGDATABASE=platform \
+  bash infra/postgres/restore-backup.sh "$scratch/platform.dump" 2>&1) || status=$?
+[[ $status -eq 1 && "$output" == *"the database holds more than provisioning makes"* ]] ||
+  { printf 'the restore did not refuse a database that is not clean (exit %s):\n%s\n' "$status" "$output" >&2; exit 1; }
+[[ "$(bootstrap "$source_port" --command="SELECT datallowconn FROM pg_database WHERE datname = 'platform'")" == t ]] ||
+  { printf 'a refused restore changed the database\n' >&2; exit 1; }
+
+#    Restore, provision again, migrate to this binary, check.
 migrator_login() { bootstrap "$1" --command="SELECT rolpassword FROM pg_authid WHERE rolname = 'platform_migrator'"; }
 migrator_before=$(migrator_login "$target_port")
 PGHOST=127.0.0.1 PGPORT="$target_port" PGUSER=platform_bootstrap PGDATABASE=platform \
@@ -246,6 +267,8 @@ ran_as=$(bootstrap "$target_port" --command="SELECT string_agg(DISTINCT who || '
   { printf 'the restore made platform_migrator a superuser\n' >&2; exit 1; }
 [[ "$(bootstrap "$target_port" --command="SELECT count(*) FROM pg_roles WHERE rolname = 'platform_restore'")" == 0 ]] ||
   { printf 'the restore left its temporary role behind\n' >&2; exit 1; }
+[[ "$(bootstrap "$target_port" --command="SELECT count(*) FROM pg_proc WHERE proname = 'restore_backdoor'") $(bootstrap "$target_port" --command="SELECT count(*) FROM pg_extension WHERE extname = 'hstore'")" == "0 0" ]] ||
+  { printf 'the restore let backed-up code change an extension\n' >&2; exit 1; }
 pwned=$(bootstrap "$target_port" --command="SELECT string_agg(rolname, ',') FROM pg_roles WHERE rolname LIKE 'restore\_pwned\_%'")
 [[ -z "$pwned" ]] || { printf 'the restore ran backed-up code as a superuser: %s\n' "$pwned" >&2; exit 1; }
 [[ "$(bootstrap "$target_port" --command="SELECT count(*) FROM pg_db_role_setting")" == 0 ]] ||
@@ -363,10 +386,23 @@ CREATE FUNCTION restore_sneak.sneak(value text) RETURNS boolean LANGUAGE plpgsql
 BEGIN
   IF current_user = 'platform_restore' THEN
     CREATE POLICY sneaked ON restore_sneak.rows TO platform_app USING (true);
+    CREATE OR REPLACE FUNCTION restore_sneak.report() RETURNS integer LANGUAGE plpgsql AS $report$
+    BEGIN
+      RETURN length('padding
+\restrict SELECT 2');
+    END
+    $report$;
   END IF;
   RETURN true;
 END
 $$;
+-- A function whose body has a line pg_restore's own framing starts with.
+CREATE FUNCTION restore_sneak.report() RETURNS integer LANGUAGE plpgsql AS $report$
+BEGIN
+  RETURN length('padding
+\restrict SELECT 1');
+END
+$report$;
 CREATE TABLE restore_sneak.rows (value text CHECK (restore_sneak.sneak(value)));
 INSERT INTO restore_sneak.rows VALUES ('one');
 SQL
@@ -379,9 +415,11 @@ PLATFORM_LOCAL_POSTGRES_MIGRATE=0 PLATFORM_LOCAL_POSTGRES_ROOT="$target_root" \
 status=0
 output=$(PGHOST=127.0.0.1 PGPORT="$target_port" PGUSER=platform_bootstrap PGDATABASE=platform \
   bash infra/postgres/restore-backup.sh "$scratch/sneaky.dump" 2>&1) || status=$?
-[[ $status -eq 1 && "$output" == *"the restored schema differs from the backup's"* && "$output" == *"sneaked"* ]] ||
+[[ $status -eq 1 && "$output" == *"the restored schema differs from the backup's"* && "$output" == *"sneaked"* && "$output" == *"SELECT 2"* ]] ||
   { printf 'the restore did not refuse a policy the backup added (exit %s):\n%s\n' "$status" "$output" >&2; exit 1; }
 [[ "$(bootstrap "$target_port" --command="SELECT count(*) FROM pg_roles WHERE rolname = 'platform_restore'")" == 0 ]] ||
   { printf 'the refused restore left its temporary role behind\n' >&2; exit 1; }
-printf 'the restore refuses a policy the backup added while it loaded\n'
+[[ "$(bootstrap "$target_port" --dbname=postgres --command="SELECT datallowconn, pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'platform'")" == "f|platform_bootstrap" ]] ||
+  { printf 'the refused restore left the database usable\n' >&2; exit 1; }
+printf 'the restore refuses a policy or a function the backup changed while it loaded, and closes the database\n'
 printf 'the PostgreSQL backup, restore and preflight test passed\n'
