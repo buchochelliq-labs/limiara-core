@@ -754,6 +754,10 @@ struct EnergyRuntime {
 /// What an exchange about the battery summaries ended with.
 enum EnergyOutcome {
     Done,
+    /// Nothing more to do until the next round, though the server refused
+    /// a day: the problem is shown, but retrying soon would only read the
+    /// reports to send nothing.
+    Refused(String),
     Failed(String),
     Wipe,
 }
@@ -1844,9 +1848,10 @@ impl Controller {
             .exchange_energy(source, workspace, &session, &sink)
             .await;
         drop(exchange);
-        let problem = match outcome {
-            EnergyOutcome::Done => None,
-            EnergyOutcome::Failed(code) => Some(code),
+        let (problem, failed) = match outcome {
+            EnergyOutcome::Done => (None, false),
+            EnergyOutcome::Refused(code) => (Some(code), false),
+            EnergyOutcome::Failed(code) => (Some(code), true),
             EnergyOutcome::Wipe => {
                 self.wipe(generation, WIPED).await;
                 return;
@@ -1859,7 +1864,7 @@ impl Controller {
             tracing::info!(code = %code, "the battery summaries were not shared");
         }
         if let Ok(mut runtime) = self.energy_runtime.lock() {
-            runtime.attempted = Some((tokio::time::Instant::now(), problem.is_some()));
+            runtime.attempted = Some((tokio::time::Instant::now(), failed));
             runtime.problem = problem;
         }
     }
@@ -1980,7 +1985,7 @@ impl Controller {
                 Err(error) => return failed(error),
             }
         }
-        refused.map_or(EnergyOutcome::Done, EnergyOutcome::Failed)
+        refused.map_or(EnergyOutcome::Done, EnergyOutcome::Refused)
     }
 
     /// One short sync for an app the platform woke in the background, after
@@ -3654,10 +3659,20 @@ mod tests {
         directory: &std::path::Path,
         workspace: Uuid,
     ) -> (Arc<Controller>, Arc<HeldKeys>) {
+        opened_on(directory, workspace, "http://127.0.0.1:1").await
+    }
+
+    /// A controller over a saved session for `server`, opened before any
+    /// network.
+    async fn opened_on(
+        directory: &std::path::Path,
+        workspace: Uuid,
+        server: &str,
+    ) -> (Arc<Controller>, Arc<HeldKeys>) {
         let vault = Arc::new(MemoryVault::default());
         vault
             .save(&StoredSession {
-                server: "http://127.0.0.1:1".into(),
+                server: server.into(),
                 refresh_token: "refresh".into(),
                 offline_limit_seconds: 3_600,
                 profile: DeviceProfile {
@@ -3705,6 +3720,74 @@ mod tests {
         assert!(controller.bridge().is_some(), "the replica opens offline");
         assert!(keys.holds(workspace));
         (controller, keys)
+    }
+
+    /// A day the server refuses is shown as the problem, but the round
+    /// counts as done: the five-minute retry would only read the reports
+    /// again to send nothing.
+    #[tokio::test]
+    async fn a_refused_day_is_not_retried_soon() {
+        use axum::http::StatusCode;
+        let workspace = Uuid::now_v7();
+        let app = axum::Router::new()
+            .route(
+                "/oauth/token",
+                axum::routing::post(move || async move {
+                    axum::Json(serde_json::json!({
+                        "access_token": "access-1",
+                        "refresh_token": "refresh-1",
+                        "token_type": "Bearer",
+                        "expires_in": 900,
+                        "workspace_id": workspace,
+                        "device_id": Uuid::now_v7(),
+                        "offline_limit_seconds": 3_600,
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace/devices/current/energy",
+                axum::routing::put(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(serde_json::json!({"code": "device.energy_day_invalid"})),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        struct OneDay;
+        impl EnergyDays for OneDay {
+            fn days(&self) -> Result<Vec<platform_sync::EnergyDay>, String> {
+                Ok(vec![platform_sync::EnergyDay {
+                    day: Utc::now().date_naive() - chrono::Duration::days(1),
+                    app_version: "0.4.0".into(),
+                    os_version: "18.2".into(),
+                    model: "iPhone16,1".into(),
+                    totals: platform_sync::EnergyTotals::default(),
+                    actions: Vec::new(),
+                }])
+            }
+        }
+        let directory = tempfile::tempdir().expect("dir");
+        let (controller, _) =
+            opened_on(directory.path(), workspace, &format!("http://{address}")).await;
+        controller.set_energy_days(Arc::new(OneDay));
+        controller.set_energy_sharing(true).await.expect("on");
+        let status = controller.energy_sharing().await;
+        assert_eq!(status.problem.as_deref(), Some("device.energy_day_invalid"));
+        assert_eq!(status.sent_days, 1, "kept as settled");
+        let failed = controller
+            .energy_runtime
+            .lock()
+            .expect("runtime")
+            .attempted
+            .map(|(_, failed)| failed);
+        assert_eq!(failed, Some(false), "not retried in five minutes");
+        controller.shut_down().await;
     }
 
     /// A signed-out controller with no replica.
