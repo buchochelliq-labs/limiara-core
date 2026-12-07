@@ -153,6 +153,24 @@ if "${psql_migrator[@]}" --command="CREATE EXTENSION citext" >/dev/null 2>&1; th
   exit 1
 fi
 
+# A plugin cannot claim the platform's own id to skip the checks: the
+# runner refuses it before applying anything.
+mkdir -p "$fixture_root/impostor/crates/platform-db" "$fixture_root/impostor/plugins/impostor/migrations"
+cp -R crates/platform-db/migrations "$fixture_root/impostor/crates/platform-db/"
+printf 'id = "platform.core"\n' > "$fixture_root/impostor/plugins/impostor/plugin.toml"
+printf 'COMMIT;\nSELECT 1;\n' > "$fixture_root/impostor/plugins/impostor/migrations/0001_impostor.sql"
+set +e
+impostor_output=$("${docker_path_env[@]}" "${compose[@]}" run --rm --no-deps \
+  --volume "$fixture_mount/impostor:/fixture:ro" \
+  --env PLATFORM_MIGRATIONS_ROOT=/fixture \
+  --env PLATFORM_ENABLED_PLUGINS=impostor migrate 2>&1)
+impostor_status=$?
+set -e
+[[ $impostor_status -ne 0 ]]
+grep -q "plugin_migration_refused: enabled plugin 'impostor' claims the reserved id platform.core" <<<"$impostor_output"
+if grep -q "applying migration: platform.core/0001_impostor.sql" <<<"$impostor_output"; then exit 1; fi
+"${psql_bootstrap[@]}" --command="SELECT count(*) FROM plugin_migration_ledger WHERE migration_id = '0001_impostor.sql'" | grep -qx 0
+
 # A plugin migration longer than one command-line argument can hold is
 # refused with its size, not with psql's error.
 head -c 130000 /dev/zero | tr '\0' ' ' > "$fixture_root/extension/plugins/extension/migrations/0001_extension.sql"

@@ -25,9 +25,14 @@ sql() {
   psql --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align "$@"
 }
 
+# apply_migration SOURCE PLUGIN_ID FILE. SOURCE is `core` only for the
+# platform's own migrations, from the directory this script names below,
+# and `plugin` for every enabled plugin's: whether a migration is checked
+# never depends on what a plugin's manifest says.
 apply_migration() {
-  plugin_id=$1
-  migration_file=$2
+  migration_source_kind=$1
+  plugin_id=$2
+  migration_file=$3
   migration_id=$(basename "$migration_file")
 
   case "$plugin_id" in
@@ -60,7 +65,7 @@ apply_migration() {
   # anything runs (check-plugin-migration.awk). It is then sent to the server
   # as one command string, not read by psql as a script, so it cannot hold a
   # psql meta-command.
-  if [ "$plugin_id" != platform.core ]; then
+  if [ "$migration_source_kind" != core ]; then
     if ! refused=$(awk -f "$extension_check" "$migration_file"); then
       [ -n "$refused" ] || fail "could not check $plugin_id/$migration_id"
       fail "plugin_migration_refused: $plugin_id/$migration_id holds statements a plugin migration may not:
@@ -95,7 +100,7 @@ found_core=false
 for migration_file in "$core_directory"/*.sql; do
   [ -f "$migration_file" ] || continue
   found_core=true
-  apply_migration platform.core "$migration_file"
+  apply_migration core platform.core "$migration_file"
 done
 [ "$found_core" = true ] || fail "no core migrations found in $core_directory"
 
@@ -112,12 +117,15 @@ for plugin_name in $plugin_names; do
 
   plugin_id=$(awk -F '"' '/^id[[:space:]]*=[[:space:]]*"/ { print $2; exit }' "$manifest")
   [ -n "$plugin_id" ] || fail "enabled plugin '$plugin_name' has no manifest id"
+  # The platform's own id is reserved: a plugin claiming it would share the
+  # core migrations' ledger rows.
+  [ "$plugin_id" != platform.core ] || fail "plugin_migration_refused: enabled plugin '$plugin_name' claims the reserved id platform.core"
 
   found_plugin_migration=false
   for migration_file in "$migration_directory"/*.sql; do
     [ -f "$migration_file" ] || continue
     found_plugin_migration=true
-    apply_migration "$plugin_id" "$migration_file"
+    apply_migration plugin "$plugin_id" "$migration_file"
   done
   [ "$found_plugin_migration" = true ] || fail "enabled plugin '$plugin_name' has no SQL migrations"
 done

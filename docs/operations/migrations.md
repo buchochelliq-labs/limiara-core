@@ -55,6 +55,11 @@ anything else in the schema belongs to a role that is not a superuser. Only a
 superuser can alter or drop an event trigger, or set
 `session_replication_role`, which would turn the triggers off.
 
+A plugin migration is any migration from an enabled plugin's directory,
+whatever its manifest says: an enabled plugin whose manifest claims the
+platform's own id, `platform.core`, is refused with
+`plugin_migration_refused` before anything is applied.
+
 The runner also reads each plugin migration before applying it
 (`infra/postgres/check-plugin-migration.awk`). It refuses the migration with
 `plugin_migration_refused`, naming each line, when it holds any of these:
