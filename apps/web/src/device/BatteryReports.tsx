@@ -6,6 +6,12 @@ function day(value: string): string {
   return new Date(value).toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
 }
 
+/** A report's period within its day, for a day with more than one. */
+function period(begin: string, end: string): string {
+  const time = (value: string) => new Date(value).toLocaleTimeString(undefined, {hour: 'numeric', minute: '2-digit'});
+  return `${time(begin)} to ${time(end)}`;
+}
+
 /** A duration in seconds, as the member reads it. */
 export function duration(seconds: number): string {
   if (seconds < 1) return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 0}).format(seconds * 1000)} ms`;
@@ -81,11 +87,12 @@ function Diagnostics({report}: {report: DiagnosticsReport}) {
   return <p className="device-battery__diagnostics">Diagnostics: {counts.join(', ')}.</p>;
 }
 
-function Day({metrics, diagnostics}: {metrics?: MetricsReport; diagnostics: DiagnosticsReport[]}) {
-  const begin = metrics?.begin ?? diagnostics[0]?.begin ?? '';
+function Day({metrics: reports, diagnostics}: {metrics: MetricsReport[]; diagnostics: DiagnosticsReport[]}) {
+  const begin = reports[0]?.begin ?? diagnostics[0]?.begin ?? '';
   return <li className="device-battery__day">
     <h3>{day(begin)}</h3>
-    {metrics && <>
+    {reports.map((metrics, index) => <React.Fragment key={`metrics-${index}`}>
+      {reports.length > 1 && <h4>{period(metrics.begin, metrics.end)}</h4>}
       <dl className="device-battery__totals">
         <div><dt>Processor time</dt><dd>{duration(metrics.cpuSeconds)}</dd></div>
         <div><dt>On screen</dt><dd>{duration(metrics.foregroundSeconds)}</dd></div>
@@ -96,26 +103,33 @@ function Day({metrics, diagnostics}: {metrics?: MetricsReport; diagnostics: Diag
       </dl>
       <Actions actions={metrics.actions} />
       {metrics.appVersion && <p className="device-battery__hint">App version {metrics.appVersion}</p>}
-    </>}
-    {diagnostics.map(report => <Diagnostics key={report.begin + report.end} report={report} />)}
+    </React.Fragment>)}
+    {diagnostics.map((report, index) => <Diagnostics key={`diagnostics-${index}`} report={report} />)}
   </li>;
 }
 
-/** The reports grouped by the day each began, newest first. */
-function days(reports: EnergyReports['reports']): {key: string; metrics?: MetricsReport; diagnostics: DiagnosticsReport[]}[] {
-  const grouped = new Map<string, {key: string; metrics?: MetricsReport; diagnostics: DiagnosticsReport[]}>();
+/** The local calendar day a period began on, as a key that sorts in time order. */
+function localDay(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** The reports grouped by the local day each began, newest first, each day's reports newest first. */
+function days(reports: EnergyReports['reports']): {key: string; metrics: MetricsReport[]; diagnostics: DiagnosticsReport[]}[] {
+  const grouped = new Map<string, {key: string; metrics: MetricsReport[]; diagnostics: DiagnosticsReport[]}>();
   for (const report of reports) {
-    const key = report.begin.slice(0, 10);
-    const entry = grouped.get(key) ?? {key, diagnostics: []};
-    if (report.kind === 'metrics') {
-      // Two reports for one day: the newer period is shown.
-      if (!entry.metrics || entry.metrics.begin < report.begin) entry.metrics = report;
-    } else {
-      entry.diagnostics.push(report);
-    }
+    const key = localDay(report.begin);
+    const entry = grouped.get(key) ?? {key, metrics: [], diagnostics: []};
+    if (report.kind === 'metrics') entry.metrics.push(report);
+    else entry.diagnostics.push(report);
     grouped.set(key, entry);
   }
-  return [...grouped.values()].sort((left, right) => right.key.localeCompare(left.key));
+  const newest = (left: {begin: string}, right: {begin: string}) => right.begin.localeCompare(left.begin);
+  return [...grouped.values()]
+    .map(entry => ({...entry, metrics: entry.metrics.sort(newest), diagnostics: entry.diagnostics.sort(newest)}))
+    .sort((left, right) => right.key.localeCompare(left.key));
 }
 
 /**
@@ -150,7 +164,7 @@ export function BatteryReports({client, onDone}: {client: EnergyClient; onDone: 
       const answer = await client.exportReports();
       if (answer.outcome === 'shared') setExported(`Exported ${plural(answer.reports, 'report', 'reports')}.`);
       else if (answer.outcome === 'cancelled') setExported('The export was cancelled.');
-      else setExportError(answer.detail ? `The export sheet could not be shown: ${answer.detail}` : 'The export sheet could not be shown. Try again.');
+      else setExportError(answer.detail ? `The reports were not exported: ${answer.detail}.` : 'The reports were not exported. Try again.');
     } catch (reason) {
       setExportError(exportMessage(reason));
     } finally {
@@ -163,7 +177,7 @@ export function BatteryReports({client, onDone}: {client: EnergyClient; onDone: 
     <h2 id="device-battery-title">Battery use</h2>
     <p className="device-battery__hint">
       iOS measures what the app uses and reports it about once a day. The reports stay on this device
-      {reports?.keepDays ? ` for ${reports.keepDays} days` : ''}, hold measurements only, never a workspace or a record, and leave it only when you export them.
+      {reports?.keepDays ? ` for ${reports.keepDays} days` : ''}, hold measurements and what kind of phone and app made them, never a workspace or a record, and leave it only when you export them.
     </p>
     {error && <Alert variant="danger" title="The battery reports could not be read">
       Try again. <Button size="small" variant="secondary" onClick={() => read()}>Try again</Button>

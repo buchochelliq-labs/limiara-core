@@ -146,6 +146,28 @@ describe('the battery use page', () => {
     await render(<BatteryReports client={none} onDone={() => undefined} />);
     await act(async () => button('Export the reports…').click());
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('nothing to export yet');
+
+    const unavailable = client({exportReports: vi.fn(async () => ({outcome: 'unavailable' as const, detail: 'the export sheet could not be shown', reports: 3}))});
+    await render(<BatteryReports client={unavailable} onDone={() => undefined} />);
+    await act(async () => button('Export the reports…').click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('The reports were not exported: the export sheet could not be shown.');
+  });
+
+  it('shows every report of a day, grouped by the local day, newest first', async () => {
+    const noon = (day: number, hour: number) => new Date(2026, 11, day, hour).toISOString();
+    const twice = {available: true, keep_days: 30, reports: [
+      {kind: 'metrics', begin: noon(5, 1), end: noon(5, 9), cpu_seconds: 1, actions: []},
+      {kind: 'metrics', begin: noon(5, 10), end: noon(5, 22), cpu_seconds: 7200, actions: []},
+      {kind: 'diagnostics', begin: noon(5, 2), end: noon(5, 3), hangs: 1},
+      {kind: 'diagnostics', begin: noon(5, 2), end: noon(5, 3), crashes: 1},
+    ]};
+    await render(<BatteryReports client={client({reports: vi.fn(async () => energyReportsFromApi(twice))})} onDone={() => undefined} />);
+    expect(container.querySelectorAll('.device-battery__day')).toHaveLength(1);
+    const periods = [...container.querySelectorAll('.device-battery__day h4')];
+    expect(periods).toHaveLength(2);
+    const totals = [...container.querySelectorAll('.device-battery__totals dd:first-of-type')].map(item => item.textContent);
+    expect(totals[0]).toBe(duration(7200));
+    expect(container.querySelectorAll('.device-battery__diagnostics')).toHaveLength(2);
   });
 
   it('says when there are no reports yet, or none kept here', async () => {
