@@ -64,6 +64,16 @@ impl OwnerCheck for Scripted {
 }
 
 fn shell(directory: &std::path::Path) -> Shell {
+    shell_with_keys(
+        directory,
+        Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+    )
+}
+
+fn shell_with_keys(
+    directory: &std::path::Path,
+    backup_keys: Arc<dyn platform_device::backup::BackupKeyStore>,
+) -> Shell {
     let assets: HashMap<String, Asset> = HashMap::new();
     let controller = Controller::new(
         directory.join("workspaces"),
@@ -77,7 +87,7 @@ fn shell(directory: &std::path::Path) -> Shell {
             keys: Arc::new(MemoryKeys::new()),
             local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
             local_keys: Arc::new(MemoryLocalKeys::default()),
-            backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+            backup_keys,
             backup_folders: Arc::new(platform_device::auto_backup::DirectoryFolders),
             browser: Arc::new(NoBrowser),
             redirects: Arc::new(
@@ -1019,5 +1029,81 @@ async fn a_folder_cannot_be_chosen_without_file_sheets() {
     let refused = send(&shell, "POST", "/api/device/local/backup-folder", None).await;
     assert_eq!(refused.status(), 503);
     assert_eq!(json_body(&refused)["code"], "device.files_unavailable");
+    assert!(owner.asked().is_empty());
+}
+
+#[tokio::test]
+async fn the_backup_key_is_shared_after_the_owner_check_and_unshared_without_one() {
+    use platform_device::backup::{MemoryBackupKeys, MemorySharedBackupKeys};
+    let directory = tempfile::tempdir().expect("dir");
+    let shared = Arc::new(MemorySharedBackupKeys::default());
+    let owner = Scripted::new(OwnerVerdict::Passed);
+    let sheets = Sheets::new(directory.path());
+    let shell = shell_with_keys(
+        directory.path(),
+        Arc::new(MemoryBackupKeys::with_shared(shared.clone())),
+    )
+    .with_owner_check(owner.clone())
+    .with_files(sheets.clone(), directory.path().join("scratch"));
+    create(&shell, "Notebook").await;
+    let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert_eq!(session["key_sharing"], false, "{session}");
+
+    // No key yet: refused before the member is asked anything.
+    let first = send(&shell, "POST", "/api/device/local/backup-key-sharing", None).await;
+    assert_eq!(first.status(), 409);
+    assert_eq!(json_body(&first)["code"], "local.recovery_key_first");
+    assert!(owner.asked().is_empty());
+    let key = send(&shell, "POST", "/api/device/local/recovery-key", None).await;
+    assert_eq!(key.status(), 200);
+
+    // Declined, nothing is shared.
+    owner.answer(OwnerVerdict::Declined);
+    let declined = send(&shell, "POST", "/api/device/local/backup-key-sharing", None).await;
+    assert_eq!(declined.status(), 403);
+    assert!(shared.ids().is_empty());
+    owner.answer(OwnerVerdict::Passed);
+    let on = send(&shell, "POST", "/api/device/local/backup-key-sharing", None).await;
+    assert_eq!(on.status(), 200, "{}", json_body(&on));
+    assert_eq!(json_body(&on)["key_sharing"], true);
+    assert_eq!(shared.ids().len(), 1);
+    assert_eq!(
+        owner.asked().last().map(String::as_str),
+        Some("Keep this local workspace's backup key in iCloud Keychain: Notebook")
+    );
+    let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert_eq!(session["key_sharing"], true);
+
+    // Turning it off asks nothing.
+    let asked = owner.asked().len();
+    let off = send(
+        &shell,
+        "DELETE",
+        "/api/device/local/backup-key-sharing",
+        None,
+    )
+    .await;
+    assert_eq!(off.status(), 200);
+    assert_eq!(json_body(&off)["key_sharing"], false);
+    assert!(shared.ids().is_empty());
+    assert_eq!(owner.asked().len(), asked);
+
+    // Closed, the status says nothing about it.
+    send(&shell, "DELETE", "/api/device/session", None).await;
+    let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert!(session.get("key_sharing").is_none(), "{session}");
+}
+
+#[tokio::test]
+async fn a_device_without_icloud_keychain_offers_no_sharing() {
+    let directory = tempfile::tempdir().expect("dir");
+    let owner = Scripted::new(OwnerVerdict::Passed);
+    let shell = shell(directory.path()).with_owner_check(owner.clone());
+    create(&shell, "Notebook").await;
+    let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);
+    assert!(session.get("key_sharing").is_none(), "{session}");
+    let refused = send(&shell, "POST", "/api/device/local/backup-key-sharing", None).await;
+    assert_eq!(refused.status(), 503);
+    assert_eq!(json_body(&refused)["code"], "local.key_sharing_unavailable");
     assert!(owner.asked().is_empty());
 }

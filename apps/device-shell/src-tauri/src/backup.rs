@@ -28,6 +28,15 @@
 //! - `DELETE /api/device/local/backup-folder`: turns automatic backups
 //!   off. The backups already in the folder stay.
 //!
+//! - `POST /api/device/local/backup-key-sharing`: after the owner check,
+//!   keeps the open workspace's backup key in iCloud Keychain, so the
+//!   member's other Apple devices restore its backups without the recovery
+//!   key. Refused with `local.recovery_key_first` until the workspace has a
+//!   backup key, and `local.key_sharing_unavailable` on a device without
+//!   iCloud Keychain.
+//! - `DELETE /api/device/local/backup-key-sharing`: removes it from iCloud
+//!   Keychain. Both answer `{"key_sharing": bool}`.
+//!
 //! Every file is written by the shell, in a directory of its own that it
 //! empties after: no path ever comes from the web view. The file picked
 //! is the picker's own copy in the app's container, never the member's
@@ -128,9 +137,10 @@ impl Files for NoFiles {
 }
 
 /// The routes' names under `/api/device/local/`.
-pub(crate) const ROUTES: [&str; 5] = [
+pub(crate) const ROUTES: [&str; 6] = [
     "backup",
     "backup-folder",
+    "backup-key-sharing",
     "export",
     "recovery-key",
     "restore",
@@ -171,15 +181,22 @@ impl LocalRoutes<'_> {
             ("backup-folder", Method::GET) => self.backup_folder_status().await,
             ("backup-folder", Method::POST) => self.choose_backup_folder().await,
             ("backup-folder", Method::DELETE) => self.stop_backups().await,
+            ("backup-key-sharing", Method::POST) => self.share_backup_key(true).await,
+            ("backup-key-sharing", Method::DELETE) => self.share_backup_key(false).await,
             _ => crate::plain(StatusCode::METHOD_NOT_ALLOWED),
         }
     }
 
     /// The open local workspace's name, for the owner check's reason.
     async fn open_name(&self) -> Result<String, Response<Vec<u8>>> {
+        self.open_workspace().await.map(|(_, name)| name)
+    }
+
+    /// The open local workspace's id and name.
+    async fn open_workspace(&self) -> Result<(Uuid, String), Response<Vec<u8>>> {
         let status = self.controller.status().await;
         match (status.local_id, status.workspace) {
-            (Some(_), Some(name)) => Ok(name),
+            (Some(id), Some(name)) => Ok((id, name)),
             _ => Err(local_problem(&LocalError::NotOpen)),
         }
     }
@@ -384,6 +401,46 @@ impl LocalRoutes<'_> {
     async fn stop_backups(&self) -> Response<Vec<u8>> {
         match self.controller.stop_backups().await {
             Ok(status) => crate::json_response(StatusCode::OK, &json!({ "auto_backup": status })),
+            Err(error) => local_problem(&error),
+        }
+    }
+
+    /// Keeps the open workspace's backup key where the member's other
+    /// devices find it, after the owner check, or removes it from there,
+    /// without one: removing it shares nothing.
+    ///
+    /// The controller is given the workspace the member was asked about,
+    /// and refuses if another was opened while the owner check showed.
+    async fn share_backup_key(&self, on: bool) -> Response<Vec<u8>> {
+        let (id, name) = match self.open_workspace().await {
+            Ok(open) => open,
+            Err(response) => return response,
+        };
+        if on {
+            // Asked before the owner check, so the member is not asked for
+            // something the device then refuses.
+            match self.controller.key_sharing().await {
+                Ok(Some(_)) => {}
+                Ok(None) => return local_problem(&LocalError::KeySharingUnavailable),
+                Err(error) => return local_problem(&error),
+            }
+            match self.controller.backup_key_id().await {
+                Ok(Some(_)) => {}
+                Ok(None) => return local_problem(&LocalError::RecoveryKeyFirst),
+                Err(error) => return local_problem(&error),
+            }
+            if let Err(response) = self
+                .owner_passes(
+                    "Keep this local workspace's backup key in iCloud Keychain",
+                    &name,
+                )
+                .await
+            {
+                return response;
+            }
+        }
+        match self.controller.share_backup_key(id, on).await {
+            Ok(shared) => crate::json_response(StatusCode::OK, &json!({ "key_sharing": shared })),
             Err(error) => local_problem(&error),
         }
     }

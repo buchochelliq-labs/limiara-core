@@ -14,7 +14,7 @@ use ring::hkdf;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 /// Crockford's base32 alphabet: no I, L, O or U.
@@ -187,11 +187,88 @@ pub trait BackupKeyStore: Send + Sync {
     async fn find(&self, key_id: &str) -> Result<Option<DatabaseKey>, KeyError>;
     /// Forgets the workspace's backup key, as part of deleting it.
     async fn forget(&self, workspace: Uuid) -> Result<(), KeyError>;
+    /// The store the member's other devices share, where the device has
+    /// one (ADR 0024, "Keys").
+    fn shared(&self) -> Option<Arc<dyn SharedBackupKeys>> {
+        None
+    }
+}
+
+/// Backup keys kept where the member's other devices find them: iCloud
+/// Keychain on Apple devices (ADR 0024, "Keys"). Only a backup key is kept
+/// there, under its id: never a recovery key, and never a workspace file's
+/// own key.
+#[async_trait]
+pub trait SharedBackupKeys: Send + Sync {
+    /// Keeps `key` under its id, replacing what was there.
+    async fn put(&self, key: &BackupKey) -> Result<(), KeyError>;
+    /// The key with the id `key_id`, kept by this device or another.
+    async fn find(&self, key_id: &str) -> Result<Option<DatabaseKey>, KeyError>;
+    /// Removes the key with the id `key_id`; nothing kept is not an error.
+    async fn remove(&self, key_id: &str) -> Result<(), KeyError>;
+}
+
+/// A shared store in memory, for tests.
+#[derive(Default)]
+pub struct MemorySharedBackupKeys(Mutex<HashMap<String, DatabaseKey>>);
+
+impl MemorySharedBackupKeys {
+    /// The ids of the keys kept, sorted.
+    pub fn ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .0
+            .lock()
+            .map(|keys| keys.keys().cloned().collect())
+            .unwrap_or_default();
+        ids.sort();
+        ids
+    }
+}
+
+#[async_trait]
+impl SharedBackupKeys for MemorySharedBackupKeys {
+    async fn put(&self, key: &BackupKey) -> Result<(), KeyError> {
+        if !valid_key_id(&key.id) {
+            return Err(KeyError::Unavailable);
+        }
+        self.0
+            .lock()
+            .map_err(|_| KeyError::Unavailable)?
+            .insert(key.id.clone(), key.key.clone());
+        Ok(())
+    }
+
+    async fn find(&self, key_id: &str) -> Result<Option<DatabaseKey>, KeyError> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| KeyError::Unavailable)?
+            .get(key_id)
+            .cloned())
+    }
+
+    async fn remove(&self, key_id: &str) -> Result<(), KeyError> {
+        self.0
+            .lock()
+            .map_err(|_| KeyError::Unavailable)?
+            .remove(key_id);
+        Ok(())
+    }
 }
 
 /// Backup keys in memory, for tests: nothing survives the process.
 #[derive(Default)]
-pub struct MemoryBackupKeys(Mutex<HashMap<Uuid, StoredBackupKey>>);
+pub struct MemoryBackupKeys(
+    Mutex<HashMap<Uuid, StoredBackupKey>>,
+    Option<Arc<dyn SharedBackupKeys>>,
+);
+
+impl MemoryBackupKeys {
+    /// Keys in memory, with `shared` as the store other devices share.
+    pub fn with_shared(shared: Arc<dyn SharedBackupKeys>) -> Self {
+        Self(Mutex::default(), Some(shared))
+    }
+}
 
 #[async_trait]
 impl BackupKeyStore for MemoryBackupKeys {
@@ -231,6 +308,10 @@ impl BackupKeyStore for MemoryBackupKeys {
             .map_err(|_| KeyError::Unavailable)?
             .remove(&workspace);
         Ok(())
+    }
+
+    fn shared(&self) -> Option<Arc<dyn SharedBackupKeys>> {
+        self.1.clone()
     }
 }
 

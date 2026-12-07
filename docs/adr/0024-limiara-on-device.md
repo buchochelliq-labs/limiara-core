@@ -980,9 +980,10 @@ the provider uploads whole.
   never the recovery key.
 - "Make a new recovery key" replaces the backup key for later backups.
   Earlier backups still need the old recovery key.
-- **iCloud Keychain** is a switch in the app's Settings, off by default.
-  When it is on, the backup key is stored as a keychain item that iCloud
-  Keychain syncs. The member's other Apple devices on the same Apple account can
+- **iCloud Keychain** is a switch in the open workspace's Backups, off by
+  default. It is not on the app's page in the Settings app, which holds
+  no security switch. When it is on, the backup key is stored as a
+  keychain item that iCloud Keychain syncs. The member's other Apple devices on the same Apple account can
   then restore without typing the recovery key, found by the key id in
   the file name. Turning it off deletes the synced copy.
 - The workspace file's own key never leaves the device, as before.
@@ -1350,6 +1351,87 @@ follow in the shell and the web app.
 - **Other platforms.** Android and the desktop keep `NoBackupFolders`
   and have no folder picker. There, `POST backup-folder` answers
   `device.files_unavailable`.
+
+### Slice 4 as built: iCloud Keychain
+
+- **A switch per workspace.** "Keep the key in iCloud Keychain…" is in
+  the open workspace's Backups, next to the recovery key, since each
+  workspace has a key of its own.
+- **Read from iCloud Keychain itself.** Whether the switch is on is not
+  recorded on the device. Each time, the device looks for the workspace's
+  current key id in iCloud Keychain. The item is one for every device on
+  the account, and another device can add or remove it, so a flag on one
+  device would drift from what is there. A workspace restored with its
+  recovery key on a device that shares the store shows the switch on if
+  its key is already there.
+- **The port.** The controller's backup-key store can offer a second
+  store, `SharedBackupKeys`, that the member's other devices share. It
+  keeps, finds and removes a backup key by its id. A device without one
+  answers `local.key_sharing_unavailable`, and the app does not offer the
+  switch there.
+- **Routes.** `backup-key-sharing` joins the shell's routes under
+  `/api/device/local/`. The bridge does not answer it.
+
+  | Route | What it does |
+  | --- | --- |
+  | `POST backup-key-sharing` | Keeps the open workspace's backup key in iCloud Keychain. It is refused with `local.recovery_key_first` until the workspace has a backup key, and with `local.key_sharing_unavailable` on a device without iCloud Keychain. Both refusals come before the owner check, which comes next. The shell passes the controller the id of the workspace the owner check named. If another was opened while the check showed, the controller refuses with `local.not_open`. |
+  | `DELETE backup-key-sharing` | Removes the key from iCloud Keychain. There is no owner check, since nothing leaves the device. |
+
+  Both answer `{"key_sharing": bool}`. While a local workspace is open,
+  the session status carries `key_sharing` on a device that has iCloud
+  Keychain, and leaves it out elsewhere.
+- **The keychain item** (`ICloudKeychain`, iOS only):
+  - It is a generic password under the app's keychain service, with the
+    account `shared-backup-key-<key id>`, and `kSecAttrSynchronizable`
+    set.
+  - It holds the 32-byte backup key in hexadecimal and nothing else: no
+    workspace name, id or recovery key.
+  - Every query sets `kSecAttrSynchronizable` to true, so it never reads,
+    writes or deletes one of the device's own entries.
+  - The key id is checked as 16 hexadecimal digits before it reaches the
+    account name, so no text from a file name gets there.
+  - The item takes the default accessibility, readable while the device
+    is unlocked, which is the one an item that syncs can have.
+  - It uses the app's default access group, so no entitlement is added.
+  - It uses `security-framework`, which the keyring crate already brings
+    in, since keyring does not make items that sync.
+- **Restore.** When the device holds no key for the backup's key id, it
+  looks in iCloud Keychain before asking for the recovery key. As with a
+  key held on the device, the backup's manifest must name the same key
+  id, or the restore is refused.
+- **What changes the shared key:**
+  - *A new recovery key,* while the key is in iCloud Keychain: the new
+    key is put there, then the old one is removed, and only then does the
+    new key replace the device's own. If any step fails, the steps before
+    it are undone, as far as the keychain allows, and no recovery key is
+    shown. So iCloud Keychain does not keep a key the device has
+    forgotten, and the device does not use a key iCloud Keychain lacks.
+  - *Turning it off* removes the key from iCloud Keychain. It is one item
+    for every device on the account, so another device that restored with
+    it needs the recovery key from then on, and its switch reads off.
+    Turning it off asks for no owner check, as with stopping automatic
+    backups, since nothing leaves the device.
+  - *Deleting the workspace* removes its key from iCloud Keychain first.
+    If that fails, the delete fails and can be tried again, as when its
+    files cannot be wiped.
+- **What the app cannot tell.** An app cannot see whether iCloud Keychain
+  is turned on for the account. When it is off, the item stays on the
+  phone and syncs once it is turned on. So the panel says the key is
+  "kept in iCloud Keychain", and that other devices restore without the
+  recovery key "where iCloud Keychain is turned on", never that they have
+  the key. It also tells the member to keep the recovery key regardless.
+- **The app.** Backups shows an "iCloud Keychain" group only where the
+  device offers it. Before the owner check, it says that anyone who can
+  unlock one of the member's Apple devices can then read the backups.
+  As with an export, the recovery key comes first, and the key goes to
+  iCloud Keychain once the member says the recovery key is kept.
+- **Checked here, and not.** The Rust is checked on Linux, and
+  type-checked and linted for `aarch64-apple-ios-sim`. Whether items sync
+  between two devices can only be tried on devices signed in to iCloud,
+  not on CI's simulator.
+- **Other platforms.** Android and the desktop offer no shared store.
+  Android's Block Store, and the macOS data-protection keychain (which
+  needs the app signed with a keychain access group), are follow-ups.
 
 ## Tiered storage (2026-12-06)
 

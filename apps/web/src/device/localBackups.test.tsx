@@ -9,7 +9,7 @@ import {autoBackupFromApi, DeviceSessionError, type AutoBackupStatus, type Devic
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
 const KEY = 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789';
-const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null};
+const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null, keySharing: null};
 const localOpen: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'};
 const off: AutoBackupStatus = {on: false, folderName: null, lastBackupAt: null, failure: null};
 const backedUp: AutoBackupStatus = {on: true, folderName: 'Backups', lastBackupAt: '2026-12-07T09:30:00Z', failure: null};
@@ -35,6 +35,12 @@ function actions(overrides: Partial<BackupActions> = {}): BackupActions & {calls
       return {outcome: 'chosen' as const, autoBackup: backedUp};
     }),
     stopBackups: vi.fn(async () => { calls.push('stop'); return off; }),
+    shareBackupKey: vi.fn(async () => {
+      if (!calls.includes('new_key')) throw new DeviceSessionError('local.recovery_key_first', 'make the recovery key first');
+      calls.push('share');
+      return true;
+    }),
+    unshareBackupKey: vi.fn(async () => { calls.push('unshare'); return false; }),
     ...overrides,
   };
 }
@@ -136,6 +142,54 @@ describe('a local workspace’s backups', () => {
     expect(button('Export a backup')?.disabled).toBe(true);
     expect(button('Back up automatically to a folder…')?.disabled).toBe(true);
     expect(container.textContent).toContain('Backups need this device’s owner check');
+  });
+});
+
+describe('the backup key in iCloud Keychain', () => {
+  it('is offered only where the device can keep it there', async () => {
+    await act(async () => root.render(<LocalBackups actions={actions()} canAsk onDone={() => undefined} />));
+    expect(container.textContent).not.toContain('iCloud Keychain');
+    await act(async () => root.render(<LocalBackups actions={actions()} canAsk keySharing={null} onDone={() => undefined} />));
+    expect(container.textContent).not.toContain('iCloud Keychain');
+  });
+
+  it('says who can then read the backups, makes the recovery key first, and keeps the key there once it is kept', async () => {
+    const device = actions();
+    const changed = vi.fn();
+    await act(async () => root.render(<LocalBackups actions={device} canAsk keySharing={false} onKeySharingChanged={changed} onDone={() => undefined} />));
+    expect(container.textContent).toContain('restore its backups without the recovery key');
+    await click('Keep the key in iCloud Keychain…');
+    expect(container.textContent).toContain('Anyone who can unlock one of your Apple devices signed in to the same Apple Account can then read this workspace’s backups.');
+    expect(device.calls).toEqual([]);
+    await click('Keep it in iCloud Keychain');
+    // No key yet: the recovery key is made and shown first.
+    expect(container.textContent).toContain('write it down, then the key goes to iCloud Keychain');
+    await click('Make the recovery key');
+    expect(device.calls).toEqual(['new_key']);
+    await click('I have kept it');
+    expect(device.calls).toEqual(['new_key', 'share']);
+    expect(container.textContent).toContain('The backup key is kept in iCloud Keychain. Keep the recovery key all the same');
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes the key from iCloud Keychain without asking first', async () => {
+    const device = actions();
+    const changed = vi.fn();
+    await act(async () => root.render(<LocalBackups actions={device} canAsk keySharing onKeySharingChanged={changed} onDone={() => undefined} />));
+    expect(container.textContent).toContain('On: this workspace’s backup key is kept in iCloud Keychain. Where iCloud Keychain is turned on');
+    expect(button('Keep the key in iCloud Keychain…')).toBeUndefined();
+    await click('Remove the key from iCloud Keychain');
+    expect(device.calls).toEqual(['unshare']);
+    expect(container.textContent).toContain('Your other devices need the recovery key to restore these backups.');
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
+  it('says when the device cannot keep it there', async () => {
+    const device = actions({shareBackupKey: vi.fn(async () => { throw new DeviceSessionError('local.key_sharing_unavailable', 'no'); })});
+    await act(async () => root.render(<LocalBackups actions={device} canAsk keySharing={false} onDone={() => undefined} />));
+    await click('Keep the key in iCloud Keychain…');
+    await click('Keep it in iCloud Keychain');
+    expect(container.textContent).toContain('This device cannot keep keys in iCloud Keychain.');
   });
 });
 
