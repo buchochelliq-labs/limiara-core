@@ -3,6 +3,8 @@ import {Alert, Button} from '../components/ui';
 import brandMark from '../assets/limiara-mark.svg';
 import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalPlugin, type LocalPluginList, type LocalWorkspaceList} from './session';
 import {autoBackupProblem, autoBackupSummary, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
+import {BatteryUse} from './BatteryReports';
+import {createEnergyClient, type EnergyClient} from './energy';
 import './device.css';
 
 /** How long after returning to the foreground the local list is read again. */
@@ -81,6 +83,8 @@ export type DeviceViewProps = {
   onRestored?: () => void;
   /** Read the device's state again, as after automatic backups were turned on or off. */
   onRefresh?: () => void;
+  /** The battery reports the device keeps; absent outside the device shell. */
+  energy?: EnergyClient;
   children?: ReactNode;
 };
 
@@ -98,6 +102,7 @@ export function DeviceSessionView(props: DeviceViewProps) {
       <img className="device-gate__mark" src={brandMark} alt="" />
       {status.phase === 'signed_out' && <SignInForm {...props} />}
       {status.phase === 'signed_out' && <LocalWorkspaces {...props} />}
+      {status.phase === 'signed_out' && props.energy && <div className="device-gate__battery"><BatteryUse client={props.energy} disabled={props.busy} /></div>}
       {status.phase === 'browser' && <>
         <h1 id="device-gate-title">Finish signing in in your browser</h1>
         <p>Your browser opened the sign-in page{status.server ? ` for ${status.server}` : ''}. Come back here when it says you can close it.</p>
@@ -264,6 +269,7 @@ function LocalBar(props: DeviceViewProps) {
           <Button size="small" variant="secondary" onClick={onSignOut} disabled={waiting}>Close</Button>
           <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={waiting}>Features</Button>
           {canBackUp && <Button size="small" variant="secondary" aria-expanded={showingBackups ?? false} onClick={() => onShowBackups?.(!showingBackups)} disabled={waiting}>Backups</Button>}
+          <BatteryUse client={props.energy} disabled={waiting} />
           {id && locals?.canDelete
             ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={waiting}>Delete this workspace…</Button>
             : <span className="device-bar__note">Deleting needs this device's owner check: Face ID, Touch ID or a passcode.</span>}
@@ -274,7 +280,7 @@ function LocalBar(props: DeviceViewProps) {
   </div>;
 }
 
-function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), onAskSignOut, onKeep, onSignOut}: DeviceViewProps) {
+function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), energy, onAskSignOut, onKeep, onSignOut}: DeviceViewProps) {
   const lease = status.lease;
   const expires = lease?.expiresAt ? new Date(lease.expiresAt).getTime() : null;
   const demo = status.phase === 'demo';
@@ -297,7 +303,10 @@ function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), onAskSign
           <Button size="small" variant="danger" loading={busy} onClick={onSignOut}>Sign out</Button>
           <Button size="small" variant="secondary" onClick={onKeep}>Keep</Button>
         </div>
-      : <Button size="small" variant="secondary" onClick={demo ? onSignOut : onAskSignOut}>{demo ? 'Leave the demonstration' : 'Sign out of this device'}</Button>}
+      : <>
+          <Button size="small" variant="secondary" onClick={demo ? onSignOut : onAskSignOut}>{demo ? 'Leave the demonstration' : 'Sign out of this device'}</Button>
+          <BatteryUse client={energy} disabled={busy} />
+        </>}
   </div>;
 }
 
@@ -322,8 +331,9 @@ const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: 
  * Shows the app's sign-in until a workspace is open on the device, then the
  * web shell under a bar with its sync state, offline lease and sign-out.
  */
-export function DeviceGate({children, client: given}: {children: ReactNode; client?: DeviceSessionClient}) {
+export function DeviceGate({children, client: given, energy: givenEnergy}: {children: ReactNode; client?: DeviceSessionClient; energy?: EnergyClient}) {
   const client = useRef(given ?? createDeviceSessionClient()).current;
+  const energy = useRef(givenEnergy ?? createEnergyClient()).current;
   const [status, setStatus] = useState<DeviceStatus>();
   const [address, setAddress] = useState('');
   const [error, setError] = useState<string>();
@@ -528,7 +538,8 @@ export function DeviceGate({children, client: given}: {children: ReactNode; clie
     backupActions={client} showingBackups={showingBackups} onShowBackups={setShowingBackups}
     showingKey={showingKey} onKeyShown={setShowingKey}
     onRestored={() => void readLocals()}
-    onRefresh={() => void refresh()}>
+    onRefresh={() => void refresh()}
+    energy={energy}>
     {children}
   </DeviceSessionView>;
 }

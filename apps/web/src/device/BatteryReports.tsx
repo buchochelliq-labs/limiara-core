@@ -1,0 +1,196 @@
+import React, {useCallback, useEffect, useState} from 'react';
+import {Alert, Button} from '../components/ui';
+import {EnergyError, type ActionEnergy, type DiagnosticsReport, type EnergyClient, type EnergyReports, type MetricsReport} from './energy';
+
+function day(value: string): string {
+  return new Date(value).toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
+}
+
+/** A duration in seconds, as the member reads it. */
+export function duration(seconds: number): string {
+  if (seconds < 1) return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 0}).format(seconds * 1000)} ms`;
+  if (seconds < 60) return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 1}).format(seconds)} s`;
+  if (seconds < 3600) return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 1}).format(seconds / 60)} min`;
+  return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 1}).format(seconds / 3600)} h`;
+}
+
+/** An amount of data in bytes, as the member reads it. */
+export function size(bytes: number): string {
+  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte'] as const;
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  return new Intl.NumberFormat(undefined, {style: 'unit', unit: units[unit], unitDisplay: 'short', maximumFractionDigits: 1}).format(value);
+}
+
+function actionName(name: string): string {
+  const words = name.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${new Intl.NumberFormat().format(count)} ${count === 1 ? one : many}`;
+}
+
+/** What the member is told when the reports could not be exported. */
+function exportMessage(error: unknown): string {
+  if (error instanceof EnergyError) {
+    switch (error.code) {
+      case 'device.energy_none_yet': return 'There is nothing to export yet: iOS sends the first report about a day after the app is first used.';
+      case 'device.files_unavailable': return 'This device cannot save files from the app.';
+      case 'device.energy_not_kept': return 'Only the phone keeps battery reports.';
+      default: return 'The reports could not be exported. Try again.';
+    }
+  }
+  return 'The reports could not be exported. Try again.';
+}
+
+function Actions({actions}: {actions: ActionEnergy[]}) {
+  if (actions.length === 0) return <p className="device-battery__hint">No marked actions ran that day.</p>;
+  const sorted = [...actions].sort((left, right) => right.cpuSeconds - left.cpuSeconds);
+  return <div className="device-battery__table">
+    <table>
+      <caption>By action, most processor time first</caption>
+      <thead>
+        <tr><th scope="col">Action</th><th scope="col">Runs</th><th scope="col">Processor time</th><th scope="col">Written</th><th scope="col">Average time</th></tr>
+      </thead>
+      <tbody>
+        {sorted.map(action => <tr key={action.name}>
+          <th scope="row">{actionName(action.name)}</th>
+          <td>{new Intl.NumberFormat().format(action.count)}</td>
+          <td>{duration(action.cpuSeconds)}</td>
+          <td>{size(action.writtenBytes)}</td>
+          <td>{action.averageSeconds > 0 ? duration(action.averageSeconds) : '—'}</td>
+        </tr>)}
+      </tbody>
+    </table>
+  </div>;
+}
+
+function Diagnostics({report}: {report: DiagnosticsReport}) {
+  const counts = [
+    report.hangs > 0 && plural(report.hangs, 'hang', 'hangs'),
+    report.crashes > 0 && plural(report.crashes, 'crash', 'crashes'),
+    report.cpuExceptions > 0 && plural(report.cpuExceptions, 'processor limit reached', 'processor limits reached'),
+    report.diskWriteExceptions > 0 && plural(report.diskWriteExceptions, 'storage write limit reached', 'storage write limits reached'),
+  ].filter((count): count is string => Boolean(count));
+  if (counts.length === 0) return null;
+  return <p className="device-battery__diagnostics">Diagnostics: {counts.join(', ')}.</p>;
+}
+
+function Day({metrics, diagnostics}: {metrics?: MetricsReport; diagnostics: DiagnosticsReport[]}) {
+  const begin = metrics?.begin ?? diagnostics[0]?.begin ?? '';
+  return <li className="device-battery__day">
+    <h3>{day(begin)}</h3>
+    {metrics && <>
+      <dl className="device-battery__totals">
+        <div><dt>Processor time</dt><dd>{duration(metrics.cpuSeconds)}</dd></div>
+        <div><dt>On screen</dt><dd>{duration(metrics.foregroundSeconds)}</dd></div>
+        <div><dt>In the background</dt><dd>{duration(metrics.backgroundSeconds)}</dd></div>
+        <div><dt>Written to storage</dt><dd>{size(metrics.writtenBytes)}</dd></div>
+        <div><dt>Wi-Fi data</dt><dd>{size(metrics.wifiBytes)}</dd></div>
+        <div><dt>Mobile data</dt><dd>{size(metrics.cellularBytes)}</dd></div>
+      </dl>
+      <Actions actions={metrics.actions} />
+      {metrics.appVersion && <p className="device-battery__hint">App version {metrics.appVersion}</p>}
+    </>}
+    {diagnostics.map(report => <Diagnostics key={report.begin + report.end} report={report} />)}
+  </li>;
+}
+
+/** The reports grouped by the day each began, newest first. */
+function days(reports: EnergyReports['reports']): {key: string; metrics?: MetricsReport; diagnostics: DiagnosticsReport[]}[] {
+  const grouped = new Map<string, {key: string; metrics?: MetricsReport; diagnostics: DiagnosticsReport[]}>();
+  for (const report of reports) {
+    const key = report.begin.slice(0, 10);
+    const entry = grouped.get(key) ?? {key, diagnostics: []};
+    if (report.kind === 'metrics') {
+      // Two reports for one day: the newer period is shown.
+      if (!entry.metrics || entry.metrics.begin < report.begin) entry.metrics = report;
+    } else {
+      entry.diagnostics.push(report);
+    }
+    grouped.set(key, entry);
+  }
+  return [...grouped.values()].sort((left, right) => right.key.localeCompare(left.key));
+}
+
+/**
+ * The battery reports the phone keeps: each day's measurements from iOS, and how much of them each kind of
+ * action took, with an export of them all through the export sheet.
+ */
+export function BatteryReports({client, onDone}: {client: EnergyClient; onDone: () => void}) {
+  const [reports, setReports] = useState<EnergyReports>();
+  const [error, setError] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exported, setExported] = useState<string>();
+  const [exportError, setExportError] = useState<string>();
+
+  const read = useCallback((signal?: AbortSignal) => {
+    setError(false);
+    client.reports(signal)
+      .then(answer => { if (!signal?.aborted) setReports(answer); })
+      .catch(() => { if (!signal?.aborted) setError(true); });
+  }, [client]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    read(controller.signal);
+    return () => controller.abort();
+  }, [read]);
+
+  const exportReports = async () => {
+    setExporting(true);
+    setExported(undefined);
+    setExportError(undefined);
+    try {
+      const answer = await client.exportReports();
+      if (answer.outcome === 'shared') setExported(`Exported ${plural(answer.reports, 'report', 'reports')}.`);
+      else if (answer.outcome === 'cancelled') setExported('The export was cancelled.');
+      else setExportError(answer.detail ? `The export sheet could not be shown: ${answer.detail}` : 'The export sheet could not be shown. Try again.');
+    } catch (reason) {
+      setExportError(exportMessage(reason));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const listed = reports ? days(reports.reports) : [];
+  return <section className="device-battery" aria-labelledby="device-battery-title" aria-busy={!reports && !error}>
+    <h2 id="device-battery-title">Battery use</h2>
+    <p className="device-battery__hint">
+      iOS measures what the app uses and reports it about once a day. The reports stay on this device
+      {reports?.keepDays ? ` for ${reports.keepDays} days` : ''}, hold measurements only, never a workspace or a record, and leave it only when you export them.
+    </p>
+    {error && <Alert variant="danger" title="The battery reports could not be read">
+      Try again. <Button size="small" variant="secondary" onClick={() => read()}>Try again</Button>
+    </Alert>}
+    {!reports && !error && <progress aria-label="Reading the battery reports" />}
+    {reports && !reports.available && <Alert variant="info" title="Battery reports are kept on iPhone">This device does not keep them.</Alert>}
+    {reports?.available && listed.length === 0 && <p>No reports yet: iOS sends the first one about a day after the app is first used.</p>}
+    {reports?.available && listed.length > 0 && <>
+      <div className="device-battery__actions">
+        <Button size="small" variant="secondary" loading={exporting} onClick={() => void exportReports()}>Export the reports…</Button>
+      </div>
+      {exported && <p role="status">{exported}</p>}
+      {exportError && <p className="device-gate__error" role="alert">{exportError}</p>}
+      <ol className="device-battery__days">
+        {listed.map(entry => <Day key={entry.key} metrics={entry.metrics} diagnostics={entry.diagnostics} />)}
+      </ol>
+    </>}
+    <Button size="small" variant="secondary" onClick={onDone}>Done</Button>
+  </section>;
+}
+
+/** A button that shows or hides the battery reports, where the app runs in the device shell. */
+export function BatteryUse({client, disabled}: {client?: EnergyClient; disabled?: boolean}) {
+  const [showing, setShowing] = useState(false);
+  if (!client) return null;
+  return <>
+    <Button size="small" variant="secondary" aria-expanded={showing} onClick={() => setShowing(!showing)} disabled={disabled}>Battery use</Button>
+    {showing && <BatteryReports client={client} onDone={() => setShowing(false)} />}
+  </>;
+}

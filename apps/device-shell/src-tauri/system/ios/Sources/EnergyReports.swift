@@ -124,6 +124,42 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
         }
     }
 
+    /// Writes every report kept, summary and MetricKit's own payload, to
+    /// `url` as one JSON file, and answers how many it holds; nil when
+    /// the file could not be written. On `queue`, so a payload arriving
+    /// meanwhile waits rather than half appearing.
+    func export(to url: URL) -> Int? {
+        queue.sync { () -> Int? in
+            prune()
+            let reports = files().compactMap { url -> [String: Any]? in
+                guard let data = try? Data(contentsOf: url),
+                    let file = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                    file["summary"] is [String: Any]
+                else { return nil }
+                return file
+            }
+            .sorted {
+                (($0["summary"] as? [String: Any])?["begin"] as? String ?? "")
+                    > (($1["summary"] as? [String: Any])?["begin"] as? String ?? "")
+            }
+            let export: [String: Any] = [
+                "format": 1,
+                "exported_at": Self.iso.string(from: Date()),
+                "keep_days": Self.keepDays,
+                "reports": reports,
+            ]
+            guard JSONSerialization.isValidJSONObject(export),
+                let data = try? JSONSerialization.data(withJSONObject: export, options: [.sortedKeys])
+            else { return nil }
+            do {
+                try data.write(to: url, options: [.atomic, .completeFileProtection])
+            } catch {
+                return nil
+            }
+            return reports.count
+        }
+    }
+
     private func files() -> [URL] {
         guard let directory = directory else { return [] }
         let names = (try? FileManager.default.contentsOfDirectory(

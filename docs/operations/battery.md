@@ -146,16 +146,40 @@ Simulate MetricKit Payloads** delivers a sample.
 the system plugin's package already requires. Diagnostics need iOS 14 and
 are guarded with `@available(iOS 14.0, *)`.
 
+**In the app.** **Battery use**, on the sign-in screen and in the bar above
+an open workspace, shows the reports the phone keeps: for each day, the
+processor time, the time on screen and in the background, storage writes,
+and Wi-Fi and mobile data, then each marked action's runs, processor time,
+writes and average duration, most processor time first, and any
+diagnostics as counts. It reads them from `GET /api/device/energy`, and
+shows a number the shell sent wrongly (negative, not a number) as 0.
+
+**Export.** **Export the reports…** writes every report the phone keeps,
+each summary with the payload as iOS sent it, to one JSON file,
+`battery-reports.json`, and offers it through the export sheet
+(`POST /api/device/energy/export`):
+
+```json
+{"format": 1, "exported_at": "…", "keep_days": 30,
+ "reports": [{"summary": {…}, "raw": {…}}]}
+```
+
+The file is written under complete file protection to the app's own
+scratch directory, and the app deletes its copy as soon as the sheet
+closes, whatever the member chose there. Only the member's choice in the
+sheet sends it anywhere. It holds what the summaries hold, plus iOS's
+payload: the phone's model, its iOS version and the app's version, never
+a workspace, a record or a person. Like the page, the export is the
+device's, not a member's, so it needs no sign-in and no owner check. With
+no report yet, it answers `device.energy_none_yet` and offers nothing.
+
 ## Planned
 
-- **The reports in the app.** A page in the app shows the summaries per
-  day and per action, with an Export button for the member to share the
-  payloads.
-- **Opt-in sharing.** A per-device setting, off by default, sends the
-  daily summaries to the workspace's server, with no record data in them,
-  so administrators can compare devices.
+- **Opt-in sharing (#347).** A per-device setting, off by default, sends
+  the daily summaries to the workspace's server, with no record data in
+  them, so administrators can compare devices.
 
-Both are on the roadmap under ADR 0024.
+It is on the roadmap under ADR 0024.
 
 ## Sources
 
