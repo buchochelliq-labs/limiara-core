@@ -59,6 +59,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y busybox
+      - run: bash scripts/test-plugin-migration-check.sh
       - run: bash scripts/ci-use-docker-mirror.sh
       - run: bash scripts/test-postgres-roles.sh
       - run: bash scripts/test-postgres-migrations.sh
