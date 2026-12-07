@@ -30,6 +30,25 @@ Decided by the product owner (2026-12-07):
   designed for, as separate catalogues falling back to `pt` (§3).
 - **English and Portuguese ship first.**
 
+Security review (2026-12-07), folded into this proposal:
+
+- Translations are normalised and refuse invisible, bidirectional and
+  unassigned characters, and every quoted label is isolated for
+  bidirectional text (§4, §9).
+- Labels that a member chooses between must stay distinct, after case
+  folding and confusable skeletons, in every language (§4).
+- Translations are accepted only for shipped languages, in canonical
+  form, within a size cap per package; workspace and plugin rows are kept
+  apart (§4).
+- The server bounds what it reads of `Accept-Language`, never echoes it,
+  and never caches by it (§1).
+- Reviews are bound to a hash of the reviewed content; security-critical
+  messages need a second reviewer and a back-translation (§8).
+- ICU `select` and `plural` take only closed or numeric values (§9);
+  language chunks come from a fixed map (§3); release builds carry no
+  pseudo-locale (§8); a plugin's name and publisher are not translatable
+  (§9).
+
 ## Context
 
 Every string the platform shows is English today, written inline:
@@ -110,6 +129,19 @@ member's choice holds there too. The server picks the best shipped match
 with the same rules and answers `Content-Language`. API clients that send
 no `Accept-Language` get the workspace's default language.
 
+- **Bounded parsing.** The server reads at most the first 256 bytes and
+  10 entries of `Accept-Language`, ignores malformed entries and quality
+  values, and never echoes the raw header in a response, a log line or an
+  error. The device bridge applies the same bounds to the language list
+  the native side passes (§1, step 2).
+- **Only shipped tags out.** `Content-Language` is always a shipped tag,
+  never one copied from the request.
+- **Caches.** Anything cached per language (resolved describe responses,
+  replica definitions) is keyed by the workspace, its metadata version and
+  the resolved shipped tag, never by the raw header. Responses whose
+  labels depend on the language carry `Vary: Accept-Language` and
+  `Cache-Control: private`.
+
 ### 2. The member's choice
 
 - **The setting** is Settings → Language. It lists `System language
@@ -151,9 +183,12 @@ no `Accept-Language` get the workspace's default language.
   build time and served from the app's own origin (`limiara://` on the
   device, the web app's origin on the web), with the same content
   security policy as the code. Each language is its own chunk, loaded
-  lazily when chosen, so a member downloads one language. There is no
-  remote loading of catalogues or code, and no translation service is
-  called at run time.
+  lazily when chosen, so a member downloads one language. The chunk is
+  picked from a static map of shipped tags to imports, never from an
+  import path built from a tag; chunk names carry a content hash; and
+  chunks hold catalogue text only, never tenant data. There is no remote
+  loading of catalogues or code, and no translation service is called at
+  run time.
 - **The library: FormatJS (`react-intl`), with messages precompiled.**
   Evaluated against what the platform needs:
 
@@ -226,34 +261,65 @@ and they change with metadata versions, not app releases.
   The manifest's own labels are the source language, English for
   first-party plugins, declared as `source_language` in the manifest.
 - **The installer validates them** when the plugin is installed or
-  upgraded, as it validates the manifest (ADR 0033 §2): only a shipped or
-  well-formed BCP 47 tag; only keys the same version's manifest declares
-  (`422 plugin.translation_unknown_key`); the same length limits as the
-  source label (80 characters for labels, as the engine's `LABEL_MAX`,
-  and each property's own limit for help text and messages); printable
-  text only, with no control characters, markup or ICU syntax: braces and
-  angle brackets are kept as literal characters and never interpreted.
-  A file that fails is refused with a stable `plugin.translation_*` code,
-  and the plugin is not enabled, as for a manifest error. A translation
-  missing for a key is allowed; it falls back (below).
+  upgraded, as it validates the manifest (ADR 0033 §2):
+  - **Languages:** only shipped languages and their CLDR parents (`pt`
+    for `pt-PT`), each tag in canonical form, with no private-use (`-x-`),
+    Unicode (`-u-`) or transformed-content (`-t-`) extensions
+    (`plugin.translation_language_not_allowed`).
+  - **Keys:** only keys the same version's manifest declares
+    (`422 plugin.translation_unknown_key`).
+  - **Length:** the same limits as the source label (80 characters for
+    labels, as the engine's `LABEL_MAX`, and each property's own limit for
+    help text and messages), and a cap on the total size of a package's
+    translations (`plugin.translation_too_large`).
+  - **Text:** normalised to NFC, then refused if it contains characters
+    of the Unicode categories Cc (controls), Cf (format characters, among
+    them the bidirectional embeddings and overrides U+202A to U+202E, the
+    isolates U+2066 to U+2069, the zero-width characters U+200B to U+200F
+    and the byte order mark), Co (private use) or Cn (unassigned), or
+    leading or trailing whitespace (`plugin.translation_invalid_text`).
+    Markup and ICU syntax are not interpreted: braces and angle brackets
+    are kept as literal characters.
+  - **Distinct labels** (below).
+
+  A file that fails is refused with its stable `plugin.translation_*`
+  code, and the plugin is not enabled, as for a manifest error. A
+  translation missing for a key is allowed; it falls back (below).
 - **Workspace metadata.** Workspace-created objects, fields, picklist
   values, quick actions, validation messages and reports get a label per
   shipped language, entered by an administrator who may customise the
   object (ADR 0039's schema duty). In the first version, the Object
-  Manager shows one input per shipped language next to each label, with
-  the workspace's default language first and required. The translation
+  Manager shows every shipped language's label side by side, with the
+  workspace's default language first and required, so an administrator
+  sees all of them before saving. Workspace translations pass the same
+  language, length and text checks as a plugin's
+  (`metadata.translation_invalid_text` for the text), and each audit entry
+  records the language it changed. The translation
   workbench of #186 (side-by-side editing, filters for what is missing,
   export and import for translators) comes later (slice 5). Translations
   of a plugin's own metadata stay the plugin's, through a new version, as
   relabelling does (ADR 0033 §2); whether a workspace may override them is
   an open question, with ADR 0041's question on the customer's own words.
+- **Distinct labels.** Within one object, the labels of its fields, the
+  labels of its quick actions, and the labels of one field's picklist
+  values must each be distinct in every language, compared after case
+  folding and the confusable skeleton of Unicode's UTS #39, so two choices
+  a member picks between can never look alike. The check runs on the
+  resolved result (workspace, plugin and fallback labels together) when a
+  plugin is installed or upgraded and on every workspace edit
+  (`plugin.translation_label_conflict`,
+  `metadata.translation_label_conflict`).
 - **Storage.** Translations are kept in `metadata_translations`
   (`tenant_id`, the metadata kind, its target by API name, the key such as
   `label` or `plural_label`, the language, the text, and the source:
   `plugin` with its version, or `workspace`), in both stores, with
-  `tenant_id`, a tenant-first index and forced row-level security.
-  Changing one is audited, publishes a versioned metadata event and moves
-  the workspace's metadata version, like any label change.
+  `tenant_id`, a tenant-first index and forced row-level security. The
+  unique key is (`tenant_id`, kind, target, key, language, source). Rows
+  whose source is `plugin` are written only by the plugin installer, never
+  by the Object Manager or the metadata routes; an upgrade replaces the
+  previous version's rows, and uninstalling removes them all. Changing one
+  is audited, publishes a versioned metadata event and moves the
+  workspace's metadata version, like any label change.
 - **Resolution.** The engine resolves each label for the request's
   language (§1): the workspace's translation for that language, then the
   plugin's shipped translation, then the same two for the language's
@@ -346,9 +412,19 @@ slice 1.
   speaker of that variant has reviewed its whole catalogue, the shell's,
   the bridge's and the first-party plugins' translations, in the running
   app at phone and desktop widths. Machine translation may draft a
-  catalogue, but never ships unreviewed: each catalogue records its
-  reviewer and review date, and a language whose catalogue changed since
-  its review is not offered in release builds until it is reviewed again.
+  catalogue, but never ships unreviewed. Each catalogue records its
+  reviewer and a hash of the content they reviewed. CI compares that hash
+  with the catalogue as built, not a date, and a language whose catalogue
+  changed since its review is not offered in release builds until it is
+  reviewed again.
+- **Critical messages.** Messages for confirmations, destructive verbs,
+  permission and capability grants, wipe, sign-in and reveal are tagged
+  `critical` in the catalogue. A change to one needs a second reviewer
+  from `CODEOWNERS`, who checks a back-translation into English against
+  the source.
+- **Translators deliver by pull request.** External translators deliver
+  catalogues only by pull request, reviewed like code; nothing writes a
+  catalogue from a translation tool directly.
 - **A glossary** per language fixes the product's words (workspace,
   record, feature, job, visit), so the same thing has the same name
   everywhere.
@@ -358,7 +434,8 @@ slice 1.
   string that appears unaccented was not externalised. Playwright runs
   the shell's main journeys in `en-XA` at 390 points wide and fails on
   clipped or overflowing text. A right-to-left pseudo-locale, `ar-XB`,
-  checks layouts flip. Neither is offered in release builds.
+  checks layouts flip. Release builds exclude both, and CI checks the
+  built artefact for them.
 
 ### 9. Security
 
@@ -369,17 +446,28 @@ slice 1.
   placeholders are allowed only in the shell's catalogues.
 - **Arguments are escaped.** ICU arguments are values, formatted and
   inserted as text; an argument is never parsed as a message, so a record
-  value or label containing braces or markup stays literal.
+  value or label containing braces or markup stays literal. A `select`
+  takes its value only from a closed set defined in code, and every
+  `select` has an `other` branch; a `plural` takes only numbers. Record
+  values, and server problem arguments that are not numbers, are only
+  ever plain text arguments.
+- **Quoted labels are isolated.** The shell wraps every label or value it
+  quotes inside a message in `<bdi>`, and the bridge and native code wrap
+  it in First Strong Isolate and Pop Directional Isolate (U+2068 and
+  U+2069), so right-to-left text in a label cannot reorder the sentence
+  around it.
 - **Plugins stay in their lane.** A plugin's translations can name only
   its own manifest's keys (§4). They cannot replace kernel or shell
   strings, another plugin's keys or a workspace's translations, and a
   plugin with first-party web code has its catalogues under its own
-  namespace.
-- **Security-critical text comes only from the shell.** Confirmations
-  (ADR 0034 §5 and every two-step write), permission and capability
-  prompts (ADR 0040), sign-in, wipe and owner checks, and the reveal
-  prompts of ADR 0038 take their wording only from the shell's own
-  catalogues. They may quote a label as an argument, as data, but a
+  namespace. A plugin's name and publisher are not translatable, so the
+  grant prompts of ADR 0040 always name the plugin as it was registered.
+- **Security-critical text comes only from first-party catalogues.**
+  Confirmations (ADR 0034 §5 and every two-step write), permission and
+  capability prompts (ADR 0040), sign-in, wipe and owner checks, and the
+  reveal prompts of ADR 0038 take their wording only from first-party
+  catalogues bundled with the app: the shell's, the bridge's and the iOS
+  String Catalogs (§6). They may quote a label as an argument, as data, but a
   translation cannot change what such a prompt asks, so a malicious or
   careless translation cannot make "Delete" read "Cancel".
 - **Length caps** on every translation (§4) keep a translation from
