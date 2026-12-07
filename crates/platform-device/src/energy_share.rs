@@ -15,7 +15,7 @@
 //!   offline asks again on its next chance.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use platform_sync::EnergyDay;
+pub use platform_sync::{EnergyAction, EnergyDay, EnergyTotals};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
