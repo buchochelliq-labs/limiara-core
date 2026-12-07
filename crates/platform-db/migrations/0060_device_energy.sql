@@ -42,7 +42,9 @@ WHERE r.tenant_id = '018f0000-0000-7000-8000-000000000001'
   AND r.id = '018f0000-0000-7000-8000-000000000201'
 ON CONFLICT DO NOTHING;
 
--- Deletes days older than p_days, across workspaces, in bounded batches.
+-- Deletes days older than p_days (never fewer than the 90 days kept), and
+-- every day of a revoked device or of a device whose member left, across
+-- workspaces, in bounded batches.
 -- The worker role has no privileges on the table; this routine is its only
 -- access to it, and it returns a count.
 CREATE FUNCTION platform_purge_device_energy(p_days integer, p_limit integer)
@@ -53,12 +55,19 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
     WITH due AS (
-        SELECT tenant_id, device, day
-        FROM public.device_energy_days
-        WHERE day < current_date - greatest(p_days, 1)
-        ORDER BY day
+        SELECT energy.tenant_id, energy.device, energy.day
+        FROM public.device_energy_days AS energy
+        JOIN public.devices AS device
+          ON device.tenant_id = energy.tenant_id AND device.id = energy.device
+        WHERE energy.day < current_date - greatest(p_days, 90)
+           OR device.revoked_at IS NOT NULL
+           OR NOT EXISTS (
+                SELECT 1 FROM public.memberships AS membership
+                WHERE membership.tenant_id = device.tenant_id
+                  AND membership.user_id = device.user_id)
+        ORDER BY energy.day
         LIMIT least(greatest(p_limit, 1), 5000)
-        FOR UPDATE SKIP LOCKED
+        FOR UPDATE OF energy SKIP LOCKED
     ), deleted AS (
         DELETE FROM public.device_energy_days AS kept
         USING due

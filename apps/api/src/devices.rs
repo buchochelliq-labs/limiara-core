@@ -660,6 +660,7 @@ pub(crate) struct EnergyUpload {
 pub(crate) async fn share_energy(
     State(state): State<AppState>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(request_id): Extension<RequestId>,
     body: Result<Json<EnergyUpload>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Some(device) = current(&principal) else {
@@ -698,6 +699,7 @@ pub(crate) async fn share_energy(
         principal.workspace.tenant_id,
         device,
         &upload.days,
+        Some(crate::correlation_id(&request_id)),
     )
     .await
     {
@@ -743,55 +745,121 @@ pub(crate) async fn stop_energy(
 #[derive(Debug, Deserialize)]
 pub(crate) struct EnergyQuery {
     days: Option<u32>,
+    limit: Option<u32>,
+    after: Option<String>,
+}
+
+/// Rows in a page of shared summaries, unless asked for fewer.
+const ENERGY_PAGE: u32 = 200;
+/// The most rows a page holds.
+const ENERGY_PAGE_MAX: u32 = 500;
+
+/// A cursor as the API writes it: the last row's day and device.
+fn energy_cursor(cursor: &str) -> Option<platform_db::EnergyCursor> {
+    let (day, device) = cursor.split_once('.')?;
+    Some(platform_db::EnergyCursor {
+        day: chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?,
+        device: Uuid::parse_str(device).ok()?,
+    })
 }
 
 /// The battery summaries the workspace's devices shared over the last
-/// `days` days (30 unless asked, at most 90), newest day first.
+/// `days` days (30 unless asked, at most 90), newest day first, a page at
+/// a time. Which device and member each came from is shown only to
+/// callers who may also manage devices.
 pub(crate) async fn energy(
     State(state): State<AppState>,
     Extension(principal): Extension<WorkspacePrincipal>,
     Query(query): Query<EnergyQuery>,
 ) -> Response {
-    if !principal
-        .workspace
-        .permissions
-        .contains(DEVICE_ENERGY_READ_PERMISSION)
-    {
+    let permissions = &principal.workspace.permissions;
+    if !permissions.contains(DEVICE_ENERGY_READ_PERMISSION) {
         return crate::auth::permission_denied();
     }
+    let identified = permissions.contains(DEVICES_MANAGE_PERMISSION);
     let retention = u32::try_from(platform_db::DEVICE_ENERGY_RETENTION_DAYS).unwrap_or(90);
     let days = query.days.unwrap_or(30);
     if days == 0 || days > retention {
         return invalid("devices.energy_range_invalid", "days is 1 to 90");
     }
+    let limit = query.limit.unwrap_or(ENERGY_PAGE);
+    if limit == 0 || limit > ENERGY_PAGE_MAX {
+        return invalid("devices.energy_range_invalid", "limit is 1 to 500");
+    }
+    let after = match query.after.as_deref().map(energy_cursor) {
+        None => None,
+        Some(Some(cursor)) => Some(cursor),
+        Some(None) => {
+            return invalid(
+                "devices.energy_cursor_invalid",
+                "after is not a cursor this server wrote",
+            )
+        }
+    };
     let Some(pool) = state.pool.as_ref() else {
         return unavailable();
     };
     let tenant_id = principal.workspace.tenant_id;
     let since = Utc::now().date_naive() - Duration::days(i64::from(days) - 1);
-    match platform_db::shared_device_energy(pool, tenant_id, since).await {
-        Ok(rows) => {
-            let mut value = json!({
+    match platform_db::shared_device_energy(pool, tenant_id, since, after, i64::from(limit) + 1)
+        .await
+    {
+        Ok(mut rows) => {
+            let more = rows.len() > limit as usize;
+            rows.truncate(limit as usize);
+            let next = rows
+                .last()
+                .filter(|_| more)
+                .map(|row| format!("{}.{}", row.day, row.device));
+            let names = if identified {
+                let members: Vec<Uuid> = rows
+                    .iter()
+                    .map(|row| row.user_id)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                match platform_db::member_display_names(pool, tenant_id, &members).await {
+                    Ok(names) => names,
+                    Err(error) => {
+                        tracing::error!(error = %error, "naming device members failed");
+                        return unavailable();
+                    }
+                }
+            } else {
+                Default::default()
+            };
+            let data: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let device = if identified {
+                        json!({
+                            "id": row.device,
+                            "name": row.device_name,
+                            "platform": row.platform,
+                            "member": {"id": row.user_id, "name": names.get(&row.user_id)},
+                        })
+                    } else {
+                        json!({"id": row.device, "platform": row.platform})
+                    };
+                    json!({
+                        "device": device,
+                        "day": row.day,
+                        "received_at": row.received_at,
+                        "app_version": row.app_version,
+                        "os_version": row.os_version,
+                        "model": row.model,
+                        "totals": row.totals,
+                        "actions": row.actions,
+                    })
+                })
+                .collect();
+            Json(json!({
                 "days": days,
                 "retention_days": retention,
-                "data": rows.iter().map(|row| json!({
-                    "device": {
-                        "id": row.device,
-                        "name": row.device_name,
-                        "platform": row.platform,
-                        "member": crate::users::user_reference(Some(row.user_id)),
-                    },
-                    "day": row.day,
-                    "received_at": row.received_at,
-                    "app_version": row.app_version,
-                    "os_version": row.os_version,
-                    "model": row.model,
-                    "totals": row.totals,
-                    "actions": row.actions,
-                })).collect::<Vec<_>>(),
-            });
-            crate::users::name_record_users(&state, tenant_id, &mut value).await;
-            Json(value).into_response()
+                "data": data,
+                "next": next,
+            }))
+            .into_response()
         }
         Err(error) => {
             tracing::error!(error = %error, "reading device battery summaries failed");

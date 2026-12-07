@@ -159,14 +159,16 @@ server, so administrators can compare devices. The server half is built:
   member come from the device's own row, not from what it sends.
 - The server keeps them in `device_energy_days`, one row per device and
   day, under the workspace's row-level security. A day sent again replaces
-  the one before. Days are deleted after 90 days by the worker, and with
-  their device.
+  the one before. The worker deletes days after 90 days, and those of a
+  device whose member left the workspace.
 - Administrators read them at `GET /devices/energy` with
-  `devices.energy.read`, which the administrator role has.
-- Turning sharing off deletes everything the device sent
-  (`DELETE /devices/current/energy`), and the deletion is audited. Sharing
-  is the member's choice for their phone, so stopping it takes back what
-  it gave.
+  `devices.energy.read`, which the administrator role has, a page at a
+  time. Which device and member each day came from is shown only to those
+  who may also manage devices (`devices.manage`).
+- Turning sharing on and off is audited. Turning it off deletes everything
+  the device sent (`DELETE /devices/current/energy`), and so does revoking
+  the device. Sharing is the member's choice for their phone, so stopping
+  it takes back what it gave.
 
 Still to come: the switch in the app, off by default, and the sending,
 and the administrators' page comparing devices per action and per day.

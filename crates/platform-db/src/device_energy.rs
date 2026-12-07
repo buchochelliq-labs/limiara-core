@@ -180,26 +180,37 @@ pub struct SharedEnergyDay {
 }
 
 /// Stores a device's days, replacing any it sent before for the same day.
-/// `None` when the device is unknown or revoked. The caller validates the
-/// days first.
+/// `None` when the device is unknown or revoked. The first days a device
+/// shares are audited as its member turning sharing on. The caller
+/// validates the days first.
 pub async fn store_device_energy(
     pool: &PgPool,
     tenant_id: Uuid,
     device: Uuid,
     days: &[EnergyDay],
+    correlation_id: Option<Uuid>,
 ) -> Result<Option<usize>, DbError> {
     let mut tx = begin_tenant_tx(pool, tenant_id).await?;
-    let active: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM devices WHERE tenant_id = $1 AND id = $2 AND revoked_at IS NULL FOR KEY SHARE",
+    // FOR SHARE waits for a revocation in progress, which deletes the
+    // device's days, so none are stored after it.
+    let member: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM devices WHERE tenant_id = $1 AND id = $2 AND revoked_at IS NULL FOR SHARE",
     )
     .bind(tenant_id)
     .bind(device)
     .fetch_optional(&mut *tx)
     .await?;
-    if active.is_none() {
+    let Some(member) = member else {
         tx.commit().await?;
         return Ok(None);
-    }
+    };
+    let sharing: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM device_energy_days WHERE tenant_id = $1 AND device = $2)",
+    )
+    .bind(tenant_id)
+    .bind(device)
+    .fetch_one(&mut *tx)
+    .await?;
     for day in days {
         sqlx::query(
             "INSERT INTO device_energy_days \
@@ -221,8 +232,45 @@ pub async fn store_device_energy(
         .execute(&mut *tx)
         .await?;
     }
+    if !sharing {
+        audit_energy(
+            &mut tx,
+            tenant_id,
+            member,
+            correlation_id,
+            "devices.energy.shared",
+            device,
+            days.len(),
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(Some(days.len()))
+}
+
+async fn audit_energy(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    actor_id: Uuid,
+    correlation_id: Option<Uuid>,
+    action: &str,
+    device: Uuid,
+    days: usize,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO audit_log (id, tenant_id, actor_id, correlation_id, action, target, metadata) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_id)
+    .bind(actor_id)
+    .bind(correlation_id)
+    .bind(action)
+    .bind(format!("device:{device}"))
+    .bind(serde_json::json!({"days": days}))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Deletes every day a device shared, and audits it when there were any:
@@ -244,17 +292,16 @@ pub async fn delete_device_energy(
             .await?
             .rows_affected();
     if deleted > 0 {
-        sqlx::query(
-            "INSERT INTO audit_log (id, tenant_id, actor_id, correlation_id, action, target, metadata) \
-             VALUES ($1, $2, $3, $4, 'devices.energy.deleted', $5, $6)",
+        let days = usize::try_from(deleted).unwrap_or(usize::MAX);
+        audit_energy(
+            &mut tx,
+            tenant_id,
+            actor_id,
+            correlation_id,
+            "devices.energy.deleted",
+            device,
+            days,
         )
-        .bind(Uuid::now_v7())
-        .bind(tenant_id)
-        .bind(actor_id)
-        .bind(correlation_id)
-        .bind(format!("device:{device}"))
-        .bind(serde_json::json!({"days": deleted}))
-        .execute(&mut *tx)
         .await?;
     }
     tx.commit().await?;
@@ -275,12 +322,25 @@ type SharedRow = (
     Json<Vec<EnergyAction>>,
 );
 
-/// Every day the workspace's devices shared since `since`, newest day
-/// first, then by device.
+/// Where a page of shared days ends: the next page starts after this day
+/// and device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnergyCursor {
+    pub day: NaiveDate,
+    pub device: Uuid,
+}
+
+/// Up to `limit` days the workspace's devices shared since `since`, newest
+/// day first, then by device, after `after`. Only devices that are not
+/// revoked and whose member is still a member: what a member's revoked
+/// device shared is deleted with the revocation, and the worker deletes
+/// what a former member's devices shared.
 pub async fn shared_device_energy(
     pool: &PgPool,
     tenant_id: Uuid,
     since: NaiveDate,
+    after: Option<EnergyCursor>,
+    limit: i64,
 ) -> Result<Vec<SharedEnergyDay>, DbError> {
     let mut tx = begin_tenant_tx(pool, tenant_id).await?;
     let rows: Vec<SharedRow> = sqlx::query_as(
@@ -289,11 +349,18 @@ pub async fn shared_device_energy(
                 energy.totals, energy.actions \
          FROM device_energy_days AS energy \
          JOIN devices AS device ON device.tenant_id = energy.tenant_id AND device.id = energy.device \
-         WHERE energy.tenant_id = $1 AND energy.day >= $2 \
-         ORDER BY energy.day DESC, device.name, energy.device",
+         JOIN memberships AS membership \
+           ON membership.tenant_id = device.tenant_id AND membership.user_id = device.user_id \
+         WHERE energy.tenant_id = $1 AND energy.day >= $2 AND device.revoked_at IS NULL \
+           AND ($3::date IS NULL OR energy.day < $3 OR (energy.day = $3 AND energy.device > $4)) \
+         ORDER BY energy.day DESC, energy.device \
+         LIMIT $5",
     )
     .bind(tenant_id)
     .bind(since)
+    .bind(after.map(|cursor| cursor.day))
+    .bind(after.map(|cursor| cursor.device))
+    .bind(limit.clamp(1, 1000))
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

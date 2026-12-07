@@ -1280,16 +1280,24 @@ server, the app locks its data until it signs in again.
   other characters than a version or a model has
   (`devices.energy_label_invalid`), negative or implausible measurements
   (`devices.energy_measurement_invalid`) and more than 64 actions or one
-  named twice (`devices.energy_actions_invalid`). `DELETE
+  named twice (`devices.energy_actions_invalid`). The first days a device
+  shares are audited as `devices.energy.shared`. `DELETE
   /devices/current/energy` deletes everything the device shared, which is
   audited as `devices.energy.deleted`. Only a device's own token reaches
   either.
 - `GET /devices/energy?days=30` answers the days the workspace's devices
-  shared over the last `days` days (1 to 90), newest first, each with its
-  `device` (`id`, `name`, `platform`, `member`). It needs
-  `devices.energy.read`, which the administrator role has; a device's
-  token is refused. Shared days are deleted after 90 days, and with their
-  device.
+  shared over the last `days` days (1 to 90), newest day first, then by
+  device, `limit` rows at a time (200 unless asked, at most 500). When
+  there are more, `next` holds a cursor to pass as `after` for the next
+  page (`devices.energy_cursor_invalid` for one the server did not write).
+  It needs `devices.energy.read`, which the administrator role has; a
+  device's token is refused. Each row's `device` has its `id` and
+  `platform`, and its `name` and `member` (`id`, `name`) only for callers
+  who also hold `devices.manage`. Only devices that are not revoked and
+  whose member is still a member are answered. Revoking a device deletes
+  what it shared, and the revocation's audit counts the days
+  (`energy_days`); the worker deletes a former member's devices' days and
+  every day after 90 days.
 
 A device with a push token gets a background notification when its
 workspace's change log or metadata version moves, at most once every

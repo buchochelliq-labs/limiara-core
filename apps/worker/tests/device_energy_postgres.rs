@@ -1,8 +1,10 @@
 //! Real-PostgreSQL acceptance for the battery summaries devices share
 //! (migration 0060): a device stores its own days in its own workspace,
-//! never another's, a revoked device stores nothing, turning sharing off
-//! deletes and audits, and the worker purges days past retention through
-//! its routine only. Run with `bash scripts/test-plugin-runtime.sh`.
+//! never another's, a revoked device stores nothing, turning sharing on
+//! and off is audited, revoking a device deletes what it shared, the
+//! workspace reads its days a page at a time and never a revoked device's
+//! or a former member's, and the worker purges days past retention and a
+//! former member's through its routine only. Run with `bash scripts/test-plugin-runtime.sh`.
 
 use chrono::{Duration, Utc};
 use platform_db::{EnergyAction, EnergyDay, EnergyTotals};
@@ -87,15 +89,15 @@ async fn devices_share_their_own_days_and_the_worker_purges_old_ones() {
 
     // A device stores its days, and a day sent again replaces the first.
     assert_eq!(
-        platform_db::store_device_energy(&app, tenant, phone, &[day(1, 1.0), day(0, 2.0)])
+        platform_db::store_device_energy(&app, tenant, phone, &[day(1, 1.0), day(0, 2.0)], None)
             .await
             .expect("store"),
         Some(2)
     );
-    platform_db::store_device_energy(&app, tenant, phone, &[day(0, 5.0)])
+    platform_db::store_device_energy(&app, tenant, phone, &[day(0, 5.0)], None)
         .await
         .expect("store again");
-    let shared = platform_db::shared_device_energy(&app, tenant, day(30, 0.0).day)
+    let shared = platform_db::shared_device_energy(&app, tenant, day(30, 0.0).day, None, 100)
         .await
         .expect("read");
     assert_eq!(shared.len(), 2);
@@ -106,28 +108,28 @@ async fn devices_share_their_own_days_and_the_worker_purges_old_ones() {
     // A revoked device stores nothing; another workspace's device is not
     // this workspace's, so its tenant context cannot store for it.
     assert_eq!(
-        platform_db::store_device_energy(&app, tenant, revoked, &[day(0, 1.0)])
+        platform_db::store_device_energy(&app, tenant, revoked, &[day(0, 1.0)], None)
             .await
             .expect("revoked"),
         None
     );
     assert_eq!(
-        platform_db::store_device_energy(&app, tenant, other_phone, &[day(0, 1.0)])
+        platform_db::store_device_energy(&app, tenant, other_phone, &[day(0, 1.0)], None)
             .await
             .expect("foreign"),
         None
     );
-    platform_db::store_device_energy(&app, other_tenant, other_phone, &[day(0, 9.0)])
+    platform_db::store_device_energy(&app, other_tenant, other_phone, &[day(0, 9.0)], None)
         .await
         .expect("other store");
     // Each workspace reads only its own.
-    let others = platform_db::shared_device_energy(&app, other_tenant, day(30, 0.0).day)
+    let others = platform_db::shared_device_energy(&app, other_tenant, day(30, 0.0).day, None, 100)
         .await
         .expect("other read");
     assert_eq!(others.len(), 1);
     assert_eq!(others[0].device, other_phone);
     assert_eq!(
-        platform_db::shared_device_energy(&app, tenant, day(30, 0.0).day)
+        platform_db::shared_device_energy(&app, tenant, day(30, 0.0).day, None, 100)
             .await
             .expect("read")
             .len(),
@@ -205,6 +207,107 @@ async fn devices_share_their_own_days_and_the_worker_purges_old_ones() {
             serde_json::json!({"days": 1})
         )]
     );
+    // Turning sharing on is audited once, with the first days.
+    let shared_audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = 'devices.energy.shared' \
+         AND target = $2 AND actor_id = $3 AND metadata = '{\"days\": 2}'::jsonb",
+    )
+    .bind(tenant)
+    .bind(format!("device:{phone}"))
+    .bind(user)
+    .fetch_one(&migrator)
+    .await
+    .expect("shared audit");
+    assert_eq!(shared_audits, 1);
+
+    // Pages: newest day first, then by device, resuming after a cursor.
+    let tablet = device(&migrator, tenant, user, false).await;
+    platform_db::store_device_energy(&app, tenant, phone, &[day(0, 1.0), day(2, 1.0)], None)
+        .await
+        .expect("phone");
+    platform_db::store_device_energy(&app, tenant, tablet, &[day(0, 1.0)], None)
+        .await
+        .expect("tablet");
+    let since = day(30, 0.0).day;
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = platform_db::shared_device_energy(&app, tenant, since, after, 1)
+            .await
+            .expect("page");
+        let Some(last) = page.last() else { break };
+        after = Some(platform_db::EnergyCursor {
+            day: last.day,
+            device: last.device,
+        });
+        seen.extend(page.iter().map(|row| (row.day, row.device)));
+    }
+    let mut expected = vec![
+        (day(0, 0.0).day, phone),
+        (day(0, 0.0).day, tablet),
+        (day(2, 0.0).day, phone),
+    ];
+    expected[..2].sort_by_key(|(_, device)| *device);
+    assert_eq!(seen, expected);
+
+    // Revoking a device deletes what it shared, in the same transaction,
+    // and the revocation's audit says how many days went.
+    platform_db::revoke_device(
+        &app,
+        tenant,
+        tablet,
+        None,
+        user,
+        platform_db::RevokeReason::Revoked,
+        None,
+    )
+    .await
+    .expect("revoke")
+    .expect("tablet exists");
+    let tablet_days: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM device_energy_days WHERE device = $1")
+            .bind(tablet)
+            .fetch_one(&migrator)
+            .await
+            .expect("tablet days");
+    assert_eq!(tablet_days, 0);
+    let revoked_metadata: serde_json::Value = sqlx::query_scalar(
+        "SELECT metadata FROM audit_log WHERE action = 'devices.device.revoked' AND target = $1",
+    )
+    .bind(format!("device:{tablet}"))
+    .fetch_one(&migrator)
+    .await
+    .expect("revoke audit");
+    assert_eq!(
+        revoked_metadata,
+        serde_json::json!({"reason": "revoked", "energy_days": 1})
+    );
+
+    // A member who leaves: their device's days are not read, and the
+    // worker deletes them.
+    sqlx::query("DELETE FROM memberships WHERE tenant_id = $1 AND user_id = $2")
+        .bind(tenant)
+        .bind(user)
+        .execute(&migrator)
+        .await
+        .expect("leave");
+    assert!(
+        platform_db::shared_device_energy(&app, tenant, since, None, 100)
+            .await
+            .expect("read after leaving")
+            .is_empty()
+    );
+    worker::device_energy::purge_old_device_energy(&worker_pool)
+        .await
+        .expect("purge a former member's");
+    let former: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM device_energy_days WHERE tenant_id = $1")
+            .bind(tenant)
+            .fetch_one(&migrator)
+            .await
+            .expect("former member's days");
+    assert_eq!(former, 0);
+
     // Deleting a device deletes what it shared.
     sqlx::query("DELETE FROM devices WHERE tenant_id = $1 AND id = $2")
         .bind(other_tenant)
@@ -213,7 +316,7 @@ async fn devices_share_their_own_days_and_the_worker_purges_old_ones() {
         .await
         .expect("delete device");
     assert!(
-        platform_db::shared_device_energy(&app, other_tenant, day(30, 0.0).day)
+        platform_db::shared_device_energy(&app, other_tenant, day(30, 0.0).day, None, 100)
             .await
             .expect("read")
             .is_empty()

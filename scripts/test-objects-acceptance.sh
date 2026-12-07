@@ -709,12 +709,22 @@ expect 403 "$(call "$viewer_cookie" GET "$workspace/devices/energy")" "members w
 expect 403 "$(call "$phone_bearer" GET "$workspace/devices/energy")" "a device reads no one's summaries"
 expect 200 "$(call "$member_cookie" GET "$workspace/devices/energy?days=7")" "administrators read the summaries"
 [[ "$(field '.data | length')" == 1 && "$(field '.data[0].device.id')" == "$phone" && "$(field '.data[0].totals.cpu_seconds == 50')" == true ]] || fail "shared summaries: $(cat "$body")"
-[[ "$(field '.data[0].device.member | has("name")')" == true && "$(field '.data[0].actions[0].name')" == sync_push && "$(field '.days')" == 7 ]] || fail "summary shape: $(cat "$body")"
+[[ "$(field '.data[0].device.member.name | type')" == string && "$(field '.data[0].actions[0].name')" == sync_push && "$(field '.days')" == 7 && "$(field '.next')" == null ]] || fail "summary shape: $(cat "$body")"
+[[ "$(sql --command="SELECT count(*) FROM audit_log WHERE action = 'devices.energy.shared' AND target = 'device:$phone';")" == 1 ]] || fail "turning sharing on is audited once"
 expect 400 "$(call "$member_cookie" GET "$workspace/devices/energy?days=91")" "past retention"
+yesterday=$(date -u -d yesterday +%F)
+expect 200 "$(call "$phone_bearer" PUT "$workspace/devices/current/energy" "{\"days\":[$(energy_day "$yesterday" iPhone16,1 7)]}")" "an earlier day"
+expect 200 "$(call "$member_cookie" GET "$workspace/devices/energy?limit=1")" "a page of one"
+next=$(field '.next')
+[[ "$(field '.data[0].day')" == "$today" && "$next" != null ]] || fail "first page: $(cat "$body")"
+expect 200 "$(call "$member_cookie" GET "$workspace/devices/energy?limit=1&after=$next")" "the next page"
+[[ "$(field '.data[0].day')" == "$yesterday" && "$(field '.next')" == null ]] || fail "second page: $(cat "$body")"
+expect 400 "$(call "$member_cookie" GET "$workspace/devices/energy?after=yesterday")" "a cursor the server did not write"
+[[ "$(field '.code')" == devices.energy_cursor_invalid ]] || fail "cursor code: $(cat "$body")"
 expect 204 "$(call "$phone_bearer" DELETE "$workspace/devices/current/energy")" "turning sharing off deletes what was sent"
 expect 200 "$(call "$member_cookie" GET "$workspace/devices/energy")" "nothing is left"
 [[ "$(field '.data | length')" == 0 ]] || fail "deleted summaries: $(cat "$body")"
-[[ "$(sql --command="SELECT count(*) FROM audit_log WHERE action = 'devices.energy.deleted' AND target = 'device:$phone' AND metadata->>'days' = '1';")" == 1 ]] || fail "turning sharing off is audited"
+[[ "$(sql --command="SELECT count(*) FROM audit_log WHERE action = 'devices.energy.deleted' AND target = 'device:$phone' AND metadata->>'days' = '2';")" == 1 ]] || fail "turning sharing off is audited"
 
 log "push notifications (ADR 0030 §3): the worker claims devices whose workspace moved"
 due() { sql --command="SELECT count(*) FROM platform_claim_device_notifications(500, 180) WHERE device = '$phone';"; }
