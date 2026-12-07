@@ -2853,7 +2853,9 @@ impl Controller {
                     .ok_or(LocalError::RecoveryKeyNeeded)?;
                 let held = match self.services.backup_keys.find(&id).await.map_err(storage)? {
                     Some(held) => held,
-                    // Kept by the member's other device.
+                    // Kept by the member's other device. A store that
+                    // cannot be read is no reason to refuse the restore:
+                    // the member is asked for the recovery key instead.
                     None => {
                         let shared = self
                             .services
@@ -2863,7 +2865,8 @@ impl Controller {
                         shared
                             .find(&id)
                             .await
-                            .map_err(storage)?
+                            .ok()
+                            .flatten()
                             .ok_or(LocalError::RecoveryKeyNeeded)?
                     }
                 };

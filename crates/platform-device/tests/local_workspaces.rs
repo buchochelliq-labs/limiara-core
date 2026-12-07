@@ -1237,6 +1237,7 @@ struct RefusingShared {
     inner: MemorySharedBackupKeys,
     refuse_puts: std::sync::atomic::AtomicBool,
     refuse_removing: std::sync::Mutex<Option<String>>,
+    refuse_finds: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -1249,6 +1250,9 @@ impl SharedBackupKeys for RefusingShared {
     }
 
     async fn find(&self, key_id: &str) -> Result<Option<DatabaseKey>, KeyError> {
+        if self.refuse_finds.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(KeyError::Unavailable);
+        }
         self.inner.find(key_id).await
     }
 
@@ -1258,6 +1262,41 @@ impl SharedBackupKeys for RefusingShared {
         }
         self.inner.remove(key_id).await
     }
+}
+
+#[tokio::test]
+async fn a_shared_store_that_cannot_be_read_still_lets_the_recovery_key_restore() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let exports = tempfile::tempdir().expect("dir");
+    let backup = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    let recovery = backup.recovery_key.clone().expect("the first recovery key");
+
+    // Another device whose iCloud Keychain cannot be read: it asks for the
+    // recovery key, as if the key were not there, and restores with it.
+    let shared = Arc::new(RefusingShared::default());
+    shared
+        .refuse_finds
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let other = Phone::sharing(shared);
+    let elsewhere = other.launch().await;
+    assert_eq!(
+        elsewhere.restore_backup(&backup.path, None).await.err(),
+        Some(LocalError::RecoveryKeyNeeded)
+    );
+    elsewhere
+        .restore_backup(&backup.path, Some(&recovery))
+        .await
+        .expect("restore with the recovery key");
+    phone.shut_down().await;
+    other.shut_down().await;
 }
 
 #[tokio::test]
