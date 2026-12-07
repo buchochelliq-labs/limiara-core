@@ -1236,7 +1236,9 @@ follow in the shell and the web app.
     set as automatic backups:
     `auto-backup-<set>-<key id>-<time>.workspace-backup`, with or without
     `.partial`. A manual export is named without `auto-`, so one the
-    member saves in the same folder is never deleted. (Part 2 added the
+    member saves in the same folder is never deleted. Restore reads the
+    key id from either name, so an automatic backup restores without its
+    recovery key on a device that holds the key. (Part 2 added the
     prefix; the automatic backups named before it are left alone.)
   - The backup just written is always kept, even when the folder holds
     backups named later than it. That happens when the device's clock went
