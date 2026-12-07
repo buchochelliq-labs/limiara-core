@@ -2,8 +2,8 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {BatteryReports, BatteryUse, duration, size} from './BatteryReports';
-import {createEnergyClient, energyExportFromApi, energyReportsFromApi, EnergyError, type EnergyClient, type EnergyReports} from './energy';
+import {BatteryReports, BatteryUse, duration, ShareWithWorkspace, size} from './BatteryReports';
+import {createEnergyClient, energyExportFromApi, energyReportsFromApi, energySharingFromApi, EnergyError, type EnergyClient, type EnergyReports, type EnergySharing} from './energy';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -25,10 +25,14 @@ const kept = {
   ],
 };
 
+const off: EnergySharing = {available: true, on: false, deletionPending: false, sentDays: 0, lastSentAt: null, problem: null};
+
 function client(overrides: Partial<EnergyClient> = {}): EnergyClient {
   return {
     reports: vi.fn(async () => energyReportsFromApi(kept)),
     exportReports: vi.fn(async () => ({outcome: 'shared' as const, detail: null, reports: 3})),
+    sharing: vi.fn(async () => off),
+    setSharing: vi.fn(async (on: boolean) => on ? {...off, on: true, sentDays: 2, lastSentAt: '2026-12-07T08:00:00Z'} : {...off, deletionPending: true}),
     ...overrides,
   };
 }
@@ -216,5 +220,110 @@ describe('the battery use page', () => {
 
     await render(<BatteryUse />);
     expect(container.textContent).toBe('');
+  });
+});
+
+function toggle(): HTMLInputElement {
+  const found = container.querySelector<HTMLInputElement>('input[role="switch"]');
+  if (!found) throw new Error(`no switch: ${container.innerHTML}`);
+  return found;
+}
+
+describe('sharing battery use with the workspace', () => {
+  it('reads the shell’s answer and only trusts what it expects', () => {
+    expect(energySharingFromApi({available: true, on: true, deletion_pending: false, sent_days: 3, last_sent_at: '2026-12-07T08:00:00Z', problem: null}))
+      .toEqual({available: true, on: true, deletionPending: false, sentDays: 3, lastSentAt: '2026-12-07T08:00:00Z', problem: null});
+    expect(energySharingFromApi({available: 'yes', on: 1, sent_days: -4, last_sent_at: 'never', problem: ''}))
+      .toEqual({available: false, on: false, deletionPending: false, sentDays: 0, lastSentAt: null, problem: null});
+  });
+
+  it('reads and changes sharing through the shell', async () => {
+    const fetcher = vi.fn(async (_path: string | URL | Request, init?: RequestInit) => new Response(JSON.stringify(
+      {available: true, on: init?.method === 'PUT', sent_days: 0},
+    ), {status: 200}));
+    const energy = createEnergyClient(fetcher as typeof fetch);
+    expect((await energy.sharing()).on).toBe(false);
+    expect((await energy.setSharing(true)).on).toBe(true);
+    expect(fetcher.mock.calls.map(([path, init]) => `${init?.method ?? 'GET'} ${String(path)} ${String(init?.body ?? '')}`)).toEqual([
+      'GET /api/device/energy/sharing ', 'PUT /api/device/energy/sharing {"on":true}',
+    ]);
+    const refused = createEnergyClient((async () => new Response(JSON.stringify({code: 'auth.signed_out', detail: 'no'}), {status: 401})) as typeof fetch);
+    await expect(refused.setSharing(true)).rejects.toMatchObject({code: 'auth.signed_out'});
+  });
+
+  it('is off until the member turns it on, says what is sent, and what turning it off does', async () => {
+    const energy = client();
+    await render(<BatteryReports client={energy} canShare onDone={() => undefined} />);
+    const sharing = toggle();
+    expect(sharing.checked).toBe(false);
+    const label = sharing.closest('label');
+    expect(label?.textContent?.trim()).toBe('Share with this workspace');
+    const hint = document.getElementById(sharing.getAttribute('aria-describedby') ?? '');
+    expect(hint?.textContent).toContain('model, iOS version and app version');
+    expect(hint?.textContent).toContain('turning it off deletes everything this phone sent');
+    expect(container.textContent).toContain('Not shared.');
+
+    await act(async () => sharing.click());
+    await act(async () => { await Promise.resolve(); });
+    expect(energy.setSharing).toHaveBeenCalledWith(true);
+    expect(toggle().checked).toBe(true);
+    expect(container.textContent).toContain('the workspace holds 2 days from this phone');
+
+    await act(async () => toggle().click());
+    await act(async () => { await Promise.resolve(); });
+    expect(energy.setSharing).toHaveBeenLastCalledWith(false);
+    expect(toggle().checked).toBe(false);
+    expect(container.textContent).toContain('deleted from the workspace as soon as the phone reaches its server');
+  });
+
+  it('is disabled while saving, and says why a change was refused', async () => {
+    let finish: (value: EnergySharing) => void = () => undefined;
+    const slow = client({setSharing: vi.fn(() => new Promise<EnergySharing>(resolve => { finish = resolve; }))});
+    await render(<ShareWithWorkspace client={slow} />);
+    await act(async () => toggle().click());
+    expect(toggle().disabled).toBe(true);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('Saving…');
+    await act(async () => finish({...off, on: true}));
+    expect(toggle().disabled).toBe(false);
+
+    const refused = client({setSharing: vi.fn(async () => { throw new EnergyError('auth.signed_out', 'no'); })});
+    await render(<ShareWithWorkspace client={refused} />);
+    await act(async () => toggle().click());
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Sign in to a workspace on this phone to share its battery use.');
+    expect(toggle().checked).toBe(false);
+
+    await render(<ShareWithWorkspace client={client()} disabled />);
+    expect(toggle().disabled).toBe(true);
+  });
+
+  it('is not offered where the shell cannot share, nor off a signed-in workspace', async () => {
+    await render(<BatteryReports client={client({sharing: vi.fn(async () => ({...off, available: false}))})} canShare onDone={() => undefined} />);
+    expect(container.querySelector('input[role="switch"]')).toBeNull();
+    const asked = client();
+    await render(<BatteryReports client={asked} onDone={() => undefined} />);
+    expect(container.querySelector('input[role="switch"]')).toBeNull();
+    expect(asked.sharing).not.toHaveBeenCalled();
+  });
+
+  it('shows a loading state, then offers to try again when it could not be read', async () => {
+    let fail = true;
+    let release: () => void = () => undefined;
+    const energy = client({sharing: vi.fn(() => new Promise<EnergySharing>((resolve, reject) => {
+      release = () => (fail ? reject(new EnergyError('device.unavailable', 'no')) : resolve(off));
+    }))});
+    await render(<ShareWithWorkspace client={energy} />);
+    expect(container.querySelector('progress')?.getAttribute('aria-label')).toBe('Reading whether this phone shares its battery use');
+    await act(async () => release());
+    expect(container.textContent).toContain('could not be read');
+    fail = false;
+    await act(async () => button('Try again').click());
+    await act(async () => release());
+    expect(toggle().checked).toBe(false);
+  });
+
+  it('says when the last attempt failed and the app will try again', async () => {
+    await render(<ShareWithWorkspace client={client({sharing: vi.fn(async () => ({...off, on: true, sentDays: 1, problem: 'device.energy_unreachable'}))})} />);
+    expect(container.textContent).toContain('could not be sent; the app tries again after a later sync');
   });
 });

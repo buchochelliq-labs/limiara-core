@@ -305,7 +305,7 @@ function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), energy, o
         </div>
       : <>
           <Button size="small" variant="secondary" onClick={demo ? onSignOut : onAskSignOut}>{demo ? 'Leave the demonstration' : 'Sign out of this device'}</Button>
-          <BatteryUse client={energy} disabled={busy} />
+          <BatteryUse client={energy} disabled={busy} canShare={status.phase === 'ready'} />
         </>}
   </div>;
 }

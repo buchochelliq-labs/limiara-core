@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useState} from 'react';
 import {Alert, Button} from '../components/ui';
-import {EnergyError, type ActionEnergy, type DiagnosticsReport, type EnergyClient, type EnergyReports, type MetricsReport} from './energy';
+import {EnergyError, type ActionEnergy, type DiagnosticsReport, type EnergyClient, type EnergyReports, type EnergySharing, type MetricsReport} from './energy';
 
 function day(value: string): string {
   return new Date(value).toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
@@ -52,6 +52,85 @@ function exportMessage(error: unknown): string {
     }
   }
   return 'The reports could not be exported. Try again.';
+}
+
+/** What the member is told when sharing could not be changed. */
+function sharingMessage(error: unknown): string {
+  if (error instanceof EnergyError) {
+    switch (error.code) {
+      case 'auth.signed_out': return 'Sign in to a workspace on this phone to share its battery use.';
+      case 'device.energy_not_kept': return 'Only the phone keeps battery reports, so only it can share them.';
+      case 'device.storage_unavailable': return 'The setting could not be saved on this phone. Try again.';
+      default: return 'The setting could not be changed. Try again.';
+    }
+  }
+  return 'The setting could not be changed. Try again.';
+}
+
+function sharingState(sharing: EnergySharing): string {
+  if (sharing.deletionPending) return 'Sharing is off. What this phone sent is deleted from the workspace as soon as the phone reaches its server.';
+  if (!sharing.on) return 'Not shared.';
+  if (sharing.sentDays === 0) return 'Shared. The first summary is sent after iOS delivers its next report.';
+  return `Shared: the workspace holds ${plural(sharing.sentDays, 'day', 'days')} from this phone${sharing.lastSentAt ? `, last sent ${new Date(sharing.lastSentAt).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}` : ''}.`;
+}
+
+/**
+ * The member's choice to share this phone's daily summaries with the workspace it is signed in to. Shown only
+ * where the shell says it can be turned on: a phone signed in to a server workspace.
+ */
+export function ShareWithWorkspace({client, disabled}: {client: EnergyClient; disabled?: boolean}) {
+  const [sharing, setSharing] = useState<EnergySharing>();
+  const [readError, setReadError] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string>();
+
+  const read = useCallback((signal?: AbortSignal) => {
+    setReadError(false);
+    client.sharing(signal)
+      .then(answer => { if (!signal?.aborted) setSharing(answer); })
+      .catch(() => { if (!signal?.aborted) setReadError(true); });
+  }, [client]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    read(controller.signal);
+    return () => controller.abort();
+  }, [read]);
+
+  const change = async (on: boolean) => {
+    setSaving(true);
+    setSaveError(undefined);
+    try {
+      setSharing(await client.setSharing(on));
+    } catch (reason) {
+      setSaveError(sharingMessage(reason));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (readError) {
+    return <Alert variant="danger" title="Whether this phone shares its battery use could not be read">
+      Try again. <Button size="small" variant="secondary" onClick={() => read()}>Try again</Button>
+    </Alert>;
+  }
+  if (!sharing) return <progress aria-label="Reading whether this phone shares its battery use" />;
+  if (!sharing.available) return null;
+  return <div className="device-battery__sharing" aria-busy={saving}>
+    <label className="device-battery__switch">
+      <input type="checkbox" role="switch" checked={sharing.on} disabled={disabled || saving} aria-describedby="device-battery-sharing-hint"
+        onChange={event => void change(event.target.checked)} />
+      Share with this workspace
+    </label>
+    <p id="device-battery-sharing-hint" className="device-battery__hint">
+      Each day's summary goes to the workspace's administrators: the day's totals and each action's runs and times, with the phone's model, iOS version and app version, never a record, a name or what iOS sent; turning it off deletes everything this phone sent.
+    </p>
+    <p className="device-battery__hint" role="status">{saving ? 'Saving…' : sharingState(sharing)}</p>
+    {!saving && sharing.problem && (sharing.on || sharing.deletionPending) && <p className="device-battery__hint">
+      {sharing.on ? 'The last summaries could not be sent; the app tries again after a later sync.' : 'The server could not be reached yet; the app asks again after a later sync.'}
+    </p>}
+    {saveError && <p className="device-gate__error" role="alert">{saveError}</p>}
+  </div>;
 }
 
 function Actions({actions}: {actions: ActionEnergy[]}) {
@@ -136,7 +215,7 @@ function days(reports: EnergyReports['reports']): {key: string; metrics: Metrics
  * The battery reports the phone keeps: each day's measurements from iOS, and how much of them each kind of
  * action took, with an export of them all through the export sheet.
  */
-export function BatteryReports({client, onDone}: {client: EnergyClient; onDone: () => void}) {
+export function BatteryReports({client, onDone, canShare}: {client: EnergyClient; onDone: () => void; canShare?: boolean}) {
   const [reports, setReports] = useState<EnergyReports>();
   const [error, setError] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -177,8 +256,9 @@ export function BatteryReports({client, onDone}: {client: EnergyClient; onDone: 
     <h2 id="device-battery-title">Battery use</h2>
     <p className="device-battery__hint">
       iOS measures what the app uses and reports it about once a day. The reports stay on this device
-      {reports?.keepDays ? ` for ${reports.keepDays} days` : ''}, hold measurements and what kind of phone and app made them, never a workspace or a record, and leave it only when you export them.
+      {reports?.keepDays ? ` for ${reports.keepDays} days` : ''}, hold measurements and what kind of phone and app made them, never a workspace or a record, and leave it only when you export them{canShare ? ' or share them with this workspace' : ''}.
     </p>
+    {canShare && <ShareWithWorkspace client={client} />}
     {error && <Alert variant="danger" title="The battery reports could not be read">
       Try again. <Button size="small" variant="secondary" onClick={() => read()}>Try again</Button>
     </Alert>}
@@ -200,11 +280,11 @@ export function BatteryReports({client, onDone}: {client: EnergyClient; onDone: 
 }
 
 /** A button that shows or hides the battery reports, where the app runs in the device shell. */
-export function BatteryUse({client, disabled}: {client?: EnergyClient; disabled?: boolean}) {
+export function BatteryUse({client, disabled, canShare}: {client?: EnergyClient; disabled?: boolean; canShare?: boolean}) {
   const [showing, setShowing] = useState(false);
   if (!client) return null;
   return <>
     <Button size="small" variant="secondary" aria-expanded={showing} onClick={() => setShowing(!showing)} disabled={disabled}>Battery use</Button>
-    {showing && <BatteryReports client={client} onDone={() => setShowing(false)} />}
+    {showing && <BatteryReports client={client} canShare={canShare} onDone={() => setShowing(false)} />}
   </>;
 }
