@@ -1,4 +1,5 @@
 import React, {useEffect, useState} from 'react';
+import {AddressInput} from './AddressField';
 import {Alert, Badge, Button, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatValue, holdsReference, quickActionsMax, referenceTargets, type ObjectDescription, type ObjectField, type ObjectsClient, type QuickAction, type QuickActionKind, type ValidationIssue} from './api';
 import {editableFields, inputTypes, toApiValue, toDraftValue, type DraftValue} from './ObjectPages';
@@ -233,6 +234,7 @@ function PresetInput({label, field, value, error, onChange}: {label: string; fie
       {error && <span className="ui-field__error">{error}</span>}
     </fieldset>;
   }
+  if (field?.type === 'address') return <AddressInput label={label} value={value} error={error} onChange={onChange} />;
   if (field?.type === 'text_list') {
     const tags = splitTextListDraft(value);
     return <TagInput label={label} description="Press Enter after each value." values={tags.values} text={tags.text} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} error={error} onChange={(next, text) => onChange(textListDraft(next, text))} />;

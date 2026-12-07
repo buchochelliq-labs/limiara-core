@@ -1,0 +1,92 @@
+import {useId, type ReactNode} from 'react';
+import {MapPin, WarningCircle} from '@phosphor-icons/react';
+import {
+  ADDRESS_MAX_CHARS, addressFormat, addressLines, addressMessages, countryOptions, draftPart,
+  isMaskedValue, mapsWebUrl, readAddress, withDraftPart, type AddressPart,
+} from './address';
+
+/**
+ * An address in a record form (ADR 0041): the country first, since it
+ * decides how the other parts are ordered and labelled, then the parts in
+ * that country's order, then the optional map position. The parts kept are
+ * the same in every country.
+ */
+export function AddressInput({label, value, required = false, error, locale, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; onChange: (draft: string[]) => void}) {
+  const id = useId();
+  const errorId = error ? `${id}-error` : undefined;
+  const country = draftPart(value, 'country');
+  const format = addressFormat(country);
+  const invalid = error ? true : undefined;
+  const control = error ? 'ui-field__control ui-field__control--error' : 'ui-field__control';
+  const part = (name: AddressPart) => {
+    const inputId = `${id}-${name}`;
+    const needed = format.required.includes(name);
+    return <div key={name} className="ui-field object-address__part">
+      <label className="ui-field__label" htmlFor={inputId}>{addressMessages[format.labels[name]]}</label>
+      <input
+        id={inputId}
+        className={control}
+        name={name}
+        autoComplete={autoComplete[name]}
+        maxLength={ADDRESS_MAX_CHARS[name]}
+        aria-required={needed || undefined}
+        aria-invalid={invalid}
+        aria-describedby={errorId}
+        value={draftPart(value, name)}
+        onChange={event => onChange(withDraftPart(value, name, event.target.value))}
+      />
+    </div>;
+  };
+  return <fieldset className="object-address-input" aria-describedby={errorId} data-country={country || undefined}>
+    <legend>{label}{required && <span aria-hidden="true"> *</span>}</legend>
+    <div className="ui-field">
+      <label className="ui-field__label" htmlFor={`${id}-country`}>{addressMessages.country}</label>
+      <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => onChange(withDraftPart(value, 'country', event.target.value))}>
+        <option value="">{addressMessages.noCountry}</option>
+        {countryOptions(locale).map(option => <option key={option.code} value={option.code}>{option.name}</option>)}
+      </select>
+    </div>
+    {format.rows.map(row => <div key={row.join('-')} className="object-address-input__row">{row.map(part)}</div>)}
+    <fieldset className="object-address-input__position" aria-describedby={`${id}-position-help`}>
+      <legend>{addressMessages.coordinates}</legend>
+      <span className="ui-field__description" id={`${id}-position-help`}>{addressMessages.coordinatesHelp}</span>
+      <div className="object-address-input__row">
+        {(['latitude', 'longitude'] as const).map(name => <div key={name} className="ui-field object-address__part">
+          <label className="ui-field__label" htmlFor={`${id}-${name}`}>{addressMessages[name]}</label>
+          <input id={`${id}-${name}`} className={control} type="number" step="any" min={name === 'latitude' ? -90 : -180} max={name === 'latitude' ? 90 : 180} inputMode="decimal" aria-invalid={invalid} aria-describedby={errorId} value={draftPart(value, name)} onChange={event => onChange(withDraftPart(value, name, event.target.value))} />
+        </div>)}
+      </div>
+    </fieldset>
+    {error && <span className="ui-field__error" id={errorId}><WarningCircle aria-hidden="true" weight="fill" />{error}</span>}
+  </fieldset>;
+}
+
+const autoComplete: Record<AddressPart, string> = {
+  line1: 'address-line1',
+  line2: 'address-line2',
+  locality: 'address-level2',
+  region: 'address-level1',
+  postcode: 'postal-code',
+};
+
+/**
+ * A stored address as its country writes it, with a link that opens it in
+ * Maps in a new tab. A masked value shows its mask and no link: a link is
+ * only ever built from an address the member can read.
+ */
+export function AddressDisplay({value, locale, empty}: {value: unknown; locale?: string; empty: ReactNode}) {
+  const id = useId();
+  if (isMaskedValue(value)) return <span className="object-address--masked" title={addressMessages.hidden}>{value.masked}</span>;
+  const address = readAddress(value);
+  if (!address) return <>{empty}</>;
+  const url = mapsWebUrl(address);
+  return <div className="object-address">
+    <address className="object-address__lines">{addressLines(address, locale).map((line, index) => <span key={index} className="object-address__line">{line}</span>)}</address>
+    {url && <>
+      <a className="object-address__maps" href={url} target="_blank" rel="noopener noreferrer" aria-describedby={`${id}-new-tab`}>
+        <MapPin aria-hidden="true" weight="fill" />{addressMessages.openInMaps}
+      </a>
+      <span id={`${id}-new-tab`} hidden>{addressMessages.openInMapsLabel}</span>
+    </>}
+  </div>;
+}

@@ -1,3 +1,4 @@
+import {addressApiValue, addressDraft} from './address';
 import {canReadField, type ObjectDescription, type ObjectField} from './api';
 
 /** The most values a text list holds, and the longest value (ADR 0035 G7; the engine's limits). */
@@ -22,6 +23,8 @@ export function toDraftValue(field: ObjectField, value: unknown): DraftValue {
   if (field.type === 'multi_picklist') return Array.isArray(value) ? value.map(String) : [];
   // A text list is edited as chips, one per value (ADR 0035 G7).
   if (field.type === 'text_list') return textListDraft(Array.isArray(value) ? value.map(String) : [], '');
+  // An address is edited part by part, kept as a list in a fixed order (ADR 0041).
+  if (field.type === 'address') return addressDraft(value);
   if (field.type === 'date_time' && typeof value === 'string') return toLocalInput(value);
   return value === undefined || value === null ? '' : String(value);
 }
@@ -42,6 +45,7 @@ export function toApiValue(field: ObjectField, value: DraftValue): unknown {
     const values = textListValues(value);
     return values.length ? values : null;
   }
+  if (field.type === 'address') return addressApiValue(value);
   if (typeof value !== 'string' || value.trim() === '') return null;
   if (field.type === 'number' || field.type === 'currency' || field.type === 'percent') {
     const number = Number(value);

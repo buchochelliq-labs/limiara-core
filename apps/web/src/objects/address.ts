@@ -1,0 +1,315 @@
+// Address fields (ADR 0041): one structured value per record, the same
+// parts in every country. Only how the form orders and labels the parts,
+// and how the address is written out, follows the address's country.
+// Country names come from `Intl.DisplayNames` in the member's locale; the
+// record keeps the ISO 3166-1 alpha-2 code. Every value is data and is
+// rendered as text.
+
+/** The text parts of an address, as the API names them. */
+export type AddressPart = 'line1' | 'line2' | 'locality' | 'region' | 'postcode';
+
+/** A stored address, as the record API returns it. */
+export type AddressValue = Partial<Record<AddressPart | 'country', string>> & {latitude?: number; longitude?: number};
+
+/** The engine's limits per part (ADR 0041). */
+export const ADDRESS_MAX_CHARS: Record<AddressPart, number> = {line1: 200, line2: 200, locality: 100, region: 100, postcode: 20};
+
+/**
+ * UI strings, one complete message each so they translate as written; no
+ * message is assembled from pieces of another.
+ */
+export const addressMessages = {
+  line1: 'Address line 1',
+  line2: 'Address line 2',
+  country: 'Country',
+  noCountry: 'No country chosen',
+  city: 'City',
+  townOrCity: 'Town or city',
+  suburb: 'Suburb',
+  state: 'State',
+  stateOrTerritory: 'State or territory',
+  province: 'Province',
+  county: 'County',
+  region: 'Region',
+  postcode: 'Postcode',
+  zipCode: 'ZIP code',
+  postalCode: 'Postal code',
+  eircode: 'Eircode',
+  coordinates: 'Map position (optional)',
+  latitude: 'Latitude',
+  longitude: 'Longitude',
+  coordinatesHelp: 'Both or neither. Latitude from -90 to 90, longitude from -180 to 180.',
+  openInMaps: 'Open in Maps',
+  openInMapsLabel: 'Open this address in Maps, in a new tab',
+  hidden: 'You cannot see this address.',
+} as const;
+
+export type AddressMessage = keyof typeof addressMessages;
+
+/** One token of a written line: a part, or a comma that follows the part before it. */
+type LineToken = AddressPart | ',';
+
+/** How a country orders, labels and writes its addresses. */
+export type AddressFormat = {
+  /** The form's rows after the country, each with the parts it shows side by side. Every part appears once. */
+  rows: AddressPart[][];
+  /** The label of each part. */
+  labels: Record<AddressPart, AddressMessage>;
+  /** Parts the country's addresses need; the form marks them. */
+  required: AddressPart[];
+  /** The written lines before the country; a part no line names is written on its own line after them. */
+  lines: LineToken[][];
+};
+
+const street: AddressPart[][] = [['line1'], ['line2']];
+const streetLines: LineToken[][] = [['line1'], ['line2']];
+const baseLabels = {line1: 'line1', line2: 'line2'} as const;
+
+/** What the form and display use for a country this table does not name. */
+export const defaultAddressFormat: AddressFormat = {
+  rows: [...street, ['locality'], ['region', 'postcode']],
+  labels: {...baseLabels, locality: 'city', region: 'region', postcode: 'postalCode'},
+  required: [],
+  lines: [...streetLines, ['locality', 'region', 'postcode']],
+};
+
+/** Postcode before the town, as most of continental Europe writes it. */
+const postcodeFirst = (region: AddressMessage, regionLine: boolean): AddressFormat => ({
+  rows: [...street, ['postcode', 'locality'], ['region']],
+  labels: {...baseLabels, locality: 'city', region, postcode: 'postcode'},
+  required: [],
+  lines: regionLine ? [...streetLines, ['postcode', 'locality'], ['region']] : [...streetLines, ['postcode', 'locality']],
+});
+
+/** Country formats, by ISO 3166-1 alpha-2 code. */
+export const addressFormats: Readonly<Record<string, AddressFormat>> = {
+  GB: {
+    rows: [...street, ['locality'], ['region'], ['postcode']],
+    labels: {...baseLabels, locality: 'townOrCity', region: 'county', postcode: 'postcode'},
+    required: ['line1', 'locality', 'postcode'],
+    lines: [...streetLines, ['locality'], ['region'], ['postcode']],
+  },
+  IE: {
+    rows: [...street, ['locality'], ['region'], ['postcode']],
+    labels: {...baseLabels, locality: 'townOrCity', region: 'county', postcode: 'eircode'},
+    required: ['line1', 'locality', 'region'],
+    lines: [...streetLines, ['locality'], ['region'], ['postcode']],
+  },
+  US: {
+    rows: [...street, ['locality'], ['region', 'postcode']],
+    labels: {...baseLabels, locality: 'city', region: 'state', postcode: 'zipCode'},
+    required: ['line1', 'locality', 'region', 'postcode'],
+    lines: [...streetLines, ['locality', ',', 'region', 'postcode']],
+  },
+  CA: {
+    rows: [...street, ['locality'], ['region', 'postcode']],
+    labels: {...baseLabels, locality: 'city', region: 'province', postcode: 'postalCode'},
+    required: ['line1', 'locality', 'region', 'postcode'],
+    lines: [...streetLines, ['locality', 'region', 'postcode']],
+  },
+  AU: {
+    rows: [...street, ['locality'], ['region', 'postcode']],
+    labels: {...baseLabels, locality: 'suburb', region: 'stateOrTerritory', postcode: 'postcode'},
+    required: ['line1', 'locality', 'region', 'postcode'],
+    lines: [...streetLines, ['locality', 'region', 'postcode']],
+  },
+  NZ: {
+    rows: [...street, ['locality', 'postcode'], ['region']],
+    labels: {...baseLabels, locality: 'townOrCity', region: 'region', postcode: 'postcode'},
+    required: ['line1', 'locality', 'postcode'],
+    lines: [...streetLines, ['locality', 'postcode']],
+  },
+  FR: {...postcodeFirst('region', false), required: ['line1', 'postcode', 'locality']},
+  DE: {...postcodeFirst('state', false), required: ['line1', 'postcode', 'locality']},
+  NL: {...postcodeFirst('province', false), required: ['line1', 'postcode', 'locality']},
+  ES: {...postcodeFirst('province', true), required: ['line1', 'postcode', 'locality']},
+  IT: {
+    rows: [...street, ['postcode', 'locality', 'region']],
+    labels: {...baseLabels, locality: 'city', region: 'province', postcode: 'postcode'},
+    required: ['line1', 'postcode', 'locality'],
+    lines: [...streetLines, ['postcode', 'locality', 'region']],
+  },
+};
+
+export function addressFormat(country: string | undefined): AddressFormat {
+  return (country && addressFormats[country.toUpperCase()]) || defaultAddressFormat;
+}
+
+/**
+ * ISO 3166-1 alpha-2 codes the engine accepts, and `XK`, in common use for
+ * Kosovo; the same list as `crates/platform-objects/src/address.rs`.
+ */
+export const COUNTRY_CODES: readonly string[] = (
+  'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS ' +
+  'BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE ' +
+  'EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM ' +
+  'HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC ' +
+  'LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA ' +
+  'NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW ' +
+  'SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO ' +
+  'TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW'
+).split(' ');
+
+/** A country's name in `locale` (the member's own when `undefined`), or its code when the platform has no name for it. */
+export function countryName(code: string, locale?: string): string {
+  try {
+    return new Intl.DisplayNames(locale === undefined ? undefined : [locale], {type: 'region'}).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** Every country as an option, sorted by its name in `locale`. */
+export function countryOptions(locale?: string): {code: string; name: string}[] {
+  const collator = new Intl.Collator(locale === undefined ? undefined : [locale]);
+  return COUNTRY_CODES.map(code => ({code, name: countryName(code, locale)})).sort((a, b) => collator.compare(a.name, b.name));
+}
+
+/** A value hidden from the member (ADR 0038 §3): shown as its mask, never as an address. */
+export function isMaskedValue(value: unknown): value is {masked: string} {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && typeof (value as {masked?: unknown}).masked === 'string';
+}
+
+/** The stored address in `value`, or `null` when it is none (or masked). Unknown keys are ignored. */
+export function readAddress(value: unknown): AddressValue | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || isMaskedValue(value)) return null;
+  const source = value as Record<string, unknown>;
+  const address: AddressValue = {};
+  for (const part of ['line1', 'line2', 'locality', 'region', 'postcode', 'country'] as const) {
+    const text = source[part];
+    if (typeof text === 'string' && text.trim() !== '') address[part] = text;
+  }
+  const {latitude, longitude} = source;
+  if (typeof latitude === 'number' && typeof longitude === 'number' && Number.isFinite(latitude) && Number.isFinite(longitude)
+    && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) {
+    address.latitude = latitude;
+    address.longitude = longitude;
+  }
+  return Object.keys(address).length ? address : null;
+}
+
+/** The address as the lines its country writes, the country's name last. */
+export function addressLines(address: AddressValue, locale?: string): string[] {
+  const format = addressFormat(address.country);
+  const lines: string[] = [];
+  const written = new Set<AddressPart>();
+  for (const line of format.lines) {
+    let text = '';
+    for (const token of line) {
+      if (token === ',') continue;
+      written.add(token);
+      const part = address[token];
+      if (!part) continue;
+      // A comma follows a part only when another part comes after it on the line.
+      text = text ? `${text}${commaBefore(line, token, address) ? ',' : ''} ${part}` : part;
+    }
+    if (text) lines.push(text);
+  }
+  // A part the country does not usually write is kept, never lost.
+  for (const part of ['line1', 'line2', 'locality', 'region', 'postcode'] as const) {
+    if (!written.has(part) && address[part]) lines.push(address[part]);
+  }
+  if (address.country) lines.push(countryName(address.country, locale));
+  return lines;
+}
+
+/** Whether the written part before `token` on `line` is followed by a comma. */
+function commaBefore(line: LineToken[], token: AddressPart, address: AddressValue): boolean {
+  const index = line.indexOf(token);
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const before = line[at];
+    if (before === ',') return line.slice(0, at).some(part => part !== ',' && Boolean(address[part]));
+    if (address[before]) return false;
+  }
+  return false;
+}
+
+/** The address on one line, for lists and read-only fields. */
+export function addressText(value: unknown, locale?: string): string {
+  if (isMaskedValue(value)) return value.masked;
+  const address = readAddress(value);
+  return address ? addressLines(address, locale).join(', ') : '';
+}
+
+/**
+ * Bidirectional formatting characters (U+200E, U+200F, U+202A–U+202E,
+ * U+2066–U+2069) and control characters, which a maps link never carries.
+ */
+// eslint-disable-next-line no-control-regex
+const UNSAFE_IN_LINKS = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
+
+/** A part as a link carries it: unsafe characters removed, spaces collapsed. */
+export function linkSafe(text: string): string {
+  return text.replace(UNSAFE_IN_LINKS, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** The one host web links open: a fixed https origin, never one built from data. */
+export const MAPS_WEB_ORIGIN = 'https://maps.apple.com/';
+
+/**
+ * A web link to the address in Maps, or `null` when there is nothing to
+ * look up. Each part is cleaned and percent-encoded on its own, so no part
+ * can add a parameter, a fragment or another scheme; coordinates are only
+ * numbers the API stored.
+ */
+export function mapsWebUrl(value: unknown): string | null {
+  const address = readAddress(value);
+  if (!address) return null;
+  // Parts as stored, the country by its code: the same in every locale.
+  const parts = (['line1', 'line2', 'locality', 'region', 'postcode', 'country'] as const)
+    .map(part => linkSafe(address[part] ?? ''))
+    .filter(part => part !== '');
+  const query = parts.map(encodeURIComponent).join(',%20');
+  const position = address.latitude !== undefined && address.longitude !== undefined ? `ll=${address.latitude},${address.longitude}` : '';
+  if (!query && !position) return null;
+  return `${MAPS_WEB_ORIGIN}?${[query ? `q=${query}` : '', position].filter(Boolean).join('&')}`;
+}
+
+/**
+ * What an address form holds while it is edited: each part's text in a
+ * fixed order, so a draft stays a list of strings (ADR 0036).
+ */
+export const ADDRESS_DRAFT_KEYS = ['line1', 'line2', 'locality', 'region', 'postcode', 'country', 'latitude', 'longitude'] as const;
+export type AddressDraftKey = typeof ADDRESS_DRAFT_KEYS[number];
+
+export function addressDraft(value: unknown): string[] {
+  const address = readAddress(value);
+  return ADDRESS_DRAFT_KEYS.map(key => {
+    const part = address?.[key];
+    return part === undefined ? '' : String(part);
+  });
+}
+
+/** One part of an address draft. */
+export function draftPart(draft: unknown, key: AddressDraftKey): string {
+  if (!Array.isArray(draft)) return '';
+  const text = draft[ADDRESS_DRAFT_KEYS.indexOf(key)];
+  return typeof text === 'string' ? text : '';
+}
+
+/** A draft with one part changed. */
+export function withDraftPart(draft: unknown, key: AddressDraftKey, text: string): string[] {
+  const next = ADDRESS_DRAFT_KEYS.map(item => draftPart(draft, item));
+  next[ADDRESS_DRAFT_KEYS.indexOf(key)] = text;
+  return next;
+}
+
+/**
+ * The value the record API takes for a draft, or `null` when every part is
+ * empty. Coordinates that are not numbers are sent as typed, so the API
+ * names the problem.
+ */
+export function addressApiValue(draft: unknown): Record<string, unknown> | null {
+  const value: Record<string, unknown> = {};
+  for (const key of ADDRESS_DRAFT_KEYS) {
+    const text = draftPart(draft, key).trim();
+    if (!text) continue;
+    if (key === 'latitude' || key === 'longitude') {
+      const number = Number(text);
+      value[key] = Number.isFinite(number) ? number : text;
+    } else {
+      value[key] = key === 'country' ? text.toUpperCase() : text;
+    }
+  }
+  return Object.keys(value).length ? value : null;
+}

@@ -14,6 +14,7 @@ import {useDrafts} from '../drafts/runtime';
 import {useFormDraft, type Restored} from '../drafts/useFormDraft';
 import type {DraftDocument, DraftKey, DraftParent, StoredDraft} from '../drafts/types';
 import {editableFields, splitTextListDraft, TEXT_LIST_MAX_CHARS, TEXT_LIST_MAX_VALUES, textListDraft, toApiValue, toDraftValue, type DraftValue} from './formValues';
+import {AddressDisplay, AddressInput} from './AddressField';
 import './objects.css';
 
 export {editableFields, toApiValue, toDraftValue, type DraftValue} from './formValues';
@@ -207,6 +208,7 @@ function UserLink({user, onNavigate}: {user: ObjectRecord['owner']; onNavigate: 
 }
 
 function FieldValue({field, value, related, relatedObjects = {}, onNavigate}: {field: ObjectField; value: unknown; related: Record<string, string>; relatedObjects?: Record<string, string>; onNavigate: Navigate}) {
+  if (field.type === 'address') return <AddressDisplay value={value} empty={<span className="object-value--empty">Not set</span>} />;
   const text = formatValue(field, value, related);
   if (!text) return <span className="object-value--empty">Not set</span>;
   // A related-to value names its object only when the caller can read the target.
@@ -915,6 +917,7 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
         <textarea id={`field-${field.apiName}`} className="ui-field__control object-textarea" required={field.required} value={String(value ?? '')} aria-invalid={fieldError ? true : undefined} onChange={event => set(field.apiName, event.target.value)} />
         {fieldError && <span className="ui-field__error">{fieldError}</span>}
       </div>;
+      if (field.type === 'address') return <AddressInput key={field.apiName} label={field.label} required={field.required} value={value} error={fieldError} onChange={next => set(field.apiName, next)} />;
       if (field.type === 'text_list') {
         const tags = splitTextListDraft(value ?? []);
         return <TagInput key={field.apiName} label={field.label} required={field.required} values={tags.values} text={tags.text} error={fieldError} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} description={`Press Enter after each value. Up to ${TEXT_LIST_MAX_VALUES}, of up to ${TEXT_LIST_MAX_CHARS} characters each.`} onChange={(next, text) => set(field.apiName, textListDraft(next, text))} />;
