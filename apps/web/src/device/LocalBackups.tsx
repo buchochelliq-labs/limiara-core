@@ -157,7 +157,7 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
   const shareKey = () => act(async () => {
     try {
       await actions.shareBackupKey();
-      setMessage('The backup key is in iCloud Keychain. Keep the recovery key all the same.');
+      setMessage('The backup key is kept in iCloud Keychain. Keep the recovery key all the same: without iCloud Keychain, it is the only way to restore these backups elsewhere.');
     } finally {
       onKeySharingChanged?.();
     }
@@ -222,8 +222,8 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
     {keySharing != null && <div className="device-bar__auto-backup" role="group" aria-labelledby="device-key-sharing-title">
       <h3 id="device-key-sharing-title">iCloud Keychain</h3>
       {keySharing
-        ? <p>On: this workspace’s backup key is in iCloud Keychain, so your other Apple devices signed in to the same Apple Account restore its backups without the recovery key.</p>
-        : <p className="device-gate__hint">Keep this workspace’s backup key in iCloud Keychain, and your other Apple devices signed in to the same Apple Account restore its backups without the recovery key.</p>}
+        ? <p>On: this workspace’s backup key is kept in iCloud Keychain. Where iCloud Keychain is turned on for your Apple Account, your other Apple devices signed in to it restore its backups without the recovery key.</p>
+        : <p className="device-gate__hint">Keep this workspace’s backup key in iCloud Keychain. Where iCloud Keychain is turned on for your Apple Account, your other Apple devices signed in to it then restore its backups without the recovery key.</p>}
     </div>}
     {recoveryKey && <RecoveryKeyNotice recoveryKey={recoveryKey} onKept={kept} />}
     {message && <p role="status">{message}</p>}

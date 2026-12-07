@@ -168,7 +168,7 @@ describe('the backup key in iCloud Keychain', () => {
     expect(device.calls).toEqual(['new_key']);
     await click('I have kept it');
     expect(device.calls).toEqual(['new_key', 'share']);
-    expect(container.textContent).toContain('The backup key is in iCloud Keychain. Keep the recovery key all the same.');
+    expect(container.textContent).toContain('The backup key is kept in iCloud Keychain. Keep the recovery key all the same');
     expect(changed).toHaveBeenCalledTimes(2);
   });
 
@@ -176,7 +176,7 @@ describe('the backup key in iCloud Keychain', () => {
     const device = actions();
     const changed = vi.fn();
     await act(async () => root.render(<LocalBackups actions={device} canAsk keySharing onKeySharingChanged={changed} onDone={() => undefined} />));
-    expect(container.textContent).toContain('On: this workspace’s backup key is in iCloud Keychain');
+    expect(container.textContent).toContain('On: this workspace’s backup key is kept in iCloud Keychain. Where iCloud Keychain is turned on');
     expect(button('Keep the key in iCloud Keychain…')).toBeUndefined();
     await click('Remove the key from iCloud Keychain');
     expect(device.calls).toEqual(['unshare']);

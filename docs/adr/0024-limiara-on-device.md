@@ -1356,9 +1356,14 @@ follow in the shell and the web app.
 
 - **A switch per workspace.** "Keep the key in iCloud Keychain…" is in
   the open workspace's Backups, next to the recovery key, since each
-  workspace has a key of its own. The workspace's entry in the device's
-  list records whether its key is shared (`key_shared`). That flag is
-  never in a backup's manifest, and a restore never takes it from one.
+  workspace has a key of its own.
+- **Read from iCloud Keychain itself.** Whether the switch is on is not
+  recorded on the device. Each time, the device looks for the workspace's
+  current key id in iCloud Keychain. The item is one for every device on
+  the account, and another device can add or remove it, so a flag on one
+  device would drift from what is there. A workspace restored with its
+  recovery key on a device that shares the store shows the switch on if
+  its key is already there.
 - **The port.** The controller's backup-key store can offer a second
   store, `SharedBackupKeys`, that the member's other devices share. It
   keeps, finds and removes a backup key by its id. A device without one
@@ -1369,7 +1374,7 @@ follow in the shell and the web app.
 
   | Route | What it does |
   | --- | --- |
-  | `POST backup-key-sharing` | Keeps the open workspace's backup key in iCloud Keychain. It is refused with `local.recovery_key_first` until the workspace has a backup key, and with `local.key_sharing_unavailable` on a device without iCloud Keychain. Both refusals come before the owner check, which comes next. |
+  | `POST backup-key-sharing` | Keeps the open workspace's backup key in iCloud Keychain. It is refused with `local.recovery_key_first` until the workspace has a backup key, and with `local.key_sharing_unavailable` on a device without iCloud Keychain. Both refusals come before the owner check, which comes next. The shell passes the controller the id of the workspace the owner check named. If another was opened while the check showed, the controller refuses with `local.not_open`. |
   | `DELETE backup-key-sharing` | Removes the key from iCloud Keychain. There is no owner check, since nothing leaves the device. |
 
   Both answer `{"key_sharing": bool}`. While a local workspace is open,
@@ -1391,27 +1396,30 @@ follow in the shell and the web app.
   - It uses `security-framework`, which the keyring crate already brings
     in, since keyring does not make items that sync.
 - **Restore.** When the device holds no key for the backup's key id, it
-  looks in iCloud Keychain before asking for the recovery key. A
-  workspace restored with a key found there is recorded as shared, since
-  its key is in iCloud Keychain.
+  looks in iCloud Keychain before asking for the recovery key. As with a
+  key held on the device, the backup's manifest must name the same key
+  id, or the restore is refused.
 - **What changes the shared key:**
-  - *A new recovery key:* the new key replaces the old one in iCloud
-    Keychain, and the old one is removed. If the new key cannot be kept
-    there, the recovery key is still shown, sharing is recorded as off,
-    and the old key is removed, so no other device restores later
-    backups with a key that no longer matches.
+  - *A new recovery key,* while the key is in iCloud Keychain: the new
+    key is put there, then the old one is removed, and only then does the
+    new key replace the device's own. If any step fails, the steps before
+    it are undone, as far as the keychain allows, and no recovery key is
+    shown. So iCloud Keychain does not keep a key the device has
+    forgotten, and the device does not use a key iCloud Keychain lacks.
   - *Turning it off* removes the key from iCloud Keychain. It is one item
-    for every device on the account, so a device that restored with it
-    needs the recovery key from then on, even if its own switch still
-    says on.
+    for every device on the account, so another device that restored with
+    it needs the recovery key from then on, and its switch reads off.
+    Turning it off asks for no owner check, as with stopping automatic
+    backups, since nothing leaves the device.
   - *Deleting the workspace* removes its key from iCloud Keychain first.
     If that fails, the delete fails and can be tried again, as when its
     files cannot be wiped.
 - **What the app cannot tell.** An app cannot see whether iCloud Keychain
   is turned on for the account. When it is off, the item stays on the
-  phone and syncs once it is turned on. The panel says "your other Apple
-  devices signed in to the same Apple Account", not that they have the
-  key.
+  phone and syncs once it is turned on. So the panel says the key is
+  "kept in iCloud Keychain", and that other devices restore without the
+  recovery key "where iCloud Keychain is turned on", never that they have
+  the key. It also tells the member to keep the recovery key regardless.
 - **The app.** Backups shows an "iCloud Keychain" group only where the
   device offers it. Before the owner check, it says that anyone who can
   unlock one of the member's Apple devices can then read the backups.

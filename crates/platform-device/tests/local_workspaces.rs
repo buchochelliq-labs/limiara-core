@@ -1103,18 +1103,6 @@ impl Phone {
     }
 }
 
-/// Whether the device's list says the workspace's key is shared.
-async fn key_shared(controller: &Controller, id: Uuid) -> bool {
-    controller
-        .local_workspaces()
-        .await
-        .expect("list")
-        .into_iter()
-        .find(|local| local.id == id)
-        .expect("listed")
-        .key_shared
-}
-
 #[tokio::test]
 async fn a_shared_backup_key_restores_on_the_members_other_device_until_it_is_unshared() {
     let shared = Arc::new(MemorySharedBackupKeys::default());
@@ -1128,7 +1116,7 @@ async fn a_shared_backup_key_restores_on_the_members_other_device_until_it_is_un
     assert_eq!(controller.key_sharing().await, Ok(Some(false)));
     // There is no key to share before the first backup makes one.
     assert_eq!(
-        controller.share_backup_key(true).await,
+        controller.share_backup_key(created.id, true).await,
         Err(LocalError::RecoveryKeyFirst)
     );
     let exports = tempfile::tempdir().expect("dir");
@@ -1136,19 +1124,28 @@ async fn a_shared_backup_key_restores_on_the_members_other_device_until_it_is_un
         .export_backup(exports.path())
         .await
         .expect("backup");
+    let recovery = backup.recovery_key.clone().expect("the first recovery key");
     let key_id = controller
         .backup_key_id()
         .await
         .expect("id")
         .expect("a key");
     assert!(shared.ids().is_empty(), "nothing is shared until asked");
-    assert_eq!(controller.share_backup_key(true).await, Ok(true));
+    // Only the workspace the owner check was asked about.
+    assert_eq!(
+        controller.share_backup_key(Uuid::now_v7(), true).await,
+        Err(LocalError::NotOpen)
+    );
+    assert!(shared.ids().is_empty());
+    assert_eq!(
+        controller.share_backup_key(created.id, true).await,
+        Ok(true)
+    );
     assert_eq!(shared.ids(), vec![key_id.clone()]);
     assert_eq!(controller.key_sharing().await, Ok(Some(true)));
-    assert!(key_shared(&controller, created.id).await);
 
     // The member's other device restores without the recovery key, and
-    // says the key it used is shared.
+    // says the key is shared.
     let other = Phone::sharing(shared.clone());
     let elsewhere = other.launch().await;
     let restored = elsewhere
@@ -1156,8 +1153,8 @@ async fn a_shared_backup_key_restores_on_the_members_other_device_until_it_is_un
         .await
         .expect("restore");
     assert_eq!(restored.id, created.id);
-    assert!(restored.key_shared);
-    assert!(key_shared(&elsewhere, created.id).await);
+    elsewhere.open_local(created.id).await.expect("open");
+    assert_eq!(elsewhere.key_sharing().await, Ok(Some(true)));
     // A device without the shared store still needs the recovery key,
     // and cannot share.
     let lone = Phone::new();
@@ -1166,15 +1163,25 @@ async fn a_shared_backup_key_restores_on_the_members_other_device_until_it_is_un
         alone.restore_backup(&backup.path, None).await.err(),
         Some(LocalError::RecoveryKeyNeeded)
     );
-    alone.create_local("Scratch", "Ada").await.expect("create");
+    let scratch = alone.create_local("Scratch", "Ada").await.expect("create");
     assert_eq!(alone.key_sharing().await, Ok(None));
     assert_eq!(
-        alone.share_backup_key(true).await,
+        alone.share_backup_key(scratch.id, true).await,
         Err(LocalError::KeySharingUnavailable)
     );
+    // Restored with the recovery key, a device sharing the store still
+    // says the key is there, since it is.
+    let typed = Phone::sharing(shared.clone());
+    let by_hand = typed.launch().await;
+    by_hand
+        .restore_backup(&backup.path, Some(&recovery))
+        .await
+        .expect("restore");
+    by_hand.open_local(created.id).await.expect("open");
+    assert_eq!(by_hand.key_sharing().await, Ok(Some(true)));
 
     // A new recovery key replaces the shared one; the old key is no
-    // longer found there.
+    // longer found there, and the devices still on it say so.
     controller.new_recovery_key().await.expect("new key");
     let new_id = controller
         .backup_key_id()
@@ -1183,9 +1190,14 @@ async fn a_shared_backup_key_restores_on_the_members_other_device_until_it_is_un
         .expect("a key");
     assert_ne!(new_id, key_id);
     assert_eq!(shared.ids(), vec![new_id.clone()]);
+    assert_eq!(controller.key_sharing().await, Ok(Some(true)));
+    assert_eq!(elsewhere.key_sharing().await, Ok(Some(false)));
 
     // Turned off, the key is removed from the shared store.
-    assert_eq!(controller.share_backup_key(false).await, Ok(false));
+    assert_eq!(
+        controller.share_backup_key(created.id, false).await,
+        Ok(false)
+    );
     assert!(shared.ids().is_empty());
     assert_eq!(controller.key_sharing().await, Ok(Some(false)));
     let third = Phone::sharing(shared.clone());
@@ -1204,28 +1216,33 @@ async fn a_shared_backup_key_restores_on_the_members_other_device_until_it_is_un
     );
 
     // Deleting a workspace whose key is shared removes it from there too.
-    assert_eq!(controller.share_backup_key(true).await, Ok(true));
+    assert_eq!(
+        controller.share_backup_key(created.id, true).await,
+        Ok(true)
+    );
     assert_eq!(shared.ids(), vec![new_id]);
-    controller.close_local().await;
     controller.delete_local(created.id).await.expect("delete");
     assert!(shared.ids().is_empty());
     phone.shut_down().await;
     other.shut_down().await;
     lone.shut_down().await;
+    typed.shut_down().await;
     third.shut_down().await;
 }
 
-/// A shared store that refuses to keep keys once told to.
+/// A shared store whose writes, or the removal of one key, can be made to
+/// fail.
 #[derive(Default)]
 struct RefusingShared {
     inner: MemorySharedBackupKeys,
-    refuse: std::sync::atomic::AtomicBool,
+    refuse_puts: std::sync::atomic::AtomicBool,
+    refuse_removing: std::sync::Mutex<Option<String>>,
 }
 
 #[async_trait]
 impl SharedBackupKeys for RefusingShared {
     async fn put(&self, key: &platform_device::backup::BackupKey) -> Result<(), KeyError> {
-        if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.refuse_puts.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(KeyError::Unavailable);
         }
         self.inner.put(key).await
@@ -1236,12 +1253,16 @@ impl SharedBackupKeys for RefusingShared {
     }
 
     async fn remove(&self, key_id: &str) -> Result<(), KeyError> {
+        if self.refuse_removing.lock().expect("refusing").as_deref() == Some(key_id) {
+            return Err(KeyError::Unavailable);
+        }
         self.inner.remove(key_id).await
     }
 }
 
 #[tokio::test]
-async fn a_new_recovery_key_that_cannot_be_shared_turns_sharing_off() {
+async fn a_new_recovery_key_the_shared_store_refuses_changes_nothing() {
+    use std::sync::atomic::Ordering::SeqCst;
     let shared = Arc::new(RefusingShared::default());
     let phone = Phone::sharing(shared.clone());
     let controller = phone.launch().await;
@@ -1254,17 +1275,45 @@ async fn a_new_recovery_key_that_cannot_be_shared_turns_sharing_off() {
         .export_backup(exports.path())
         .await
         .expect("backup");
-    assert_eq!(controller.share_backup_key(true).await, Ok(true));
-    shared
-        .refuse
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    // The recovery key is still made and shown; other devices no longer
-    // find the old key, and the switch says the key is not shared.
-    let recovery = controller.new_recovery_key().await.expect("new key");
-    assert!(!recovery.is_empty());
-    assert!(shared.inner.ids().is_empty());
-    assert_eq!(controller.key_sharing().await, Ok(Some(false)));
-    assert!(!key_shared(&controller, created.id).await);
+    let key_id = controller
+        .backup_key_id()
+        .await
+        .expect("id")
+        .expect("a key");
+    assert_eq!(
+        controller.share_backup_key(created.id, true).await,
+        Ok(true)
+    );
+
+    // The new key cannot be kept there: no recovery key is shown, and the
+    // device and the store keep the old key.
+    shared.refuse_puts.store(true, SeqCst);
+    assert!(matches!(
+        controller.new_recovery_key().await,
+        Err(LocalError::Storage(_))
+    ));
+    assert_eq!(controller.backup_key_id().await, Ok(Some(key_id.clone())));
+    assert_eq!(shared.inner.ids(), vec![key_id.clone()]);
+
+    // The old key cannot be removed: the new one is taken back out, so
+    // the store never keeps a key the device does not know of.
+    shared.refuse_puts.store(false, SeqCst);
+    *shared.refuse_removing.lock().expect("refusing") = Some(key_id.clone());
+    assert!(matches!(
+        controller.new_recovery_key().await,
+        Err(LocalError::Storage(_))
+    ));
+    assert_eq!(controller.backup_key_id().await, Ok(Some(key_id.clone())));
+    assert_eq!(shared.inner.ids(), vec![key_id.clone()]);
+    *shared.refuse_removing.lock().expect("refusing") = None;
+    controller.new_recovery_key().await.expect("new key");
+    let new_id = controller
+        .backup_key_id()
+        .await
+        .expect("id")
+        .expect("a key");
+    assert_eq!(shared.inner.ids(), vec![new_id]);
+    assert_eq!(controller.key_sharing().await, Ok(Some(true)));
     phone.shut_down().await;
 }
 

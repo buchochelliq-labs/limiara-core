@@ -189,9 +189,14 @@ impl LocalRoutes<'_> {
 
     /// The open local workspace's name, for the owner check's reason.
     async fn open_name(&self) -> Result<String, Response<Vec<u8>>> {
+        self.open_workspace().await.map(|(_, name)| name)
+    }
+
+    /// The open local workspace's id and name.
+    async fn open_workspace(&self) -> Result<(Uuid, String), Response<Vec<u8>>> {
         let status = self.controller.status().await;
         match (status.local_id, status.workspace) {
-            (Some(_), Some(name)) => Ok(name),
+            (Some(id), Some(name)) => Ok((id, name)),
             _ => Err(local_problem(&LocalError::NotOpen)),
         }
     }
@@ -403,12 +408,15 @@ impl LocalRoutes<'_> {
     /// Keeps the open workspace's backup key where the member's other
     /// devices find it, after the owner check, or removes it from there,
     /// without one: removing it shares nothing.
+    ///
+    /// The controller is given the workspace the member was asked about,
+    /// and refuses if another was opened while the owner check showed.
     async fn share_backup_key(&self, on: bool) -> Response<Vec<u8>> {
+        let (id, name) = match self.open_workspace().await {
+            Ok(open) => open,
+            Err(response) => return response,
+        };
         if on {
-            let name = match self.open_name().await {
-                Ok(name) => name,
-                Err(response) => return response,
-            };
             // Asked before the owner check, so the member is not asked for
             // something the device then refuses.
             match self.controller.key_sharing().await {
@@ -431,7 +439,7 @@ impl LocalRoutes<'_> {
                 return response;
             }
         }
-        match self.controller.share_backup_key(on).await {
+        match self.controller.share_backup_key(id, on).await {
             Ok(shared) => crate::json_response(StatusCode::OK, &json!({ "key_sharing": shared })),
             Err(error) => local_problem(&error),
         }
