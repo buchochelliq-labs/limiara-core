@@ -284,6 +284,13 @@ pub async fn delete_device_energy(
     correlation_id: Option<Uuid>,
 ) -> Result<u64, DbError> {
     let mut tx = begin_tenant_tx(pool, tenant_id).await?;
+    // An upload holds the device row FOR SHARE until it commits: waiting
+    // for it here means the deletion below sees, and deletes, its days.
+    sqlx::query("SELECT 1 FROM devices WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(tenant_id)
+        .bind(device)
+        .execute(&mut *tx)
+        .await?;
     let deleted =
         sqlx::query("DELETE FROM device_energy_days WHERE tenant_id = $1 AND device = $2")
             .bind(tenant_id)

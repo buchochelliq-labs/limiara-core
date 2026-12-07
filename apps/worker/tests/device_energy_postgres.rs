@@ -322,3 +322,55 @@ async fn devices_share_their_own_days_and_the_worker_purges_old_ones() {
             .is_empty()
     );
 }
+
+/// Turning sharing off while an upload is still storing a day: the
+/// deletion waits for the upload and deletes its day too, so nothing the
+/// device sent survives a successful opt-out.
+#[tokio::test]
+#[ignore = "needs PostgreSQL: run scripts/test-plugin-runtime.sh"]
+async fn turning_sharing_off_deletes_an_upload_still_in_flight() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let (tenant, user) = workspace(&migrator, "Energy race").await;
+    let phone = device(&migrator, tenant, user, false).await;
+
+    // An upload part way: the device row locked as a store locks it, and a
+    // day written but not committed.
+    let mut upload = app.begin().await.expect("begin upload");
+    sqlx::query("SELECT pg_catalog.set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *upload)
+        .await
+        .expect("tenant");
+    sqlx::query("SELECT 1 FROM devices WHERE tenant_id = $1 AND id = $2 FOR SHARE")
+        .bind(tenant)
+        .bind(phone)
+        .execute(&mut *upload)
+        .await
+        .expect("lock");
+    sqlx::query(
+        "INSERT INTO device_energy_days (tenant_id, device, day, received_at, app_version, \
+         os_version, model, totals, actions) \
+         VALUES ($1, $2, current_date, now(), '0.4.0', '18.2', 'iPhone16,1', '{}', '[]')",
+    )
+    .bind(tenant)
+    .bind(phone)
+    .execute(&mut *upload)
+    .await
+    .expect("day");
+
+    let opt_out = tokio::spawn({
+        let app = app.clone();
+        async move { platform_db::delete_device_energy(&app, tenant, phone, user, None).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    upload.commit().await.expect("commit upload");
+    opt_out.await.expect("join").expect("opt out");
+
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM device_energy_days WHERE device = $1")
+        .bind(phone)
+        .fetch_one(&migrator)
+        .await
+        .expect("left");
+    assert_eq!(left, 0, "an upload in flight survived turning sharing off");
+}
