@@ -743,7 +743,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
             #[cfg(target_os = "ios")]
             let backup_folders: Arc<dyn platform_device::auto_backup::BackupFolders> = match &system
             {
-                Some(system) => Arc::new(PhoneFolders(system.clone())),
+                Some(system) => Arc::new(PhoneFolders::new(system.clone())),
                 None => backup_folders,
             };
             let controller = Controller::new(
