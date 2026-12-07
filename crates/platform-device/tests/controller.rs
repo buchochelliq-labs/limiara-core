@@ -952,6 +952,8 @@ async fn signing_out_deletes_the_shared_days_or_says_they_stay() {
 struct SlowVault {
     inner: MemoryVault,
     slow: std::sync::atomic::AtomicBool,
+    /// Notified as each slow save starts.
+    saving: tokio::sync::Notify,
     panic_on_sent: std::sync::atomic::AtomicBool,
 }
 
@@ -968,6 +970,7 @@ impl SessionVault for SlowVault {
             panic!("the vault failed while saving the days sent");
         }
         if self.slow.load(std::sync::atomic::Ordering::SeqCst) {
+            self.saving.notify_one();
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
         self.inner.save(session).await
@@ -997,7 +1000,9 @@ async fn a_save_under_way_cannot_outlive_sign_out() {
         let phone = phone.clone();
         async move { phone.set_energy_sharing(true).await }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The save has started, past the check that the session is open: the
+    // sign-out begins while it is under way, whatever the timing.
+    vault.saving.notified().await;
     phone.sign_out().await;
     let _ = saving.await.expect("joined");
     assert!(
