@@ -1,0 +1,488 @@
+import {useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode} from 'react';
+import {ArrowsOutCardinal, CaretLeft, CaretRight, Plus} from '@phosphor-icons/react';
+import {Alert, Button, EmptyState, IconButton, Modal, Select, Skeleton, TextField} from '../components/ui';
+import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
+import {canEditField, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectsClient} from './api';
+import {firstDayOfWeek, memberLocale, message, plural} from './calendarLocale';
+import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_PAGE, dayKey, entriesByDay, entryFromRow, inputValue, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfDay, startOfWeek, valueFromInput, VALUE_KEY, viewRange, type CalendarEntry, type CalendarStatus, type CalendarView, type DayKey} from './calendarRange';
+
+/** Values a new record starts with; the same shape the record form takes as presets. */
+type SlotPresets = Record<string, {value: string; label: string}>;
+
+type Loaded = {entries: CalendarEntry[]; truncated: boolean};
+type Load = {status: 'loading'} | {status: 'ready'; value: Loaded} | {status: 'denied'} | {status: 'local'} | {status: 'unavailable'};
+type WideView = Exclude<CalendarView, 'agenda'>;
+
+/** Entries a month cell lists before it offers the rest in the day view. */
+export const MONTH_CELL_ENTRIES = 3;
+
+type RecordCalendarProps = {
+  client: ObjectsClient;
+  object: ObjectDescription;
+  /** The object's calendar fields (`calendarFieldsOf`); at least one. */
+  fields: ObjectField[];
+  search?: string;
+  status?: CalendarStatus;
+  /** Opens a record. */
+  onOpen: (id: string) => void;
+  /** Opens the record form with the slot's date; left out, no slot offers New. */
+  onNew?: (presets: SlotPresets) => void;
+  /** Today, for tests and previews; the member's clock otherwise. */
+  today?: Date;
+  /** The locale names, formats and the first day of the week come from; the member's by default. */
+  locale?: string;
+};
+
+type Focus = {day: DayKey; hour?: number};
+
+/** Date and time formats of one locale; the hour cycle (12 or 24 hours) is the locale's. */
+function formatsFor(locale: string) {
+  const format = (options: Intl.DateTimeFormatOptions) => {
+    const formatter = new Intl.DateTimeFormat(locale, options);
+    return (date: Date) => formatter.format(date);
+  };
+  const shortRange = new Intl.DateTimeFormat(locale, {day: 'numeric', month: 'short', year: 'numeric'});
+  return {
+    longDay: format({weekday: 'long', day: 'numeric', month: 'long'}),
+    fullDay: format({weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'}),
+    monthYear: format({month: 'long', year: 'numeric'}),
+    weekdayLong: format({weekday: 'long'}),
+    weekdayShort: format({weekday: 'short'}),
+    weekdayNarrow: format({weekday: 'narrow'}),
+    dayNumber: format({day: 'numeric'}),
+    time: format({hour: 'numeric', minute: '2-digit'}),
+    range: (start: Date, end: Date) => shortRange.formatRange(start, end),
+  };
+}
+
+/**
+ * The calendar view (#357): an object's records on the days of one of its
+ * date or date-time fields, in the member's time zone and locale. Month,
+ * week and day views on wider screens, an agenda with a day strip on
+ * phones. Only the shown days are fetched, through the record query
+ * language as the member. An entry moves by dragging it, or through its
+ * Move button and dialog, which keyboard and touch users get too; either
+ * saves an ordinary update with the record's version, so validation,
+ * field-level security, sharing and audit apply, and a refused move puts
+ * the entry back.
+ */
+export function RecordCalendar({client, object, fields, search, status = 'active', onOpen, onNew, today: givenToday, locale: givenLocale}: RecordCalendarProps) {
+  const locale = useMemo(() => givenLocale ?? memberLocale(), [givenLocale]);
+  const firstDay = useMemo(() => firstDayOfWeek(locale), [locale]);
+  const formats = useMemo(() => formatsFor(locale), [locale]);
+  const t = (key: Parameters<typeof message>[1], values?: Record<string, string | number>) => message(locale, key, values);
+  const compact = useResponsiveFormFactor() === 'compact';
+  const stored = useMemo(() => storedCalendar(object.apiName), [object.apiName]);
+  const [fieldName, setFieldName] = useState(() => fields.some(item => item.apiName === stored.field) ? stored.field : fields[0]?.apiName);
+  const field = fields.find(item => item.apiName === fieldName) ?? fields[0];
+  const [wideView, setWideView] = useState<WideView>(stored.view);
+  const view: CalendarView = compact ? 'agenda' : wideView;
+  const today = useMemo(() => startOfDay(givenToday ?? new Date()), [givenToday]);
+  const [anchor, setAnchor] = useState(today);
+  const range = useMemo(() => viewRange(view, anchor, firstDay), [view, anchor, firstDay]);
+  const [load, setLoad] = useState<Load>({status: 'loading'});
+  const [attempt, setAttempt] = useState(0);
+  const [moving, setMoving] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [announcement, setAnnouncement] = useState('');
+  const [moveDialog, setMoveDialog] = useState<CalendarEntry | null>(null);
+  const [dragging, setDragging] = useState<CalendarEntry | null>(null);
+  const [dropTarget, setDropTarget] = useState('');
+  const [focus, setFocus] = useState<Focus>({day: dayKey(today)});
+  const focusPending = useRef(false);
+  const gridRef = useRef<HTMLTableElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const titleId = `calendar-title-${object.keyPrefix}`;
+
+  const startKey = dayKey(range.start);
+  const endKey = dayKey(range.end);
+  useEffect(() => {
+    if (!field) return;
+    const controller = new AbortController();
+    setLoad({status: 'loading'});
+    (async () => {
+      const q = rangeQuery(object, field, range, {search, status});
+      const entries: CalendarEntry[] = [];
+      let cursor: string | undefined;
+      let truncated = false;
+      do {
+        const page = await client.query(q, {cursor, pageSize: CALENDAR_PAGE, includeArchived: status !== 'active'}, controller.signal);
+        for (const row of page.rows) {
+          const entry = entryFromRow(field, row);
+          if (entry) entries.push(entry);
+        }
+        cursor = page.nextCursor ?? undefined;
+        if (cursor && entries.length >= CALENDAR_MAX_ENTRIES) { truncated = true; break; }
+      } while (cursor);
+      if (!controller.signal.aborted) setLoad({status: 'ready', value: {entries, truncated}});
+    })().catch(reason => { if (!controller.signal.aborted) setLoad(failedLoad(reason)); });
+    return () => controller.abort();
+    // `range` is keyed by its first and last day.
+  }, [client, object, field, startKey, endKey, search, status, attempt]);
+
+  // The grid keeps one cell in the tab order: the focused day while it is shown, else today or the first day.
+  const shownKeys = useMemo(() => new Set(range.days.map(dayKey)), [range]);
+  const activeDay = shownKeys.has(focus.day) ? focus.day : shownKeys.has(dayKey(today)) ? dayKey(today) : view === 'month' ? dayKey(new Date(anchor.getFullYear(), anchor.getMonth(), 1)) : startKey;
+  const timed = field?.type === 'date_time' && (view === 'week' || view === 'day');
+  const activeHour = timed ? focus.hour ?? 9 : undefined;
+  useEffect(() => {
+    if (!focusPending.current) return;
+    focusPending.current = false;
+    gridRef.current?.querySelector<HTMLElement>(`[data-cell="${cellKey(activeDay, activeHour)}"]`)?.focus();
+  });
+  // The time grid opens at the working day.
+  useEffect(() => {
+    const row = scrollRef.current?.querySelector<HTMLElement>('[data-hour="7"]');
+    if (scrollRef.current && row) scrollRef.current.scrollTop = row.offsetTop - (scrollRef.current.querySelector('thead')?.offsetHeight ?? 0);
+  }, [timed, view, field?.apiName, load.status]);
+
+  if (!field) return null;
+
+  const editable = object.access.edit && canEditField(field);
+  const creatable = onNew !== undefined && object.access.create && canEditField(field);
+  const objects = object.pluralLabel.toLowerCase();
+  const entries = load.status === 'ready' ? load.value.entries : [];
+  const byDay = entriesByDay(entries);
+  const title = view === 'month' ? formats.monthYear(anchor) : view === 'day' ? formats.fullDay(anchor) : formats.range(range.start, addDays(range.end, -1));
+  const zone = zoneName();
+  const countText = (count: number) => plural(locale, 'entries', count);
+  const dayLabel = (day: Date, count: number, hour?: number) => {
+    const values = {day: formats.longDay(day), hour: hour === undefined ? '' : formatHour(hour), entries: countText(count)};
+    if (hour === undefined) return count ? t('dayWithEntries', values) : values.day;
+    return t(count ? 'dayAtHourWithEntries' : 'dayAtHour', values);
+  };
+  const moment = (entry: CalendarEntry) => entry.allDay ? formats.longDay(entry.at) : t('dayAt', {day: formats.longDay(entry.at), time: formats.time(entry.at)});
+  function formatHour(hour: number) { return formats.time(new Date(2000, 0, 1, hour)); }
+
+  const chooseField = (apiName: string) => { setFieldName(apiName); rememberCalendar(object.apiName, {field: apiName, view: wideView}); };
+  const chooseView = (next: WideView) => { setWideView(next); rememberCalendar(object.apiName, {field: field.apiName, view: next}); };
+  const go = (next: Date) => { setAnchor(startOfDay(next)); setFocus(current => ({...current, day: dayKey(next)})); };
+
+  const replace = (id: string, next: CalendarEntry) => setLoad(current => current.status !== 'ready' ? current : {status: 'ready', value: {...current.value, entries: current.value.entries.map(item => item.id === id ? next : item)}});
+
+  /** Saves a move; resolves to the problem, or an empty string when it saved. A drag shows the problem above the calendar; the dialog shows its own. */
+  const move = async (entry: CalendarEntry, value: string, fromDialog = false): Promise<string> => {
+    if (moving || value === entry.value) return '';
+    const optimistic = entryFromRow(field, {id: entry.id, name: entry.name, version: entry.version, [VALUE_KEY]: value});
+    if (!optimistic) return t('invalidDate');
+    setError('');
+    setMoving(entry.id);
+    replace(entry.id, optimistic);
+    try {
+      const saved = await client.updateRecord(object.apiName, entry.id, entry.version, {[field.apiName]: value});
+      const savedValue = saved.values[field.apiName];
+      const next = entryFromRow(field, {id: saved.id, name: saved.name, version: saved.version, [VALUE_KEY]: typeof savedValue === 'string' ? savedValue : value}) ?? optimistic;
+      replace(entry.id, next);
+      setAnnouncement(t('moved', {name: next.name, when: moment(next)}));
+      return '';
+    } catch (reason) {
+      replace(entry.id, entry);
+      const problem = moveProblem(locale, reason, entry.name, field.label);
+      if (!fromDialog) setError(problem);
+      return problem;
+    } finally {
+      setMoving(null);
+    }
+  };
+
+  const newAt = (day: Date, hour?: number) => {
+    if (!creatable) return;
+    const value = slotValue(field, day, hour);
+    onNew({[field.apiName]: {value, label: value}});
+  };
+
+  const onGridKey = (event: KeyboardEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement;
+    const cell = target.closest<HTMLElement>('[data-cell]');
+    const day = cell ? parseDayKey(cell.dataset.day ?? '') : undefined;
+    if (!cell || !day) return;
+    const hour = cell.dataset.hour ? Number(cell.dataset.hour) : undefined;
+    // Left and right follow the page: in a right-to-left page, left is the next day.
+    const forward = cell.closest('[dir]')?.getAttribute('dir') === 'rtl' ? -1 : 1;
+    let nextDay = day;
+    let nextHour = hour;
+    switch (event.key) {
+      case 'ArrowLeft': nextDay = addDays(day, -forward); break;
+      case 'ArrowRight': nextDay = addDays(day, forward); break;
+      case 'ArrowUp':
+        if (hour !== undefined) nextHour = Math.max(0, hour - 1);
+        else if (view === 'month') nextDay = addDays(day, -7);
+        else return;
+        break;
+      case 'ArrowDown':
+        if (hour !== undefined) nextHour = Math.min(23, hour + 1);
+        else if (view === 'month') nextDay = addDays(day, 7);
+        else return;
+        break;
+      case 'Home': nextDay = startOfWeek(day, firstDay); break;
+      case 'End': nextDay = addDays(startOfWeek(day, firstDay), 6); break;
+      case 'PageUp': nextDay = shiftAnchor(view, day, -1); break;
+      case 'PageDown': nextDay = shiftAnchor(view, day, 1); break;
+      case 'Enter':
+      case ' ':
+        if (target !== cell) return;
+        event.preventDefault();
+        newAt(day, hour);
+        return;
+      default: return;
+    }
+    event.preventDefault();
+    const key = dayKey(nextDay);
+    const changesMonth = view === 'month' && nextDay.getMonth() !== anchor.getMonth() && (event.key === 'PageUp' || event.key === 'PageDown');
+    if (!shownKeys.has(key) || changesMonth) setAnchor(nextDay);
+    setFocus({day: key, hour: nextHour});
+    focusPending.current = true;
+  };
+
+  /** Drop handlers for one cell; a drop saves the move, keeping the time unless the cell is an hour. */
+  const dropProps = (day: Date, hour?: number) => {
+    const key = cellKey(dayKey(day), hour);
+    return {
+      'data-drop': dragging && dropTarget === key ? 'true' : undefined,
+      onDragOver: (event: DragEvent) => { if (!dragging) return; event.preventDefault(); event.dataTransfer.dropEffect = 'move'; if (dropTarget !== key) setDropTarget(key); },
+      onDrop: (event: DragEvent) => {
+        event.preventDefault();
+        const entry = dragging;
+        setDragging(null);
+        setDropTarget('');
+        if (entry) void move(entry, movedValue(field, entry, day, hour));
+      },
+    };
+  };
+
+  const entryItem = (entry: CalendarEntry, active: boolean) => <li key={entry.id} className="record-calendar__entry" data-all-day={entry.allDay || undefined}
+    draggable={editable && moving === null && !compact} aria-busy={moving === entry.id || undefined} data-dragging={dragging?.id === entry.id || undefined}
+    onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', entry.id); setDragging(entry); }}
+    onDragEnd={() => { setDragging(null); setDropTarget(''); }}>
+    <button type="button" className="record-calendar__open" title={entry.name} tabIndex={active ? 0 : -1} onClick={() => onOpen(entry.id)}>
+      {!entry.allDay && <span className="record-calendar__time">{formats.time(entry.at)}</span>}
+      <span className="record-calendar__name" dir="auto">{entry.name}</span>
+    </button>
+    {editable && <IconButton className="record-calendar__move" variant="quiet" tabIndex={active ? 0 : -1} disabled={moving !== null} label={t('moveEntry', {name: entry.name})} icon={<ArrowsOutCardinal aria-hidden="true" />} onClick={() => setMoveDialog(entry)} />}
+  </li>;
+
+  const newButton = (day: Date, active: boolean, hour?: number) => creatable && <IconButton className="record-calendar__new" variant="quiet" tabIndex={active ? 0 : -1}
+    label={hour === undefined ? t('newOnDay', {object: object.label.toLowerCase(), day: formats.longDay(day)}) : t('newOnDayAtHour', {object: object.label.toLowerCase(), day: formats.longDay(day), hour: formatHour(hour)})}
+    icon={<Plus aria-hidden="true" />} onClick={() => newAt(day, hour)} />;
+
+  const cellProps = (day: Date, hour?: number) => {
+    const key = dayKey(day);
+    const active = key === activeDay && hour === activeHour;
+    return {
+      active,
+      props: {
+        role: 'gridcell',
+        tabIndex: active ? 0 : -1,
+        'data-cell': cellKey(key, hour),
+        'data-day': key,
+        'data-hour': hour,
+        'aria-current': key === dayKey(today) ? 'date' as const : undefined,
+        onFocus: () => { if (!active) setFocus({day: key, hour}); },
+        ...dropProps(day, hour),
+      },
+    };
+  };
+
+  const monthGrid = () => {
+    const weeks: Date[][] = [];
+    for (let index = 0; index < range.days.length; index += 7) weeks.push(range.days.slice(index, index + 7));
+    return <table ref={gridRef} className="record-calendar__grid record-calendar__grid--month" role="grid" aria-labelledby={titleId} onKeyDown={onGridKey}>
+      <thead><tr>{range.days.slice(0, 7).map(day => <th key={dayKey(day)} scope="col" role="columnheader"><abbr title={formats.weekdayLong(day)}>{formats.weekdayShort(day)}</abbr></th>)}</tr></thead>
+      <tbody>{weeks.map(week => <tr key={dayKey(week[0] ?? range.start)}>{week.map(day => {
+        const {active, props} = cellProps(day);
+        const list = byDay.get(dayKey(day)) ?? [];
+        const extra = list.length - MONTH_CELL_ENTRIES;
+        return <td key={dayKey(day)} {...props} className="record-calendar__cell" data-outside={day.getMonth() !== anchor.getMonth() || undefined}>
+          <div className="record-calendar__cell-head">
+            <span className="record-calendar__day-number" aria-hidden="true">{formats.dayNumber(day)}</span>
+            <span className="sr-only">{dayLabel(day, list.length)}</span>
+            {newButton(day, active)}
+          </div>
+          {list.length > 0 && <ul className="record-calendar__entries">{list.slice(0, extra > 0 ? MONTH_CELL_ENTRIES - 1 : MONTH_CELL_ENTRIES).map(entry => entryItem(entry, active))}</ul>}
+          {extra > 0 && <button type="button" className="record-calendar__more" tabIndex={active ? 0 : -1} aria-label={t('moreOnDay', {entries: countText(list.length), day: formats.longDay(day)})} onClick={() => { setWideView('day'); go(day); }}>{plural(locale, 'more', extra + 1)}</button>}
+        </td>;
+      })}</tr>)}</tbody>
+    </table>;
+  };
+
+  const timeGrid = () => {
+    const hours = timed ? Array.from({length: 24}, (_, hour) => hour) : [undefined];
+    return <div className="record-calendar__scroll" ref={scrollRef} data-timed={timed || undefined}>
+      <table ref={gridRef} className={`record-calendar__grid record-calendar__grid--${view}`} role="grid" aria-labelledby={titleId} onKeyDown={onGridKey}>
+        <thead><tr>
+          <th scope="col" className="record-calendar__corner"><span className="sr-only">{timed ? t('time') : t('dayColumn')}</span></th>
+          {range.days.map(day => <th key={dayKey(day)} scope="col" role="columnheader" aria-current={dayKey(day) === dayKey(today) ? 'date' : undefined}>
+            <span className="record-calendar__weekday">{formats.weekdayShort(day)}</span> <span className="record-calendar__column-date">{formats.dayNumber(day)}</span>
+          </th>)}
+        </tr></thead>
+        <tbody>{hours.map(hour => <tr key={hour ?? 'all'} data-hour={hour}>
+          <th scope="row" role="rowheader" className="record-calendar__hour">{hour === undefined ? t('allDay') : formatHour(hour)}</th>
+          {range.days.map(day => {
+            const {active, props} = cellProps(day, hour);
+            const list = (byDay.get(dayKey(day)) ?? []).filter(entry => hour === undefined || entry.at.getHours() === hour);
+            return <td key={dayKey(day)} {...props} className="record-calendar__cell record-calendar__slot">
+              <span className="sr-only">{dayLabel(day, list.length, hour)}</span>
+              {list.length > 0 && <ul className="record-calendar__entries">{list.map(entry => entryItem(entry, active))}</ul>}
+              {newButton(day, active, hour)}
+            </td>;
+          })}
+        </tr>)}</tbody>
+      </table>
+    </div>;
+  };
+
+  const agenda = () => {
+    const selected = shownKeys.has(focus.day) ? focus.day : activeDay;
+    const empty = load.status === 'ready' && entries.length === 0;
+    const days = range.days.filter(day => dayKey(day) === selected || (!empty && (byDay.get(dayKey(day))?.length ?? 0) > 0));
+    return <>
+      <div className="record-calendar__strip" role="group" aria-label={t('days')}>
+        {range.days.map(day => {
+          const key = dayKey(day);
+          const count = byDay.get(key)?.length ?? 0;
+          return <button key={key} type="button" className="record-calendar__strip-day" aria-pressed={key === selected} aria-current={key === dayKey(today) ? 'date' : undefined}
+            aria-label={dayLabel(day, count)}
+            onClick={() => { setFocus({day: key}); document.getElementById(`agenda-${object.keyPrefix}-${key}`)?.scrollIntoView?.({block: 'nearest'}); }}>
+            <span className="record-calendar__weekday" aria-hidden="true">{formats.weekdayNarrow(day)}</span>
+            <span className="record-calendar__column-date" aria-hidden="true">{formats.dayNumber(day)}</span>
+            {count > 0 && <span className="record-calendar__dot" aria-hidden="true" />}
+          </button>;
+        })}
+      </div>
+      {empty && <EmptyState title={t('emptyWeek', {objects})} description={emptyDescription()} />}
+      <div className="record-calendar__agenda">
+        {days.map(day => {
+          const key = dayKey(day);
+          const list = byDay.get(key) ?? [];
+          return <section key={key} id={`agenda-${object.keyPrefix}-${key}`} className="record-calendar__agenda-day" aria-labelledby={`agenda-${object.keyPrefix}-${key}-title`} data-selected={key === selected || undefined}>
+            <h3 id={`agenda-${object.keyPrefix}-${key}-title`}>{formats.longDay(day)}{key === dayKey(today) && <span className="record-calendar__today-tag">{t('todayTag')}</span>}</h3>
+            {list.length === 0 ? <p className="record-calendar__nothing">{t('nothing')}</p> : <ul className="record-calendar__entries">{list.map(entry => entryItem(entry, true))}</ul>}
+            {creatable && key === selected && <Button size="small" variant="secondary" onClick={() => newAt(day)}>{t('newThisDay', {object: object.label.toLowerCase()})}</Button>}
+          </section>;
+        })}
+      </div>
+    </>;
+  };
+
+  function emptyDescription() {
+    return creatable ? t('emptyCreate') : t('emptyRead', {objects: object.pluralLabel, field: field?.label.toLowerCase() ?? ''});
+  }
+
+  let body: ReactNode;
+  if (load.status === 'loading') body = <Skeleton label={t('loading', {objects, period: title})} lines={4} />;
+  else if (load.status === 'denied') body = <Alert variant="warning" title={t('deniedTitle')}>{t('denied', {objects})}</Alert>;
+  else if (load.status === 'local') body = <Alert variant="info" title={t('localTitle')}>{t('local')}</Alert>;
+  else if (load.status === 'unavailable') body = <div className="object-page__state"><Alert variant="danger" title={t('failedTitle')}>{t('failed')}</Alert><Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Button></div>;
+  else body = <>
+    {load.value.truncated && <Alert variant="warning" title={t('truncatedTitle', {count: CALENDAR_MAX_ENTRIES, objects})}>{t('truncated')}</Alert>}
+    {view !== 'agenda' && entries.length === 0 && <div className="record-calendar__empty" role="status"><p>{t(view === 'month' ? 'emptyMonth' : view === 'week' ? 'emptyWeek' : 'emptyDay', {objects})}</p><p>{emptyDescription()}</p></div>}
+    {view === 'month' ? monthGrid() : view === 'agenda' ? agenda() : timeGrid()}
+  </>;
+
+  const step = view === 'month' ? {previous: t('previousMonth'), next: t('nextMonth')} : view === 'day' ? {previous: t('previousDay'), next: t('nextDay')} : {previous: t('previousWeek'), next: t('nextWeek')};
+  return <section className="record-calendar" aria-label={t('region', {objects: object.pluralLabel, field: field.label.toLowerCase()})} data-view={view}>
+    <div className="record-calendar__toolbar">
+      <div className="record-calendar__nav">
+        <Button size="small" variant="secondary" onClick={() => go(today)}>{t('today')}</Button>
+        {/* The arrows point the way the page reads; CSS mirrors them right to left. */}
+        <IconButton className="record-calendar__step" label={step.previous} icon={<CaretLeft aria-hidden="true" />} onClick={() => go(shiftAnchor(view, anchor, -1))} />
+        <IconButton className="record-calendar__step" label={step.next} icon={<CaretRight aria-hidden="true" />} onClick={() => go(shiftAnchor(view, anchor, 1))} />
+        <h2 id={titleId} className="record-calendar__title" aria-live="polite">{title}</h2>
+      </div>
+      <div className="record-calendar__options">
+        {fields.length > 1 && <Select label={t('dateField')} value={field.apiName} onChange={event => chooseField(event.target.value)}>
+          {fields.map(item => <option key={item.apiName} value={item.apiName}>{item.label}</option>)}
+        </Select>}
+        {!compact && <div className="object-view-switch" role="group" aria-label={t('rangeGroup')}>
+          {(['month', 'week', 'day'] as const).map(item => <Button key={item} type="button" size="small" variant={view === item ? 'secondary' : 'quiet'} aria-pressed={view === item} onClick={() => chooseView(item)}>{t(item)}</Button>)}
+        </div>}
+      </div>
+    </div>
+    {field.type === 'date_time' && <p className="object-page__hint">{zone ? t('timeZone', {zone}) : t('timeZoneUnknown')}</p>}
+    {!editable && <p className="object-page__hint">{t('readOnly', {field: field.label})}</p>}
+    <div className="sr-only" aria-live="polite">{announcement}</div>
+    {error && <Alert variant="danger" title={error} />}
+    {body}
+    {moveDialog && <MoveDialog locale={locale} field={field} entry={moveDialog} onClose={() => setMoveDialog(null)} onMove={async value => {
+      const problem = await move(moveDialog, value, true);
+      if (!problem) setMoveDialog(null);
+      return problem;
+    }} />}
+  </section>;
+}
+
+/** The keyboard and touch way to move an entry: a date (and time) input, saved as one update. */
+function MoveDialog({locale, field, entry, onClose, onMove}: {locale: string; field: ObjectField; entry: CalendarEntry; onClose: () => void; onMove: (value: string) => Promise<string>}) {
+  const [text, setText] = useState(() => inputValue(field, entry));
+  const [problem, setProblem] = useState('');
+  const [saving, setSaving] = useState(false);
+  const zone = zoneName();
+  const submit = async () => {
+    const value = valueFromInput(field, text);
+    if (!value) { setProblem(message(locale, field.type === 'date' ? 'enterDate' : 'enterDateTime')); return; }
+    setSaving(true);
+    setProblem('');
+    const result = await onMove(value);
+    // The dialog closes on success, so only a refusal updates it.
+    if (result) { setProblem(result); setSaving(false); }
+  };
+  return <Modal title={message(locale, 'moveTitle', {name: entry.name})} onClose={onClose} busy={saving}>
+    <form className="object-form record-calendar__move-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
+      {problem && <Alert variant="danger" title={problem} />}
+      <TextField label={field.label} type={field.type === 'date' ? 'date' : 'datetime-local'} required value={text} onChange={event => setText(event.target.value)}
+        description={field.type === 'date_time' && zone ? message(locale, 'inputZone', {zone}) : undefined} />
+      <div className="object-page__actions">
+        <Button type="submit" loading={saving}>{message(locale, 'move')}</Button>
+        <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>{message(locale, 'cancel')}</Button>
+      </div>
+    </form>
+  </Modal>;
+}
+
+const cellKey = (day: DayKey, hour?: number) => hour === undefined ? day : `${day}|${hour}`;
+
+function zoneName(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function failedLoad(error: unknown): Load {
+  if (error instanceof ObjectsApiError && error.localUnavailable) return {status: 'local'};
+  if (error instanceof ObjectsApiError && (error.reason === 'denied' || error.reason === 'missing')) return {status: 'denied'};
+  return {status: 'unavailable'};
+}
+
+/** The API's reason a move was refused, in the member's words; validation details are the API's own. */
+export function moveProblem(locale: string, reason: unknown, name: string, fieldLabel: string): string {
+  if (reason instanceof ObjectsApiError) {
+    if (reason.reason === 'conflict') return message(locale, 'conflict', {name});
+    if (reason.reason === 'invalid') return reason.issues.map(issue => issue.detail).filter(Boolean).join(' ') || message(locale, 'needsValues', {name, field: fieldLabel.toLowerCase()});
+    if (reason.reason === 'denied') return message(locale, 'moveDenied', {name});
+  }
+  return reason instanceof Error && reason.message ? message(locale, 'moveFailedDetail', {name, detail: reason.message}) : message(locale, 'moveFailed', {name});
+}
+
+const calendarKey = (apiName: string) => `limiara.objects.calendar.${apiName}`;
+
+/** The field and range a member last chose for an object's calendar on this device; a convenience, so a storage failure means the defaults. */
+function storedCalendar(apiName: string): {field?: string; view: WideView} {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(calendarKey(apiName)) ?? '{}');
+    const record = typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : {};
+    const view = record.view === 'week' || record.view === 'day' ? record.view : 'month';
+    return {field: typeof record.field === 'string' ? record.field : undefined, view};
+  } catch {
+    return {view: 'month'};
+  }
+}
+
+function rememberCalendar(apiName: string, choice: {field: string; view: WideView}) {
+  try {
+    window.localStorage.setItem(calendarKey(apiName), JSON.stringify(choice));
+  } catch {
+    // Not remembered: the choice still holds until the page changes.
+  }
+}

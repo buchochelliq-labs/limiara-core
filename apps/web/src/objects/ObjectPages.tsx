@@ -7,6 +7,8 @@ import {HistoryPanel} from './HistoryPanel';
 import {ActivityTimeline} from './ActivityTimeline';
 import {pathFieldOf, RecordPath} from './RecordPath';
 import {boardFieldOf, RecordBoard} from './RecordBoard';
+import {RecordCalendar} from './RecordCalendar';
+import {calendarFieldsOf} from './calendarRange';
 import {BlockedDraft, CancelChoice, CreateDraftChooser, DraftMessages, DraftStatus, formatDraftTime, RestorePrompt} from '../drafts/components';
 import {changedFields} from '../drafts/model';
 import {createDraftsFor, editDraftFor, useDraftList} from '../drafts/lists';
@@ -94,24 +96,28 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
   const [page, setPage] = useState<Load<RecordPage>>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState('');
-  const [creating, setCreating] = useState(false);
+  // The New form, with the values a calendar slot starts it with.
+  const [creating, setCreating] = useState<false | {presets?: Presets}>(false);
   const object = objectLoad.status === 'ready' ? objectLoad.value : undefined;
-  // Table or board (ADR 0037 §3), remembered per object on this device.
+  // Table, board (ADR 0037 §3) or calendar (#357), remembered per object on this device.
   const boardField = object ? boardFieldOf(object) : undefined;
-  const [view, setView] = useState<'table' | 'board'>(() => storedView(apiName));
+  const calendarFields = useMemo(() => object ? calendarFieldsOf(object) : [], [object]);
+  const [view, setView] = useState<ObjectView>(() => storedView(apiName));
   useEffect(() => setView(storedView(apiName)), [apiName]);
   const showBoard = view === 'board' && boardField !== undefined && !bin;
-  const chooseView = (next: 'table' | 'board') => { setView(next); rememberView(apiName, next); };
+  const showCalendar = view === 'calendar' && calendarFields.length > 0 && !bin;
+  const showTable = !showBoard && !showCalendar;
+  const chooseView = (next: ObjectView) => { setView(next); rememberView(apiName, next); };
 
   useEffect(() => {
-    if (!object || showBoard) return;
+    if (!object || !showTable) return;
     const controller = new AbortController();
     setPage({status: 'loading'});
     client.listRecords(object.apiName, {search: submitted || undefined, status: bin ? 'deleted' : shown === 'active' ? undefined : shown, sort: 'name', direction: 'asc', cursor, limit: 50}, controller.signal)
       .then(value => { if (!controller.signal.aborted) setPage({status: 'ready', value}); })
       .catch(error => { if (!controller.signal.aborted) setPage(failed(error)); });
     return () => controller.abort();
-  }, [client, object, submitted, bin, shown, cursor, attempt, showBoard]);
+  }, [client, object, submitted, bin, shown, cursor, attempt, showTable]);
 
   useEffect(() => { if (object) document.title = `${object.pluralLabel} - Limiara`; }, [object]);
 
@@ -134,9 +140,9 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
 
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={bin ? `${object.pluralLabel} recycle bin` : object.pluralLabel} headingRef={headingRef}>
-      {object.access.create && !bin && <Button aria-haspopup="dialog" onClick={() => setCreating(true)}>New {object.label.toLowerCase()}</Button>}
+      {object.access.create && !bin && <Button aria-haspopup="dialog" onClick={() => setCreating({})}>New {object.label.toLowerCase()}</Button>}
     </PageHeader>
-    {creating && <RecordModal client={client} object={object} onNavigate={onNavigate} onClose={() => setCreating(false)} onSaved={(saved, next) => {
+    {creating && <RecordModal client={client} object={object} presets={creating.presets} onNavigate={onNavigate} onClose={() => setCreating(false)} onSaved={(saved, next) => {
       if (next === 'close') onNavigate(recordRoute(object.apiName, saved.id));
       else setAttempt(value => value + 1);
     }} />}
@@ -151,13 +157,15 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
         <option value="all">All records</option>
       </Select>}
       {object.access.delete && <Button type="button" variant="quiet" aria-pressed={bin} onClick={() => { setCursor(undefined); setBin(value => !value); }}>{bin ? 'Back to records' : 'Recycle bin'}</Button>}
-      {boardField && !bin && <div className="object-view-switch" role="group" aria-label="View">
-        <Button type="button" size="small" variant={showBoard ? 'quiet' : 'secondary'} aria-pressed={!showBoard} onClick={() => chooseView('table')}>Table</Button>
-        <Button type="button" size="small" variant={showBoard ? 'secondary' : 'quiet'} aria-pressed={showBoard} onClick={() => chooseView('board')}>Board</Button>
+      {(boardField || calendarFields.length > 0) && !bin && <div className="object-view-switch" role="group" aria-label="View">
+        <Button type="button" size="small" variant={showTable ? 'secondary' : 'quiet'} aria-pressed={showTable} onClick={() => chooseView('table')}>Table</Button>
+        {boardField && <Button type="button" size="small" variant={showBoard ? 'secondary' : 'quiet'} aria-pressed={showBoard} onClick={() => chooseView('board')}>Board</Button>}
+        {calendarFields.length > 0 && <Button type="button" size="small" variant={showCalendar ? 'secondary' : 'quiet'} aria-pressed={showCalendar} onClick={() => chooseView('calendar')}>Calendar</Button>}
       </div>}
     </form>
     {showBoard && boardField && <RecordBoard key={`${submitted}|${shown}|${attempt}`} client={client} object={object} field={boardField} search={submitted} status={shown} onOpen={record => onNavigate(recordRoute(object.apiName, record.id))} />}
-    {!showBoard && <>
+    {showCalendar && <RecordCalendar key={`${submitted}|${shown}|${attempt}`} client={client} object={object} fields={calendarFields} search={submitted} status={shown} onOpen={id => onNavigate(recordRoute(object.apiName, id))} onNew={presets => setCreating({presets})} />}
+    {showTable && <>
     {page.status !== 'ready' && <LoadState load={page} noun="record list" onRetry={() => setAttempt(value => value + 1)} />}
     {bin && <RecycleBinNotice />}
     {page.status === 'ready' && page.value.records.length === 0 && <EmptyState title={bin ? 'The recycle bin is empty' : submitted ? 'No matching records' : shown === 'archived' ? `No archived ${object.pluralLabel.toLowerCase()}` : `No ${object.pluralLabel.toLowerCase()} yet`} description={bin ? 'Deleted records appear here until they are restored or purged.' : submitted ? 'Try a different search.' : shown === 'archived' ? 'Archived records appear here. They stay readable but leave lists and search.' : object.access.create ? `Create the first ${object.label.toLowerCase()} to get started.` : 'Records you can see will appear here.'} />}
@@ -183,16 +191,19 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
 
 const viewKey = (apiName: string) => `limiara.objects.view.${apiName}`;
 
+type ObjectView = 'table' | 'board' | 'calendar';
+
 /** The view a member last chose for an object on this device; a convenience, so any storage failure means the table. */
-function storedView(apiName: string): 'table' | 'board' {
+function storedView(apiName: string): ObjectView {
   try {
-    return window.localStorage.getItem(viewKey(apiName)) === 'board' ? 'board' : 'table';
+    const stored = window.localStorage.getItem(viewKey(apiName));
+    return stored === 'board' || stored === 'calendar' ? stored : 'table';
   } catch {
     return 'table';
   }
 }
 
-function rememberView(apiName: string, view: 'table' | 'board') {
+function rememberView(apiName: string, view: ObjectView) {
   try {
     window.localStorage.setItem(viewKey(apiName), view);
   } catch {
