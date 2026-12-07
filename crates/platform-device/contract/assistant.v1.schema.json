@@ -287,7 +287,8 @@
       "enum": [
         "text", "long_text", "email", "phone", "url", "number", "currency",
         "percent", "boolean", "date", "date_time", "picklist", "multi_picklist",
-        "lookup", "formula", "master_detail", "rollup", "related_to", "text_list"
+        "lookup", "formula", "master_detail", "rollup", "related_to", "text_list",
+        "address"
       ]
     },
     "QuickActionKind": { "enum": ["update", "create"] },

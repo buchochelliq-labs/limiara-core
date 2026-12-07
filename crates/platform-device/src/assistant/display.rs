@@ -106,6 +106,8 @@ pub(crate) fn display(
                 .join(", "),
             None => text_of(value),
         },
+        // The address on one line (ADR 0041).
+        FieldType::Address if value.is_object() => platform_objects::address::text(value),
         FieldType::MultiPicklist => match value.as_array() {
             Some(values) => values
                 .iter()
@@ -156,6 +158,20 @@ mod tests {
             scale: None,
             formula_type: None,
         }
+    }
+
+    #[test]
+    fn an_address_reads_as_one_line() {
+        let none = serde_json::Map::new();
+        assert_eq!(
+            display(
+                &field(FieldType::Address),
+                &json!({"line1": "1 Rue de Rivoli", "locality": "Paris", "postcode": "75001",
+                        "country": "FR", "latitude": 48.86, "longitude": 2.34}),
+                &none
+            ),
+            "1 Rue de Rivoli, Paris 75001, FR"
+        );
     }
 
     #[test]

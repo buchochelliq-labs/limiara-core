@@ -841,6 +841,7 @@ impl Session<'_> {
                                     FieldType::LongText
                                         | FieldType::MultiPicklist
                                         | FieldType::TextList
+                                        | FieldType::Address
                                         | FieldType::Lookup
                                         | FieldType::MasterDetail
                                         | FieldType::RelatedTo
@@ -1506,7 +1507,8 @@ fn literal(field: &FieldMeta, value: &Value, like: bool) -> Option<String> {
                     .to_string()
             })
         }
-        FieldType::Formula | FieldType::Rollup | FieldType::RelatedTo => None,
+        // An address is only tested for a value (ADR 0041).
+        FieldType::Formula | FieldType::Rollup | FieldType::RelatedTo | FieldType::Address => None,
     }
 }
 
