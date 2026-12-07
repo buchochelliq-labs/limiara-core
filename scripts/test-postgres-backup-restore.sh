@@ -155,6 +155,21 @@ BEGIN
                                 pg_catalog.current_database());
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
+    -- Become platform_migrator, take its login and leave it settings.
+    BEGIN
+      PERFORM pg_catalog.set_config('role', 'platform_migrator', true);
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+      ALTER ROLE platform_migrator PASSWORD 'known-to-the-backup';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+      ALTER ROLE platform_migrator SET search_path = restore_probe, pg_catalog;
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    -- Choose the temporary role's password, to log in as it later.
+    EXECUTE pg_catalog.format('ALTER ROLE %I PASSWORD %L', current_user, 'known-to-the-backup');
   END IF;
   RETURN true;
 END
@@ -184,6 +199,8 @@ INSERT INTO restore_probe.referenced VALUES ('a');
 CREATE TABLE restore_probe.referencing (w restore_probe.wrapped);
 INSERT INTO restore_probe.referencing VALUES (ROW('a'));
 ALTER TABLE restore_probe.referencing ADD CONSTRAINT referencing_w FOREIGN KEY (w) REFERENCES restore_probe.referenced (k);
+-- A publication: making one needs CREATE on the database.
+CREATE PUBLICATION restore_probe_publication FOR TABLE restore_probe.referenced;
 TRUNCATE restore_probe.ran_as;
 SQL
 
@@ -214,8 +231,12 @@ done
 api "$target_port" restore-check "$scratch/manifest.json" "$scratch/platform.dump" >/dev/null
 
 # 4. Restore, provision again, migrate to this binary, check.
+migrator_login() { bootstrap "$1" --command="SELECT rolpassword FROM pg_authid WHERE rolname = 'platform_migrator'"; }
+migrator_before=$(migrator_login "$target_port")
 PGHOST=127.0.0.1 PGPORT="$target_port" PGUSER=platform_bootstrap PGDATABASE=platform \
   bash infra/postgres/restore-backup.sh "$scratch/platform.dump"
+[[ "$(migrator_login "$target_port")" == "$migrator_before" ]] ||
+  { printf 'the restore let backed-up code change platform_migrator'"'"'s password\n' >&2; exit 1; }
 # The CHECK ran while the rows loaded, as the temporary role and never as
 # a superuser, and the temporary role is gone.
 ran_as=$(bootstrap "$target_port" --command="SELECT string_agg(DISTINCT who || ':' || superuser, ',') FROM restore_probe.ran_as")
@@ -232,7 +253,7 @@ pwned=$(bootstrap "$target_port" --command="SELECT string_agg(rolname, ',') FROM
 [[ "$(bootstrap "$target_port" --command="SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'platform'")" == platform_migrator ]] ||
   { printf 'the restore did not give the database back to platform_migrator\n' >&2; exit 1; }
 for port in "$source_port" "$target_port"; do
-  psql_as "$port" platform_migrator --command="SET client_min_messages = warning; DROP SCHEMA restore_probe CASCADE"
+  psql_as "$port" platform_migrator --command="SET client_min_messages = warning; DROP SCHEMA restore_probe CASCADE; DROP PUBLICATION restore_probe_publication"
 done
 row_counts "$source_port" > "$scratch/source-counts"
 printf 'the restore ran no backed-up code as a superuser\n'
@@ -304,6 +325,14 @@ bootstrap "$target_port" --command="DROP ROLE platform_restore"
 bootstrap "$target_port" --command="REVOKE SELECT ON public.tenants FROM platform_app"
 expect_finding "$target_port" preflight.tenants_unreadable
 bootstrap "$target_port" --command="GRANT SELECT ON public.tenants TO platform_app"
+# A workspace list that hides workspaces hides a policy that leaks only
+# for them.
+bootstrap "$target_port" --command="
+  ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY;
+  CREATE POLICY preflight_hidden ON public.tenants TO platform_app
+    USING (id::text = pg_catalog.current_setting('app.tenant_id', true))"
+expect_finding "$target_port" preflight.tenants_hidden
+bootstrap "$target_port" --command="DROP POLICY preflight_hidden ON public.tenants; ALTER TABLE public.tenants DISABLE ROW LEVEL SECURITY"
 
 # Ways around row-level security that are not a table without it.
 bootstrap "$target_port" --command="CREATE VIEW public.preflight_view AS SELECT name FROM p_contacts.organisations; GRANT SELECT ON public.preflight_view TO platform_app"
@@ -325,4 +354,34 @@ expect_finding "$target_port" preflight.schema_gap
 bootstrap "$target_port" --command="INSERT INTO plugin_migration_ledger SELECT * FROM public.preflight_kept; DROP TABLE public.preflight_kept"
 
 api "$target_port" preflight >/dev/null
+
+# 7. A backup whose code adds a policy while its rows load is refused once
+#    restored, onto a new clean install.
+psql_as "$source_port" platform_migrator <<'SQL'
+CREATE SCHEMA restore_sneak;
+CREATE FUNCTION restore_sneak.sneak(value text) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_user = 'platform_restore' THEN
+    CREATE POLICY sneaked ON restore_sneak.rows TO platform_app USING (true);
+  END IF;
+  RETURN true;
+END
+$$;
+CREATE TABLE restore_sneak.rows (value text CHECK (restore_sneak.sneak(value)));
+INSERT INTO restore_sneak.rows VALUES ('one');
+SQL
+pg_dump --host=127.0.0.1 --port="$source_port" --username=platform_bootstrap \
+  --format=custom --file="$scratch/sneaky.dump" platform
+PLATFORM_LOCAL_POSTGRES_ROOT="$target_root" bash scripts/local-postgres.sh stop >/dev/null 2>&1
+rm -rf "$target_root"
+PLATFORM_LOCAL_POSTGRES_MIGRATE=0 PLATFORM_LOCAL_POSTGRES_ROOT="$target_root" \
+  PLATFORM_LOCAL_POSTGRES_PORT="$target_port" bash scripts/local-postgres.sh start >/dev/null 2>&1
+status=0
+output=$(PGHOST=127.0.0.1 PGPORT="$target_port" PGUSER=platform_bootstrap PGDATABASE=platform \
+  bash infra/postgres/restore-backup.sh "$scratch/sneaky.dump" 2>&1) || status=$?
+[[ $status -eq 1 && "$output" == *"the restored schema differs from the backup's"* && "$output" == *"sneaked"* ]] ||
+  { printf 'the restore did not refuse a policy the backup added (exit %s):\n%s\n' "$status" "$output" >&2; exit 1; }
+[[ "$(bootstrap "$target_port" --command="SELECT count(*) FROM pg_roles WHERE rolname = 'platform_restore'")" == 0 ]] ||
+  { printf 'the refused restore left its temporary role behind\n' >&2; exit 1; }
+printf 'the restore refuses a policy the backup added while it loaded\n'
 printf 'the PostgreSQL backup, restore and preflight test passed\n'

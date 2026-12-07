@@ -586,6 +586,24 @@ async fn isolation_findings(
     findings: &mut Vec<Finding>,
 ) -> Result<usize, sqlx::Error> {
     let tenants: Vec<Uuid> = if readable(pool, "public.tenants").await? {
+        // Row-level security on the workspace list would hide workspaces
+        // from the probe, and a policy can leak only for a hidden one.
+        let hidden: bool = sqlx::query_scalar(
+            "SELECT relation.relrowsecurity \
+                    OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy AS policy \
+                               WHERE policy.polrelid OPERATOR(pg_catalog.=) relation.oid) \
+             FROM pg_catalog.pg_class AS relation \
+             WHERE relation.oid OPERATOR(pg_catalog.=) 'public.tenants'::pg_catalog.regclass",
+        )
+        .fetch_one(pool)
+        .await?;
+        if hidden {
+            findings.push(Finding::new(
+                "preflight.tenants_hidden",
+                "public.tenants has row-level security or policies, so the probe may not see \
+                 every workspace; it has none on a provisioned server",
+            ));
+        }
         sqlx::query_scalar("SELECT id FROM public.tenants ORDER BY id LIMIT $1")
             .bind(PROBED_TENANTS)
             .fetch_all(pool)
@@ -695,11 +713,24 @@ async fn isolation_findings(
     Ok(tenants.len())
 }
 
-/// The plugin ids a table's policies name: each quoted literal shaped like
-/// one (`platform.contacts`), other than the platform's own settings.
+/// The plugin ids a table's policies name: each quoted literal, or element
+/// of an array literal (`'{a.b,c.d}'`), shaped like one
+/// (`platform.contacts`), other than the platform's own settings.
 pub fn plugin_ids_in(policies: &str) -> BTreeSet<String> {
     string_literals(policies)
         .into_iter()
+        .flat_map(|literal| {
+            match literal
+                .strip_prefix('{')
+                .and_then(|inner| inner.strip_suffix('}'))
+            {
+                Some(elements) => elements
+                    .split(',')
+                    .map(|element| element.trim().trim_matches('"').to_owned())
+                    .collect(),
+                None => vec![literal],
+            }
+        })
         .filter(|literal| {
             !literal.starts_with("app.")
                 && literal.contains('.')
@@ -1007,6 +1038,12 @@ mod tests {
             vec!["acme.sales-pro".to_owned(), "platform.contacts".to_owned()]
         );
         assert!(plugin_ids_in("").is_empty());
+        // An array literal names each of its elements.
+        let array = "(current_setting('app.plugin_id'::text, true) = ANY ('{acme.braced,\"acme.quoted\"}'::text[]))";
+        assert_eq!(
+            plugin_ids_in(array).into_iter().collect::<Vec<_>>(),
+            vec!["acme.braced".to_owned(), "acme.quoted".to_owned()]
+        );
         // A quote in a quoted column name, or written twice inside an
         // earlier literal, does not shift which pieces are literals.
         let escaped = "(\"it's\" <> 'it''s') OR (current_setting('app.plugin_id'::text, true) = 'acme.sales'::text)";

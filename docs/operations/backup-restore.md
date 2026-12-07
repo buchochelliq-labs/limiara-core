@@ -71,9 +71,11 @@ that:
   with a workspace that does not exist, and another workspace's row, or a
   row of none, with each of the first 50 workspaces (`tenants_probed` in
   the report). If `platform_app` cannot read the workspace list, that is a
-  finding (`preflight.tenants_unreadable`). Each is
-  tried with no plugin set and as each plugin whose id the table's policies
-  name. Only whether such a row exists is read, never a row. A table that
+  finding (`preflight.tenants_unreadable`), and so is row-level security
+  or a policy on it, which could hide a workspace from the probe
+  (`preflight.tenants_hidden`). Each is tried with no plugin set and as
+  each plugin whose id the table's policies name, in a quoted literal or
+  an array literal. Only whether such a row exists is read, never a row. A table that
   cannot be probed is a finding of its own (`preflight.probe_failed`).
 
 The probe finds a policy that lets rows through. It cannot prove there is
@@ -165,42 +167,59 @@ write-ahead log, not only to when a dump was taken.
      infra/postgres/restore-backup.sh platform.dump
    ```
 
-   No code the backup holds runs as a superuser. A plugin migration runs as
-   `platform_migrator` and can leave functions behind that a restore runs:
-   loading a row runs a `CHECK` constraint, a domain's check or a generated
-   column; creating an aggregate or a partition can run a domain's check;
-   adding a foreign key can run a cast. Restored by a superuser, any of
-   them would run as one. So the superuser restores nothing itself:
+   No code the backup holds runs as a superuser or as
+   `platform_migrator`. A plugin migration runs as `platform_migrator` and
+   can leave functions behind that a restore runs: loading a row runs a
+   `CHECK` constraint, a domain's check or a generated column; creating an
+   aggregate or a partition can run a domain's check; adding a foreign key
+   can run a cast. Restored by a superuser, any of them would run as one;
+   restored as `platform_migrator`, they could take its login. So the
+   superuser restores nothing itself:
 
    1. It creates a temporary role, `platform_restore`. The role is not a
-      superuser, bypasses row-level security so it can load every
-      workspace's rows, and is a member of `platform_migrator` so it may
-      create and own its objects: code the backup runs gets no right that
-      `platform_migrator` does not already have. It expires after
-      `RESTORE_HOURS` (12) hours, in case the cleanup cannot run. Its
-      password is random, and never reaches a command line or the server's
-      statement log.
+      superuser and not a member of `platform_migrator`. It bypasses
+      row-level security so it can load every workspace's rows. It expires
+      after `RESTORE_HOURS` (12) hours, in case the cleanup cannot run.
    2. It gives the database to itself for the duration, with `CREATE` for
       `platform_restore`, so backed-up code cannot change the database's
-      settings (its `search_path`, say) for the superuser sessions that
-      follow. The database must have no settings of its own to start with,
+      settings for the superuser sessions that follow. What provisioning
+      made `platform_migrator` own there, the `public` schema, is
+      `platform_restore`'s until the end. Neither the database
+      nor `platform_migrator`, `platform_app` or `platform_worker` may have
+      settings of their own (`ALTER DATABASE/ROLE ... SET`) to start with,
       and the restore fails if any appear.
-   3. `platform_restore`, logged in as itself, restores the objects, then
+   3. `platform_restore` applies the backup's default privileges for
+      `platform_migrator` first, while the database holds nothing of the
+      backup's and nothing can run. For this step alone it is a member of
+      `platform_migrator` without `SET`: it has its privileges, cannot act
+      as it and cannot change its password.
+   4. `platform_restore`, logged in as itself, restores the objects, then
       the rows, then the indexes, constraints, triggers and policies, each
-      step in one transaction. A role that only switched to it with
-      `SET ROLE` could switch back.
-   4. Whatever happened, the superuser drops `platform_restore`, after
-      giving what it owns to `platform_migrator`, and gives the database
-      back to `platform_migrator`. Its own sessions take their
+      step in one transaction and with `--no-owner`, so it owns all of
+      them and code the backup runs gets its rights only. It may log in
+      only while a step runs, each time with a new random password that
+      never reaches a command line or the server's statement log, so code
+      that changes its password gains nothing. A role that only switched
+      to it with `SET ROLE` could switch back.
+   5. Whatever happened, the superuser gives what `platform_restore` owns
+      to `platform_migrator`, drops the role and gives the database back
+      to `platform_migrator`. Its own sessions take their role,
       `search_path` and other settings from the client, not the database.
+   6. It compares the restored schema with the backup's: the objects, the
+      privileges, the policies and row-level security. Code the backup ran
+      while it loaded could have added a policy or a grant to a table it
+      owned; if anything differs, the restore fails and names it.
 
    It restores only what `platform_migrator` owns, the `pgcrypto`
    extension and casts. The extension guard, the roles and anything else a
    superuser owns come from provisioning, never from the backup; the
-   script says how many entries it left out. The temporary role needs a
-   way to log in: allow it in `pg_hba.conf` from where the script runs, as
-   the platform's roles are. If a step fails, the database is partly
-   restored: drop it, provision a new one, and start again.
+   script says how many entries it left out. The dump's own statements run
+   as written, so restore only a dump this platform's backup made, checked
+   with `restore-check` against its manifest, kept where only operators
+   can change it. The temporary role needs a way to log in: allow it in
+   `pg_hba.conf` only from where the script runs, ideally the local
+   socket. If a step fails, the database is partly restored: drop it,
+   provision a new one, and start again.
 4. Provision the roles again. This sets the new passwords and the core
    grants over the restored objects.
 5. Run the migrations as `platform_migrator`. In Compose, that is
@@ -221,8 +240,11 @@ disposable clusters, using `scripts/local-postgres.sh`. It then checks that:
   as a superuser: a `CHECK` while the rows load, a `CHECK` pg_dump adds
   after them, an aggregate's initial value and a partition bound checked by
   a domain, and a cast a foreign key's check calls; that the same code
-  could not change the database's settings; and that the temporary role
-  is gone and the database is `platform_migrator`'s again;
+  could not change the database's settings, act as `platform_migrator`,
+  change its password or give it settings, and that changing the
+  temporary role's own password did not stop the restore; that a
+  publication restores; and that the temporary role is gone and the
+  database is `platform_migrator`'s again;
 - every table holds the same rows as the source, and the schema, owners,
   privileges and policies are the source's;
 - the tenant-isolation harness and the Contacts PostgreSQL tests pass;
@@ -233,8 +255,10 @@ disposable clusters, using `scripts/local-postgres.sh`. It then checks that:
   policy that leaks only as a plugin, only for a real workspace or only
   rows of no workspace, a view, a column privilege on a table without
   row-level security, a role membership, a function that runs as a
-  superuser, a leftover `platform_restore` and an unreadable workspace
-  list.
+  superuser, a leftover `platform_restore`, an unreadable workspace list
+  and one with row-level security;
+- a backup whose code adds a policy while its rows load is refused once
+  restored, and leaves no temporary role.
 
 ## SQLite
 
