@@ -30,6 +30,39 @@ and exits before the migration owner applies SQL. It never blanket-grants over
 existing plugin objects, so deliberate plugin table and function ACLs survive
 credential rotation.
 
+## What a plugin migration may not do
+
+Only the platform's own migrations may create, alter or drop PostgreSQL
+extensions, so a plugin can never install database code. The core's first
+migration creates `pgcrypto`. The runner refuses a plugin migration in two
+steps, and applies nothing of it when either refuses:
+
+1. Before applying it, the runner reads the file with
+   `infra/postgres/check-plugin-migration.awk` and refuses it with
+   `plugin_migration_refused`, naming each line, when it holds any of these:
+   - a `CREATE EXTENSION`, `ALTER EXTENSION` or `DROP EXTENSION` statement;
+   - transaction control: `BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`,
+     `ABORT`, `SAVEPOINT`, `RELEASE` or `PREPARE TRANSACTION`. Each
+     migration is applied in one transaction with its ledger row, so a
+     statement that ended that transaction would commit part of it;
+   - a psql meta-command, which is a backslash outside a string.
+
+   The check reads SQL tokens, so it ignores letter case, spacing, line
+   breaks and comments. It does not match words inside comments, quoted
+   strings or quoted identifiers. It does read the bodies of functions and
+   `DO` blocks, so an extension statement in one is refused too.
+2. Inside the migration's transaction, the runner compares the installed
+   extensions before and after: their names, versions, configuration
+   tables and member objects. If anything changed, it raises
+   `plugin_migration_refused` and the transaction rolls back. This also
+   covers statements built at run time, which the file check cannot read.
+
+`bash scripts/check-plugin-migrations.sh` runs the same file check over
+every plugin migration in the checkout. CI runs it from
+`scripts/test-plugin-migration-check.sh`, which also tests the check against
+its fixtures with the system's awk and with BusyBox's. BusyBox's awk is the
+one the migration image runs.
+
 ## Tenant-RLS assurance rollout
 
 Core migration `0009_tenant_rls_assurance.sql` requires `platform_worker` to

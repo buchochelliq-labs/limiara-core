@@ -11,6 +11,10 @@ export LC_ALL=C
 workspace="${PLATFORM_MIGRATIONS_ROOT:-/workspace}"
 enabled_plugins="${PLATFORM_ENABLED_PLUGINS-contacts}"
 ledger_tenant="00000000-0000-0000-0000-000000000000"
+# The extension check ships with this script, never with the migrations it
+# reads, so a migrations root cannot bring its own.
+script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+extension_check="$script_directory/check-plugin-migration.awk"
 
 fail() {
   printf 'migration error: %s\n' "$*" >&2
@@ -20,6 +24,11 @@ fail() {
 sql() {
   psql --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align "$@"
 }
+
+# The installed extensions: each one's name, version, configuration tables
+# and member objects, and its oid, so a dropped and re-created extension
+# reads as changed too.
+extensions_fingerprint_sql="SELECT md5(coalesce(string_agg(format('%s:%s:%s:%s:%s', e.oid, e.extname, e.extversion, e.extconfig, (SELECT count(*) FROM pg_catalog.pg_depend d WHERE d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.refobjid = e.oid AND d.deptype = 'e')), ',' ORDER BY e.extname), '')) FROM pg_catalog.pg_extension e"
 
 apply_migration() {
   plugin_id=$1
@@ -48,14 +57,37 @@ apply_migration() {
     fail "checksum drift for $plugin_id/$migration_id (recorded $recorded_checksum, found $checksum); restore the applied migration and add a new file"
   fi
 
+  # Only the platform's own migrations may create, alter or drop extensions,
+  # so a plugin can never install database code (#337). The file is read
+  # first, and may hold no extension statement, no transaction control and
+  # no psql meta-command (check-plugin-migration.awk); the transaction then
+  # refuses any change to the installed extensions, which also covers
+  # statements built at run time.
+  extension_guard="SELECT 1"
+  if [ "$plugin_id" != platform.core ]; then
+    if ! refused=$(awk -f "$extension_check" "$migration_file"); then
+      [ -n "$refused" ] || fail "could not check $plugin_id/$migration_id for extension statements"
+      fail "plugin_migration_refused: $plugin_id/$migration_id holds statements a plugin migration may not:
+$refused"
+    fi
+    fingerprint=$(sql --command="$extensions_fingerprint_sql")
+    case "$fingerprint" in
+      *[!0-9a-f]*|'') fail "could not read the installed extensions before $plugin_id/$migration_id" ;;
+    esac
+    extension_guard="DO \$guard\$ BEGIN IF ($extensions_fingerprint_sql) <> '$fingerprint' THEN RAISE EXCEPTION 'plugin_migration_refused: the migration changed the installed extensions; only the platform''s own migrations may'; END IF; END \$guard\$"
+  fi
+
   printf 'applying migration: %s/%s\n' "$plugin_id" "$migration_id"
   if ! sql --single-transaction \
     --file="$migration_file" \
+    --command="$extension_guard" \
     --command="INSERT INTO public.plugin_migration_ledger (tenant_id, plugin_id, migration_id, checksum) VALUES ('$ledger_tenant', '$plugin_id', '$migration_id', '$checksum')" \
     >/dev/null; then
     fail "failed to apply $plugin_id/$migration_id; the transaction was rolled back"
   fi
 }
+
+[ -f "$extension_check" ] || fail "extension check not found: $extension_check"
 
 core_directory="$workspace/crates/platform-db/migrations"
 [ -d "$core_directory" ] || fail "core migration directory not found: $core_directory"
