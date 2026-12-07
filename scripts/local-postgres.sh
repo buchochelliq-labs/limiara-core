@@ -7,6 +7,9 @@
 #   bash scripts/local-postgres.sh halt|resume       # outage without data loss
 #   bash scripts/local-postgres.sh stop
 #
+# PLATFORM_LOCAL_POSTGRES_MIGRATE=0 provisions the roles but applies no
+# migrations, which is a clean install to restore a backup into.
+#
 # Intended for environments where the Compose stack is unavailable. The
 # cluster lives under target/local-postgres and is safe to delete.
 set -Eeuo pipefail
@@ -40,9 +43,11 @@ case "${1:-}" in
       PLATFORM_MIGRATOR_PASSWORD=platform_migrator PLATFORM_APP_PASSWORD=platform_app \
       PLATFORM_WORKER_PASSWORD=platform_worker \
       bash "$repository_root/infra/postgres/init/010_roles.sh" >/dev/null
-    PGDATABASE=platform PGUSER=platform_migrator PGPASSWORD=platform_migrator \
-      PLATFORM_MIGRATIONS_ROOT="$repository_root" \
-      sh "$repository_root/infra/postgres/run-migrations.sh" >&2
+    if [[ "${PLATFORM_LOCAL_POSTGRES_MIGRATE:-1}" != 0 ]]; then
+      PGDATABASE=platform PGUSER=platform_migrator PGPASSWORD=platform_migrator \
+        PLATFORM_MIGRATIONS_ROOT="$repository_root" \
+        sh "$repository_root/infra/postgres/run-migrations.sh" >&2
+    fi
     cat <<EOF
 export PLATFORM_TEST_DATABASE_URL=postgres://platform_app:platform_app@127.0.0.1:$port/platform
 export PLATFORM_TEST_WORKER_DATABASE_URL=postgres://platform_worker:platform_worker@127.0.0.1:$port/platform

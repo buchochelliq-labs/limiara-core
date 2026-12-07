@@ -27,6 +27,7 @@ mod extensions;
 mod external_hosts;
 mod health;
 mod objects;
+mod operations;
 mod plugins;
 mod ui_delivery;
 mod ui_publications;
@@ -121,6 +122,13 @@ async fn main() -> anyhow::Result<()> {
     // The command answers on standard output, so it runs before the
     // service's logging, which writes there too.
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(name) = arguments
+        .first()
+        .filter(|name| operations::COMMANDS.contains(&name.as_str()))
+    {
+        let code = operations::command(name, &arguments[1..]).await;
+        std::process::exit(code);
+    }
     if arguments.first().map(String::as_str) == Some(contacts_migration::COMMAND) {
         let settings = platform_config::Settings::load()?;
         let pool = platform_db::connect_lazy(

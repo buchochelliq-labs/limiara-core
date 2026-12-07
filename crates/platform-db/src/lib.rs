@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 mod devices;
 mod draft_keys;
+pub mod preflight;
 pub use devices::*;
 pub use draft_keys::*;
 
