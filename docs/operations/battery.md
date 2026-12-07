@@ -261,7 +261,9 @@ follows the server revoking the device, which deleted them.
   attempt still counts as done, so the next comes six hours later.
 - Turning sharing off stops sending at once, even offline, and stores a
   pending deletion. The app sends `DELETE /devices/current/energy` then,
-  and again after later syncs until the server confirms it. An upload
+  and again after later syncs until the server confirms it. A confirmed
+  deletion forgets every day recorded as sent, so a day an upload under
+  way recorded after a quick off and on is sent again. An upload
   and the deletion after it never cross: each exchange holds one lock.
 
 **On the server.**

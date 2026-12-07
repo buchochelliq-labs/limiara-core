@@ -728,8 +728,10 @@ struct EnergyServer {
     /// Answer `503` to everything about battery days and to sign-out, as
     /// while offline.
     down: std::sync::atomic::AtomicBool,
-    /// Hold each upload far longer than a sign-out waits.
+    /// Hold each upload until `release`, or far longer than a sign-out
+    /// waits.
     stall: std::sync::atomic::AtomicBool,
+    release: tokio::sync::Notify,
     /// Notified as each upload arrives.
     uploading: tokio::sync::Notify,
     /// Each deletion of the days and each sign-out heard, in order.
@@ -763,7 +765,9 @@ async fn energy_server(workspace: Uuid) -> (std::net::SocketAddr, Arc<EnergyServ
                  axum::Json(body): axum::Json<serde_json::Value>| async move {
                     seen.uploading.notify_one();
                     if seen.stall.load(Ordering::SeqCst) {
-                        tokio::time::sleep(Duration::from_secs(120)).await;
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(120), seen.release.notified())
+                                .await;
                     }
                     if seen.down.load(Ordering::SeqCst) {
                         return (
@@ -1000,6 +1004,48 @@ async fn signing_out_stops_an_upload_under_way() {
     tokio::time::timeout(Duration::from_secs(5), phone.energy_settled())
         .await
         .expect("the stopped share is uncounted");
+    phone.shut_down().await;
+}
+
+/// An upload under way when sharing is turned off and on again cannot
+/// leave its days marked sent: the deletion that follows removes them from
+/// the server, so they are sent again.
+#[tokio::test]
+async fn days_deleted_after_a_quick_off_and_on_are_sent_again() {
+    use std::sync::atomic::Ordering;
+    let workspace = Uuid::now_v7();
+    let (address, server) = energy_server(workspace).await;
+    let directory = tempfile::tempdir().expect("dir");
+    let (phone, _) = controller_on(
+        directory.path(),
+        stored(format!("http://{address}"), workspace),
+        "ios",
+    )
+    .await;
+    let yesterday = chrono::Utc::now().date_naive() - chrono::Duration::days(1);
+    phone.set_energy_days(Arc::new(KeptDays(std::sync::Mutex::new(vec![energy_day(
+        yesterday, 1.0,
+    )]))));
+    phone.resume().await;
+    server.stall.store(true, Ordering::SeqCst);
+    phone.set_energy_sharing(true).await.expect("on");
+    server.uploading.notified().await;
+    phone.set_energy_sharing(false).await.expect("off");
+    phone.set_energy_sharing(true).await.expect("on again");
+    server.stall.store(false, Ordering::SeqCst);
+    server.release.notify_one();
+    tokio::time::timeout(Duration::from_secs(20), phone.energy_settled())
+        .await
+        .expect("settled");
+    let day = Some(vec![yesterday.to_string()]);
+    assert_eq!(
+        *server.calls.lock().expect("calls"),
+        vec![day.clone(), None, day]
+    );
+    let status = phone.energy_sharing().await;
+    assert!(status.on);
+    assert!(!status.deletion_pending);
+    assert_eq!(status.sent_days, 1);
     phone.shut_down().await;
 }
 

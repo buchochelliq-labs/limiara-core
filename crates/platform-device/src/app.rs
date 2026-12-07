@@ -2009,6 +2009,11 @@ impl Controller {
                 return EnergyOutcome::Done;
             }
             stored.energy.deletion_pending = false;
+            // The server holds none of this device's days now, whatever
+            // was recorded since the deletion was asked for: an upload
+            // under way when sharing went off and on again records its
+            // days on return, and they must be sent again.
+            stored.energy.sent.clear();
             if let Err(error) = self.services.vault.save(&stored).await {
                 // Asked again next time; deleting twice is harmless.
                 tracing::warn!(%error, "the confirmed deletion was not stored");
