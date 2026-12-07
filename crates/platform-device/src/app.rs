@@ -2121,6 +2121,9 @@ impl Controller {
     }
 
     async fn forget(&self, active: &Active) {
+        // Held until the stored session is deleted: a save that checked
+        // `closed` before it was set finishes first, and none follows.
+        let _stored = active.sink.stored.lock().await;
         active.sink.closed.store(true, Ordering::SeqCst);
         // Sharing went with the session: the server deletes what a
         // signed-out or revoked device sent.

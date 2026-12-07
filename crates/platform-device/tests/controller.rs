@@ -64,7 +64,15 @@ async fn controller_on(
 ) -> (Arc<Controller>, Arc<MemoryVault>) {
     let vault = Arc::new(MemoryVault::default());
     vault.save(&session).await.expect("saved");
-    let controller = Controller::new(
+    (controller_over(directory, vault.clone(), platform), vault)
+}
+
+fn controller_over(
+    directory: &std::path::Path,
+    vault: Arc<dyn SessionVault>,
+    platform: &str,
+) -> Arc<Controller> {
+    Controller::new(
         directory,
         AppSettings {
             redirect_uri: "http://127.0.0.1:47185/callback".into(),
@@ -72,7 +80,7 @@ async fn controller_on(
             platform: platform.into(),
         },
         Services {
-            vault: vault.clone(),
+            vault,
             keys: Arc::new(MemoryKeys::new()),
             local_workspaces: Arc::new(platform_device::app::MemoryLocalWorkspaces::default()),
             local_keys: Arc::new(platform_device::app::MemoryLocalKeys::default()),
@@ -83,8 +91,7 @@ async fn controller_on(
                 LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
             ),
         },
-    );
-    (controller, vault)
+    )
 }
 
 fn subscribe(controller: &Controller) -> ChangeSubscription {
@@ -880,6 +887,61 @@ async fn battery_days_are_shared_only_once_turned_on_and_taken_back() {
     phone.sign_out().await;
     assert!(vault.load().await.expect("vault").is_none());
     assert!(!phone.energy_sharing().await.available);
+    phone.shut_down().await;
+}
+
+/// A vault whose saves take a while once `slow` is set, as a keychain
+/// under load can.
+#[derive(Default)]
+struct SlowVault {
+    inner: MemoryVault,
+    slow: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl SessionVault for SlowVault {
+    async fn load(&self) -> Result<Option<StoredSession>, platform_device::app::VaultError> {
+        self.inner.load().await
+    }
+
+    async fn save(&self, session: &StoredSession) -> Result<(), platform_device::app::VaultError> {
+        if self.slow.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        self.inner.save(session).await
+    }
+
+    async fn delete(&self) -> Result<(), platform_device::app::VaultError> {
+        self.inner.delete().await
+    }
+}
+
+/// A save already past its check when sign-out starts finishes before the
+/// stored session is deleted, so it cannot store the session again.
+#[tokio::test]
+async fn a_save_under_way_cannot_outlive_sign_out() {
+    let workspace = Uuid::now_v7();
+    let directory = tempfile::tempdir().expect("dir");
+    let vault = Arc::new(SlowVault::default());
+    vault
+        .save(&stored("http://127.0.0.1:1".into(), workspace))
+        .await
+        .expect("saved");
+    let phone = controller_over(directory.path(), vault.clone(), "ios");
+    phone.set_energy_days(Arc::new(KeptDays(std::sync::Mutex::new(Vec::new()))));
+    phone.resume().await;
+    vault.slow.store(true, std::sync::atomic::Ordering::SeqCst);
+    let saving = tokio::spawn({
+        let phone = phone.clone();
+        async move { phone.set_energy_sharing(true).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    phone.sign_out().await;
+    let _ = saving.await.expect("joined");
+    assert!(
+        vault.load().await.expect("vault").is_none(),
+        "the session was stored again after sign-out"
+    );
     phone.shut_down().await;
 }
 
