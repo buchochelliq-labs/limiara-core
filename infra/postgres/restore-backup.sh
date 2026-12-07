@@ -258,28 +258,48 @@ fi
 # compared as written. Newer releases frame the script with a random
 # \restrict key: one fixed key makes every script alike. With
 # --schema-only, the objects alone.
+#
+# A table's rows are the dump's own bytes and end at the first line that
+# is \. (the server ignores whatever a copy sends after it). So each
+# table's data is printed on its own, its rows are left out up to that
+# line, and everything after it is compared: text the dump adds there,
+# made to look like the next entries, cannot hide them.
 restrict=()
 if pg_restore --help | grep -q -- '--restrict-key'; then
   restrict=(--restrict-key="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')")
 fi
+normalise() {
+  awk -v rows="$1" '
+    copying { if ($0 == "\\.") { copying = 0; print } ; next }
+    header && /^-- Dumped (from database|by pg_dump) version / { next }
+    /^SET / { header = 0 }
+    rows && !started && /^COPY .* FROM stdin;$/ { print; copying = 1; started = 1; next }
+    /^SELECT pg_catalog\.setval\(\x27[A-Za-z0-9_."]+\x27, -?[0-9]+, (true|false)\);$/ {
+      sub(/, -?[0-9]+, (true|false)\);$/, ", ?, ?);")
+    }
+    { print }
+    END { if (copying) print "-- the rows never end" }
+  ' header=1
+}
 script() {
-  local dump=$1 name=$2
+  local dump=$1 name=$2 line
   shift 2
   mkdir -p "$work/$name"
   pg_restore --list "$dump" | contents "$work/$name" "" > "$work/$name.list"
   touch "$work/$name/defaults"
   cat "$work/$name/defaults" >> "$work/$name.list"
-  pg_restore --no-owner --use-list="$work/$name.list" "${restrict[@]}" "$@" --file=- "$dump" |
-    awk '
-      copying { if ($0 == "\\.") { copying = 0; print } ; next }
-      header && /^-- Dumped (from database|by pg_dump) version / { next }
-      /^SET / { header = 0 }
-      /^COPY .* FROM stdin;$/ { print; copying = 1; next }
-      /^SELECT pg_catalog\.setval\(\x27[A-Za-z0-9_."]+\x27, -?[0-9]+, (true|false)\);$/ {
-        sub(/, -?[0-9]+, (true|false)\);$/, ", ?, ?);")
-      }
-      { print }
-    ' header=1 > "$work/$name.sql"
+  awk '!($4 == "TABLE" && $5 == "DATA")' "$work/$name.list" > "$work/$name.entries"
+  pg_restore --no-owner --use-list="$work/$name.entries" "${restrict[@]}" "$@" --file=- "$dump" |
+    normalise 0 > "$work/$name.sql"
+  if [ "$*" != --schema-only ]; then
+    awk '$4 == "TABLE" && $5 == "DATA"' "$work/$name.list" > "$work/$name.data"
+    while IFS= read -r line; do
+      printf '%s\n' "$line" > "$work/$name/entry"
+      printf -- '-- data entry\n' >> "$work/$name.sql"
+      pg_restore --no-owner --use-list="$work/$name/entry" "${restrict[@]}" --file=- "$dump" |
+        normalise 1 >> "$work/$name.sql"
+    done < "$work/$name.data"
+  fi
 }
 # Ledger rows, read from COPY text on standard input, as "PLUGIN
 # MIGRATION CHECKSUM" lines: only the platform's own rows, in the names

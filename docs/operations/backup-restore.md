@@ -201,7 +201,11 @@ write-ahead log, not only to when a dump was taken.
       hidden in an entry that only restores with the rows. What is not
       compared is what is not code: the rows each `COPY` loads, which
       `pg_restore` sends as data, the value a sequence is set to, and the
-      dump's server and `pg_dump` versions. If anything differs, the
+      dump's server and `pg_dump` versions. A table's rows end at their
+      first `\.` line, where the server stops reading them, so each
+      table's data is printed on its own and whatever follows that line
+      is compared: text made to look like the entries after it cannot hide
+      them. If anything differs, the
       restore names it and stops before it loads anything, and the target
       is as it was. Nothing is dropped first: the target is a clean
       install.
@@ -326,7 +330,8 @@ disposable clusters, using `scripts/local-postgres.sh`. It then checks that:
   and one with row-level security;
 - a backup with a function no migration makes, whose body has a line like
   pg_restore's own framing, a backup whose table of contents hides a
-  statement in a table's `COPY` statement, and a backup whose ledger skips
+  statement in a table's `COPY` statement, a backup whose rows end early
+  and go on with a statement, and a backup whose ledger skips
   a core migration are each refused before anything loads, and the target
   is left as it was;
 - a migration's code that adds a policy and changes a function while the

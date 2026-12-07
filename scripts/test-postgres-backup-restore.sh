@@ -497,6 +497,26 @@ refused "contacts restoreprobe" "$scratch/copy.dump" "the backup's schema differ
 untouched "$target_port" || { printf 'a refused restore changed the target\n' >&2; exit 1; }
 printf 'the restore refuses a statement hidden in a COPY statement, before loading it\n'
 
+#    Text after the end of a table's rows, where the server ignores it but
+#    a printed script would show it as the next statements: here a row
+#    that ends the data early and then holds a statement. Refused before
+#    anything loads.
+pg_dump --host=127.0.0.1 --port="$source_port" --username=platform_bootstrap \
+  --format=custom --compress=0 --file="$scratch/plain.dump" platform
+python3 - "$scratch/plain.dump" "$scratch/rows.dump" <<'PY'
+import sys
+
+data = open(sys.argv[1], "rb").read()
+row = b"Seed tenant A"
+hidden = b"\n\\.\nSELECT 1;"
+assert len(hidden) == len(row) and data.count(row) == 1
+open(sys.argv[2], "wb").write(data.replace(row, hidden))
+PY
+refused contacts "$scratch/rows.dump" "the backup's schema differs from what this install's migrations make" \
+  "SELECT 1;"
+untouched "$target_port" || { printf 'a refused restore changed the target\n' >&2; exit 1; }
+printf 'the restore refuses text after the end of a table'"'"'s rows, before loading it\n'
+
 #    A ledger that skips a migration and keeps the later ones, so the
 #    reference would skip it too: refused before anything loads.
 bootstrap "$source_port" --command="CREATE TABLE public.kept_ledger AS SELECT * FROM plugin_migration_ledger WHERE plugin_id = 'platform.core' AND migration_id = '0011_rbac_tenant_rls.sql'; DELETE FROM plugin_migration_ledger WHERE plugin_id = 'platform.core' AND migration_id = '0011_rbac_tenant_rls.sql'"
