@@ -362,6 +362,18 @@ class SystemPlugin: Plugin {
         invoke.resolve(["reports": energy.summaries()])
     }
 
+    /// Writes the reports kept, with MetricKit's own payloads, to `path`
+    /// for the export sheet, and answers how many it holds. A failure
+    /// answers a stable code, never the system's text.
+    @objc public func energyExport(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(PathArgs.self)
+        guard let written = energy.export(to: URL(fileURLWithPath: args.path)) else {
+            invoke.reject("write_failed")
+            return
+        }
+        invoke.resolve(["written": written])
+    }
+
     /// Offers a file the app wrote through the export sheet.
     @objc public func share(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(PathArgs.self)

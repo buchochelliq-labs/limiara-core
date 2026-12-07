@@ -403,6 +403,15 @@ pub struct DiagnosticsReport {
     pub crashes: u64,
 }
 
+/// How many reports the Swift half wrote to an export file; `None` when
+/// its answer does not say.
+pub fn energy_export_from(answer: &serde_json::Value) -> Option<usize> {
+    answer
+        .get("written")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|written| usize::try_from(written).ok())
+}
+
 /// The reports in what the Swift half answers, skipping any this version
 /// does not know.
 pub fn energy_reports_from(answer: &serde_json::Value) -> Vec<EnergyReport> {
@@ -611,6 +620,18 @@ mod ios {
                 .run_mobile_plugin::<Done>("backgroundDone", Background { id })
                 .map(|_| ())
                 .map_err(failed)
+        }
+
+        /// Writes the reports the phone keeps, with MetricKit's own
+        /// payloads, to `path`, and answers how many it holds.
+        pub fn energy_export(&self, path: &str) -> Result<usize, SystemError> {
+            self.0
+                .run_mobile_plugin::<serde_json::Value>("energyExport", Path { path })
+                .map_err(failed)
+                .and_then(|answer| {
+                    super::energy_export_from(&answer)
+                        .ok_or_else(|| SystemError("the export's answer was not understood".into()))
+                })
         }
 
         /// The MetricKit reports the phone keeps, newest first.
@@ -885,6 +906,14 @@ mod tests {
             })
         );
         assert!(energy_reports_from(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn the_swift_halfs_export_answers_how_many_it_wrote() {
+        assert_eq!(energy_export_from(&json!({"written": 3})), Some(3));
+        assert_eq!(energy_export_from(&json!({"written": 0})), Some(0));
+        assert_eq!(energy_export_from(&json!({"written": -1})), None);
+        assert_eq!(energy_export_from(&json!({})), None);
     }
 
     /// `totalBucketCount` is MetricKit's number of buckets, not of

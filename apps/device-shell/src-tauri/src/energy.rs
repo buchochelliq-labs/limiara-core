@@ -11,7 +11,12 @@
 //!   and never leave the phone from here. They are the device's, not a
 //!   member's: like the list of local workspaces, the route answers
 //!   whoever uses the app, signed in or not.
+//! - `POST /api/device/energy/export` writes them, with MetricKit's own
+//!   payloads, to one JSON file in the app's scratch directory, offers it
+//!   through the export sheet, and deletes the app's copy whatever the
+//!   sheet answered. Only the member's choice in the sheet sends it on.
 
+use crate::backup::{remove_scratch, FileState, Shared};
 use device_system::EnergyReport;
 use http::{Method, Response, StatusCode};
 use platform_device::marks::{Action, ActionMarks};
@@ -21,12 +26,19 @@ use std::sync::Arc;
 
 /// The shell route for the reports.
 pub const ENERGY_PATH: &str = "/api/device/energy";
+/// The shell route that exports them through the export sheet.
+pub const EXPORT_PATH: &str = "/api/device/energy/export";
+/// The export file's name, as the sheet shows it.
+pub const EXPORT_NAME: &str = "battery-reports.json";
 /// How long the phone keeps them.
 pub const KEEP_DAYS: u32 = 30;
 
 /// Where the reports come from: the phone's system plugin on iOS.
 pub trait EnergySource: Send + Sync {
     fn reports(&self) -> Result<Vec<EnergyReport>, String>;
+    /// Writes every report kept, with the platform's own payloads, to
+    /// `path`, and answers how many it holds. Blocks.
+    fn export(&self, path: &std::path::Path) -> Result<usize, String>;
 }
 
 /// Marks handed to `signpost` as each action begins and ends.
@@ -95,6 +107,87 @@ pub fn respond(method: &Method, source: Option<&dyn EnergySource>) -> Response<V
     response
 }
 
+/// Answers `POST /api/device/energy/export`.
+pub async fn export(
+    method: &Method,
+    source: Option<std::sync::Arc<dyn EnergySource>>,
+    files: &FileState,
+) -> Response<Vec<u8>> {
+    if *method != Method::POST {
+        return status(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let Some(source) = source else {
+        return crate::problem(
+            StatusCode::NOT_FOUND,
+            "device.energy_not_kept",
+            "only the phone keeps battery reports",
+        );
+    };
+    if !files.ports.available() {
+        return crate::problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "device.files_unavailable",
+            "this device cannot save or open files from the app",
+        );
+    }
+    let directory = match files.scratch_directory() {
+        Ok(directory) => directory,
+        Err(error) => {
+            eprintln!(
+                "the battery reports' export directory could not be made: {}",
+                error.kind()
+            );
+            return unavailable();
+        }
+    };
+    let path = directory.join(EXPORT_NAME);
+    // The platform answers on its own thread: off the runtime's.
+    let written = {
+        let path = path.clone();
+        tokio::task::spawn_blocking(move || source.export(&path)).await
+    };
+    let written = match written {
+        Ok(Ok(written)) => written,
+        Ok(Err(error)) => {
+            remove_scratch(&directory);
+            eprintln!("the battery reports could not be exported: {error}");
+            return unavailable();
+        }
+        Err(_) => {
+            remove_scratch(&directory);
+            return unavailable();
+        }
+    };
+    if written == 0 {
+        remove_scratch(&directory);
+        return crate::problem(
+            StatusCode::CONFLICT,
+            "device.energy_none_yet",
+            "the phone has no battery reports yet: iOS sends them about once a day",
+        );
+    }
+    let shared = files.ports.share(&path).await;
+    // The app keeps no copy, whatever the sheet answered.
+    remove_scratch(&directory);
+    let (outcome, detail) = match shared {
+        Shared::Shared => ("shared", None),
+        Shared::Cancelled => ("cancelled", None),
+        Shared::Unavailable(detail) => ("unavailable", Some(detail)),
+    };
+    crate::json_response(
+        StatusCode::OK,
+        &json!({"outcome": outcome, "detail": detail, "reports": written}),
+    )
+}
+
+fn unavailable() -> Response<Vec<u8>> {
+    crate::problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "device.energy_unavailable",
+        "the phone's battery reports could not be exported; try again",
+    )
+}
+
 fn status(code: StatusCode) -> Response<Vec<u8>> {
     let mut response = Response::new(Vec::new());
     *response.status_mut() = code;
@@ -148,6 +241,10 @@ mod tests {
     impl EnergySource for Reports {
         fn reports(&self) -> Result<Vec<EnergyReport>, String> {
             self.0.clone()
+        }
+
+        fn export(&self, _path: &std::path::Path) -> Result<usize, String> {
+            Err("not kept".into())
         }
     }
 

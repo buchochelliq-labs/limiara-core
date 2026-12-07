@@ -124,6 +124,46 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
         }
     }
 
+    /// Writes every report kept, summary and MetricKit's own payload, to
+    /// `url` as one JSON file, and answers how many it holds; nil when
+    /// the file could not be written. On `queue`, so a payload arriving
+    /// meanwhile waits rather than half appearing.
+    func export(to url: URL) -> Int? {
+        queue.sync { () -> Int? in
+            prune()
+            let reports = files().compactMap { url -> [String: Any]? in
+                guard let data = try? Data(contentsOf: url),
+                    let file = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                    let summary = file["summary"] as? [String: Any]
+                else { return nil }
+                // Only what this version reviewed: a key a later version
+                // adds to the stored file does not reach the export on its own.
+                var report: [String: Any] = ["summary": summary]
+                if let raw = file["raw"] { report["raw"] = Self.trimmed(raw) }
+                return report
+            }
+            .sorted {
+                (($0["summary"] as? [String: Any])?["begin"] as? String ?? "")
+                    > (($1["summary"] as? [String: Any])?["begin"] as? String ?? "")
+            }
+            let export: [String: Any] = [
+                "format": 1,
+                "exported_at": Self.iso.string(from: Date()),
+                "keep_days": Self.keepDays,
+                "reports": reports,
+            ]
+            guard JSONSerialization.isValidJSONObject(export),
+                let data = try? JSONSerialization.data(withJSONObject: export, options: [.sortedKeys])
+            else { return nil }
+            do {
+                try data.write(to: url, options: [.atomic, .completeFileProtection])
+            } catch {
+                return nil
+            }
+            return reports.count
+        }
+    }
+
     private func files() -> [URL] {
         guard let directory = directory else { return [] }
         let names = (try? FileManager.default.contentsOfDirectory(
@@ -131,11 +171,24 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
         return names.filter { $0.pathExtension == "json" }
     }
 
+    /// iOS's payload without the metadata that says more about the member
+    /// than about the app's battery use: their region format and the
+    /// process's id.
+    static func trimmed(_ raw: Any) -> Any {
+        guard var payload = raw as? [String: Any] else { return raw }
+        if var meta = payload["metaData"] as? [String: Any] {
+            meta.removeValue(forKey: "regionFormat")
+            meta.removeValue(forKey: "pid")
+            payload["metaData"] = meta
+        }
+        return payload
+    }
+
     private func store(kind: String, summary: [String: Any], raw: Data?, begin: Date) {
         guard let directory = directory else { return }
         var file: [String: Any] = ["summary": summary]
         if let raw = raw, let object = try? JSONSerialization.jsonObject(with: raw) {
-            file["raw"] = object
+            file["raw"] = Self.trimmed(object)
         }
         guard JSONSerialization.isValidJSONObject(file),
             let data = try? JSONSerialization.data(withJSONObject: file)

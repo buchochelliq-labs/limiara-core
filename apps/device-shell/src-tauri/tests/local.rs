@@ -1107,3 +1107,82 @@ async fn a_device_without_icloud_keychain_offers_no_sharing() {
     assert_eq!(json_body(&refused)["code"], "local.key_sharing_unavailable");
     assert!(owner.asked().is_empty());
 }
+
+/// Reports as the phone keeps them: the export writes what it is given.
+struct KeptReports(usize);
+
+impl device_shell::energy::EnergySource for KeptReports {
+    fn reports(&self) -> Result<Vec<device_system::EnergyReport>, String> {
+        Ok(Vec::new())
+    }
+
+    fn export(&self, path: &std::path::Path) -> Result<usize, String> {
+        std::fs::write(path, format!("{{\"format\":1,\"reports\":{}}}", self.0))
+            .map_err(|error| error.to_string())?;
+        Ok(self.0)
+    }
+}
+
+#[tokio::test]
+async fn battery_reports_are_exported_through_the_sheet_and_no_copy_is_kept() {
+    let directory = tempfile::tempdir().expect("dir");
+    let scratch = directory.path().join("scratch");
+    let sheets = Sheets::new(directory.path());
+
+    // Off the phone there is nothing to export.
+    let elsewhere = shell(directory.path()).with_files(sheets.clone(), scratch.clone());
+    let refused = send(&elsewhere, "POST", "/api/device/energy/export", None).await;
+    assert_eq!(refused.status(), 404);
+    assert_eq!(json_body(&refused)["code"], "device.energy_not_kept");
+
+    let kept = shell(directory.path())
+        .with_energy(Arc::new(KeptReports(2)))
+        .with_files(sheets.clone(), scratch.clone());
+    assert_eq!(
+        send(&kept, "GET", "/api/device/energy/export", None)
+            .await
+            .status(),
+        405
+    );
+    let exported = send(&kept, "POST", "/api/device/energy/export", None).await;
+    assert_eq!(exported.status(), 200);
+    assert_eq!(exported.headers()["cache-control"], "no-store");
+    let body = json_body(&exported);
+    assert_eq!(body["outcome"], "shared");
+    assert_eq!(body["reports"], 2);
+    let shared = sheets.shared();
+    assert_eq!(shared.len(), 1);
+    assert_eq!(
+        shared[0].file_name().and_then(|name| name.to_str()),
+        Some("battery-reports.json")
+    );
+    assert_eq!(scratch_files(&scratch), 0, "the app kept a copy");
+
+    *sheets.share.lock().expect("share") = "cancelled";
+    let cancelled = send(&kept, "POST", "/api/device/energy/export", None).await;
+    assert_eq!(json_body(&cancelled)["outcome"], "cancelled");
+    assert_eq!(scratch_files(&scratch), 0, "the app kept a copy");
+
+    // No reports yet: nothing is offered.
+    let empty = shell_with_no_reports(directory.path(), sheets.clone(), &scratch);
+    let none = send(&empty, "POST", "/api/device/energy/export", None).await;
+    assert_eq!(none.status(), 409);
+    assert_eq!(json_body(&none)["code"], "device.energy_none_yet");
+    assert_eq!(scratch_files(&scratch), 0);
+
+    // Without file sheets nothing is written.
+    let no_sheets = shell(directory.path()).with_energy(Arc::new(KeptReports(2)));
+    let refused = send(&no_sheets, "POST", "/api/device/energy/export", None).await;
+    assert_eq!(refused.status(), 503);
+    assert_eq!(json_body(&refused)["code"], "device.files_unavailable");
+}
+
+fn shell_with_no_reports(
+    directory: &std::path::Path,
+    sheets: Arc<Sheets>,
+    scratch: &std::path::Path,
+) -> Shell {
+    shell(directory)
+        .with_energy(Arc::new(KeptReports(0)))
+        .with_files(sheets, scratch.to_path_buf())
+}
