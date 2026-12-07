@@ -237,7 +237,54 @@ impl crate::backup::Files for PhoneFiles {
 /// The folder automatic backups go to, through the system plugin, which
 /// resolves the bookmark and writes under file coordination.
 #[cfg(target_os = "ios")]
-struct PhoneFolders(device_system::System<tauri::Wry>);
+struct PhoneFolders {
+    system: device_system::System<tauri::Wry>,
+    /// A call to the platform is still running. A file provider can hold
+    /// one past the controller's wait; until it returns, later calls fail
+    /// at once rather than queue behind it.
+    busy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(target_os = "ios")]
+impl PhoneFolders {
+    fn new(system: device_system::System<tauri::Wry>) -> Self {
+        Self {
+            system,
+            busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Runs `call` on a blocking thread, unless an earlier call is still
+    /// running.
+    async fn call<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(device_system::System<tauri::Wry>) -> T + Send + 'static,
+    ) -> Result<T, platform_device::auto_backup::FolderError> {
+        use std::sync::atomic::Ordering;
+        let busy_message = || {
+            platform_device::auto_backup::FolderError::Failed(
+                "the folder is still busy with an earlier backup".into(),
+            )
+        };
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(busy_message());
+        }
+        let system = self.system.clone();
+        let busy = self.busy.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let answer = call(system);
+            busy.store(false, Ordering::SeqCst);
+            answer
+        })
+        .await
+        .map_err(|error| {
+            eprintln!("the backup folder could not be reached: {error}");
+            platform_device::auto_backup::FolderError::Failed(
+                "the phone could not reach the folder".into(),
+            )
+        })
+    }
+}
 
 #[cfg(target_os = "ios")]
 fn folder_error(
@@ -262,26 +309,18 @@ impl platform_device::auto_backup::BackupFolders for PhoneFolders {
     ) -> Result<platform_device::auto_backup::FolderWrite, platform_device::auto_backup::FolderError>
     {
         use platform_device::auto_backup::{FolderError, FolderWrite};
-        let system = self.0.clone();
         let bookmark = bookmark.to_vec();
         let path = file.to_string_lossy().into_owned();
         let name = name.to_owned();
-        match tauri::async_runtime::spawn_blocking(move || {
-            system.write_to_folder(&bookmark, &path, &name)
-        })
-        .await
+        match self
+            .call(move |system| system.write_to_folder(&bookmark, &path, &name))
+            .await?
         {
-            Ok(Ok(Ok(written))) => Ok(FolderWrite {
+            Ok(Ok(written)) => Ok(FolderWrite {
                 names: written.names,
                 refreshed: written.refreshed,
             }),
-            Ok(Ok(Err(problem))) => Err(folder_error(problem)),
-            Ok(Err(error)) => {
-                eprintln!("the backup folder could not be written: {error}");
-                Err(FolderError::Failed(
-                    "the phone could not write to the folder".into(),
-                ))
-            }
+            Ok(Err(problem)) => Err(folder_error(problem)),
             Err(error) => {
                 eprintln!("the backup folder could not be written: {error}");
                 Err(FolderError::Failed(
@@ -297,21 +336,13 @@ impl platform_device::auto_backup::BackupFolders for PhoneFolders {
         names: &[String],
     ) -> Result<(), platform_device::auto_backup::FolderError> {
         use platform_device::auto_backup::FolderError;
-        let system = self.0.clone();
         let bookmark = bookmark.to_vec();
         let names = names.to_vec();
-        match tauri::async_runtime::spawn_blocking(move || {
-            system.delete_from_folder(&bookmark, &names)
-        })
-        .await
+        match self
+            .call(move |system| system.delete_from_folder(&bookmark, &names))
+            .await?
         {
-            Ok(Ok(outcome)) => outcome.map_err(folder_error),
-            Ok(Err(error)) => {
-                eprintln!("old backups could not be deleted: {error}");
-                Err(FolderError::Failed(
-                    "the phone could not delete from the folder".into(),
-                ))
-            }
+            Ok(outcome) => outcome.map_err(folder_error),
             Err(error) => {
                 eprintln!("old backups could not be deleted: {error}");
                 Err(FolderError::Failed(

@@ -37,9 +37,14 @@ final class BackupFolder: NSObject, UIDocumentPickerDelegate {
     /// `unavailable`.
     func choose(_ invoke: Invoke) {
         DispatchQueue.main.async {
-            // A choice left waiting is answered first, as cancelled.
-            self.choosing?.resolve(["outcome": "cancelled"])
-            self.choosing = nil
+            // One picker at a time: a second would sit on top of the first,
+            // and a folder picked in the first would answer the second.
+            if self.choosing != nil {
+                invoke.resolve([
+                    "outcome": "unavailable", "message": "the folder picker is already open",
+                ])
+                return
+            }
             guard let presenter = FileSheets.presenter() else {
                 invoke.resolve([
                     "outcome": "unavailable", "message": "the folder picker could not be shown",
@@ -169,6 +174,7 @@ final class BackupFolder: NSObject, UIDocumentPickerDelegate {
         ) { url in
             do {
                 names = try FileManager.default.contentsOfDirectory(atPath: url.path)
+                    .map(Self.logicalName)
             } catch {
                 failure = error
             }
@@ -187,20 +193,24 @@ final class BackupFolder: NSObject, UIDocumentPickerDelegate {
         defer { folder.stopAccessingSecurityScopedResource() }
         let coordinator = NSFileCoordinator(filePresenter: nil)
         for name in args.names where plain(name) {
-            var coordinating: NSError?
-            var failure: Error?
-            coordinator.coordinate(
-                writingItemAt: folder.appendingPathComponent(name), options: .forDeleting,
-                error: &coordinating
-            ) { url in
-                do {
-                    try FileManager.default.removeItem(at: url)
-                } catch {
-                    failure = error
+            // A backup iCloud has not downloaded is on disk as its
+            // placeholder, `.<name>.icloud`: deleting it deletes the backup.
+            for item in [name, "." + name + ".icloud"] {
+                var coordinating: NSError?
+                var failure: Error?
+                coordinator.coordinate(
+                    writingItemAt: folder.appendingPathComponent(item), options: .forDeleting,
+                    error: &coordinating
+                ) { url in
+                    do {
+                        try FileManager.default.removeItem(at: url)
+                    } catch {
+                        failure = error
+                    }
                 }
-            }
-            if let error = failure ?? coordinating, !missing(error) {
-                return problem(error)
+                if let error = failure ?? coordinating, !missing(error) {
+                    return problem(error)
+                }
             }
         }
         return ["outcome": "deleted"]
@@ -235,6 +245,14 @@ final class BackupFolder: NSObject, UIDocumentPickerDelegate {
             return nil
         }
         return (folder, stale)
+    }
+
+    /// The name a folder entry stands for: iCloud keeps a file it has not
+    /// downloaded as `.<name>.icloud`, which stands for `<name>`.
+    private static func logicalName(_ entry: String) -> String {
+        guard entry.hasPrefix("."), entry.hasSuffix(".icloud") else { return entry }
+        let inner = String(entry.dropFirst().dropLast(".icloud".count))
+        return plain(inner) ? inner : entry
     }
 
     /// A plain file name: no separators, not hidden, no control characters.

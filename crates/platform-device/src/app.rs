@@ -2380,7 +2380,10 @@ impl Controller {
                 (Some(recovery_key), stored)
             }
         };
-        let path = match self.copy_backup(&workspace, &stored, directory).await {
+        let path = match self
+            .copy_backup(&workspace, &stored, directory, false)
+            .await
+        {
             Ok(path) => path,
             Err(error) => {
                 // A key made for this backup was never shown: forgotten, so
@@ -2395,15 +2398,22 @@ impl Controller {
     }
 
     /// Copies the workspace's file into `directory` as a backup under
-    /// `stored`, and answers the backup's path.
+    /// `stored`, and answers the backup's path. An `automatic` backup is
+    /// named apart from a manual export, so only automatic ones rotate.
     async fn copy_backup(
         &self,
         workspace: &LocalWorkspace,
         stored: &crate::backup::StoredBackupKey,
         directory: &std::path::Path,
+        automatic: bool,
     ) -> Result<std::path::PathBuf, LocalError> {
         let now = Utc::now();
-        let path = directory.join(crate::backup::backup_file_name(stored, now));
+        let name = if automatic {
+            crate::backup::automatic_backup_file_name(stored, now)
+        } else {
+            crate::backup::backup_file_name(stored, now)
+        };
+        let path = directory.join(name);
         let manifest = BackupManifest {
             format: crate::backup::BACKUP_FORMAT,
             key_id: stored.key.id.clone(),
@@ -2574,7 +2584,7 @@ impl Controller {
         let scratch = self
             .backup_scratch
             .join(Uuid::new_v4().simple().to_string());
-        let copied = self.copy_backup(workspace, &stored, &scratch).await;
+        let copied = self.copy_backup(workspace, &stored, &scratch, true).await;
         let named = copied.ok().and_then(|path| {
             let name = path.file_name()?.to_str()?.to_owned();
             Some((path, name))

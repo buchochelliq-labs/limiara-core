@@ -142,7 +142,7 @@ pub enum Picked {
 }
 
 /// What the folder picker answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum FolderPick {
     /// The member chose a folder: the platform's bookmark to it, which
     /// only the platform reads, and its name for display.
@@ -168,12 +168,54 @@ pub enum FolderProblem {
 }
 
 /// What a write left in the folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FolderWritten {
     /// The names of the files in the folder after the write.
     pub names: Vec<String>,
     /// A new bookmark, when the old one resolved but was stale.
     pub refreshed: Option<Vec<u8>>,
+}
+
+/// A bookmark as printed: its length only.
+struct Redacted(usize);
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "<{} bytes>", self.0)
+    }
+}
+
+impl std::fmt::Debug for FolderPick {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chosen { bookmark, name } => formatter
+                .debug_struct("Chosen")
+                .field("bookmark", &Redacted(bookmark.len()))
+                .field("name", name)
+                .finish(),
+            Self::Cancelled => formatter.write_str("Cancelled"),
+            Self::Unavailable { message } => formatter
+                .debug_struct("Unavailable")
+                .field("message", message)
+                .finish(),
+        }
+    }
+}
+
+impl std::fmt::Debug for FolderWritten {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FolderWritten")
+            .field("names", &self.names)
+            .field(
+                "refreshed",
+                &self
+                    .refreshed
+                    .as_ref()
+                    .map(|bookmark| Redacted(bookmark.len())),
+            )
+            .finish()
+    }
 }
 
 fn decoded(text: &str) -> Option<Vec<u8>> {
@@ -682,6 +724,22 @@ mod tests {
         );
         // Anything else is not a pick.
         assert!(serde_json::from_value::<Picked>(json!({"outcome": "picked"})).is_err());
+    }
+
+    #[test]
+    fn a_bookmark_is_never_printed() {
+        let pick = FolderPick::Chosen {
+            bookmark: b"secret-bookmark".to_vec(),
+            name: "Backups".into(),
+        };
+        let written = FolderWritten {
+            names: vec!["a".into()],
+            refreshed: Some(b"secret-bookmark".to_vec()),
+        };
+        for printed in [format!("{pick:?}"), format!("{written:?}")] {
+            assert!(!printed.contains("secret"), "{printed}");
+            assert!(printed.contains("<15 bytes>"), "{printed}");
+        }
     }
 
     #[test]

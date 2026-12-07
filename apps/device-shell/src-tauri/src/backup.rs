@@ -63,7 +63,7 @@ pub enum Picked {
 }
 
 /// What the system's folder picker answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ChosenFolder {
     /// The member chose a folder: the platform's bookmark to it, which the
     /// shell never shows, and its name for display.
@@ -73,6 +73,23 @@ pub enum ChosenFolder {
     },
     Cancelled,
     Unavailable(String),
+}
+
+/// The bookmark is never printed, only its length.
+impl std::fmt::Debug for ChosenFolder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chosen { bookmark, name } => formatter
+                .debug_struct("Chosen")
+                .field("bookmark", &format_args!("<{} bytes>", bookmark.len()))
+                .field("name", name)
+                .finish(),
+            Self::Cancelled => formatter.write_str("Cancelled"),
+            Self::Unavailable(detail) => {
+                formatter.debug_tuple("Unavailable").field(detail).finish()
+            }
+        }
+    }
 }
 
 /// The platform's file sheets: the export sheet ("Save to Files", AirDrop

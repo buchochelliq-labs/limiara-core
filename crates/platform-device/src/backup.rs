@@ -245,6 +245,17 @@ pub fn backup_file_name(stored: &StoredBackupKey, at: DateTime<Utc>) -> String {
     )
 }
 
+/// What an automatic backup's name starts with, before
+/// [`backup_file_name`]'s: only these are rotated in the folder, so a
+/// manual export the member saved there is never deleted.
+pub const AUTOMATIC_PREFIX: &str = "auto-";
+
+/// An automatic backup's file name: [`AUTOMATIC_PREFIX`], then a manual
+/// backup's name.
+pub fn automatic_backup_file_name(stored: &StoredBackupKey, at: DateTime<Utc>) -> String {
+    format!("{AUTOMATIC_PREFIX}{}", backup_file_name(stored, at))
+}
+
 /// Whether `text` is `length` lowercase hexadecimal digits.
 fn lower_hex(text: &str, length: usize) -> bool {
     text.len() == length
