@@ -158,9 +158,37 @@ describe('the page', () => {
     expect(container.textContent).toContain('2 daily summaries from 2 devices so far');
     await act(async () => button('Load more days').click());
     await act(async () => { await Promise.resolve(); });
-    expect(page).toHaveBeenLastCalledWith({days: 30, after: identified.next});
+    expect(page).toHaveBeenLastCalledWith({days: 30, after: identified.next}, expect.any(AbortSignal));
     expect(container.textContent).toContain('3 daily summaries from 2 devices.');
     expect(container.textContent).not.toContain('Load more days');
+  });
+
+  it('drops more days asked for under a period the member has since changed', async () => {
+    const first = sharedEnergyPageFromApi(identified);
+    const week: SharedEnergyPage = {...first, next: null, data: [{...(first.data[1] as SharedDay), day: '2026-12-04'}]};
+    const older: SharedEnergyPage = {...first, next: 'stale-cursor', data: [{...(first.data[0] as SharedDay), day: '2026-11-20'}]};
+    let finish: (value: SharedEnergyPage) => void = noop;
+    const page = vi.fn((query: {days: number; after?: string}) => {
+      if (query.after) return new Promise<SharedEnergyPage>(resolve => { finish = resolve; });
+      return Promise.resolve(query.days === 7 ? week : first);
+    });
+    await render(<DeviceEnergyPage client={{page}} canRead onNavigate={noop} />);
+    // More days are asked for under 30 days...
+    await act(async () => button('Load more days').click());
+    // ...then the member picks 7 days, whose page comes first.
+    const select = container.querySelector<HTMLSelectElement>('#device-energy-period');
+    if (!select) throw new Error('no period');
+    await act(async () => {
+      select.value = '7';
+      select.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+    await act(async () => { await Promise.resolve(); });
+    const shown = container.textContent;
+    expect(shown).not.toContain('Load more days');
+    // The older answer arrives last, and changes nothing.
+    await act(async () => finish(older));
+    await act(async () => { await Promise.resolve(); });
+    expect(container.textContent).toBe(shown);
   });
 
   it('asks nothing of the server without the permission', async () => {

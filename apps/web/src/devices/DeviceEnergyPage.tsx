@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useState, type RefObject} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Button, EmptyState, Skeleton} from '../components/ui';
 import {duration} from '../device/BatteryReports';
 import {SharedEnergyApiError, type SharedDay, type SharedDevice, type SharedEnergyClient} from './energy';
@@ -188,6 +188,9 @@ export function DeviceEnergyPage({client, canRead, onNavigate, headingRef}: {
   const [period, setPeriod] = useState<Period>(30);
   const [view, setView] = useState<View>('action');
   const [attempt, setAttempt] = useState(0);
+  // The current query's: aborted when the period changes, a retry starts or the page goes, which stops any page of
+  // more days asked for under it, so its rows and cursor never land in another query's results.
+  const query = useRef<AbortController>(undefined);
 
   useEffect(() => { document.title = 'Battery use by device - Limiara'; }, []);
 
@@ -197,6 +200,7 @@ export function DeviceEnergyPage({client, canRead, onNavigate, headingRef}: {
       return;
     }
     const controller = new AbortController();
+    query.current = controller;
     setLoad({status: 'loading'});
     client.page({days: period}, controller.signal)
       .then(page => { if (!controller.signal.aborted) setLoad({status: 'ready', rows: page.data, next: page.next, loadingMore: false, moreFailed: false}); })
@@ -210,11 +214,15 @@ export function DeviceEnergyPage({client, canRead, onNavigate, headingRef}: {
   const more = useCallback(async () => {
     if (load.status !== 'ready' || !load.next || load.loadingMore) return;
     const after = load.next;
+    const signal = query.current?.signal;
+    if (!signal || signal.aborted) return;
     setLoad({...load, loadingMore: true, moreFailed: false});
     try {
-      const page = await client.page({days: period, after});
+      const page = await client.page({days: period, after}, signal);
+      if (signal.aborted) return;
       setLoad(current => current.status === 'ready' ? {status: 'ready', rows: [...current.rows, ...page.data], next: page.next, loadingMore: false, moreFailed: false} : current);
     } catch (error) {
+      if (signal.aborted) return;
       if (error instanceof SharedEnergyApiError && error.reason === 'denied') setLoad({status: 'denied'});
       else setLoad(current => current.status === 'ready' ? {...current, loadingMore: false, moreFailed: true} : current);
     }
