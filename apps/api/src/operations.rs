@@ -6,10 +6,12 @@
 //!   before it takes traffic: the schema version against this binary, the
 //!   roles, forced row-level security, and tenant isolation as the API's
 //!   own role.
-//! - `backup-manifest` prints the manifest to keep beside a backup: the
-//!   backend, the schema version and this binary's version.
-//! - `restore-check MANIFEST` refuses a backup this install cannot take,
-//!   before anything is restored. It reads no database.
+//! - `backup-manifest DUMP` prints the manifest to keep beside a backup:
+//!   the backend, the schema version, this binary's version and the
+//!   dump's SHA-256.
+//! - `restore-check MANIFEST DUMP` refuses a backup this install cannot
+//!   take, or a dump that is not the manifest's, before anything is
+//!   restored. It reads no database.
 //!
 //! Nothing they print holds a credential or tenant data.
 
@@ -22,7 +24,8 @@ pub(crate) const COMMANDS: [&str; 3] = ["preflight", "backup-manifest", "restore
 
 const BINARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const USAGE: &str = "usage: api preflight | api backup-manifest | api restore-check MANIFEST";
+const USAGE: &str =
+    "usage: api preflight | api backup-manifest DUMP | api restore-check MANIFEST DUMP";
 
 pub(crate) async fn command(name: &str, arguments: &[String]) -> i32 {
     let settings = match Settings::load() {
@@ -30,7 +33,7 @@ pub(crate) async fn command(name: &str, arguments: &[String]) -> i32 {
         Err(_) => {
             return failed(vec![Finding {
                 code: "operations.configuration",
-                message: "the configuration could not be loaded; check PLATFORM_CONFIG_FILE and the PLATFORM__ variables".to_owned(),
+                message: "the configuration could not be loaded; check PLATFORM_DEFAULT_CONFIG_FILE, PLATFORM_CONFIG_FILE and the PLATFORM__ variables".to_owned(),
             }]);
         }
     };
@@ -39,8 +42,8 @@ pub(crate) async fn command(name: &str, arguments: &[String]) -> i32 {
         DatabaseBackend::Sqlite => "sqlite",
     };
     match (name, arguments) {
-        ("restore-check", [path]) => restore_check(path, backend),
-        ("preflight", []) | ("backup-manifest", []) if backend != "postgres" => {
+        ("restore-check", [manifest, dump]) => restore_check(manifest, dump, backend),
+        ("preflight", []) | ("backup-manifest", [_]) if backend != "postgres" => {
             failed(vec![Finding {
                 code: "operations.backend_unavailable",
                 message: format!(
@@ -63,8 +66,10 @@ pub(crate) async fn command(name: &str, arguments: &[String]) -> i32 {
             },
             Err(error) => unreachable_database(&error),
         },
-        ("backup-manifest", []) => match pool(&settings) {
-            Ok(pool) => match preflight::backup_manifest(&pool, BINARY_VERSION).await {
+        ("backup-manifest", [dump]) => match (digest(dump), pool(&settings)) {
+            (Err(finding), _) => failed(vec![finding]),
+            (Ok(_), Err(error)) => unreachable_database(&error),
+            (Ok(digest), Ok(pool)) => match preflight::backup_manifest(&pool, BINARY_VERSION, &digest).await {
                 Ok(Some(manifest)) => {
                     println!("{}", json!(manifest));
                     0
@@ -75,7 +80,6 @@ pub(crate) async fn command(name: &str, arguments: &[String]) -> i32 {
                 }]),
                 Err(error) => unreachable_database(&error),
             },
-            Err(error) => unreachable_database(&error),
         },
         _ => {
             eprintln!("{USAGE}");
@@ -84,7 +88,32 @@ pub(crate) async fn command(name: &str, arguments: &[String]) -> i32 {
     }
 }
 
-fn restore_check(path: &str, backend: &str) -> i32 {
+/// The SHA-256 of the file at `path`, read in pieces, in lowercase hex.
+fn digest(path: &str) -> Result<String, Finding> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let unreadable = || Finding {
+        code: "restore.dump_unreadable",
+        message: format!("{path} could not be read"),
+    };
+    let mut file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer).map_err(|_| unreadable())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn restore_check(path: &str, dump: &str, backend: &str) -> i32 {
     let manifest = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<BackupManifest>(&bytes).ok());
@@ -94,7 +123,11 @@ fn restore_check(path: &str, backend: &str) -> i32 {
             message: format!("{path} is not a backup manifest this binary can read"),
         }]);
     };
-    let findings = preflight::check_restore(&manifest, backend);
+    let digest = match digest(dump) {
+        Ok(digest) => digest,
+        Err(finding) => return failed(vec![finding]),
+    };
+    let findings = preflight::check_restore(&manifest, backend, &digest);
     if findings.is_empty() {
         println!(
             "{}",

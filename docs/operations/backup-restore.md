@@ -9,9 +9,10 @@ Each backup is three things, kept together:
 - the database: a dump, or a base backup with its write-ahead log;
 - the object storage at the same point;
 - a **backup manifest** that `api backup-manifest` prints. It records the
-  backend, the newest core migration the database holds, and the binary's
-  version, so a restore onto a mismatched install is refused before anything
-  is changed.
+  backend, the newest core migration the database holds, the binary's
+  version and the dump's SHA-256, so a restore onto a mismatched install, or
+  of another dump than the manifest's, is refused before anything is
+  changed.
 
 Before a restored server takes traffic, `api preflight` checks it.
 
@@ -24,8 +25,8 @@ credential or tenant data: findings name roles, tables and migrations.
 
 | Command | What it does |
 | --- | --- |
-| `api backup-manifest` | Prints the manifest for the database the configured URL reaches. Keep it beside the backup. |
-| `api restore-check MANIFEST` | Refuses a backup this install cannot take, reading no database. It refuses a different backend (`restore.backend_mismatch`), a newer schema than the binary knows (`restore.schema_newer`), or an unknown manifest format (`restore.unknown_format`). |
+| `api backup-manifest DUMP` | Prints the manifest for the database the configured URL reaches and the dump at `DUMP`. Keep it beside the backup. |
+| `api restore-check MANIFEST DUMP` | Refuses a backup this install cannot take, reading no database. It refuses a dump whose SHA-256 is not the manifest's (`restore.dump_mismatch`), a different backend (`restore.backend_mismatch`), a newer schema than the binary knows (`restore.schema_newer`), a schema that is not a migration id (`restore.schema_unknown`), or an unknown manifest format (`restore.unknown_format`). |
 | `api preflight` | Checks the server the configured URL reaches, as the API's own role. |
 
 `api preflight` must run with the API's database URL, which connects as
@@ -34,23 +35,48 @@ that:
 
 - the backend is PostgreSQL. The server does not run on SQLite yet; see
   [SQLite](#sqlite).
-- the newest core migration in the ledger is the binary's own. If the
-  database is older, run the migrations (`preflight.schema_older`). If it is
-  newer, run a newer binary (`preflight.schema_newer`). If there are no
-  migrations at all, restore the backup first (`preflight.schema_missing`).
+- the newest core migration in the ledger is the binary's own, compared by
+  number. If the database is older, run the migrations
+  (`preflight.schema_older`). If it is newer, run a newer binary
+  (`preflight.schema_newer`). If there are no migrations at all, restore the
+  backup first (`preflight.schema_missing`). Core migrations are numbered
+  from 0001 without gaps, so the ledger must hold as many as the newest
+  one's number (`preflight.schema_gap`), and each must be a migration id
+  (`preflight.schema_unknown`). The migrations themselves compare each
+  applied migration's checksum.
 - `platform_migrator`, `platform_app` and `platform_worker` exist and can log
-  in, and neither runtime role is a superuser or bypasses row-level security
-  (`preflight.role_missing`, `preflight.role_privileged`,
-  `preflight.role_cannot_log_in`).
-- every table with a `tenant_id` column that a runtime role can reach has
-  row-level security enabled and forced (`preflight.rls_missing`), and is not
-  owned by a runtime role (`preflight.runtime_role_owns_table`). The
-  migration ledger is the one exception: its rows belong to the platform,
-  not to a workspace.
-- in a read-only transaction, no tenant table shows a row to `platform_app`
-  with no workspace set, or with a workspace that does not exist
-  (`preflight.isolation_failed`). Only whether a row is visible is read,
-  never a row.
+  in, none is a superuser or bypasses row-level security, and none is a
+  member of another role (`preflight.role_missing`,
+  `preflight.role_privileged`, `preflight.role_cannot_log_in`,
+  `preflight.role_member`). The report lists every role that is a superuser
+  or bypasses row-level security (`privileged_roles`): compare it with the
+  roles you provisioned.
+- every relation a runtime role can reach, by any table or column
+  privilege, is a table with row-level security enabled and forced
+  (`preflight.rls_missing`), not owned by a runtime role
+  (`preflight.runtime_role_owns_table`). The platform-wide tables (accounts,
+  sessions and sign-in state, the workspace list, the plugin catalogue and
+  the migration ledger) are the exceptions: they hold no workspace's rows. A
+  view, materialized view or foreign table a runtime role can reach is a
+  finding (`preflight.unexpected_relation`): row-level security does not
+  cover it, and the platform's schema has none.
+- no function a runtime role can call runs as a superuser or a role that
+  bypasses row-level security (`preflight.definer_privileged`).
+- where the extension guard from role provisioning is installed, both of
+  its event triggers are enabled and owned by a superuser
+  (`preflight.guard_missing`).
+- in read-only transactions, no tenant table shows `platform_app` a row it
+  must not (`preflight.isolation_failed`): any row with no workspace set or
+  with a workspace that does not exist, and another workspace's row with
+  each of the first 50 workspaces (`tenants_probed` in the report). Each is
+  tried with no plugin set and as each plugin whose id the table's policies
+  name. Only whether such a row exists is read, never a row. A table that
+  cannot be probed is a finding of its own (`preflight.probe_failed`).
+
+The probe finds a policy that lets rows through. It cannot prove there is
+none: a policy can be written to leak only in a context the probe does not
+try. The restore below keeps the backup's policies from being changed on
+the way, and the dump's digest keeps it from being swapped.
 
 ## PostgreSQL
 
@@ -65,13 +91,7 @@ API and the worker.
 A logical backup copies the database as it was at one moment, while the
 server keeps running.
 
-1. Write the manifest with the API's configuration:
-
-   ```bash
-   api backup-manifest > platform-manifest.json
-   ```
-
-2. Dump the database as the bootstrap role, in the custom format:
+1. Dump the database as the bootstrap role, in the custom format:
 
    ```bash
    pg_dump --username=platform_bootstrap --format=custom \
@@ -80,7 +100,18 @@ server keeps running.
 
    The dump holds the schema, data, policies, grants and default
    privileges. It does not hold the roles, which belong to the cluster; the
-   restore provisions them again.
+   restore provisions them again. Run no migrations while the backup is
+   taken.
+
+2. Write the manifest with the API's configuration:
+
+   ```bash
+   api backup-manifest platform.dump > platform-manifest.json
+   ```
+
+   Keep the manifest where whoever can change the dump cannot change it
+   too: its digest is what tells a restore that the dump is the one
+   backed up.
 
 3. Note the time, and take the object storage's version at that moment
    (see [Object storage](#object-storage)).
@@ -100,8 +131,8 @@ write-ahead log, not only to when a dump was taken.
      --format=tar --wal-method=stream --checkpoint=fast
    ```
 
-   Write the manifest with `api backup-manifest` when you take each base
-   backup.
+   A physical backup has no single dump file: keep a digest of the base
+   backup's archive with it, and check it before recovering.
 3. To recover, unpack the base backup into an empty data directory. Set
    `restore_command` and `recovery_target_time`, create `recovery.signal`,
    and start the server. A physical backup holds the roles and the whole
@@ -114,22 +145,46 @@ write-ahead log, not only to when a dump was taken.
    check the manifest against it before changing anything:
 
    ```bash
-   api restore-check platform-manifest.json
+   api restore-check platform-manifest.json platform.dump
    ```
 
 2. Start PostgreSQL with an empty `platform` database, and provision the
    roles as the bootstrap role. In Compose, the `provision-db-roles` service
    does this; elsewhere, run `infra/postgres/init/010_roles.sh` with the new
    passwords. Do not run the migrations yet.
-3. Restore the dump as the bootstrap role, in one transaction:
+3. Restore the dump with `infra/postgres/restore-backup.sh`, connected as
+   the bootstrap role:
 
    ```bash
-   pg_restore --username=platform_bootstrap --dbname=platform \
-     --clean --if-exists --exit-on-error --single-transaction platform.dump
+   PGUSER=platform_bootstrap PGDATABASE=platform \
+     infra/postgres/restore-backup.sh platform.dump
    ```
 
-   `--clean` replaces the objects provisioning made with the backup's own
-   objects.
+   No code the backup holds runs as a superuser. A plugin migration runs as
+   `platform_migrator` and can leave functions behind that loading a row
+   runs: a `CHECK` constraint, a domain or a generated column. Restored by a
+   superuser, such a function would run as one. So the script restores in
+   three steps, each in one transaction:
+
+   1. The bootstrap role creates the objects: schemas, tables, functions
+      and types. Creating them runs none of their code.
+   2. A temporary role, `platform_restore`, loads the rows, logged in as
+      itself. It is not a superuser, bypasses row-level security so it can
+      load every workspace's rows, and is a member of `platform_migrator`
+      so it may write to its tables: code the rows run gets no right that
+      `platform_migrator` does not already have.
+   3. The bootstrap role builds the indexes and adds the constraints,
+      triggers and policies. PostgreSQL builds indexes and checks foreign
+      keys as each table's owner.
+
+   It restores only what `platform_migrator` owns, and the `pgcrypto`
+   extension. The extension guard, the roles and anything else a superuser
+   owns come from provisioning, never from the backup; the script says how
+   many entries it left out. It drops `platform_restore` at the end,
+   whatever happened. The temporary role needs a way to log in: allow it in
+   `pg_hba.conf` from where the script runs, as the platform's roles are.
+   If a step fails, the database is partly restored: drop it, provision a
+   new one, and start again.
 4. Provision the roles again. This sets the new passwords and the core
    grants over the restored objects.
 5. Run the migrations as `platform_migrator`. In Compose, that is
@@ -146,10 +201,19 @@ write-ahead log, not only to when a dump was taken.
 `scripts/test-postgres-backup-restore.sh` runs these steps against two
 disposable clusters, using `scripts/local-postgres.sh`. It then checks that:
 
-- every table holds the same rows as the source;
+- a `CHECK` function a plugin migration left behind ran, while the rows
+  loaded, as `platform_restore` and never as a superuser, and that the
+  temporary role is gone;
+- every table holds the same rows as the source, and the schema, owners,
+  privileges and policies are the source's;
 - the tenant-isolation harness and the Contacts PostgreSQL tests pass;
+- `restore-check` refuses a newer schema, another backend, a changed dump
+  and a malformed schema;
 - the preflight check reports forced row-level security turned off, a
-  missing role, a newer schema, and visible rows.
+  missing role, a newer schema, a missing core migration, visible rows, a
+  policy that leaks only as a plugin or only for a real workspace, a view, a
+  column privilege on a table without row-level security, a role
+  membership, and a function that runs as a superuser.
 
 ## SQLite
 
