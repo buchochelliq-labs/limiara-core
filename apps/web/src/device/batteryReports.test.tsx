@@ -355,6 +355,33 @@ describe('sharing battery use with the workspace', () => {
     }
   });
 
+  it('ignores a read started before the latest change', async () => {
+    vi.useFakeTimers();
+    try {
+      let answer: (value: EnergySharing) => void = () => undefined;
+      const energy = client({
+        setSharing: vi.fn(async (on: boolean) => on ? {...off, on: true} : {...off, deletionPending: true}),
+        sharing: vi.fn(async () => off),
+      });
+      await render(<ShareWithWorkspace client={energy} />);
+      await act(async () => toggle().click());
+      await act(async () => { await Promise.resolve(); });
+      // The read after turning it on is under way...
+      vi.mocked(energy.sharing).mockImplementation(() => new Promise<EnergySharing>(resolve => { answer = resolve; }));
+      await act(async () => { vi.advanceTimersByTime(sharingRereadMs); });
+      expect(energy.sharing).toHaveBeenCalledTimes(2);
+      // ...when the member turns it off; its answer comes after.
+      await act(async () => toggle().click());
+      await act(async () => { await Promise.resolve(); });
+      expect(toggle().checked).toBe(false);
+      await act(async () => answer({...off, on: true, sentDays: 2, lastSentAt: '2026-12-07T08:00:00Z'}));
+      expect(toggle().checked).toBe(false);
+      expect(container.textContent).toContain('deleted from the workspace as soon as the phone reaches its server');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('says when the last attempt failed and the app will try again', async () => {
     await render(<ShareWithWorkspace client={client({sharing: vi.fn(async () => ({...off, on: true, sentDays: 1, problem: 'device.energy_unreachable'}))})} />);
     expect(container.textContent).toContain('could not be sent; the app tries again after a later sync');

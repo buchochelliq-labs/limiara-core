@@ -101,8 +101,9 @@ export function ShareWithWorkspace({client, disabled}: {client: EnergyClient; di
   }, [read]);
 
   // The phone answers a change at once and sends or deletes right after: one quiet read a little later shows how
-  // that went. A read that fails keeps what is shown.
+  // that went. A read that fails keeps what is shown, and one answered after a later change is ignored.
   const reread = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const changes = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -116,11 +117,12 @@ export function ShareWithWorkspace({client, disabled}: {client: EnergyClient; di
     setSaving(true);
     setSaveError(undefined);
     clearTimeout(reread.current);
+    const latest = ++changes.current;
     try {
       setSharing(await client.setSharing(on));
       reread.current = setTimeout(() => {
         client.sharing()
-          .then(answer => { if (mounted.current) setSharing(answer); })
+          .then(answer => { if (mounted.current && changes.current === latest) setSharing(answer); })
           .catch(() => undefined);
       }, sharingRereadMs);
     } catch (reason) {
