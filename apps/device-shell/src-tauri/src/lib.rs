@@ -337,6 +337,10 @@ impl Shell {
             };
             return secure(no_store(routes.respond(request).await));
         }
+        if path == energy::EXPORT_PATH {
+            let response = energy::export(request.method(), self.energy.clone(), &self.files).await;
+            return secure(no_store(response));
+        }
         if path == energy::ENERGY_PATH {
             // The platform answers on its own thread: off the runtime's.
             let method = request.method().clone();

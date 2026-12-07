@@ -386,6 +386,15 @@ impl crate::energy::EnergySource for PhoneEnergy {
     fn reports(&self) -> Result<Vec<device_system::EnergyReport>, String> {
         self.0.energy_reports().map_err(|error| error.to_string())
     }
+
+    fn export(&self, path: &std::path::Path) -> Result<usize, String> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| "the export's path is not UTF-8".to_owned())?;
+        self.0
+            .energy_export(path)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Writes the diagnostics the Settings app shows: how many local

@@ -164,4 +164,86 @@ ALTER DEFAULT PRIVILEGES FOR ROLE platform_migrator REVOKE EXECUTE ON FUNCTIONS 
 ALTER DEFAULT PRIVILEGES FOR ROLE platform_migrator REVOKE EXECUTE ON FUNCTIONS FROM platform_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE platform_migrator REVOKE EXECUTE ON FUNCTIONS FROM platform_worker;
 
+-- Only the bootstrap superuser installs, updates or removes PostgreSQL
+-- extensions (#337). platform_migrator owns the database, so without this it
+-- could create any trusted extension, and a plugin migration with it. The
+-- guard lives in a schema no platform role owns or can create in, so it cannot
+-- be dropped or replaced by the roles it refuses (the migrator may look up
+-- names in it, as core migration 0009 revokes function privileges in every
+-- schema); event triggers can be created,
+-- altered and dropped by superusers only. It reads session_user, which
+-- SET ROLE cannot change. It runs at the end of the command, inside its
+-- transaction, so a refused CREATE EXTENSION leaves nothing behind, while
+-- CREATE EXTENSION IF NOT EXISTS for one already installed reports no
+-- command and passes.
+CREATE SCHEMA IF NOT EXISTS platform_guard;
+-- CREATE ... IF NOT EXISTS and CREATE OR REPLACE keep an existing owner, so
+-- the schema and the function are taken over here, and provisioning stops if
+-- anything else in the schema belongs to a role that is not a superuser.
+ALTER SCHEMA platform_guard OWNER TO CURRENT_USER;
+REVOKE ALL ON SCHEMA platform_guard FROM PUBLIC, platform_migrator, platform_app, platform_worker;
+GRANT USAGE ON SCHEMA platform_guard TO platform_migrator;
+
+CREATE OR REPLACE FUNCTION platform_guard.refuse_extension_changes()
+RETURNS event_trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $guard$
+DECLARE
+  changed boolean := false;
+BEGIN
+  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = session_user AND rolsuper) THEN
+    RETURN;
+  END IF;
+  IF TG_EVENT = 'sql_drop' THEN
+    SELECT EXISTS (SELECT FROM pg_catalog.pg_event_trigger_dropped_objects() WHERE object_type = 'extension')
+    INTO changed;
+  ELSE
+    SELECT EXISTS (SELECT FROM pg_catalog.pg_event_trigger_ddl_commands() WHERE object_type = 'extension' OR command_tag IN ('CREATE EXTENSION', 'ALTER EXTENSION'))
+    INTO changed;
+  END IF;
+  IF changed THEN
+    RAISE EXCEPTION 'extension changes are refused: only the bootstrap role may create, alter or drop extensions'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$guard$;
+ALTER FUNCTION platform_guard.refuse_extension_changes() OWNER TO CURRENT_USER;
+
+DO $owners$
+BEGIN
+  IF EXISTS (
+    SELECT FROM pg_catalog.pg_proc AS object
+    JOIN pg_catalog.pg_roles AS owner ON owner.oid = object.proowner
+    WHERE object.pronamespace = 'platform_guard'::regnamespace AND NOT owner.rolsuper
+    UNION ALL
+    SELECT FROM pg_catalog.pg_class AS object
+    JOIN pg_catalog.pg_roles AS owner ON owner.oid = object.relowner
+    WHERE object.relnamespace = 'platform_guard'::regnamespace AND NOT owner.rolsuper
+    UNION ALL
+    SELECT FROM pg_catalog.pg_type AS object
+    JOIN pg_catalog.pg_roles AS owner ON owner.oid = object.typowner
+    WHERE object.typnamespace = 'platform_guard'::regnamespace AND NOT owner.rolsuper
+  ) THEN
+    RAISE EXCEPTION 'the platform_guard schema holds objects owned by a role that is not a superuser; remove them, as the bootstrap role, and provision again';
+  END IF;
+END
+$owners$;
+
+-- EXECUTE stays with PUBLIC, as core migration 0009 revokes it in every
+-- schema and needs to hold it to do so; an event-trigger function cannot be
+-- called except by its trigger.
+
+-- The extension the core's first migration asks for, installed here so that
+-- its CREATE EXTENSION IF NOT EXISTS finds it.
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
+
+DROP EVENT TRIGGER IF EXISTS platform_refuse_extension_changes;
+CREATE EVENT TRIGGER platform_refuse_extension_changes ON ddl_command_end
+  WHEN TAG IN ('CREATE EXTENSION', 'ALTER EXTENSION')
+  EXECUTE FUNCTION platform_guard.refuse_extension_changes();
+DROP EVENT TRIGGER IF EXISTS platform_refuse_extension_drops;
+CREATE EVENT TRIGGER platform_refuse_extension_drops ON sql_drop
+  EXECUTE FUNCTION platform_guard.refuse_extension_changes();
+
 COMMIT;

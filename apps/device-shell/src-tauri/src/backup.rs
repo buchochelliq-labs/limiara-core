@@ -541,7 +541,7 @@ impl FileState {
     }
 
     /// A new, empty directory for one export.
-    fn scratch_directory(&self) -> std::io::Result<PathBuf> {
+    pub(crate) fn scratch_directory(&self) -> std::io::Result<PathBuf> {
         let directory = self.scratch.join(Uuid::new_v4().simple().to_string());
         std::fs::create_dir_all(&directory)?;
         Ok(directory)
@@ -560,7 +560,7 @@ impl FileState {
     }
 }
 
-fn remove_scratch(path: &Path) {
+pub(crate) fn remove_scratch(path: &Path) {
     let removed = if path.is_dir() {
         std::fs::remove_dir_all(path)
     } else {
