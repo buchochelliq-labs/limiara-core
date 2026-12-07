@@ -1,0 +1,27 @@
+scripts/fixtures/plugin-migration-check/refused.sql:1: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:2: ALTER EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:3: DROP EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:4: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:5: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:7: DROP EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:8: ALTER EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:10: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:11: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:12: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:13: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:16: DROP EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:19: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:20: COMMIT is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:21: BEGIN is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:22: END is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:23: ROLLBACK is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:24: SAVEPOINT is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:24: RELEASE is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:25: START is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:26: ABORT is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:27: PREPARE is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:28: a psql meta-command is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:29: a psql meta-command is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:31: COMMIT is not allowed in a plugin migration: the runner applies each one in a single transaction
+scripts/fixtures/plugin-migration-check/refused.sql:33: CREATE EXTENSION is not allowed in a plugin migration
+scripts/fixtures/plugin-migration-check/refused.sql:34: LOAD is not allowed in a plugin migration
