@@ -417,7 +417,7 @@ output=$(PGHOST=127.0.0.1 PGPORT="$target_port" PGUSER=platform_bootstrap PGDATA
   bash infra/postgres/restore-backup.sh "$scratch/sneaky.dump" 2>&1) || status=$?
 [[ $status -eq 1 && "$output" == *"the restored schema differs from the backup's"* && "$output" == *"sneaked"* && "$output" == *"SELECT 2"* ]] ||
   { printf 'the restore did not refuse a policy the backup added (exit %s):\n%s\n' "$status" "$output" >&2; exit 1; }
-[[ "$(bootstrap "$target_port" --command="SELECT count(*) FROM pg_roles WHERE rolname = 'platform_restore'")" == 0 ]] ||
+[[ "$(bootstrap "$target_port" --dbname=postgres --command="SELECT count(*) FROM pg_roles WHERE rolname = 'platform_restore'")" == 0 ]] ||
   { printf 'the refused restore left its temporary role behind\n' >&2; exit 1; }
 [[ "$(bootstrap "$target_port" --dbname=postgres --command="SELECT datallowconn, pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'platform'")" == "f|platform_bootstrap" ]] ||
   { printf 'the refused restore left the database usable\n' >&2; exit 1; }
