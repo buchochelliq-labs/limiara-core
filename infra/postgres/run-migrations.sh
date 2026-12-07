@@ -66,6 +66,9 @@ apply_migration() {
       fail "plugin_migration_refused: $plugin_id/$migration_id holds statements a plugin migration may not:
 $refused"
     fi
+    # One command-line argument holds at most 128 KiB on Linux.
+    size=$(wc -c < "$migration_file")
+    [ "$size" -le 120000 ] || fail "plugin_migration_refused: $plugin_id/$migration_id is $size bytes; a plugin migration may be at most 120000 bytes, so split it into several files"
     # A leading comment keeps psql from reading the string as a
     # meta-command; psql sends the rest to the server unread.
     migration_source="--command=-- $plugin_id/$migration_id

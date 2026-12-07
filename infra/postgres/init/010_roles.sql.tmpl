@@ -177,7 +177,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE platform_migrator REVOKE EXECUTE ON FUNCTIONS 
 -- CREATE EXTENSION IF NOT EXISTS for one already installed reports no
 -- command and passes.
 CREATE SCHEMA IF NOT EXISTS platform_guard;
-REVOKE ALL ON SCHEMA platform_guard FROM PUBLIC;
+-- CREATE ... IF NOT EXISTS and CREATE OR REPLACE keep an existing owner, so
+-- the schema and the function are taken over here, and provisioning stops if
+-- anything else in the schema belongs to a role that is not a superuser.
+ALTER SCHEMA platform_guard OWNER TO CURRENT_USER;
+REVOKE ALL ON SCHEMA platform_guard FROM PUBLIC, platform_migrator, platform_app, platform_worker;
 GRANT USAGE ON SCHEMA platform_guard TO platform_migrator;
 
 CREATE OR REPLACE FUNCTION platform_guard.refuse_extension_changes()
@@ -204,6 +208,28 @@ BEGIN
   END IF;
 END
 $guard$;
+ALTER FUNCTION platform_guard.refuse_extension_changes() OWNER TO CURRENT_USER;
+
+DO $owners$
+BEGIN
+  IF EXISTS (
+    SELECT FROM pg_catalog.pg_proc AS object
+    JOIN pg_catalog.pg_roles AS owner ON owner.oid = object.proowner
+    WHERE object.pronamespace = 'platform_guard'::regnamespace AND NOT owner.rolsuper
+    UNION ALL
+    SELECT FROM pg_catalog.pg_class AS object
+    JOIN pg_catalog.pg_roles AS owner ON owner.oid = object.relowner
+    WHERE object.relnamespace = 'platform_guard'::regnamespace AND NOT owner.rolsuper
+    UNION ALL
+    SELECT FROM pg_catalog.pg_type AS object
+    JOIN pg_catalog.pg_roles AS owner ON owner.oid = object.typowner
+    WHERE object.typnamespace = 'platform_guard'::regnamespace AND NOT owner.rolsuper
+  ) THEN
+    RAISE EXCEPTION 'the platform_guard schema holds objects owned by a role that is not a superuser; remove them, as the bootstrap role, and provision again';
+  END IF;
+END
+$owners$;
+
 -- EXECUTE stays with PUBLIC, as core migration 0009 revokes it in every
 -- schema and needs to hold it to do so; an event-trigger function cannot be
 -- called except by its trigger.

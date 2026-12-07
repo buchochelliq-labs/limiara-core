@@ -49,7 +49,9 @@ built at run time, or a runtime role. The statement fails with
 installed, which is what the core's first migration runs.
 
 The guard's function lives in the `platform_guard` schema, which belongs to
-the bootstrap role, so the roles it refuses cannot replace it. Only a
+the bootstrap role, so the roles it refuses cannot replace it. Provisioning
+takes over the schema and the function if they already exist, and stops if
+anything else in the schema belongs to a role that is not a superuser. Only a
 superuser can alter or drop an event trigger, or set
 `session_replication_role`, which would turn the triggers off.
 
@@ -71,7 +73,9 @@ quoted identifiers. It does read the bodies of functions and `DO` blocks.
 This check gives an early answer that names the line; it is not the
 boundary. The guard enforces extensions in the database. A plugin migration
 reaches the server as one command string that psql sends without reading it
-for meta-commands, so a backslash command in one is a syntax error.
+for meta-commands, so a backslash command in one is a syntax error. A command-line argument holds
+at most 128 KiB on Linux, so a plugin migration may be at most 120,000 bytes;
+split a larger one into several files.
 
 `bash scripts/check-plugin-migrations.sh` runs the same file check over every
 plugin migration in the checkout. CI runs it from
