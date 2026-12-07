@@ -40,6 +40,17 @@ Decided by the product owner (2026-12-07):
   Visits come first. Apps are presentational and grant nothing.
   Customers use an app as shipped, customise it through a workspace layer
   that survives upgrades, or build their own (§6).
+- **The first version is for one person, offline** (added the same day):
+  a sole trader running a standalone workspace on their phone (ADR 0024),
+  with no server. Slices are delivered in the order of §19's "First
+  version" list. Features that need a server or several members (the web
+  map's proxy, role defaults, the dispatch board) follow later.
+- **No customer self-booking** in this version. Booking by customers
+  belongs with the customer-facing portal (§15), later.
+- **The arrival prompt** (added the same day): when the member arrives at
+  a visit's address, the phone asks whether they are starting that job,
+  and the member accepts or declines. Arriving is never taken to mean
+  starting: nothing changes unless the member accepts (§13).
 
 Security review (2026-12-07), folded into this proposal:
 
@@ -386,8 +397,11 @@ The plugin also ships:
   unscheduled jobs and today's visits by member; for Visits, the next
   visit and the rest of today.
 - **Areas and role templates** (ADR 0039): `platform.field_service:all`,
-  an Office template (read and edit on every field service object, view
-  all on visits) and a Technician template (read requests and jobs, read
+  an Office template (read and edit on every field service object, and
+  `view_all` and `modify_all` on visits and checklist items, because
+  visits are private to their owner: without `modify_all` the office could
+  see a technician's visit but not reschedule or reassign it, ADR 0016)
+  and a Technician template (read requests and jobs, read
   and edit their own visits and checklist items). A template grants
   nothing until a workspace adopts it.
 
@@ -579,6 +593,64 @@ proxy by default, or directly from hosts the operator lists.
 - **Client addresses and coordinates** are personal data, classified
   under ADR 0038 like any other.
 
+#### The arrival prompt
+
+When the member arrives at a visit, the phone asks whether they are
+starting it. Arriving is never taken to mean starting: being at a client's
+address may be for something else, too early, or for another job. The
+arrival itself changes no record, sets no status (not even "arrived") and
+is not stored. Only the member's own "Start" does anything.
+
+- **Off until the member turns it on,** per device, in the phone's
+  settings, and they can turn it off at any time. An administrator cannot
+  turn it on for a member. Turning it on explains what it does, then asks
+  for the OS permission it needs: on iOS, location "Always", because the
+  prompt must work with the app closed. With "While Using" only, it works
+  while the app is open, and the setting says so.
+- **The position never leaves the phone.** The OS watches a circle around
+  each visit's coordinates (region monitoring) and tells the app only that
+  the member entered one. Nothing records where the member was, and
+  nothing is sent to the workspace, the server or the client. This is
+  not location sharing under the paragraph above, and not time tracking.
+- **Which visits.** Only visits on the device (§8) assigned to the member,
+  for today, not yet started, done or cancelled, whose address has
+  coordinates the member can read (§2: never a masked address). A visit is
+  watched from an hour before its start to its scheduled end. The OS
+  limits how many circles an app watches (20 on iOS), so the next ones in
+  time order are watched, and the set is renewed when today's visits
+  change, at midnight, and on sign-out, wipe or a locked lease, when every
+  circle is removed.
+- **The radius** is 150 metres by default, which the member may change
+  between 50 and 500.
+- **The prompt is a question.** If the app is open, a sheet: "Are you
+  starting [visit]?" with Start job and Not now, neither chosen in advance
+  and neither triggered by a timeout. If it is closed, a local
+  notification that says only "Are you starting your next job?" with the
+  same two actions; it names no client and no address on the
+  lock screen unless the workspace allows names there (as §17's Live
+  Activity). Start requires the device to be unlocked.
+- **Start is the normal action.** Accepting runs the visit's Start quick
+  action through the local command bridge as the member, under the same
+  permissions, validation, version check, history and audit as a tap in
+  the app; offline it queues like any change (§8). The start time is the
+  time the member accepted.
+- **Declining, dismissing or ignoring** the prompt all mean no: nothing
+  changes and nothing is recorded. The visit is not
+  offered again that day unless the member leaves and comes back after
+  its start time.
+- **Two visits at one place.** The question names none of them: "Are you
+  starting a job here?" lists the visits due, and the member picks one, or
+  none.
+- **Coordinates** come from the address field. Until geocoding exists
+  (open questions), the member can set them on the phone with "Use my
+  current location" on the address, or by placing a pin on the map (§10).
+- **Native code** registers circles and shows the prompt; which visits are
+  watched, and starting one, are decided in Rust through the bridge. The
+  plugin declares a local capability, `device.arrival`, granted per
+  workspace (ADR 0040).
+- **Leaving.** Offering "Finish this visit?" on leaving the circle is
+  deferred.
+
 ### 14. Quotes, invoices and payments
 
 - **Quotes** are those of ADR 0037 §10: products, price lists and quotes
@@ -644,7 +716,10 @@ Each records the minimum iOS version it needs.
   unscheduled jobs panel to drag from.
 - **Route optimisation** of a member's day, through a provider, as an
   integration plugin.
-- **Geofenced time tracking,** under §13.
+- **Geofenced time tracking,** under §13, beyond the arrival prompt.
+- **Appointment booking** by staff: bookable services with durations and
+  buffers, and free slots from members' calendars and travel time.
+  Booking by customers stays with the portal (§15).
 - **Recurring jobs** and job templates with checklists.
 
 ### 19. Slices
@@ -684,6 +759,12 @@ Each records the minimum iOS version it needs.
 11. **iOS later.** The Live Activity, the widget, assistant shortcuts with
     the ADR 0034 amendment.
 12. **Later items** (§18), each with its own design note or ADR.
+
+**First version** (one person, offline, on the phone), in this order:
+address field (1); calendar (2); Today (3); the Field Service plugin (6);
+My day (7); the native map with "Use my current location" (9); the
+arrival prompt (§13); setup wizard and sample data for a standalone
+workspace (10); then apps (4, 5), the web map (8) and iOS later (11).
 
 Each slice:
 
@@ -739,7 +820,9 @@ Each slice:
 
 ## Open questions
 
-- **Geocoding.** Should addresses gain coordinates automatically: on the
+- **Geocoding.** For the first version (offline, no server) only the
+  device can do it, and until then coordinates come from the member's
+  current location or a pin (§13). Later: should addresses gain coordinates automatically: on the
   device through the OS (which sends the address to the platform's
   provider), or on the server through the configured map provider? Either
   needs the administrator's consent and a note to members. Server
