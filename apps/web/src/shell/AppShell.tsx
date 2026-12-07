@@ -34,6 +34,8 @@ import './app-shell.css';
 import {resolveUsersClient, type UsersClient} from '../users/api';
 import {resolveDevicesClient, type DevicesClient} from '../devices/api';
 import {DevicesPage, devicesRoute} from '../devices/DevicesPage';
+import {DeviceEnergyPage, deviceEnergyRoute} from '../devices/DeviceEnergyPage';
+import {energyReadPermission, resolveSharedEnergyClient, type SharedEnergyClient} from '../devices/energy';
 import {currentWorkspaceAddress} from '../device/session';
 import {UserRecordPage} from '../users/UserRecordPage';
 import {resolveObjectsClient, type ObjectsClient} from '../objects/api';
@@ -64,6 +66,7 @@ type AppShellProps = {
   /** Workspace user records; resolved from the workspace when omitted. */
   usersClient?: UsersClient;
   devicesClient?: DevicesClient;
+  deviceEnergyClient?: SharedEnergyClient;
   /** Workspace objects (ADR 0015); resolved from the workspace when omitted. */
   objectsClient?: ObjectsClient;
   /** Signs out; without it the menu item is shown disabled. */
@@ -228,20 +231,21 @@ function ShellState({model, onRetry}: Pick<AppShellProps, 'model' | 'onRetry'>) 
   return null;
 }
 
-function SettingsHome({onNavigate, headingRef, canManageObjects}: Pick<AppShellProps, 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>; canManageObjects: boolean}) {
+function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEnergy}: Pick<AppShellProps, 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>; canManageObjects: boolean; canReadDeviceEnergy: boolean}) {
   return <div className="content-canvas">
     <header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 ref={headingRef} tabIndex={-1}>Settings</h1></div></header>
     <ul className="settings-links">
       <li><a href={objectManagerRoute} onClick={event => { event.preventDefault(); onNavigate(objectManagerRoute); }}><strong>Object Manager</strong><span>Objects, fields, record access and access by role</span></a></li>
       <li><a href={membersRoute} onClick={event => { event.preventDefault(); onNavigate(membersRoute); }}><strong>Members</strong><span>Who reports to whom, for record access</span></a></li>
       <li><a href={devicesRoute} onClick={event => { event.preventDefault(); onNavigate(devicesRoute); }}><strong>Devices</strong><span>Phones and computers signed in with the app, and revoking them</span></a></li>
+      {canReadDeviceEnergy && <li><a href={deviceEnergyRoute} onClick={event => { event.preventDefault(); onNavigate(deviceEnergyRoute); }}><strong>Battery use by device</strong><span>What the app costs on the phones whose members share it, per action and per day</span></a></li>}
       <li><a href={queryRoute} onClick={event => { event.preventDefault(); onNavigate(queryRoute); }}><strong>Query</strong><span>Query records of any object with the query language</span></a></li>
       {canManageObjects && <li><a href={draftSettingsRoute} onClick={event => { event.preventDefault(); onNavigate(draftSettingsRoute); }}><strong>Record drafts</strong><span>How long members’ unsaved record changes are kept</span></a></li>}
     </ul>
   </div>;
 }
 
-function PageContent({route, search = '', model, onNavigate, contactsClient, usersClient, devicesClient, objectsClient}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'objectsClient'>) {
+function PageContent({route, search = '', model, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient'>) {
   const callerPermissions = useMemo(() => new Set(model.permissions), [model.permissions]);
   // The client is recreated only when the workspace or a forced write state
   // changes; other query values must not discard its caches.
@@ -249,6 +253,7 @@ function PageContent({route, search = '', model, onNavigate, contactsClient, use
   const resolvedClient = useMemo(() => contactsClient ?? resolveContactsClient(model.activeWorkspaceId, forcedWriteState ? `?form-state=${forcedWriteState}` : ''), [contactsClient, forcedWriteState, model.activeWorkspaceId]);
   const resolvedUsers = useMemo(() => usersClient ?? resolveUsersClient(model.activeWorkspaceId), [usersClient, model.activeWorkspaceId]);
   const resolvedDevices = useMemo(() => devicesClient ?? resolveDevicesClient(model.activeWorkspaceId), [devicesClient, model.activeWorkspaceId]);
+  const resolvedEnergy = useMemo(() => deviceEnergyClient ?? resolveSharedEnergyClient(model.activeWorkspaceId), [deviceEnergyClient, model.activeWorkspaceId]);
   const resolvedObjects = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
   const forcedPeopleState = readForcedState(search, 'people-state', peopleStates);
   const forcedDetailState = readForcedState(search, 'detail-state', detailStates);
@@ -275,7 +280,7 @@ function PageContent({route, search = '', model, onNavigate, contactsClient, use
   const detailPersonName = detailPersonId ? detailPersonId.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') : '';
   const organisationName = (editOrganisationId ?? detailOrganisationId)?.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') ?? '';
   const draftId = new URLSearchParams(search).get('draft') ?? undefined;
-  const title = isHome ? 'Workspace overview' : userId ? 'User' : route === draftsRoute ? 'Drafts' : route === draftSettingsRoute ? 'Record drafts' : route === '/settings' ? 'Settings' : route === objectManagerRoute || managedObject ? 'Object Manager' : route === membersRoute ? 'Members' : route === devicesRoute ? 'Devices' : route === queryRoute ? 'Query' : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? 'Reports' : route === searchRoute ? 'Search' : objectApiName ? (activeContribution?.label ?? 'Records') : route === '/contacts/people/new' ? 'Add person' : route === '/contacts/organisations/new' ? 'Add organisation' : editPersonId ? `Edit ${editPersonName}` : detailPersonId ? detailPersonName : editOrganisationId ? `Edit ${organisationName}` : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? 'Organisations' : activeContribution?.label ?? 'Page unavailable';
+  const title = isHome ? 'Workspace overview' : userId ? 'User' : route === draftsRoute ? 'Drafts' : route === draftSettingsRoute ? 'Record drafts' : route === '/settings' ? 'Settings' : route === objectManagerRoute || managedObject ? 'Object Manager' : route === membersRoute ? 'Members' : route === devicesRoute ? 'Devices' : route === deviceEnergyRoute ? 'Battery use by device' : route === queryRoute ? 'Query' : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? 'Reports' : route === searchRoute ? 'Search' : objectApiName ? (activeContribution?.label ?? 'Records') : route === '/contacts/people/new' ? 'Add person' : route === '/contacts/organisations/new' ? 'Add organisation' : editPersonId ? `Edit ${editPersonName}` : detailPersonId ? detailPersonName : editOrganisationId ? `Edit ${organisationName}` : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? 'Organisations' : activeContribution?.label ?? 'Page unavailable';
   const subtitle = activeContribution ? `Manage ${activeContribution.label.toLowerCase()} across this workspace.` : 'This route is not available in the current workspace.';
   const headingRef = useRef<HTMLHeadingElement>(null);
   const hasMounted = useRef(false);
@@ -286,10 +291,11 @@ function PageContent({route, search = '', model, onNavigate, contactsClient, use
     hasMounted.current = true;
   }, [title, model.activeWorkspaceId]);
 
-  if (route === '/settings') return <SettingsHome onNavigate={onNavigate} headingRef={headingRef} canManageObjects={callerPermissions.has('objects.manage')} />;
+  if (route === '/settings') return <SettingsHome onNavigate={onNavigate} headingRef={headingRef} canManageObjects={callerPermissions.has('objects.manage')} canReadDeviceEnergy={callerPermissions.has(energyReadPermission)} />;
   if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === draftSettingsRoute) return <DraftSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;
   if (route === membersRoute) return <MembersPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
+  if (route === deviceEnergyRoute) return <DeviceEnergyPage client={resolvedEnergy} canRead={callerPermissions.has(energyReadPermission)} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === devicesRoute) return <DevicesPage client={resolvedDevices} address={currentWorkspaceAddress(model.activeWorkspaceId)} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === queryRoute) return <QueryConsole client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === reportsRoute || route.startsWith(`${reportsRoute}/`)) return <ReportsPage client={resolvedObjects} route={route} onNavigate={onNavigate} headingRef={headingRef} />;
@@ -330,7 +336,7 @@ function decodeRouteSegment(segment: string): string {
   }
 }
 
-export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, objectsClient, onSignOut, draftRuntime}: AppShellProps) {
+export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, onSignOut, draftRuntime}: AppShellProps) {
   // A workspace with no navigation yet still opens its pages, and their
   // forms keep drafts as in a ready one.
   const pagesOpen = model.status === 'ready' || (model.status === 'empty' && model.activeWorkspaceId !== '');
@@ -402,7 +408,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     {drawerOpen && <div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" aria-label="Close navigation" onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /><div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label="Navigation menu"><div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>Limiara</span></a><IconButton label="Close navigation" variant="quiet" icon={<X aria-hidden="true" />} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /></div><WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} /><ShellNavigation mobile model={model} route={route} onNavigate={navigate} /></div></div>}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} objectsClient={objectsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 tabIndex={-1}>{model.status === 'loading' ? 'Loading workspace' : 'Workspace features'}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 tabIndex={-1}>{model.status === 'loading' ? 'Loading workspace' : 'Workspace features'}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
   </div></DraftsContext.Provider>;
 }
