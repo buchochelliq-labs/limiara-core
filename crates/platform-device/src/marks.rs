@@ -42,6 +42,9 @@ pub enum Action {
     OtherRead,
     /// Any other write through the bridge.
     OtherWrite,
+    /// Sharing the battery summaries with the workspace's server, or
+    /// taking them back, when the member chose to share them.
+    EnergyShare,
 }
 
 impl Action {
@@ -65,6 +68,7 @@ impl Action {
             Action::Query,
             Action::OtherRead,
             Action::OtherWrite,
+            Action::EnergyShare,
         ]);
         all
     }
@@ -86,6 +90,7 @@ impl Action {
             Action::Query => "query",
             Action::OtherRead => "other_read",
             Action::OtherWrite => "other_write",
+            Action::EnergyShare => "energy_share",
         }
     }
 

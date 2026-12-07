@@ -45,6 +45,7 @@ pub mod assistant;
 pub mod auto_backup;
 pub mod backup;
 pub mod capabilities;
+pub mod energy_share;
 pub mod feed;
 pub mod marks;
 pub mod plugins;

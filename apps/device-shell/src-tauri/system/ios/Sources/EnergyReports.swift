@@ -31,6 +31,7 @@ func signpostName(_ action: String) -> StaticString? {
     case "query": return "query"
     case "other_read": return "other_read"
     case "other_write": return "other_write"
+    case "energy_share": return "energy_share"
     default: return nil
     }
 }

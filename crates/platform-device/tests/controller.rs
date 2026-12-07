@@ -46,6 +46,7 @@ fn stored(server: String, workspace: Uuid) -> StoredSession {
             },
         },
         assistant: Default::default(),
+        energy: Default::default(),
     }
 }
 
@@ -681,5 +682,224 @@ async fn shutting_down_closes_the_workspace_and_keeps_it() {
 
     controller.resume().await;
     assert!(controller.bridge().is_some(), "the workspace was kept");
+    controller.shut_down().await;
+}
+
+/// The phone's kept summaries, as the platform hands them over.
+struct KeptDays(std::sync::Mutex<Vec<platform_sync::EnergyDay>>);
+
+impl platform_device::energy_share::EnergyDays for KeptDays {
+    fn days(&self) -> Result<Vec<platform_sync::EnergyDay>, String> {
+        Ok(self.0.lock().expect("days").clone())
+    }
+}
+
+fn energy_day(day: chrono::NaiveDate, cpu: f64) -> platform_sync::EnergyDay {
+    platform_sync::EnergyDay {
+        day,
+        app_version: "0.4.0".into(),
+        os_version: "18.2 (22C152)".into(),
+        model: "iPhone16,1".into(),
+        totals: platform_sync::EnergyTotals {
+            cpu_seconds: cpu,
+            ..platform_sync::EnergyTotals::default()
+        },
+        actions: vec![platform_sync::EnergyAction {
+            name: "sync_push".into(),
+            count: 3,
+            cpu_seconds: 0.5,
+            ..platform_sync::EnergyAction::default()
+        }],
+    }
+}
+
+/// What a stand-in server saw of the device's battery days.
+#[derive(Default)]
+struct EnergyServer {
+    /// The days of each upload, and `None` for each deletion.
+    calls: std::sync::Mutex<Vec<Option<Vec<String>>>>,
+    /// Answer `503` to everything about battery days, as while offline.
+    down: std::sync::atomic::AtomicBool,
+}
+
+async fn energy_server(workspace: Uuid) -> (std::net::SocketAddr, Arc<EnergyServer>) {
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use std::sync::atomic::Ordering;
+    let seen = Arc::new(EnergyServer::default());
+    let app = axum::Router::new()
+        .route(
+            "/oauth/token",
+            post(move || async move {
+                axum::Json(serde_json::json!({
+                    "access_token": "access-1",
+                    "refresh_token": "refresh-1",
+                    "token_type": "Bearer",
+                    "expires_in": 900,
+                    "workspace_id": workspace,
+                    "device_id": Uuid::now_v7(),
+                    "offline_limit_seconds": 3_600,
+                }))
+            }),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace/devices/current/energy",
+            axum::routing::put(
+                |State(seen): State<Arc<EnergyServer>>,
+                 axum::Json(body): axum::Json<serde_json::Value>| async move {
+                    if seen.down.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(serde_json::json!({})),
+                        );
+                    }
+                    let days: Vec<String> = body["days"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|day| day["day"].as_str().map(str::to_owned))
+                        .collect();
+                    let stored = days.len();
+                    seen.calls.lock().expect("calls").push(Some(days));
+                    (
+                        StatusCode::OK,
+                        axum::Json(serde_json::json!({"stored": stored})),
+                    )
+                },
+            )
+            .delete(|State(seen): State<Arc<EnergyServer>>| async move {
+                if seen.down.load(Ordering::SeqCst) {
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                }
+                seen.calls.lock().expect("calls").push(None);
+                StatusCode::NO_CONTENT
+            }),
+        )
+        .with_state(seen.clone());
+    (serve(app).await, seen)
+}
+
+/// Sharing is off until the member turns it on; then each day the server
+/// lacks goes once, and turning it off stops sending and deletes what was
+/// sent, retried while the server cannot be reached.
+#[tokio::test]
+async fn battery_days_are_shared_only_once_turned_on_and_taken_back() {
+    use std::sync::atomic::Ordering;
+    let workspace = Uuid::now_v7();
+    let (address, server) = energy_server(workspace).await;
+    let directory = tempfile::tempdir().expect("dir");
+    let (phone, vault) = controller_on(
+        directory.path(),
+        stored(format!("http://{address}"), workspace),
+        "ios",
+    )
+    .await;
+    let today = chrono::Utc::now().date_naive();
+    let yesterday = today - chrono::Duration::days(1);
+    let before = today - chrono::Duration::days(2);
+    let kept = Arc::new(KeptDays(std::sync::Mutex::new(vec![
+        energy_day(before, 1.0),
+        energy_day(yesterday, 2.0),
+    ])));
+    phone.set_energy_days(kept.clone());
+    // Signed out: nothing to share with.
+    assert!(!phone.energy_sharing().await.available);
+    assert_eq!(
+        phone
+            .set_energy_sharing(true)
+            .await
+            .map_err(|error| error.code()),
+        Err("auth.signed_out")
+    );
+
+    phone.resume().await;
+    let status = phone.energy_sharing().await;
+    assert!(status.available);
+    assert!(!status.on, "off by default");
+    phone.share_energy_when_due();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(server.calls.lock().expect("calls").is_empty());
+
+    // On: the days go at once, and are kept as sent with the session.
+    let status = phone.set_energy_sharing(true).await.expect("on");
+    assert!(status.on);
+    assert_eq!(status.sent_days, 2);
+    assert_eq!(status.problem, None);
+    assert!(status.last_sent_at.is_some());
+    assert_eq!(
+        *server.calls.lock().expect("calls"),
+        vec![Some(vec![before.to_string(), yesterday.to_string()])]
+    );
+    let saved = vault.load().await.expect("vault").expect("session");
+    assert!(saved.energy.on);
+    assert_eq!(saved.energy.sent.len(), 2);
+
+    // Asking again sends nothing the server has; a new day goes alone.
+    phone.set_energy_sharing(true).await.expect("on");
+    assert_eq!(server.calls.lock().expect("calls").len(), 1);
+    kept.0.lock().expect("days").push(energy_day(today, 3.0));
+    phone.set_energy_sharing(true).await.expect("on");
+    assert_eq!(
+        server.calls.lock().expect("calls").last(),
+        Some(&Some(vec![today.to_string()]))
+    );
+
+    // Off while the server cannot be reached: sending stops at once, and
+    // the deletion stays pending, stored.
+    server.down.store(true, Ordering::SeqCst);
+    let status = phone.set_energy_sharing(false).await.expect("off");
+    assert!(!status.on);
+    assert!(status.deletion_pending);
+    assert_eq!(status.sent_days, 0);
+    assert!(status.problem.is_some());
+    let saved = vault.load().await.expect("vault").expect("session");
+    assert!(!saved.energy.on);
+    assert!(saved.energy.deletion_pending);
+    let calls = server.calls.lock().expect("calls").len();
+
+    // Reachable again: the deletion goes, and nothing is sent.
+    server.down.store(false, Ordering::SeqCst);
+    let status = phone.set_energy_sharing(false).await.expect("off");
+    assert!(!status.deletion_pending);
+    assert_eq!(status.problem, None);
+    let after = server.calls.lock().expect("calls").clone();
+    assert_eq!(after.len(), calls + 1);
+    assert_eq!(after.last(), Some(&None));
+    assert!(
+        !vault
+            .load()
+            .await
+            .expect("vault")
+            .expect("session")
+            .energy
+            .deletion_pending
+    );
+
+    // Signing out forgets sharing with the session.
+    phone.set_energy_sharing(true).await.expect("on");
+    phone.sign_out().await;
+    assert!(vault.load().await.expect("vault").is_none());
+    assert!(!phone.energy_sharing().await.available);
+    phone.shut_down().await;
+}
+
+/// A device that keeps no battery reports cannot share any.
+#[tokio::test]
+async fn sharing_needs_a_device_that_keeps_reports() {
+    let directory = tempfile::tempdir().expect("dir");
+    let (controller, _) = controller(
+        directory.path(),
+        stored("http://127.0.0.1:1".into(), Uuid::now_v7()),
+    )
+    .await;
+    controller.resume().await;
+    assert!(!controller.energy_sharing().await.available);
+    assert_eq!(
+        controller
+            .set_energy_sharing(true)
+            .await
+            .map_err(|error| error.code()),
+        Err("device.energy_not_kept")
+    );
     controller.shut_down().await;
 }
