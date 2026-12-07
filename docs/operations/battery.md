@@ -221,8 +221,13 @@ changes it through the app shell, which talks to the server:
 **On the phone.** The choice and the days the server holds are kept with
 the signed-in session in the keychain (`StoredSession.energy`), so they
 belong to that workspace. Signing out, a wipe and a revocation delete the
-session, and with it sharing; the server deletes what a signed-out or
-revoked device sent.
+session, and with it sharing. The server deletes what a device sent when
+it revokes it: from Settings → Devices on the web, or at a sign-out it
+hears. Signing out with sharing on, or with a deletion pending, first asks
+the server to delete those days; when the server cannot be reached, the
+sign-out notice says so, and the days stay until the device is revoked on
+the web or, at most, until they are 90 days old. A wipe asks nothing: it
+follows the server revoking the device, which deleted them.
 
 - Turning sharing on sends, at once, each completed day the phone keeps
   that the server does not hold as it is: one summary a day, the one that

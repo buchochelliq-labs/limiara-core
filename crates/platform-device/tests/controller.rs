@@ -725,7 +725,8 @@ fn energy_day(day: chrono::NaiveDate, cpu: f64) -> platform_sync::EnergyDay {
 struct EnergyServer {
     /// The days of each upload, and `None` for each deletion.
     calls: std::sync::Mutex<Vec<Option<Vec<String>>>>,
-    /// Answer `503` to everything about battery days, as while offline.
+    /// Answer `503` to everything about battery days and to sign-out, as
+    /// while offline.
     down: std::sync::atomic::AtomicBool,
 }
 
@@ -780,6 +781,16 @@ async fn energy_server(workspace: Uuid) -> (std::net::SocketAddr, Arc<EnergyServ
                 }
                 seen.calls.lock().expect("calls").push(None);
                 StatusCode::NO_CONTENT
+            }),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace/devices/current",
+            axum::routing::delete(|State(seen): State<Arc<EnergyServer>>| async move {
+                if seen.down.load(Ordering::SeqCst) {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::NO_CONTENT
+                }
             }),
         )
         .with_state(seen.clone());
@@ -888,6 +899,40 @@ async fn battery_days_are_shared_only_once_turned_on_and_taken_back() {
     assert!(vault.load().await.expect("vault").is_none());
     assert!(!phone.energy_sharing().await.available);
     phone.shut_down().await;
+}
+
+/// Signing out with sharing on asks the server to delete the days first;
+/// when it cannot be reached, the notice says the days stay.
+#[tokio::test]
+async fn signing_out_deletes_the_shared_days_or_says_they_stay() {
+    use std::sync::atomic::Ordering;
+    for down in [false, true] {
+        let workspace = Uuid::now_v7();
+        let (address, server) = energy_server(workspace).await;
+        let directory = tempfile::tempdir().expect("dir");
+        let (phone, _) = controller_on(
+            directory.path(),
+            stored(format!("http://{address}"), workspace),
+            "ios",
+        )
+        .await;
+        let today = chrono::Utc::now().date_naive();
+        phone.set_energy_days(Arc::new(KeptDays(std::sync::Mutex::new(vec![
+            energy_day(today - chrono::Duration::days(1), 1.0),
+        ]))));
+        phone.resume().await;
+        phone.set_energy_sharing(true).await.expect("on");
+        server.down.store(down, Ordering::SeqCst);
+        phone.sign_out().await;
+        let notice = phone.status().await.notice.unwrap_or_default();
+        if down {
+            assert!(notice.contains("battery days"), "{notice}");
+        } else {
+            assert_eq!(server.calls.lock().expect("calls").last(), Some(&None));
+            assert!(!notice.contains("battery days"), "{notice}");
+        }
+        phone.shut_down().await;
+    }
 }
 
 /// A vault whose saves take a while once `slow` is set, as a keychain

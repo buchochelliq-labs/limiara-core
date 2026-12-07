@@ -2125,8 +2125,11 @@ impl Controller {
         // `closed` before it was set finishes first, and none follows.
         let _stored = active.sink.stored.lock().await;
         active.sink.closed.store(true, Ordering::SeqCst);
-        // Sharing went with the session: the server deletes what a
-        // signed-out or revoked device sent.
+        // Sharing goes with the session. The server deletes what the
+        // device sent when it revokes it, on the web or at a sign-out it
+        // heard; `sign_out` asks for the deletion first. Days left after
+        // a sign-out the server never heard stay until the device is
+        // revoked there or they are 90 days old.
         self.energy_reset(false);
         if active.files.wipe(active.workspace).await.is_err() {
             tracing::error!("the workspace files could not be deleted");
@@ -2136,9 +2139,11 @@ impl Controller {
         }
     }
 
-    /// Signs the device out: tells the server, then deletes the replica,
-    /// its key and the stored session, even when the server cannot be
-    /// reached (the member can still revoke the device on the web).
+    /// Signs the device out: asks the server to delete the battery days
+    /// it shared, if sharing is on or a deletion is pending, and tells it
+    /// of the sign-out; then deletes the replica, its key and the stored
+    /// session, even when the server cannot be reached (the member can
+    /// still revoke the device on the web, which deletes those days too).
     pub async fn sign_out(&self) {
         self.cancel_sign_in();
         let active = self.active.lock().await.take();
@@ -2159,14 +2164,20 @@ impl Controller {
         self.local.feed().clear(&active.tap, ClearReason::SignedOut);
         self.local.assistant().drained().await;
         stop_worker(&mut active).await;
+        let shared = {
+            let stored = active.sink.stored.lock().await;
+            stored.energy.on || stored.energy.deletion_pending
+        };
+        let mut energy_deleted = !shared;
         let reached = tokio::time::timeout(SIGN_OUT_WAIT, async {
             let token = active.session.access().await.ok()?;
-            active
-                .session
-                .client()
-                .sign_out(&token, active.workspace)
-                .await
-                .ok()
+            let client = active.session.client();
+            if !energy_deleted {
+                // After any upload under way, never before it.
+                let _exchange = self.energy_lock.lock().await;
+                energy_deleted = client.clear_energy(&token, active.workspace).await.is_ok();
+            }
+            client.sign_out(&token, active.workspace).await.ok()
         })
         .await
         .ok()
@@ -2175,8 +2186,10 @@ impl Controller {
         self.forget(&active).await;
         self.signed_out(Some(if reached {
             "Signed out. This device's copy of the workspace was deleted.".into()
-        } else {
+        } else if energy_deleted {
             "Signed out. This device's copy of the workspace was deleted; the server could not be reached, so revoke the device in Settings → Devices on the web.".into()
+        } else {
+            "Signed out. This device's copy of the workspace was deleted; the server could not be reached, so revoke the device in Settings → Devices on the web. The battery days it shared stay with the workspace until then, for at most 90 days.".into()
         }));
     }
 
