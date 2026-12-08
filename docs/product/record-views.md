@@ -87,9 +87,13 @@ the month view, for a date-and-time field.
 
 The calendar loads the shown days 200 records at a time and shows at most
 600 entries in one view; past that it says some are not shown, and a
-shorter range or a search shows the rest. It needs a workspace on a
-server: in a local workspace on a device it says so, and the table lists
-the same records.
+shorter range or a search shows the rest.
+
+The calendar works the same in a local workspace on a phone and on a
+device's synced copy of a server workspace: the device's engine answers
+the same record query and saves moves and new records itself, with the
+same validation rules, field-level security and history. A synced device
+sends them to the server on its next sync.
 
 ### Not yet
 
