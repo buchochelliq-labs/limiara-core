@@ -1,0 +1,406 @@
+manifest_version = 1
+id = "platform.fieldservice"
+name = "Field Service"
+version = "0.1.0"
+description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
+# A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
+# backend code. Its objects are engine objects the kernel installs through
+# the object engine, so every read and write goes through the engine's
+# tenancy, permissions, sharing, validation, audit and events, on the server
+# and on device replicas alike. The artifact is a marker the registry
+# verifies like any other package.
+#
+# ADR 0041 §19 slice 6. Requests and jobs keep the client's name and phone in
+# their own fields for now: their lookups to Contacts' people and
+# organisations come once Contacts moves onto the object engine (ADR 0035),
+# as Sales' do. What the engine cannot yet take from a manifest (the
+# conversion into a job, quick actions, validation rules, roll-ups, a
+# checklist item's master-detail link, areas and role templates) is listed
+# in docs/roadmap/README.md and follows in later slices.
+runtime = "native"
+
+[compatibility]
+platform = ">=0.1.0,<0.2.0"
+
+[supply_chain]
+distribution = "core-oob"
+source_repository = "https://github.com/buchochelliq-labs/limiara-core"
+source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
+build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
+artifact_digest = "sha256:48224bf86932020bf17a80bdc3e77a32104edfc93628eadb841a5fbc2d9973f9"
+artifact_path = "artifact/native.link"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.0/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.0/platform.fieldservice.spdx.json"
+
+# Its records live in the object engine, which both stores host.
+[storage]
+backends = ["postgres", "sqlite"]
+
+# No code runs, so the plugin asks for nothing. Who may read or write
+# requests, jobs, visits and checklist items is each workspace's object
+# permissions per role.
+[capabilities]
+database = false
+audit = false
+event_publish = []
+event_consume = []
+outbound_http = []
+secrets = []
+object_storage = false
+
+# --- Request ----------------------------------------------------------------
+
+[[objects]]
+name = "request"
+label = "Request"
+plural_label = "Requests"
+description = "What a client asks for, before it becomes a job"
+name_label = "Title"
+key_prefix = "req"
+# Everyone who may read requests sees them all; each workspace may narrow it.
+sharing_model = "read"
+track_history = true
+in_navigation = true
+path_field = "status"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+required = true
+indexed = true
+track_history = true
+options = [
+  { value = "new", label = "New", default = true },
+  { value = "assessing", label = "Assessing" },
+  { value = "converted", label = "Converted", outcome = "positive" },
+  { value = "declined", label = "Declined", outcome = "negative" },
+]
+
+# The client's name and phone stay on the request until Contacts' people and
+# organisations are engine objects (ADR 0041, Consequences).
+[[objects.fields]]
+name = "client_name"
+label = "Client name"
+field_type = "text"
+max_length = 255
+searchable = true
+data_classification = "personal"
+purpose = "Identify the client who asked for the work"
+
+[[objects.fields]]
+name = "client_phone"
+label = "Client phone"
+field_type = "phone"
+data_classification = "personal"
+purpose = "Contact the client about the request"
+
+[[objects.fields]]
+name = "description"
+label = "Description"
+field_type = "long_text"
+
+[[objects.fields]]
+name = "address"
+label = "Address"
+field_type = "address"
+searchable = true
+track_history = true
+data_classification = "personal"
+purpose = "Know where the work is asked for"
+
+[[objects.fields]]
+name = "preferred_dates"
+label = "Preferred dates"
+field_type = "text"
+max_length = 255
+
+[[objects.fields]]
+name = "source"
+label = "Source"
+field_type = "picklist"
+indexed = true
+options = [
+  { value = "phone", label = "Phone" },
+  { value = "email", label = "Email" },
+  { value = "web_form", label = "Web form" },
+  { value = "referral", label = "Referral" },
+  { value = "other", label = "Other" },
+]
+
+[[objects.fields]]
+name = "converted_at"
+label = "Converted at"
+field_type = "date_time"
+track_history = true
+
+[[objects.fields]]
+name = "converted_job"
+label = "Converted job"
+field_type = "lookup"
+reference_object = "platform.fieldservice:job"
+
+# The first time a request is marked converted, the engine notes when,
+# unless the save gives a time itself. A workspace automation once installed.
+[[objects.automations]]
+name = "converted_at_on_convert"
+description = "Sets Converted at to now the first time the request is marked Converted"
+trigger = "create_or_update"
+condition = "ISPICKVAL(platform.fieldservice:status, 'converted') && ISBLANK(platform.fieldservice:converted_at)"
+set = [{ field = "converted_at", formula = "NOW()" }]
+
+# --- Job --------------------------------------------------------------------
+
+[[objects]]
+name = "job"
+label = "Job"
+plural_label = "Jobs"
+description = "The work agreed with a client, done over one or more visits"
+name_label = "Title"
+key_prefix = "job"
+sharing_model = "read"
+track_history = true
+in_navigation = true
+path_field = "status"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+required = true
+indexed = true
+track_history = true
+options = [
+  { value = "unscheduled", label = "Unscheduled", default = true },
+  { value = "scheduled", label = "Scheduled" },
+  { value = "in_progress", label = "In progress" },
+  { value = "done", label = "Done", outcome = "positive" },
+  { value = "cancelled", label = "Cancelled", outcome = "negative" },
+]
+
+[[objects.fields]]
+name = "client_name"
+label = "Client name"
+field_type = "text"
+max_length = 255
+searchable = true
+data_classification = "personal"
+purpose = "Identify the client the work is for"
+
+[[objects.fields]]
+name = "client_phone"
+label = "Client phone"
+field_type = "phone"
+data_classification = "personal"
+purpose = "Contact the client about the job"
+
+[[objects.fields]]
+name = "site_address"
+label = "Site address"
+field_type = "address"
+searchable = true
+track_history = true
+data_classification = "personal"
+purpose = "Know where the work is done"
+
+[[objects.fields]]
+name = "description"
+label = "Description"
+field_type = "long_text"
+
+[[objects.fields]]
+name = "instructions"
+label = "Instructions"
+description = "What the technician needs to know on a visit"
+field_type = "long_text"
+
+# Indexed so the Jobs done this month report can filter on it.
+[[objects.fields]]
+name = "completed_at"
+label = "Completed at"
+field_type = "date_time"
+indexed = true
+track_history = true
+
+[[objects.automations]]
+name = "completed_at_on_done"
+description = "Sets Completed at to now the first time the job is marked Done"
+trigger = "create_or_update"
+condition = "ISPICKVAL(platform.fieldservice:status, 'done') && ISBLANK(platform.fieldservice:completed_at)"
+set = [{ field = "completed_at", formula = "NOW()" }]
+
+# --- Visit ------------------------------------------------------------------
+
+[[objects]]
+name = "visit"
+label = "Visit"
+plural_label = "Visits"
+description = "One trip to the client for a job; its owner is the member assigned to it"
+name_label = "Title"
+key_prefix = "vis"
+# Private: a technician sees the visits they own, which is what reaches their
+# phone. Reassigning a visit is an owner change, recorded and audited.
+sharing_model = "private"
+track_history = true
+in_navigation = true
+path_field = "status"
+
+[[objects.fields]]
+name = "job"
+label = "Job"
+field_type = "lookup"
+reference_object = "platform.fieldservice:job"
+required = true
+# A job with visits is not deleted from under them.
+delete_behaviour = "restrict"
+indexed = true
+
+# The calendar shows visits by their scheduled start (ADR 0041 §4).
+[[objects.fields]]
+name = "scheduled_start"
+label = "Scheduled start"
+field_type = "date_time"
+required = true
+indexed = true
+track_history = true
+
+[[objects.fields]]
+name = "scheduled_end"
+label = "Scheduled end"
+field_type = "date_time"
+track_history = true
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+required = true
+indexed = true
+track_history = true
+options = [
+  { value = "scheduled", label = "Scheduled", default = true },
+  { value = "on_the_way", label = "On the way" },
+  { value = "in_progress", label = "In progress" },
+  { value = "done", label = "Done", outcome = "positive" },
+  { value = "cancelled", label = "Cancelled", outcome = "negative" },
+]
+
+[[objects.fields]]
+name = "address"
+label = "Address"
+field_type = "address"
+searchable = true
+track_history = true
+data_classification = "personal"
+purpose = "Know where the visit takes place"
+
+[[objects.fields]]
+name = "started_at"
+label = "Started at"
+field_type = "date_time"
+track_history = true
+
+[[objects.fields]]
+name = "finished_at"
+label = "Finished at"
+field_type = "date_time"
+track_history = true
+
+[[objects.fields]]
+name = "completion_notes"
+label = "Completion notes"
+field_type = "long_text"
+
+[[objects.automations]]
+name = "started_at_on_start"
+description = "Sets Started at to now the first time the visit is marked In progress"
+trigger = "create_or_update"
+condition = "ISPICKVAL(platform.fieldservice:status, 'in_progress') && ISBLANK(platform.fieldservice:started_at)"
+set = [{ field = "started_at", formula = "NOW()" }]
+
+[[objects.automations]]
+name = "finished_at_on_done"
+description = "Sets Finished at to now the first time the visit is marked Done"
+trigger = "create_or_update"
+condition = "ISPICKVAL(platform.fieldservice:status, 'done') && ISBLANK(platform.fieldservice:finished_at)"
+set = [{ field = "finished_at", formula = "NOW()" }]
+
+# --- Checklist item ---------------------------------------------------------
+
+[[objects]]
+name = "checklist_item"
+label = "Checklist item"
+plural_label = "Checklist items"
+description = "A step to do on a visit"
+name_label = "Label"
+key_prefix = "chk"
+# Private, like visits, until a manifest can declare a master-detail link so
+# that items follow their visit's sharing (ADR 0025).
+sharing_model = "private"
+track_history = true
+in_navigation = false
+
+[[objects.fields]]
+name = "visit"
+label = "Visit"
+field_type = "lookup"
+reference_object = "platform.fieldservice:visit"
+required = true
+delete_behaviour = "restrict"
+indexed = true
+
+[[objects.fields]]
+name = "position"
+label = "Position"
+field_type = "number"
+scale = 0
+indexed = true
+
+[[objects.fields]]
+name = "done"
+label = "Done"
+field_type = "boolean"
+track_history = true
+
+[[objects.fields]]
+name = "note"
+label = "Note"
+field_type = "long_text"
+
+# --- Reports (ADR 0041 §7) --------------------------------------------------
+# Added to a workspace when it enables Field Service, as reports every member
+# sees. Each runs as whoever opens it, so it shows only the records they may
+# see: a technician's report counts only their own visits.
+
+[[reports]]
+name = "visits_by_status_this_week"
+label = "Visits by status this week"
+description = "How many visits scheduled to start this week are in each status"
+query = "SELECT platform.fieldservice:status, COUNT() visits FROM platform.fieldservice:visit WHERE platform.fieldservice:scheduled_start = THIS_WEEK GROUP BY platform.fieldservice:status"
+chart = "bar"
+label_column = "platform.fieldservice:status"
+value_column = "visits"
+
+[[reports]]
+name = "jobs_done_this_month"
+label = "Jobs done this month"
+description = "How many jobs were completed this month"
+query = "SELECT COUNT() jobs FROM platform.fieldservice:job WHERE platform.fieldservice:status = 'done' AND platform.fieldservice:completed_at = THIS_MONTH"
+chart = "metric"
+value_column = "jobs"
+
+[[reports]]
+name = "requests_by_source"
+label = "Requests by source"
+description = "How many requests came from each source"
+query = "SELECT platform.fieldservice:source, COUNT() requests FROM platform.fieldservice:request GROUP BY platform.fieldservice:source"
+chart = "pie"
+label_column = "platform.fieldservice:source"
+value_column = "requests"
+
+[[reports]]
+name = "unscheduled_jobs"
+label = "Unscheduled jobs"
+description = "Jobs with no visit scheduled yet, oldest first"
+query = "SELECT name, platform.fieldservice:client_name, created_at FROM platform.fieldservice:job WHERE platform.fieldservice:status = 'unscheduled' ORDER BY created_at"
+chart = "table"

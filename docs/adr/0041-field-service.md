@@ -336,8 +336,10 @@ home. It is presentational only.
 
 ### 7. The Field Service plugin
 
-`plugins/field-service` (`platform.field_service`) is manifest-only, like
-Sales. It depends on Contacts, and on Activities as an optional
+`plugins/field-service` (`platform.fieldservice`) is manifest-only, like
+Sales. (The id has no underscore or hyphen: a plugin id may hold
+hyphens and an object namespace underscores, so only letters and digits
+satisfy both; amended 2026-12-08, when the plugin was built.) It depends on Contacts, and on Activities as an optional
 dependency. Its lookups to people and organisations are engine lookups
 to `platform.contacts:person` and `platform.contacts:organisation`, so
 they wait for ADR 0035's migration as Sales' do; it never reads Contacts'
@@ -403,7 +405,7 @@ The plugin also ships:
 - **Today cards** for each app (§5, §6): for Service, requests to assess,
   unscheduled jobs and today's visits by member; for Visits, the next
   visit and the rest of today.
-- **Areas and role templates** (ADR 0039): `platform.field_service:all`,
+- **Areas and role templates** (ADR 0039): `platform.fieldservice:all`,
   an Office template (read and edit on every field service object, and
   `view_all` and `modify_all` on visits and checklist items, because
   visits are private to their owner: without `modify_all` the office could

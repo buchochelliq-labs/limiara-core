@@ -1644,6 +1644,157 @@ delete_behaviour = "restrict""#,
     }
 
     #[test]
+    fn the_field_service_plugin_declares_requests_jobs_visits_and_checklists() {
+        use crate::objects::ObjectOptionOutcome::{Negative, Open, Positive};
+        use crate::objects::{ObjectDataClassification, ObjectDeleteBehaviour, ObjectSharingDecl};
+        let manifest =
+            Manifest::parse_toml(include_str!("../../../plugins/field-service/plugin.toml"))
+                .expect("the Field Service manifest parses");
+        assert_eq!(manifest.id, "platform.fieldservice");
+        assert_eq!(
+            manifest.supply_chain.distribution,
+            Some(PluginDistribution::CoreOob)
+        );
+        // Contacts' lookups wait for ADR 0035's migration, as Sales' do.
+        assert!(manifest.dependencies.is_empty());
+        let names: Vec<_> = manifest.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["request", "job", "visit", "checklist_item"]);
+        let object = |name: &str| {
+            manifest
+                .objects
+                .iter()
+                .find(|object| object.name == name)
+                .expect("object")
+        };
+        let field = |object_name: &str, name: &str| {
+            object(object_name)
+                .fields
+                .iter()
+                .find(|field| field.name == name)
+                .expect("field")
+        };
+        let expectations = [
+            ("request", "req", ObjectSharingDecl::Read, Some("status")),
+            ("job", "job", ObjectSharingDecl::Read, Some("status")),
+            ("visit", "vis", ObjectSharingDecl::Private, Some("status")),
+            ("checklist_item", "chk", ObjectSharingDecl::Private, None),
+        ];
+        for (name, prefix, sharing, path) in expectations {
+            let declared = object(name);
+            assert_eq!(declared.key_prefix, prefix);
+            assert_eq!(declared.sharing_model, Some(sharing), "{name}");
+            assert_eq!(declared.path_field.as_deref(), path, "{name}");
+            assert_eq!(declared.track_history, Some(true), "{name}");
+        }
+        let path = |name: &str| {
+            field(name, "status")
+                .options
+                .iter()
+                .map(|option| (option.value.clone(), option.outcome))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            path("request"),
+            [
+                ("new".into(), Open),
+                ("assessing".into(), Open),
+                ("converted".into(), Positive),
+                ("declined".into(), Negative),
+            ]
+        );
+        assert_eq!(
+            path("job"),
+            [
+                ("unscheduled".into(), Open),
+                ("scheduled".into(), Open),
+                ("in_progress".into(), Open),
+                ("done".into(), Positive),
+                ("cancelled".into(), Negative),
+            ]
+        );
+        assert_eq!(
+            path("visit"),
+            [
+                ("scheduled".into(), Open),
+                ("on_the_way".into(), Open),
+                ("in_progress".into(), Open),
+                ("done".into(), Positive),
+                ("cancelled".into(), Negative),
+            ]
+        );
+        // A visit belongs to a job and is placed on the calendar by its start.
+        let job = field("visit", "job");
+        assert_eq!(job.field_type, ObjectFieldType::Lookup);
+        assert!(job.required);
+        assert_eq!(job.delete_behaviour, Some(ObjectDeleteBehaviour::Restrict));
+        let start = field("visit", "scheduled_start");
+        assert_eq!(start.field_type, ObjectFieldType::DateTime);
+        assert!(start.required && start.indexed);
+        assert_eq!(
+            field("checklist_item", "visit").reference_object.as_deref(),
+            Some("platform.fieldservice:visit")
+        );
+        // Client details and addresses are personal data (ADR 0041 §13).
+        for (object, name) in [
+            ("request", "client_name"),
+            ("request", "client_phone"),
+            ("request", "address"),
+            ("job", "client_name"),
+            ("job", "client_phone"),
+            ("job", "site_address"),
+            ("visit", "address"),
+        ] {
+            let declared = field(object, name);
+            assert_eq!(
+                declared.data_classification,
+                Some(ObjectDataClassification::Personal),
+                "{object}.{name}"
+            );
+            assert!(declared.purpose.is_some(), "{object}.{name}");
+        }
+        assert_eq!(
+            field("job", "site_address").field_type,
+            ObjectFieldType::Address
+        );
+        assert_eq!(
+            manifest
+                .reports
+                .iter()
+                .map(|report| report.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "visits_by_status_this_week",
+                "jobs_done_this_month",
+                "requests_by_source",
+                "unscheduled_jobs"
+            ]
+        );
+        let automations = |name: &str| {
+            object(name)
+                .automations
+                .iter()
+                .map(|automation| (automation.name.as_str(), automation.set[0].field.as_str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            automations("request"),
+            [("converted_at_on_convert", "converted_at")]
+        );
+        assert_eq!(automations("job"), [("completed_at_on_done", "completed_at")]);
+        assert_eq!(
+            automations("visit"),
+            [
+                ("started_at_on_start", "started_at"),
+                ("finished_at_on_done", "finished_at")
+            ]
+        );
+        let round_trip: Manifest =
+            serde_json::from_value(serde_json::to_value(&manifest).expect("json"))
+                .expect("stored manifests read back");
+        assert_eq!(round_trip.objects, manifest.objects);
+    }
+
+    #[test]
     fn objects_declare_the_resource_they_serve() {
         let manifest = |resource: &str| {
             objects_manifest(

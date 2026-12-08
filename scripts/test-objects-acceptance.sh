@@ -110,6 +110,7 @@ platform:
       - plugins/contacts/plugin.toml
       - plugins/activities/plugin.toml
       - plugins/sales/plugin.toml
+      - plugins/field-service/plugin.toml
       - fixtures/plugins/tracker/plugin.toml
 EOF
 
