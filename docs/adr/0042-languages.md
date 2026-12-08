@@ -508,6 +508,29 @@ owner decides. Adding a language is a catalogue for the shell, the bridge
 and the iOS strings, translations for the first-party plugins, a glossary
 and a review, with no code change.
 
+The shell's catalogues hold to that with nothing written per language:
+
+- the fallback chain (§1) follows CLDR's parent locales, generated from a
+  pinned CLDR release, and a script other than the language's likely one
+  falls back to the root, so `zh-TW` never shows Simplified Chinese and
+  `sr-Latn` never shows Cyrillic;
+- the text direction (§7) comes from the script;
+- the script allowlist (§4 "Text") follows the script the tag names or
+  implies, letters from the script itself and not from characters it only
+  shares, with at most two combining marks in a row; languages in a script
+  other than Latin may also use Latin letters, for names and
+  abbreviations, but never inside one of their own words;
+- every `plural` must have each form its language needs for whole
+  counts, from CLDR's plural rules;
+- each glossary (§8) has the same shape, checked with the catalogues;
+- `pnpm i18n:add-language <tag>` writes a language's catalogue, glossary
+  and pending reviews at a placeholder hash, and never makes a variant in
+  another script fall back to its language ([Adding a language](../contributing/adding-a-language.md)).
+
+The bridge's catalogues, the iOS String Catalogs, plugin translations and
+API error messages are keyed by the same tags, with the same fallback and
+reviews, as their slices land.
+
 ### 11. Where each language comes from, in short
 
 | What | Written by | Resolved | Offline |

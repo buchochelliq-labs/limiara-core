@@ -294,6 +294,54 @@ export function signature(elements: MessageFormatElement[]): string[] {
   return [...found].sort();
 }
 
+/**
+ * The plural forms a language needs for whole counts, with a count that
+ * takes each (CLDR's rules, through `Intl.PluralRules`): Polish needs
+ * `few` (2) and `many` (5), Arabic `zero`, `two`, `few` and `many`.
+ * Counts up to 9,999 decide, so the `many` form French, Spanish, Italian
+ * and Portuguese keep for exact millions may fall back to `other`.
+ */
+const pluralForms = new Map<string, Map<string, number>>();
+export function requiredPluralForms(tag: string, type: 'cardinal' | 'ordinal'): Map<string, number> {
+  const key = `${tag} ${type}`;
+  const cached = pluralForms.get(key);
+  if (cached) return cached;
+  const forms = new Map<string, number>();
+  try {
+    const rules = new Intl.PluralRules(tag, {type});
+    for (let count = 0; count < 10_000; count += 1) {
+      const form = rules.select(count);
+      if (!forms.has(form)) forms.set(form, count);
+    }
+  } catch {
+    forms.set('other', 0);
+  }
+  pluralForms.set(key, forms);
+  return forms;
+}
+
+/** Every plural in a message has each form its language needs; an exact match (`=0`) does not stand in for one. */
+export function pluralProblems(tag: string, id: string, elements: MessageFormatElement[]): string[] {
+  const problems: string[] = [];
+  const walk = (items: MessageFormatElement[]) => {
+    for (const element of items) {
+      if (element.type === TYPE.plural) {
+        const kind = element.pluralType === 'ordinal' ? 'ordinal' : 'cardinal';
+        for (const [form, example] of requiredPluralForms(tag, kind)) {
+          if (!(form in element.options)) problems.push(`${tag}: ${id} has no ${form} form for {${element.value}}, which this language uses for counts such as ${example}`);
+        }
+        for (const option of Object.values(element.options)) walk(option.value);
+      } else if (element.type === TYPE.select) {
+        for (const option of Object.values(element.options)) walk(option.value);
+      } else if (element.type === TYPE.tag) {
+        walk(element.children);
+      }
+    }
+  };
+  walk(elements);
+  return problems;
+}
+
 export function parseMessage(message: string): MessageFormatElement[] {
   return parse(message, {requiresOtherClause: true});
 }
@@ -301,17 +349,116 @@ export function parseMessage(message: string): MessageFormatElement[] {
 const SHA256 = /^sha256-[0-9a-f]{64}$/;
 
 /**
- * The characters a language's messages may use (§4 "Text"): its script,
- * digits, spaces and common punctuation, including ICU's syntax. Anything
- * else, such as a look-alike letter from another script, fails the check.
+ * Punctuation, symbols and spaces any language's messages may use, with
+ * ICU's own syntax: ASCII digits and punctuation, typographic quotes and
+ * dashes of every script's conventions (« », „ “, ‹ ›, ¿ ¡), and the
+ * currency signs and arrows the shell draws. Each is written as a code
+ * point, so none is read as syntax of the pattern.
+ */
+const SHARED_CHARACTERS = '0123456789   .,;:!?…\'’‘‚"“”„«»‹›()[]{}<>/\\-–—·•#%&*+=@_|~^$€£¥₹₽₺₩₪→←⌘¡¿§°×';
+const codePoints = (characters: string) => [...characters].map(character => `\\u{${character.codePointAt(0)?.toString(16)}}`).join('');
+
+/**
+ * The script a tag is written in: its own, or the likely one for its
+ * language and region. The same rule as `scriptOf` in
+ * `src/i18n/languages.ts`, kept here because the build's scripts run this
+ * file in Node, which does not load that module's JSON import.
+ */
+export function scriptOf(tag: string): string | undefined {
+  try {
+    const locale = new Intl.Locale(tag);
+    if (locale.script) return locale.script;
+    return new Intl.Locale([locale.language, locale.region].filter(Boolean).join('-')).maximize().script;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Han, kana and Hangul add the ideographic space and full-width punctuation, never full-width letters. */
+const CJK_SCRIPTS = new Set(['Hani', 'Hira', 'Kana', 'Hang', 'Bopo']);
+const CJK_EXTRA = String.raw`\u{3000}[[\u{FF01}-\u{FF65}]&&[\p{P}\p{S}]]`;
+
+/** Script codes that name no writing system: common, inherited, unknown, unwritten, symbols, and private use. */
+const NOT_A_WRITING_SYSTEM = /^(Zyyy|Zinh|Zzzz|Zxxx|Zmth|Zsym|Zsye|Qa(a[a-z]|b[a-x]))$/;
+
+/** At most two combining marks in a row: enough for any script's vowel signs, too few to stack marks over other text. */
+const MAX_COMBINING_MARKS = 2;
+
+/**
+ * The Unicode scripts a writing system uses: most are one script, and
+ * Japanese and Korean mix theirs with Han.
+ */
+const SCRIPTS_OF: Readonly<Record<string, readonly string[]>> = {
+  Jpan: ['Hira', 'Kana', 'Hani'],
+  Kore: ['Hang', 'Hani'],
+  Hans: ['Hani'],
+  Hant: ['Hani'],
+};
+
+/** The scripts a tag's messages are written in, or null when it names none that writes a language. */
+export function scriptsOf(tag: string): string[] | null {
+  const script = scriptOf(tag);
+  if (!script || NOT_A_WRITING_SYSTEM.test(script)) return null;
+  const scripts = [...(SCRIPTS_OF[script] ?? [script])];
+  try {
+    for (const name of scripts) new RegExp(`\\p{Script=${name}}`, 'u');
+  } catch {
+    return null;
+  }
+  return scripts;
+}
+
+/**
+ * The characters a language's messages may use (§4 "Text"): the letters
+ * and marks of its script, taken from its tag (`pt` is Latin, `sr`
+ * Cyrillic, `sr-Latn` Latin, `zh-TW` Traditional Han), the punctuation
+ * and digits that script shares with others (the Arabic comma, the
+ * Devanagari danda, the kana length mark), and the shared punctuation.
+ * Letters come from the script itself (`Script`), not from the characters
+ * it merely shares (`Script_Extensions`), so a combining mark or a
+ * modifier letter that looks like punctuation is not Latin. No more than
+ * two combining marks follow one another. Languages in another script may
+ * also use Latin letters, for product names and abbreviations, a word at a
+ * time (`mixedScriptProblems`); Latin-script languages may not use letters
+ * from other scripts, so a look-alike letter (Cyrillic `О` for Latin `O`)
+ * fails the check. Null when the tag names no script Unicode knows, so a
+ * new language works without a code change unless its script is unknown.
  * Pseudo-locales are made at build time and are not checked.
  */
-const LATIN = /^[\p{Script=Latin}0-9 \u00A0\u202F.,;:!?…'’‘"“”«»()[\]{}<>/\\\-–—·•#%&*+=@_|~^$€£→←⌘]*$/u;
-export const SCRIPT_ALLOWLIST: Record<string, RegExp> = {en: LATIN, pt: LATIN};
+export function scriptAllowlist(tag: string): RegExp | null {
+  const scripts = scriptsOf(tag);
+  if (!scripts) return null;
+  const parts = new Set<string>();
+  for (const name of [...scripts, 'Latn']) {
+    if (name === 'Latn') {
+      // Latin letters, without their full-width forms, which pass for other text in Han, kana and Hangul.
+      parts.add(String.raw`[\p{Script=Latn}--[\u{FF00}-\u{FFEF}]]`);
+      continue;
+    }
+    parts.add(`\\p{Script=${name}}`);
+    parts.add(`[\\p{Script_Extensions=${name}}&&[\\p{P}\\p{Lm}\\p{Nd}]]`);
+    if (!CJK_SCRIPTS.has(name)) parts.add(`[\\p{Script_Extensions=${name}}&&\\p{M}]`);
+  }
+  if (scripts.some(name => CJK_SCRIPTS.has(name))) parts.add(CJK_EXTRA);
+  try {
+    return new RegExp(`^(?![^]*\\p{M}{${MAX_COMBINING_MARKS + 1}})[${[...parts].join('')}${codePoints(SHARED_CHARACTERS)}]*$`, 'v');
+  } catch {
+    return null;
+  }
+}
 
-function scriptOf(tag: string): RegExp | undefined {
-  const language = tag.split('-')[0] ?? tag;
-  return Object.prototype.hasOwnProperty.call(SCRIPT_ALLOWLIST, language) ? SCRIPT_ALLOWLIST[language] : undefined;
+/**
+ * In a language written in another script than Latin, each word is in one
+ * script: a Russian word with a Latin `a` in it, which looks the same, is
+ * refused; a Latin name between Russian words is not. Han, kana and Hangul
+ * are written without spaces, mixing Latin abbreviations into a run of
+ * text, and are not checked word by word.
+ */
+export function mixedScriptProblems(tag: string, id: string, message: string): string[] {
+  const scripts = scriptsOf(tag);
+  if (!scripts || scripts.includes('Latn') || scripts.some(name => CJK_SCRIPTS.has(name))) return [];
+  const mixed = (message.match(/[\p{L}\p{M}]+/gu) ?? []).find(word => /\p{Script=Latn}/u.test(word) && /[^\p{Script=Latn}\p{M}]/u.test(word));
+  return mixed ? [`${tag}: ${id} mixes scripts in one word (${JSON.stringify(mixed)})`] : [];
 }
 
 function scriptProblems(tag: string, id: string, message: string, script: RegExp): string[] {
@@ -339,6 +486,7 @@ function lengthProblems(tag: string, id: string, message: string, source: string
  * - every message is NFC text without Cc, Cf, Co or Cn characters;
  * - every message keeps to its language's script allowlist, and is at most
  *   `LENGTH_CAP` longer than its source;
+ * - every plural has each form its language needs (`requiredPluralForms`);
  * - every critical id exists once, and every non-source catalogue has a
  *   review record with accepted (or pending) reviewers and well-formed
  *   hashes.
@@ -348,7 +496,7 @@ export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<
   const source = catalogues[manifest.source];
   if (!source) return [`the source catalogue ${manifest.source} is missing`];
   const critical = new Set(manifest.critical);
-  const sourceScript = scriptOf(manifest.source);
+  const sourceScript = scriptAllowlist(manifest.source);
   if (!sourceScript) problems.push(`${manifest.source}: no script allowlist for this language`);
   const sourceSignatures = new Map<string, string>();
   for (const [id, message] of Object.entries(source)) {
@@ -356,7 +504,9 @@ export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<
     problems.push(...textProblems(manifest.source, id, message));
     if (sourceScript) problems.push(...scriptProblems(manifest.source, id, message, sourceScript));
     try {
-      sourceSignatures.set(id, signature(parseMessage(message)).join(' '));
+      const elements = parseMessage(message);
+      sourceSignatures.set(id, signature(elements).join(' '));
+      problems.push(...pluralProblems(manifest.source, id, elements));
     } catch (error) {
       problems.push(`${manifest.source}: ${id} does not parse as ICU MessageFormat (${(error as Error).message})`);
     }
@@ -365,18 +515,24 @@ export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<
     if (tag === manifest.source) continue;
     const catalogue = catalogues[tag];
     if (!catalogue) { problems.push(`${tag}: the catalogue file is missing`); continue; }
+    // A catalogue that holds only its differences shows its parent's text for the rest, which must be in its own script.
+    if (entry.overridesOnly && entry.parent && entry.parent !== manifest.source && scriptOf(tag) !== scriptOf(entry.parent)) {
+      problems.push(`${tag}: falls back to ${entry.parent}, written in another script (${scriptOf(tag) ?? 'none'}, not ${scriptOf(entry.parent) ?? 'none'})`);
+    }
     for (const id of Object.keys(catalogue)) if (!(id in source)) problems.push(`${tag}: ${id} is not in the source catalogue`);
     if (!entry.overridesOnly) for (const id of Object.keys(source)) if (!(id in catalogue)) problems.push(`${tag}: ${id} is missing`);
-    const script = scriptOf(tag);
+    const script = scriptAllowlist(tag);
     if (!script) problems.push(`${tag}: no script allowlist for this language`);
     for (const [id, message] of Object.entries(catalogue)) {
       problems.push(...textProblems(tag, id, message));
-      if (script) problems.push(...scriptProblems(tag, id, message, script));
+      if (script) problems.push(...scriptProblems(tag, id, message, script), ...mixedScriptProblems(tag, id, message));
       const original = source[id];
       if (original !== undefined) problems.push(...lengthProblems(tag, id, message, original, critical.has(id)));
       let translated: string;
       try {
-        translated = signature(parseMessage(message)).join(' ');
+        const elements = parseMessage(message);
+        translated = signature(elements).join(' ');
+        problems.push(...pluralProblems(tag, id, elements));
       } catch (error) {
         problems.push(`${tag}: ${id} does not parse as ICU MessageFormat (${(error as Error).message})`);
         continue;
@@ -400,6 +556,90 @@ export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<
   for (const id of manifest.critical) if (!(id in source)) problems.push(`critical: ${id} is not in the source catalogue`);
   if (new Set(manifest.critical).size !== manifest.critical.length) problems.push('critical: an id is listed twice');
   for (const tag of manifest.selectable) if (!manifest.catalogues[tag]) problems.push(`selectable: ${tag} is not a catalogue`);
+  return problems;
+}
+
+// ---------------------------------------------------------------------------
+// Glossaries (ADR 0042 §8): one per language, the product's words fixed.
+
+/** A language's glossary: how it addresses the member, and the fixed translation of each product word. */
+export type Glossary = {
+  /** The language it serves, the file's name: `pt` serves `pt`, `pt-PT` and `pt-BR`. */
+  language: string;
+  /** Which variant it is written in, and anything a translator must know about it. */
+  variant: string;
+  /** How the language addresses the member (formal or informal, and how). */
+  address: string;
+  terms: {source: string; translation: string; note?: string}[];
+};
+
+export const GLOSSARY_DIR = 'glossary';
+
+/**
+ * The glossary a language shares with its variants: its language's
+ * (`pt-PT` and `pt-BR` use `pt`), unless it is written in another script
+ * than its language's likely one (`sr-Latn` has its own, apart from
+ * Cyrillic `sr`).
+ */
+export function glossaryKey(tag: string): string {
+  const language = tag.split('-')[0] ?? tag;
+  const script = scriptOf(tag);
+  return script === scriptOf(language) ? language : `${language}-${script ?? ''}`;
+}
+
+/** The glossary a catalogue is translated with: its own tag's, else the one it shares (`glossaryKey`). */
+export function glossaryFor(tag: string, glossaries: Record<string, Glossary>): Glossary | undefined {
+  return Object.hasOwn(glossaries, tag) ? glossaries[tag] : Object.hasOwn(glossaries, glossaryKey(tag)) ? glossaries[glossaryKey(tag)] : undefined;
+}
+
+export function readGlossaries(manifest: CatalogueManifest, dir = LOCALES_DIR): Record<string, Glossary> {
+  const found: Record<string, Glossary> = {};
+  for (const tag of Object.keys(manifest.catalogues)) {
+    for (const name of [tag, glossaryKey(tag)]) {
+      if (name in found) continue;
+      let value: unknown;
+      try {
+        value = readJson(join(dir, GLOSSARY_DIR, `${name}.json`));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      found[name] = value as Glossary;
+    }
+  }
+  return found;
+}
+
+/**
+ * Every translated catalogue has a glossary, and every glossary names its
+ * language, its variant and how it addresses the member, and translates
+ * each source word once.
+ */
+export function checkGlossaries(manifest: CatalogueManifest, glossaries: Record<string, Glossary>): string[] {
+  const problems: string[] = [];
+  for (const tag of Object.keys(manifest.catalogues)) {
+    if (tag !== manifest.source && !glossaryFor(tag, glossaries)) problems.push(`${tag}: no glossary (${GLOSSARY_DIR}/${glossaryKey(tag)}.json)`);
+  }
+  for (const [name, glossary] of Object.entries(glossaries)) {
+    const where = `${GLOSSARY_DIR}/${name}.json`;
+    if (!glossary || typeof glossary !== 'object') { problems.push(`${where} is not an object`); continue; }
+    if (glossary.language !== name) problems.push(`${where}: its language is ${JSON.stringify(glossary.language)}, not ${JSON.stringify(name)}`);
+    for (const key of ['variant', 'address'] as const) {
+      if (typeof glossary[key] !== 'string' || !glossary[key].trim()) problems.push(`${where}: no ${key}`);
+    }
+    if (!Array.isArray(glossary.terms) || glossary.terms.length === 0) { problems.push(`${where}: no terms`); continue; }
+    const seen = new Set<string>();
+    for (const [index, term] of glossary.terms.entries()) {
+      if (!term || typeof term.source !== 'string' || !term.source.trim() || typeof term.translation !== 'string' || !term.translation.trim()) {
+        problems.push(`${where}: term ${index + 1} needs a source and a translation`);
+        continue;
+      }
+      if (term.note !== undefined && typeof term.note !== 'string') problems.push(`${where}: the note of ${JSON.stringify(term.source)} is not text`);
+      const key = term.source.toLowerCase();
+      if (seen.has(key)) problems.push(`${where}: ${JSON.stringify(term.source)} is listed twice`);
+      seen.add(key);
+    }
+  }
   return problems;
 }
 

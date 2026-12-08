@@ -2,3 +2,8 @@
 # their review records or glossaries needs one of these reviewers, and
 # catalogues.json accepts only these handles as the critical reviewer.
 /apps/web/src/locales/ @n1ckyb
+
+# The checks that guard the catalogues, the bare-string baseline (which may
+# only go down) and the generated CLDR fallback data need the same review.
+/apps/web/i18n/ @n1ckyb
+/apps/web/src/i18n/cldr-parents.json @n1ckyb

@@ -12,12 +12,16 @@ import {
   duplicateKeys,
   languageReviewed,
   merged,
+  parseMessage,
+  pluralProblems,
   readCatalogue,
   readCatalogues,
   readCodeOwners,
   readManifest,
   releaseProblems,
+  requiredPluralForms,
   reviewCovers,
+  scriptAllowlist,
 } from './catalogues';
 
 const manifest = readManifest();
@@ -172,8 +176,64 @@ describe('the catalogue checks', () => {
       expect(checkCatalogues(m, c, OWNERS)).toEqual([`pt: test.greeting uses U+${code}, outside the language's script allowlist`]);
     }
     const {manifest: m, catalogues: c} = fixture(goodPortuguese);
-    expect(checkCatalogues({...m, catalogues: {...m.catalogues, ja: {parent: 'en', overridesOnly: true}}, reviews: {...m.reviews, ja: m.reviews.pt!}}, {...c, ja: {}}, OWNERS))
-      .toEqual(['ja: no script allowlist for this language']);
+    expect(checkCatalogues({...m, catalogues: {...m.catalogues, qaa: {parent: 'en', overridesOnly: true}}, reviews: {...m.reviews, qaa: m.reviews.pt!}}, {...c, qaa: {}}, OWNERS))
+      .toEqual(['qaa: no script allowlist for this language']);
+  });
+
+  it('take each language\'s script from its tag, for any language', () => {
+    const allowed: [string, string][] = [
+      ['ru', 'Сохранено в Limiara'], ['sr-Latn', 'Sačuvano'], ['el', 'Αποθηκεύτηκε'], ['ja', '保存しました。'], ['ko', '저장됨'],
+      ['zh', '已保存'], ['zh-TW', '已儲存'], ['ar', 'تم الحفظ، ٣ سجلات'], ['he', 'נשמר'], ['hi', 'सहेजा गया'], ['th', 'บันทึกแล้ว'],
+      ['de', '„Gespeichert“'], ['es', '¿Guardar?'], ['fr', '« Enregistré »'], ['pl', 'Zapisano 2 rekordy'], ['vi', 'Đã lưu'],
+    ];
+    for (const [tag, text] of allowed) expect(scriptAllowlist(tag)?.test(text), `${tag}: ${text}`).toBe(true);
+    const refused: [string, string][] = [['pt', 'Оlá'], ['sr-Latn', 'Сачувано'], ['ru', 'Сохранено ✓'], ['ja', '저장됨'], ['zh', 'Привет']];
+    for (const [tag, text] of refused) expect(scriptAllowlist(tag)?.test(text), `${tag}: ${text}`).toBe(false);
+    expect(scriptAllowlist('qaa')).toBeNull();
+  });
+
+  it('take letters from the script itself, refusing stacked marks and look-alikes it only shares', () => {
+    for (const [tag, text] of [
+      ['pt', 'Excluir\u0301\u0301\u0301'], ['pt', 'x\u0301'], ['pt', 'Can\u02BCt'], ['pt', 'Elimina\u2E17r'], ['pt', 'Ola\u0363'],
+      ['ja', '保存\u302A'], ['ja', 'ＡＤＭＩＮ'], ['ru', 'Удалить\u0301\u0301\u0301'], ['hi', 'सहेजा\u0901\u0901\u0901'],
+    ] as const) expect(scriptAllowlist(tag)?.test(text), `${tag}: ${JSON.stringify(text)}`).toBe(false);
+    for (const [tag, text] of [
+      ['ja', 'ユーザー、保存しました！'], ['ar', 'تم الحفظ، ٣ سجلات؟'], ['ar', 'مُرْحَبًا'], ['hi', 'सहेजा गया।'], ['zh', '已保存。'], ['he', 'נִשְׁמַר'],
+    ] as const) expect(scriptAllowlist(tag)?.test(text), `${tag}: ${JSON.stringify(text)}`).toBe(true);
+  });
+
+  it('refuse a word that mixes the language\'s script with Latin look-alikes', () => {
+    const {manifest: m, catalogues: c} = fixture(goodPortuguese);
+    const russian = {...m, catalogues: {...m.catalogues, ru: {parent: 'en'}}, reviews: {...m.reviews, ru: m.reviews.pt!}};
+    const ok = {'test.greeting': 'Привет, {name}, это Limiara', 'test.count': '{count, plural, one {# запись} few {# записи} many {# записей} other {# записи}}', 'test.part': '{part, select, morning {Доброе утро} other {Добрый вечер}}', 'test.link': 'Прочтите <link>руководство</link>'};
+    expect(checkCatalogues(russian, {...c, ru: ok}, OWNERS)).toEqual([]);
+    expect(checkCatalogues(russian, {...c, ru: {...ok, 'test.greeting': 'Привет, {name}, Удaлить'}}, OWNERS))
+      .toEqual(['ru: test.greeting mixes scripts in one word ("Удaлить")']);
+  });
+
+  it('refuse scripts that are not a writing system', () => {
+    for (const tag of ['en-Zyyy', 'pt-Zinh', 'en-Zzzz', 'en-Zmth', 'en-Qaaa']) expect(scriptAllowlist(tag), tag).toBeNull();
+  });
+
+  it('fail on a plural without a form its language needs', () => {
+    // Polish whole counts never take `other` (it is for fractions), which ICU requires in every plural anyway.
+    expect([...requiredPluralForms('pl', 'cardinal').keys()].sort()).toEqual(['few', 'many', 'one']);
+    expect([...requiredPluralForms('ar', 'cardinal').keys()].sort()).toEqual(['few', 'many', 'one', 'other', 'two', 'zero']);
+    expect([...requiredPluralForms('pt', 'cardinal').keys()].sort()).toEqual(['one', 'other']);
+    expect([...requiredPluralForms('ja', 'cardinal').keys()]).toEqual(['other']);
+    const polish = '{count, plural, one {# rekord} other {# rekordów}}';
+    expect(pluralProblems('pl', 'test.count', parseMessage(polish))).toEqual([
+      'pl: test.count has no many form for {count}, which this language uses for counts such as 0',
+      'pl: test.count has no few form for {count}, which this language uses for counts such as 2',
+    ]);
+    expect(pluralProblems('pl', 'test.count', parseMessage('{count, plural, one {# rekord} few {# rekordy} many {# rekordów} other {# rekordu}}'))).toEqual([]);
+    expect(pluralProblems('ja', 'test.count', parseMessage('{count, plural, other {#件}}'))).toEqual([]);
+    expect(pluralProblems('en', 'test.place', parseMessage('{n, selectordinal, one {#st} other {#th}}'))).toEqual([
+      'en: test.place has no two form for {n}, which this language uses for counts such as 2',
+      'en: test.place has no few form for {n}, which this language uses for counts such as 3',
+    ]);
+    const {manifest: m, catalogues: c} = fixture({...goodPortuguese, 'test.count': '{count, plural, other {# registos}}'});
+    expect(checkCatalogues(m, c, OWNERS)).toEqual(['pt: test.count has no one form for {count}, which this language uses for counts such as 0']);
   });
 
   it('fail on a critical id listed twice', () => {

@@ -7,20 +7,25 @@
 /** The most preferred languages read, as the server bounds `Accept-Language` (§1). */
 export const MAX_PREFERRED_LANGUAGES = 10;
 
-/**
- * CLDR parent locales that are not the tag with its last subtag removed:
- * Portuguese outside Brazil follows European Portuguese, and English
- * outside the United States follows `en-001`, which falls back to `en`.
- */
-const CLDR_PARENTS: Readonly<Record<string, string>> = {
-  'pt-AO': 'pt-PT', 'pt-CH': 'pt-PT', 'pt-CV': 'pt-PT', 'pt-GQ': 'pt-PT', 'pt-GW': 'pt-PT', 'pt-LU': 'pt-PT',
-  'pt-MO': 'pt-PT', 'pt-MZ': 'pt-PT', 'pt-ST': 'pt-PT', 'pt-TL': 'pt-PT',
-  'en-150': 'en-001', 'en-AU': 'en-001', 'en-GB': 'en-001', 'en-IE': 'en-001', 'en-IN': 'en-001', 'en-NZ': 'en-001', 'en-ZA': 'en-001',
-  'en-001': 'en',
-};
+import CLDR_PARENTS_DATA from './cldr-parents.json';
 
-/** Languages written right to left, by their language subtag. */
-const RIGHT_TO_LEFT = new Set(['ar', 'arc', 'ckb', 'dv', 'fa', 'he', 'ks', 'ps', 'sd', 'ug', 'ur', 'yi']);
+/**
+ * CLDR's parent locales: the exceptions to "remove the last subtag", such
+ * as `pt-AO` → `pt-PT`, `en-GB` → `en-001`, `es-MX` → `es-419` or
+ * `zh-Hant` → the root. Generated from the pinned `cldr-core` package by
+ * `pnpm i18n:cldr-parents`, so no language needs a hand-written entry.
+ */
+const CLDR_PARENTS: Readonly<Record<string, string>> = CLDR_PARENTS_DATA;
+
+/** CLDR's root locale: the end of every chain. */
+const ROOT = 'und';
+
+/**
+ * Scripts written right to left, for engines without `Intl.Locale`'s text
+ * info. The direction follows the script, not the language: Kashmiri in
+ * Devanagari is left to right, Kashmiri in Arabic right to left.
+ */
+const RIGHT_TO_LEFT_SCRIPTS = new Set(['Adlm', 'Arab', 'Hebr', 'Mand', 'Mend', 'Nkoo', 'Rohg', 'Samr', 'Syrc', 'Thaa', 'Yezi']);
 
 /**
  * A tag in canonical form, keeping only language, script and region: no
@@ -37,18 +42,68 @@ export function canonicalTag(tag: string): string | null {
   }
 }
 
-/** The next tag along CLDR's fallback chain, or null after the bare language. */
-export function parentOf(tag: string): string | null {
-  const parent = CLDR_PARENTS[tag];
-  if (parent) return parent;
-  const cut = tag.lastIndexOf('-');
-  return cut > 0 ? tag.slice(0, cut) : null;
+function localeOf(tag: string): Intl.Locale | null {
+  try {
+    return new Intl.Locale(tag);
+  } catch {
+    return null;
+  }
 }
 
-/** The tag, then each parent: `pt-AO`, `pt-PT`, `pt`. */
+/**
+ * The script a tag is written in: its own, or the likely one for its
+ * language and region (`zh-TW` is Traditional Chinese, `sr` Cyrillic).
+ */
+export function scriptOf(tag: string): string | undefined {
+  const locale = localeOf(tag);
+  if (!locale) return undefined;
+  if (locale.script) return locale.script;
+  return localeOf([locale.language, locale.region].filter(Boolean).join('-'))?.maximize().script;
+}
+
+/**
+ * A tag with its script spelled out: the form tags are compared in, so
+ * `zh-TW` and `zh-Hant-TW` are the same language, and `zh` (Simplified)
+ * is not `zh-Hant`.
+ */
+export function withScript(tag: string): string {
+  const locale = localeOf(tag);
+  if (!locale) return tag;
+  return [locale.language, scriptOf(tag), locale.region].filter(Boolean).join('-');
+}
+
+/** A tag without its script when the script is the likely one: `pt-Latn-PT` is `pt-PT`. */
+function shortForm(tag: string): string {
+  const locale = localeOf(tag);
+  if (!locale?.script) return tag;
+  const short = [locale.language, locale.region].filter(Boolean).join('-');
+  return withScript(short) === withScript(tag) ? short : tag;
+}
+
+/**
+ * The next tag along CLDR's fallback chain, or null at the root. CLDR's
+ * parent table comes first; otherwise the last subtag is removed, except
+ * that a script other than the language's likely one falls back to the
+ * root (`sr-Latn` never falls back to Cyrillic `sr`), as CLDR's
+ * `nonlikelyScript` rule says.
+ */
+export function parentOf(tag: string): string | null {
+  const short = shortForm(tag);
+  const listed = [short, withScript(tag), tag].map(key => (Object.hasOwn(CLDR_PARENTS, key) ? CLDR_PARENTS[key] : undefined)).find(Boolean);
+  if (listed) return listed === ROOT ? null : shortForm(listed);
+  const locale = localeOf(short);
+  if (!locale) {
+    const cut = tag.lastIndexOf('-');
+    return cut > 0 ? tag.slice(0, cut) : null;
+  }
+  if (locale.region) return shortForm([locale.language, scriptOf(short)].filter(Boolean).join('-'));
+  return null;
+}
+
+/** The tag, then each parent: `pt-AO`, `pt-PT`, `pt`; `zh-TW`, `zh-Hant`. */
 export function fallbackChain(tag: string): string[] {
   const chain: string[] = [];
-  for (let current: string | null = tag; current && !chain.includes(current); current = parentOf(current)) chain.push(current);
+  for (let current: string | null = shortForm(tag); current && !chain.includes(current); current = parentOf(current)) chain.push(current);
   return chain;
 }
 
@@ -56,9 +111,9 @@ export function fallbackChain(tag: string): string[] {
 export function bestMatch(candidate: string, available: readonly string[]): string | null {
   const tag = canonicalTag(candidate);
   if (!tag) return null;
-  const byLowerCase = new Map(available.map(item => [item.toLowerCase(), item]));
+  const byForm = new Map(available.map(item => [withScript(item).toLowerCase(), item]));
   for (const step of fallbackChain(tag)) {
-    const match = byLowerCase.get(step.toLowerCase());
+    const match = byForm.get(withScript(step).toLowerCase());
     if (match) return match;
   }
   return null;
@@ -94,9 +149,20 @@ export function resolveLanguage(inputs: LanguageInputs, available: readonly stri
   return source;
 }
 
+type LocaleWithTextInfo = Intl.Locale & {getTextInfo?: () => {direction?: string}; textInfo?: {direction?: string}};
+
+/** The direction a language is written in: `Intl`'s text info where the engine has it, else by its script. */
 export function directionOf(tag: string): 'ltr' | 'rtl' {
-  const language = tag.split('-')[0]?.toLowerCase() ?? '';
-  return RIGHT_TO_LEFT.has(language) ? 'rtl' : 'ltr';
+  const locale = localeOf(tag) as LocaleWithTextInfo | null;
+  if (!locale) return 'ltr';
+  try {
+    const info = typeof locale.getTextInfo === 'function' ? locale.getTextInfo() : locale.textInfo;
+    if (info?.direction === 'rtl' || info?.direction === 'ltr') return info.direction;
+  } catch {
+    // Fall back to the script.
+  }
+  const script = scriptOf(tag);
+  return script && RIGHT_TO_LEFT_SCRIPTS.has(script) ? 'rtl' : 'ltr';
 }
 
 /**

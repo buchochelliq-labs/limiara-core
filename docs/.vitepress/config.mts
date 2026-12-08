@@ -207,7 +207,7 @@ export default {
         { text: "Threat models", items: [{ text: "Phase 1", link: "/threat-model/phase-1" }] }
       ],
       "/contributing/": [
-        { text: "Contribute", items: [{ text: "Documentation", link: "/contributing/documentation" }] }
+        { text: "Contribute", items: [{ text: "Documentation", link: "/contributing/documentation" }, { text: "Adding a language", link: "/contributing/adding-a-language" }] }
       ],
       "/support/": [
         { text: "Support", items: [{ text: "Issue reporting", link: "/support/" }] }
