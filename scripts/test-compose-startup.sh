@@ -111,7 +111,7 @@ disabled_navigation=$(curl --fail --silent --header "Cookie: platform_session=$m
   "$api_base/api/v1/workspaces/018f0000-0000-7000-8000-000000000001/ui/contributions")
 # Kernel engine permissions, object navigation and reports (ADR 0015,
 # ADR 0016, ADR 0027) belong to the workspace, not the plugin, and stay.
-kernel_contributions='const kernelNavigation=item=>item.id.startsWith("objects.")||item.id==="reports"; const kernelPermissions=["objects.manage","records.view_all","records.modify_all","records.transfer","reports.manage","members.manage"];'
+kernel_contributions='const kernelNavigation=item=>item.id.startsWith("objects.")||item.id==="reports"; const kernelPermissions=["objects.manage","records.view_all","records.modify_all","records.transfer","reports.manage","members.manage","devices.energy.read"];'
 node -e "$kernel_contributions"' const body=JSON.parse(process.argv[1]); if (!body.navigation.every(kernelNavigation) || !body.permissions.every(p => kernelPermissions.includes(p)) || !/^[0-9a-f]{64}(\.[0-9a-f]{16})?$/.test(body.revision)) process.exit(1)' "$disabled_navigation"
 curl --silent --dump-header - --output /dev/null --header "Cookie: platform_session=$member_token" \
   "$api_base/api/v1/workspaces/018f0000-0000-7000-8000-000000000001/ui/contributions" |

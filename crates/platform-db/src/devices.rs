@@ -423,6 +423,19 @@ pub async fn revoke_device(
         tx.commit().await?;
         return Ok(existing.map(device));
     };
+    // The battery summaries it shared go with it: nobody could delete
+    // them once the device signs in no more.
+    let energy_days =
+        sqlx::query("DELETE FROM device_energy_days WHERE tenant_id = $1 AND device = $2")
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    let mut metadata = serde_json::json!({"reason": reason.as_str()});
+    if energy_days > 0 {
+        metadata["energy_days"] = serde_json::json!(energy_days);
+    }
     // Tokens stay until they expire: they authorise nothing now, and
     // presenting either kind tells the device to wipe its replica.
     sqlx::query(
@@ -434,7 +447,7 @@ pub async fn revoke_device(
     .bind(actor_id)
     .bind(correlation_id)
     .bind(format!("device:{id}"))
-    .bind(serde_json::json!({"reason": reason.as_str()}))
+    .bind(metadata)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
