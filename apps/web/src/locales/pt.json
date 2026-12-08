@@ -184,7 +184,7 @@
   "search.title": "Pesquisa",
   "search.too_short": "Escreva um nome, um endereço de e-mail ou outro valor de um campo pesquisável.",
   "search.too_short.title": "Pesquise com, pelo menos, duas letras ou algarismos",
-  "settings.device_energy.description": "O que a aplicação gasta nos telemóveis cujos membros partilham esses dados, por ação e por dia",
+  "settings.device_energy.description": "A bateria que a aplicação gasta nos telemóveis cujos membros partilham esse consumo, por ação e por dia",
   "settings.device_energy.title": "Consumo de bateria por dispositivo",
   "settings.devices.description": "Telemóveis e computadores com sessão iniciada na aplicação, e a respetiva revogação",
   "settings.devices.title": "Dispositivos",
