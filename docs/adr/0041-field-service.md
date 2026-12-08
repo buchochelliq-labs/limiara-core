@@ -62,8 +62,9 @@ Decided by the product owner (2026-12-07):
   sole trader does the office work and the visits, so the separate
   Service and Visits apps first proposed become one **Jobs** app. Sales
   and Jobs are needed from the start, so apps part one moves into the
-  first version, after Today and before the Field Service plugin, which
-  declares Jobs as it lands. The app builder and workspace layer (part
+  first version, ahead of Today and the Field Service plugin, which
+  declares Jobs as it lands. Until Today is built, an app's home lists
+  its items. The app builder and workspace layer (part
   two) stay later, and a business that wants separate office and
   technician apps builds them there (§6, §19).
 
@@ -782,8 +783,8 @@ Each records the minimum iOS version it needs.
 12. **Later items** (§18), each with its own design note or ADR.
 
 **First version** (one person, offline, on the phone), in this order:
-address field (1); calendar (2); Today (3); apps, part one (4), with
-Sales declaring its app; the Field Service plugin (6), declaring Jobs;
+address field (1); calendar (2); apps, part one (4), with Sales
+declaring its app; Today (3); the Field Service plugin (6), declaring Jobs;
 My day (7); the native map with "Use my current location"
 (9); the arrival prompt (§13); setup wizard and sample data for a
 standalone workspace (10); then the app builder and workspace layer (5),
