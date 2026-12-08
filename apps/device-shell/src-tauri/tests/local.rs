@@ -1186,3 +1186,60 @@ fn shell_with_no_reports(
         .with_energy(Arc::new(KeptReports(0)))
         .with_files(sheets, scratch.to_path_buf())
 }
+
+/// Sharing with the workspace needs a signed-in server workspace on a
+/// device that keeps reports; the route answers its state and refuses
+/// what it cannot do.
+#[tokio::test]
+async fn sharing_battery_days_is_unavailable_until_signed_in_on_the_phone() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path());
+    let state = send(&shell, "GET", "/api/device/energy/sharing", None).await;
+    assert_eq!(state.status(), 200);
+    assert_eq!(state.headers()["cache-control"], "no-store");
+    let body = json_body(&state);
+    assert_eq!(body["available"], false);
+    assert_eq!(body["on"], false);
+
+    let invalid = send(
+        &shell,
+        "PUT",
+        "/api/device/energy/sharing",
+        Some(serde_json::json!({"on": "yes"})),
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
+    assert_eq!(json_body(&invalid)["code"], "device.energy_sharing_invalid");
+    // Off the phone: nothing to share.
+    let elsewhere = send(
+        &shell,
+        "PUT",
+        "/api/device/energy/sharing",
+        Some(serde_json::json!({"on": true})),
+    )
+    .await;
+    assert_eq!(elsewhere.status(), 404);
+    assert_eq!(json_body(&elsewhere)["code"], "device.energy_not_kept");
+
+    // On the phone, but signed out.
+    shell
+        .controller()
+        .set_energy_days(Arc::new(device_shell::energy::ShareableDays(Arc::new(
+            KeptReports(0),
+        ))));
+    let signed_out = send(
+        &shell,
+        "PUT",
+        "/api/device/energy/sharing",
+        Some(serde_json::json!({"on": true})),
+    )
+    .await;
+    assert_eq!(signed_out.status(), 401);
+    assert_eq!(json_body(&signed_out)["code"], "auth.signed_out");
+    assert_eq!(
+        send(&shell, "POST", "/api/device/energy/sharing", None)
+            .await
+            .status(),
+        405
+    );
+}

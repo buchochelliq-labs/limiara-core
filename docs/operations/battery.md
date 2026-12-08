@@ -113,6 +113,7 @@ signpost, under the category `actions`:
 | `local_create`, `local_open`, `local_delete` | Creating, opening and deleting a local workspace |
 | `lock`, `unlock` | Closing the local workspace's file as the phone locks, and allowing it again |
 | `record_save`, `record_read`, `record_list`, `history`, `search`, `query`, `other_read`, `other_write` | Each request from the web view through the bridge, named by its method and the shape of its path |
+| `energy_share` | Sharing the daily summaries with the workspace, or taking them back (see below) |
 
 A mark carries the action's name and nothing else: never a workspace, an
 object, a record or a search term. The names are a fixed list
@@ -142,9 +143,23 @@ answer whoever uses the app. Reports arrive only on a real phone, and only from
 the day after it starts measuring. In development, Xcode's **Debug →
 Simulate MetricKit Payloads** delivers a sample.
 
-**Minimum iOS versions.** Daily metrics and signposts need iOS 13, which
-the system plugin's package already requires. Diagnostics need iOS 14 and
-are guarded with `@available(iOS 14.0, *)`.
+Each daily summary also names the day its period began in the phone's
+calendar, and the phone's model identifier and iOS version from
+MetricKit's metadata (`MXMetaData.deviceType` and `osVersion`), such as
+`iPhone16,1` and `18.2`: never the name the owner gave the phone. When
+iOS leaves them out, and for reports kept before summaries carried them,
+the app uses the phone's own: its `hw.machine` identifier (`uname`; in
+the simulator, the phone it simulates) and `operatingSystemVersion`.
+The iOS version is always written as its number alone, without a `.0`
+patch: `iPhone OS 18.2 (22C152)`, `18.2.0` and `18.2` are all `18.2`,
+and `18.2.1` stays, so the administrators' page never shows one version
+as two. The phone writes it so, and the shell writes again whatever a
+report kept before said (`energy::os_version_number`).
+
+**Minimum iOS versions.** Daily metrics, signposts and `MXMetaData` need
+iOS 13, which the system plugin's package already requires; `uname` and
+`operatingSystemVersion` are older. Diagnostics need iOS 14 and are
+guarded with `@available(iOS 14.0, *)`.
 
 **In the app.** **Battery use**, on the sign-in screen and in the bar above
 an open workspace, shows the reports the phone keeps: for each day, the
@@ -186,7 +201,72 @@ no report yet, it answers `device.energy_none_yet` and offers nothing.
 ## Sharing with the workspace
 
 A member can share their phone's daily summaries with the workspace's
-server, so administrators can compare devices. The server half is built:
+server, so administrators can compare devices.
+
+**In the app.** **Battery use**, in the bar above a synced workspace,
+shows a **Share with this workspace** switch, off by default, with one
+sentence on what is sent and that turning it off deletes what was sent.
+It is the app's own setting for this phone, not one in the Settings app:
+the Settings bundle holds no switch that sends data. The page reads and
+changes it through the app shell, which talks to the server:
+
+- `GET /api/device/energy/sharing` answers `available` (a server
+  workspace is open on a phone that keeps reports), `on`,
+  `deletion_pending`, `sent_days`, `last_sent_at` (since the app started)
+  and `problem`, the stable code of the last failure until an attempt
+  works.
+- `PUT /api/device/energy/sharing` with `{"on": true}` or
+  `{"on": false}` changes it and acts at once, and answers the same.
+  Refused with `device.energy_sharing_invalid` (another body),
+  `auth.signed_out` (no server workspace is open),
+  `device.energy_not_kept` (not a phone) or `device.storage_unavailable`
+  (the choice could not be stored).
+
+**On the phone.** The choice and the days the server holds are kept with
+the signed-in session in the keychain (`StoredSession.energy`), so they
+belong to that workspace. Signing out, a wipe and a revocation delete the
+session, and with it sharing. The server deletes what a device sent when
+it revokes it: from Settings → Devices on the web, or at a sign-out it
+hears. Signing out with sharing on, or with a deletion pending, first asks
+the server to delete those days: it stops an upload under way rather than
+wait for it, and gives the deletion at most five of the ten seconds it
+waits for the server, so the sign-out itself is always sent; when the
+server cannot be reached, the
+sign-out notice says so, and the days stay until the device is revoked on
+the web or, at most, until they are 90 days old. A wipe asks nothing: it
+follows the server revoking the device, which deleted them.
+
+- Turning sharing on is stored and answered at once; right after, in a
+  task of its own, the phone sends each completed day it keeps that the
+  server does not hold as it is: one summary a day, shaped to the
+  server's checks (`platform_sync::EnergyDay::fitted`). A report belongs
+  to the day its period began on in the phone's calendar and its time
+  zone at the time; when iOS sent more than one for a day, as after a
+  change of time zone, they are added up (averages weighted by runs) and
+  carry the latest one's app version, iOS version and model. A day with a
+  report still running is not sent yet. Reports kept before they carried
+  their day are filed by the UTC date their period began on, and added
+  up like any other; that touches only days kept before the update. The page reads the
+  setting again a few seconds later to show what was sent. Asking for the
+  setting the phone already has starts nothing, except off with a
+  deletion still pending, which asks for it again.
+- After that the phone looks for new days after a foreground sync, and
+  when the app comes back to the foreground, at most every six hours, or
+  five minutes after an attempt that failed. Nothing runs on a timer, and
+  a background wake never shares: iOS delivers at most one report a day.
+- A day is remembered by a digest of what was sent, so it is sent again
+  only if its summary changed; sending a day again is harmless, as the
+  server replaces it. A day the server refuses is remembered too, so it
+  is not sent again as it is, and its code shows as the `problem`; the
+  attempt still counts as done, so the next comes six hours later.
+- Turning sharing off stops sending at once, even offline, and stores a
+  pending deletion. The app sends `DELETE /devices/current/energy` then,
+  and again after later syncs until the server confirms it. A confirmed
+  deletion forgets every day recorded as sent, so a day an upload under
+  way recorded after a quick off and on is sent again. An upload
+  and the deletion after it never cross: each exchange holds one lock.
+
+**On the server.**
 
 - The phone sends each day's summary to `PUT /devices/current/energy`
   with its own device token: the day's totals, each marked action's count,
@@ -207,15 +287,21 @@ server, so administrators can compare devices. The server half is built:
   the device. Sharing is the member's choice for their phone, so stopping
   it takes back what it gave.
 
-Still to come: the switch in the app, off by default, and the sending,
-and the administrators' page comparing devices per action and per day.
+**For administrators.** **Settings → Battery use by device** is listed
+for those with `devices.energy.read`, as **Devices** is. It reads
+`GET /devices/energy` a page at a time, loads more through `next`, and
+compares devices per action (each action's runs, processor time and
+average duration on each device over the period) and per day (each
+device's processor time, time on screen and marked actions), over the
+last 7, 30 or 90 days. A device is shown by its name and member only when
+the answer carries them; otherwise as "Device 1", "Device 2" with its
+model and versions. Without the permission the page asks nothing and says
+so.
 
 ## Planned
 
-- **Opt-in sharing, in the app (#347).** The per-device switch, off by
-  default, the sending, and the administrators' page (see above).
-
-It is on the roadmap under ADR 0024.
+Android's equivalent of the reports, and so of sharing, is on the roadmap
+under ADR 0024.
 
 ## Sources
 

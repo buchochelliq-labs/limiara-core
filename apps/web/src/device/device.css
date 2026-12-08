@@ -51,6 +51,9 @@
 .device-battery h2 { margin: 0; font-size: 1rem; }
 .device-battery h3 { margin: 0; font-size: var(--text-sm); }
 .device-battery > button { justify-self: start; }
+.device-battery__sharing { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.device-battery__switch { display: flex; align-items: center; gap: var(--space-2); font-weight: 600; }
+.device-battery__switch input { width: 1.25rem; height: 1.25rem; margin: 0; }
 .device-battery__hint { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
 .device-battery__days { display: grid; gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
 .device-battery__day { display: grid; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--border-subtle); }
@@ -64,3 +67,5 @@
 .device-battery__table th, .device-battery__table td { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--border-subtle); text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .device-battery__table th:first-child { text-align: start; white-space: normal; }
 .device-battery__diagnostics { margin: 0; font-size: var(--text-sm); }
+
+.device-energy__controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-4); }

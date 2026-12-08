@@ -2,10 +2,12 @@
 // by the native shell at `/api/device/energy`: what iOS measured each day
 // for the app, and how much of it each kind of action took. They are the
 // device's, hold measurements only, and leave it only through the export
-// sheet, when the member chooses.
+// sheet, or as daily summaries the member chose to share with the workspace
+// they are signed in to (`/api/device/energy/sharing`).
 
 export const energyPath = '/api/device/energy';
 export const energyExportPath = '/api/device/energy/export';
+export const energySharingPath = '/api/device/energy/sharing';
 
 /** What one kind of action took in a day: its runs and their totals. */
 export type ActionEnergy = {
@@ -59,6 +61,20 @@ export type EnergyExport = {
   reports: number;
 };
 
+/** Whether this device shares its daily summaries with the workspace it is signed in to. */
+export type EnergySharing = {
+  /** Sharing can be turned on: a server workspace is open on a phone. */
+  available: boolean;
+  on: boolean;
+  /** Sharing was turned off and the server has not yet deleted what was sent. */
+  deletionPending: boolean;
+  /** How many days the server holds from this device. */
+  sentDays: number;
+  lastSentAt: string | null;
+  /** The stable code of the last failure, until an attempt works. */
+  problem: string | null;
+};
+
 export class EnergyError extends Error {
   constructor(readonly code: string, message: string) {
     super(message);
@@ -69,6 +85,9 @@ export type EnergyClient = {
   reports(signal?: AbortSignal): Promise<EnergyReports>;
   /** Writes every report, with what iOS sent, to one file and offers it through the export sheet. */
   exportReports(): Promise<EnergyExport>;
+  sharing(signal?: AbortSignal): Promise<EnergySharing>;
+  /** Turns sharing on (sending the days the server lacks) or off (deleting what was sent). */
+  setSharing(on: boolean): Promise<EnergySharing>;
 };
 
 /** A count or measurement, or 0: the shell's numbers are untrusted data, never shown raw. */
@@ -157,9 +176,24 @@ export function energyExportFromApi(value: unknown): EnergyExport {
   };
 }
 
+export function energySharingFromApi(value: unknown): EnergySharing {
+  const body = record(value);
+  const lastSentAt = text(body.last_sent_at);
+  return {
+    available: body.available === true,
+    on: body.on === true,
+    deletionPending: body.deletion_pending === true,
+    sentDays: Math.floor(amount(body.sent_days)),
+    lastSentAt: lastSentAt && !Number.isNaN(new Date(lastSentAt).getTime()) ? lastSentAt : null,
+    problem: text(body.problem),
+  };
+}
+
 export function createEnergyClient(fetcher: typeof fetch = fetch): EnergyClient {
   const call = async (path: string, init: RequestInit = {}, signal?: AbortSignal) => {
-    const response = await fetcher(path, {...init, signal, headers: {Accept: 'application/json'}});
+    const headers: Record<string, string> = {Accept: 'application/json'};
+    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+    const response = await fetcher(path, {...init, signal, headers});
     const body = record(await response.json().catch(() => ({})));
     if (!response.ok) throw new EnergyError(text(body.code) ?? 'device.unavailable', text(body.detail) ?? 'The app could not do that. Try again.');
     return body;
@@ -167,5 +201,7 @@ export function createEnergyClient(fetcher: typeof fetch = fetch): EnergyClient 
   return {
     reports: async signal => energyReportsFromApi(await call(energyPath, {}, signal)),
     exportReports: async () => energyExportFromApi(await call(energyExportPath, {method: 'POST'})),
+    sharing: async signal => energySharingFromApi(await call(energySharingPath, {}, signal)),
+    setSharing: async on => energySharingFromApi(await call(energySharingPath, {method: 'PUT', body: JSON.stringify({on})})),
   };
 }

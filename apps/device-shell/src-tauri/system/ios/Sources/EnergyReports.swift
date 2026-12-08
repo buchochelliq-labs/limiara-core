@@ -31,6 +31,7 @@ func signpostName(_ action: String) -> StaticString? {
     case "query": return "query"
     case "other_read": return "other_read"
     case "other_write": return "other_write"
+    case "energy_share": return "energy_share"
     default: return nil
     }
 }
@@ -53,8 +54,9 @@ public func deviceSystemSignpost(_ name: UnsafePointer<UInt8>?, _ length: UInt, 
 
 /// Keeps the MetricKit reports iOS delivers, at most once a day, for 30
 /// days in the app's own container, excluded from iCloud and computer
-/// backups. Nothing here leaves the phone; sharing them is the member's
-/// choice, elsewhere.
+/// backups. Nothing here leaves the phone on its own: the member may
+/// export them, or share each day's summary (never the payload) with
+/// their workspace in the app.
 ///
 /// A daily metrics file holds the summary the app shows and the payload as
 /// iOS sent it, for export: measurements, the app's version and the
@@ -226,6 +228,60 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
 
     private static let iso = ISO8601DateFormatter()
 
+    /// The calendar day a period began on, in the phone's own calendar and
+    /// its time zone now, as `yyyy-MM-dd`: the day a shared summary is
+    /// filed under. A formatter per use, in the auto-updating zone, so a
+    /// change of time zone while the app runs is never missed.
+    private static func day(of date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.autoupdatingCurrent
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    /// The phone's model identifier, such as `iPhone16,1` (the kernel's
+    /// `hw.machine`), never the name its owner gave it. The simulator
+    /// reports the Mac's processor there, so it names the phone it
+    /// simulates instead. iOS 2 and later.
+    static let model: String = {
+        #if targetEnvironment(simulator)
+            if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] {
+                return simulated
+            }
+        #endif
+        var info = utsname()
+        guard uname(&info) == 0 else { return "" }
+        return withUnsafeBytes(of: &info.machine) { bytes in
+            String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+    }()
+
+    /// The iOS version, such as `18.2.1` (`operatingSystemVersion`, iOS 8
+    /// and later).
+    static let osVersion: String = {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return version.patchVersion == 0
+            ? "\(version.majorVersion).\(version.minorVersion)"
+            : "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+    }()
+
+    /// The version number in what MetricKit says of the system, such as
+    /// `18.2` from `iPhone OS 18.2 (22C152)`, written like `osVersion`, so
+    /// one version is never counted as two. Nil when there is none.
+    static func versionNumber(_ text: String) -> String? {
+        for word in text.split(separator: " ") {
+            let parts = word.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count >= 2,
+                  parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) })
+            else { continue }
+            let kept = parts.count == 3 && parts[2] == "0" ? parts.prefix(2) : parts.prefix(3)
+            return kept.joined(separator: ".")
+        }
+        return nil
+    }
+
     /// JSON cannot hold infinities or NaN: they read as 0.
     private static func finite(_ value: Double) -> Double {
         value.isFinite ? value : 0
@@ -269,11 +325,17 @@ final class EnergyReports: NSObject, MXMetricManagerSubscriber {
             ])
         }
         let network = payload.networkTransferMetrics
+        // The phone and iOS the period was measured on (`MXMetaData`, iOS
+        // 13), or this phone's now when iOS did not say.
+        let meta = payload.metaData
         return [
             "kind": "metrics",
             "begin": iso.string(from: payload.timeStampBegin),
             "end": iso.string(from: payload.timeStampEnd),
+            "day": day(of: payload.timeStampBegin),
             "app_version": payload.latestApplicationVersion,
+            "os_version": meta.flatMap { versionNumber($0.osVersion) } ?? osVersion,
+            "model": meta?.deviceType ?? model,
             "cpu_seconds": seconds(payload.cpuMetrics?.cumulativeCPUTime),
             "gpu_seconds": seconds(payload.gpuMetrics?.cumulativeGPUTime),
             "foreground_seconds": seconds(payload.applicationTimeMetrics?.cumulativeForegroundTime),

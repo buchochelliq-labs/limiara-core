@@ -366,7 +366,7 @@ impl TokenClient {
     }
 
     /// A call on `/devices/current{suffix}` with the device's own token.
-    async fn device_request(
+    pub(crate) async fn device_request(
         &self,
         method: reqwest::Method,
         access_token: &str,

@@ -8,6 +8,9 @@
 //!   `platform_device::app::Controller`;
 //! - `/api/device/local` lists, creates, opens and deletes local workspaces
 //!   (`local`), each delete after the phone's own owner check;
+//! - `/api/device/energy` answers the phone's battery reports, exports
+//!   them, and turns sharing their daily summaries with the signed-in
+//!   workspace on and off (`energy`);
 //! - the rest of `/api/...` goes to the local command bridge
 //!   (`platform-device`), which answers with the server's own routes over
 //!   the replica on the device, or `401 auth.signed_out` while no workspace
@@ -336,6 +339,10 @@ impl Shell {
                 changed: self.local_changed.as_deref(),
             };
             return secure(no_store(routes.respond(request).await));
+        }
+        if path == energy::SHARING_PATH {
+            let response = energy::sharing(&request, &self.controller).await;
+            return secure(no_store(response));
         }
         if path == energy::EXPORT_PATH {
             let response = energy::export(request.method(), self.energy.clone(), &self.files).await;

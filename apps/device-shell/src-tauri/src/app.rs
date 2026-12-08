@@ -477,6 +477,9 @@ fn follow_system(
                 }
                 Ok(Event::ProtectedData { available: true }) => {
                     tauri::async_runtime::block_on(controller.resume_local());
+                    // Back in front of the member: shared battery summaries
+                    // go now if they are due, in a task of the runtime's.
+                    tauri::async_runtime::block_on(async { controller.share_energy_when_due() });
                     // A launch while the phone was locked could not
                     // protect the directory: try again now.
                     if shell.local_is_unavailable() {
@@ -807,6 +810,14 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
             // MetricKit signposts, at each action's boundaries.
             #[cfg(target_os = "ios")]
             controller.set_marks(crate::energy::Signposts::new(device_system::signpost));
+            // The daily summaries the member may share with the workspace,
+            // from the reports the phone keeps.
+            #[cfg(target_os = "ios")]
+            if let Some(system) = &system {
+                controller.set_energy_days(Arc::new(crate::energy::ShareableDays(Arc::new(
+                    PhoneEnergy(system.clone()),
+                ))));
+            }
             // Reopens a signed-in workspace before any network.
             tauri::async_runtime::block_on(controller.resume());
             #[cfg(target_os = "ios")]

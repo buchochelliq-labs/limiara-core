@@ -184,6 +184,8 @@
   "search.title": "Search",
   "search.too_short": "Type a name, an email address or another value of a searchable field.",
   "search.too_short.title": "Search with at least two letters or digits",
+  "settings.device_energy.description": "What the app costs on the phones whose members share it, per action and per day",
+  "settings.device_energy.title": "Battery use by device",
   "settings.devices.description": "Phones and computers signed in with the app, and revoking them",
   "settings.devices.title": "Devices",
   "settings.language.browser_note": "Your choice is kept in this browser only. Other browsers and devices keep their own.",

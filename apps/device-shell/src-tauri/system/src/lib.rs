@@ -326,7 +326,15 @@ pub struct MetricsReport {
     /// When the period began and ended, in RFC 3339.
     pub begin: String,
     pub end: String,
+    /// The day the period began in the phone's calendar, `yyyy-MM-dd`;
+    /// empty in a report kept before summaries carried it.
+    pub day: String,
     pub app_version: String,
+    /// The iOS version the period was measured on, as MetricKit names it.
+    pub os_version: String,
+    /// The phone's model identifier, such as `iPhone16,1` (`hw.machine`),
+    /// never the name its owner gave it.
+    pub model: String,
     pub cpu_seconds: f64,
     pub gpu_seconds: f64,
     pub foreground_seconds: f64,
@@ -413,8 +421,16 @@ pub fn energy_export_from(answer: &serde_json::Value) -> Option<usize> {
 }
 
 /// The reports in what the Swift half answers, skipping any this version
-/// does not know.
+/// does not know. A report kept before summaries named the phone's model
+/// and iOS version gets the phone's own, from the answer's `device`.
 pub fn energy_reports_from(answer: &serde_json::Value) -> Vec<EnergyReport> {
+    let device = |key: &str| {
+        answer["device"][key]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (model, os_version) = (device("model"), device("os_version"));
     answer
         .get("reports")
         .and_then(serde_json::Value::as_array)
@@ -424,6 +440,12 @@ pub fn energy_reports_from(answer: &serde_json::Value) -> Vec<EnergyReport> {
                 .filter_map(|report| serde_json::from_value(report.clone()).ok())
                 .map(|report| match report {
                     EnergyReport::Metrics(mut metrics) => {
+                        if metrics.model.is_empty() {
+                            metrics.model.clone_from(&model);
+                        }
+                        if metrics.os_version.is_empty() {
+                            metrics.os_version.clone_from(&os_version);
+                        }
                         for action in &mut metrics.actions {
                             if !action.durations.is_empty() {
                                 action.average_seconds = mean_seconds(&action.durations);
@@ -906,6 +928,38 @@ mod tests {
             })
         );
         assert!(energy_reports_from(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_report_names_the_phone_it_was_measured_on() {
+        let answer = json!({
+            "reports": [
+                {"kind": "metrics", "begin": "2026-12-04T23:00:00Z", "day": "2026-12-05",
+                 "os_version": "iPhone OS 18.2 (22C152)", "model": "iPhone16,1"},
+                // Kept before summaries named the phone.
+                {"kind": "metrics", "begin": "2026-12-03T23:00:00Z"},
+            ],
+            "device": {"model": "iPhone17,3", "os_version": "18.3.0"},
+        });
+        let reports = energy_reports_from(&answer);
+        let named: Vec<_> = reports
+            .iter()
+            .map(|report| match report {
+                EnergyReport::Metrics(metrics) => (
+                    metrics.day.as_str(),
+                    metrics.model.as_str(),
+                    metrics.os_version.as_str(),
+                ),
+                EnergyReport::Diagnostics(_) => ("", "", ""),
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("2026-12-05", "iPhone16,1", "iPhone OS 18.2 (22C152)"),
+                ("", "iPhone17,3", "18.3.0"),
+            ]
+        );
     }
 
     #[test]

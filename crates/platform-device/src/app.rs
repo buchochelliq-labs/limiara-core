@@ -29,6 +29,7 @@
 use crate::assistant::confirm::SystemClock;
 use crate::assistant::DeviceAssistantSettings;
 use crate::capabilities::{LocalServices, PluginDeclaration, PluginGrant};
+use crate::energy_share::{EnergyDays, EnergySharing, EnergySharingError, EnergySharingStatus};
 use crate::feed::{ClearReason, FeedTap};
 use crate::{
     device_databases, Bridge, DatabaseKey, DatabaseKeys, DeviceHost, KeyError, Member, Workspace,
@@ -60,6 +61,11 @@ use uuid::Uuid;
 
 /// How long the app waits for the member to finish in the browser.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How often a device that shares its battery summaries looks for new
+/// ones after a sync: iOS delivers at most one a day.
+const ENERGY_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How soon after a failed attempt a sync may try again.
+const ENERGY_RETRY: Duration = Duration::from_secs(5 * 60);
 /// Retry delays after a sync that could not reach the server.
 const RETRY_MIN: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(5 * 60);
@@ -71,6 +77,10 @@ const PROFILE_EVERY: Duration = Duration::from_secs(15 * 60);
 const HELD_CHECK_EVERY: Duration = PROFILE_EVERY;
 /// How long sign-out waits for the server before it wipes anyway.
 const SIGN_OUT_WAIT: Duration = Duration::from_secs(10);
+/// How much of [`SIGN_OUT_WAIT`] asking the server to delete the battery
+/// days may take, waiting for a stopped share to let go included, so the
+/// sign-out itself is always sent.
+const SIGN_OUT_ENERGY_WAIT: Duration = Duration::from_secs(5);
 /// The largest redirect request the loopback listener reads.
 const REDIRECT_MAX: usize = 8 * 1024;
 /// How often the app rereads the offline lease at most, so the change feed
@@ -98,6 +108,11 @@ pub struct StoredSession {
     /// session saved before they existed has the defaults.
     #[serde(default)]
     pub assistant: DeviceAssistantSettings,
+    /// Whether the member shares this device's battery summaries with the
+    /// workspace, and which days the server has; a session saved before
+    /// sharing existed has it off.
+    #[serde(default)]
+    pub energy: EnergySharing,
 }
 
 impl fmt::Debug for StoredSession {
@@ -108,6 +123,7 @@ impl fmt::Debug for StoredSession {
             .field("offline_limit_seconds", &self.offline_limit_seconds)
             .field("profile", &self.profile)
             .field("assistant", &self.assistant)
+            .field("energy_sharing", &self.energy.on)
             .finish_non_exhaustive()
     }
 }
@@ -713,6 +729,67 @@ pub struct Controller {
     /// this device directory's own place in the temporary directory,
     /// emptied at launch.
     backup_scratch: PathBuf,
+    /// Where the battery summaries to share come from, on a device that
+    /// keeps them ([`Controller::set_energy_days`]).
+    energy_days: std::sync::OnceLock<Arc<dyn EnergyDays>>,
+    /// Held through each exchange with the server about the battery
+    /// summaries, so an upload and the deletion that follows it never
+    /// cross.
+    energy_lock: tokio::sync::Mutex<()>,
+    /// What the open workspace's sharing did since it opened.
+    energy_runtime: Mutex<EnergyRuntime>,
+    /// The open workspace shares its summaries, or has a deletion to send:
+    /// read after every sync without waiting on a lock.
+    energy_wanted: std::sync::atomic::AtomicBool,
+    /// A share started after a sync is still running.
+    energy_running: std::sync::atomic::AtomicBool,
+    /// How many shares run in tasks of their own.
+    energy_tasks: watch::Sender<usize>,
+    /// The shares running in tasks of their own, which sign-out stops.
+    energy_shares: Mutex<Vec<tokio::task::AbortHandle>>,
+}
+
+/// One share running in a task of its own: dropped when the task ends,
+/// however it ends, it uncounts the share and, for a round
+/// `share_energy_when_due` started, unmarks it, so a panic can neither
+/// stop sharing until the app restarts nor hold `energy_settled` forever.
+struct EnergyTask {
+    controller: Arc<Controller>,
+    round: bool,
+}
+
+impl Drop for EnergyTask {
+    fn drop(&mut self) {
+        if self.round {
+            self.controller
+                .energy_running
+                .store(false, Ordering::SeqCst);
+        }
+        self.controller
+            .energy_tasks
+            .send_modify(|tasks| *tasks = tasks.saturating_sub(1));
+    }
+}
+
+/// What sharing the battery summaries did since the workspace opened: kept
+/// in memory only.
+#[derive(Debug, Default)]
+struct EnergyRuntime {
+    /// When the last attempt finished, and whether it failed.
+    attempted: Option<(tokio::time::Instant, bool)>,
+    last_sent_at: Option<DateTime<Utc>>,
+    problem: Option<String>,
+}
+
+/// What an exchange about the battery summaries ended with.
+enum EnergyOutcome {
+    Done,
+    /// Nothing more to do until the next round, though the server refused
+    /// a day: the problem is shown, but retrying soon would only read the
+    /// reports to send nothing.
+    Refused(String),
+    Failed(String),
+    Wipe,
 }
 
 /// An automatic backup made under `local_open`, to be written to its
@@ -835,6 +912,13 @@ impl Controller {
             backup_writing: tokio::sync::Mutex::new(()),
             deliveries: Mutex::new(Vec::new()),
             backup_scratch,
+            energy_days: std::sync::OnceLock::new(),
+            energy_lock: tokio::sync::Mutex::new(()),
+            energy_runtime: Mutex::new(EnergyRuntime::default()),
+            energy_wanted: std::sync::atomic::AtomicBool::new(false),
+            energy_running: std::sync::atomic::AtomicBool::new(false),
+            energy_tasks: watch::channel(0).0,
+            energy_shares: Mutex::new(Vec::new()),
             sync_gate: watch::channel(true).0,
             metered: std::sync::atomic::AtomicBool::new(false),
             sync_on_mobile_data: std::sync::atomic::AtomicBool::new(true),
@@ -1232,6 +1316,7 @@ impl Controller {
             offline_limit_seconds: tokens.offline_limit_seconds,
             profile,
             assistant: DeviceAssistantSettings::default(),
+            energy: EnergySharing::default(),
         };
         if let Err(error) = self.services.vault.save(&stored).await {
             // A device the app cannot keep a token for is signed out again.
@@ -1259,6 +1344,7 @@ impl Controller {
         let profile = stored.profile.clone();
         let workspace = profile.workspace.id;
         self.local.assistant().set_device_settings(stored.assistant);
+        self.energy_reset(stored.energy.on || stored.energy.deletion_pending);
         let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
         // Reports nothing until the workspace opens below.
         let tap = self.local.feed().tap(workspace);
@@ -1424,6 +1510,8 @@ impl Controller {
             let reads = reads.clone();
             let observe = move |report: &SyncReport| {
                 observer.synced(generation, report);
+                // Battery summaries go after a foreground sync, when due.
+                observer.share_energy_when_due();
                 // Settled conflicts and held-back edits are the member's
                 // own changes, in the change log.
                 reads.ask();
@@ -1633,6 +1721,352 @@ impl Controller {
         }
     }
 
+    // --- Battery summaries shared with the workspace -------------------------
+
+    /// Where the battery summaries come from, on a device that keeps them
+    /// (on iOS, the MetricKit summaries). Set once, before
+    /// [`Controller::resume`]; without it sharing is unavailable.
+    pub fn set_energy_days(&self, days: Arc<dyn EnergyDays>) {
+        let _ = self.energy_days.set(days);
+    }
+
+    fn energy_reset(&self, wanted: bool) {
+        self.energy_wanted.store(wanted, Ordering::SeqCst);
+        if let Ok(mut runtime) = self.energy_runtime.lock() {
+            *runtime = EnergyRuntime::default();
+        }
+    }
+
+    /// The open server workspace's stored session, once it is open.
+    async fn open_sink(&self) -> Option<Arc<Sink>> {
+        if self.phase() != Phase::Ready {
+            return None;
+        }
+        self.active
+            .lock()
+            .await
+            .as_ref()
+            .map(|active| active.sink.clone())
+    }
+
+    /// Whether the open workspace's battery summaries are shared, for the
+    /// app's screens. Unavailable without an open server workspace, or on
+    /// a device that keeps no summaries.
+    pub async fn energy_sharing(&self) -> EnergySharingStatus {
+        let mut status = EnergySharingStatus::default();
+        let Some(sink) = self.open_sink().await else {
+            return status;
+        };
+        {
+            let stored = sink.stored.lock().await;
+            if sink.closed.load(Ordering::SeqCst) {
+                return status;
+            }
+            status.on = stored.energy.on;
+            status.deletion_pending = stored.energy.deletion_pending;
+            status.sent_days = stored.energy.sent.len();
+        }
+        status.available = self.energy_days.get().is_some();
+        if let Ok(runtime) = self.energy_runtime.lock() {
+            status.last_sent_at = runtime.last_sent_at;
+            status.problem = runtime.problem.clone();
+        }
+        status
+    }
+
+    /// Turns sharing the battery summaries with the open workspace on or
+    /// off, keeps the choice with the stored session, and answers with it
+    /// at once. A change is acted on in a task of its own: on sends the
+    /// days the server lacks; off stops sending at once and asks the
+    /// server to delete what this device sent. Asking for the setting it
+    /// already has starts nothing, except off with a deletion still
+    /// pending, which asks for it again. Offline, the deletion stays
+    /// pending, stored, and is asked again after later syncs until the
+    /// server confirms it.
+    pub async fn set_energy_sharing(
+        self: &Arc<Self>,
+        on: bool,
+    ) -> Result<EnergySharingStatus, EnergySharingError> {
+        if self.energy_days.get().is_none() {
+            return Err(EnergySharingError::NotKept);
+        }
+        let Some(sink) = self.open_sink().await else {
+            return Err(EnergySharingError::SignedOut);
+        };
+        let act = {
+            let mut stored = sink.stored.lock().await;
+            if sink.closed.load(Ordering::SeqCst) {
+                return Err(EnergySharingError::SignedOut);
+            }
+            let changed = stored.energy.on != on;
+            if changed {
+                let mut energy = stored.energy.clone();
+                energy.on = on;
+                if !on {
+                    energy.sent.clear();
+                    energy.deletion_pending = true;
+                }
+                let previous = std::mem::replace(&mut stored.energy, energy);
+                if let Err(error) = self.services.vault.save(&stored).await {
+                    tracing::warn!(%error, "the battery sharing setting was not stored");
+                    stored.energy = previous;
+                    return Err(EnergySharingError::Storage);
+                }
+            }
+            self.energy_wanted.store(
+                stored.energy.on || stored.energy.deletion_pending,
+                Ordering::SeqCst,
+            );
+            changed || (!on && stored.energy.deletion_pending)
+        };
+        if act {
+            self.spawn_energy(true);
+        }
+        Ok(self.energy_sharing().await)
+    }
+
+    /// Runs one share in a task of its own, counted until it ends: forced
+    /// for a changed setting, or the round `share_energy_when_due` marked
+    /// running, which it unmarks when done.
+    fn spawn_energy(self: &Arc<Self>, force: bool) {
+        self.energy_tasks.send_modify(|tasks| *tasks += 1);
+        // Uncounted, and the round unmarked, however the share ends: done,
+        // panicked or aborted.
+        let task = EnergyTask {
+            controller: self.clone(),
+            round: !force,
+        };
+        let share = tokio::spawn(async move {
+            task.controller.share_energy(force).await;
+            drop(task);
+        });
+        if let Ok(mut shares) = self.energy_shares.lock() {
+            shares.retain(|share| !share.is_finished());
+            shares.push(share.abort_handle());
+        }
+    }
+
+    /// Stops every share running in a task of its own: an upload under way
+    /// is dropped, and with it `energy_lock`, as the task ends.
+    fn stop_energy_shares(&self) {
+        if let Ok(mut shares) = self.energy_shares.lock() {
+            for share in shares.drain(..) {
+                share.abort();
+            }
+        }
+    }
+
+    /// Waits until no share runs in a task of its own: for tests, which
+    /// otherwise could not tell when one ends.
+    #[doc(hidden)]
+    pub async fn energy_settled(&self) {
+        let mut tasks = self.energy_tasks.subscribe();
+        let _ = tasks.wait_for(|tasks| *tasks == 0).await;
+    }
+
+    /// Shares the battery summaries, or sends a pending deletion, if the
+    /// open workspace wants either and it is due: at most every six hours
+    /// after one that worked, five minutes after one that failed. The
+    /// foreground sync calls it after each sync, and the shell when the
+    /// app comes back to the foreground; it runs in a task of its own and
+    /// never more than one at a time. Nothing runs on a timer.
+    pub fn share_energy_when_due(self: &Arc<Self>) {
+        if !self.energy_wanted.load(Ordering::SeqCst)
+            || self.energy_days.get().is_none()
+            || !self.energy_due()
+            || self.energy_running.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        self.spawn_energy(false);
+    }
+
+    fn energy_due(&self) -> bool {
+        self.energy_runtime
+            .lock()
+            .map(|runtime| match runtime.attempted {
+                None => true,
+                Some((at, failed)) => {
+                    at.elapsed() >= if failed { ENERGY_RETRY } else { ENERGY_EVERY }
+                }
+            })
+            .unwrap_or(false)
+    }
+
+    /// One exchange with the server about the battery summaries, under
+    /// `energy_lock`, so an upload is never overtaken by the deletion that
+    /// follows it.
+    async fn share_energy(&self, force: bool) {
+        let Some(source) = self.energy_days.get().cloned() else {
+            return;
+        };
+        if !force && !self.energy_due() {
+            return;
+        }
+        let exchange = self.energy_lock.lock().await;
+        let open = {
+            let active = self.active.lock().await;
+            active.as_ref().map(|active| {
+                (
+                    active.generation,
+                    active.workspace,
+                    active.session.clone(),
+                    active.sink.clone(),
+                )
+            })
+        };
+        let Some((generation, workspace, session, sink)) = open else {
+            return;
+        };
+        let outcome = self
+            .exchange_energy(source, workspace, &session, &sink)
+            .await;
+        drop(exchange);
+        let (problem, failed) = match outcome {
+            EnergyOutcome::Done => (None, false),
+            EnergyOutcome::Refused(code) => (Some(code), false),
+            EnergyOutcome::Failed(code) => (Some(code), true),
+            EnergyOutcome::Wipe => {
+                self.wipe(generation, WIPED).await;
+                return;
+            }
+        };
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if let Some(code) = &problem {
+            tracing::info!(code = %code, "the battery summaries were not shared");
+        }
+        if let Ok(mut runtime) = self.energy_runtime.lock() {
+            runtime.attempted = Some((tokio::time::Instant::now(), failed));
+            runtime.problem = problem;
+        }
+    }
+
+    async fn energy_on(sink: &Sink) -> bool {
+        let stored = sink.stored.lock().await;
+        stored.energy.on && !sink.closed.load(Ordering::SeqCst)
+    }
+
+    /// Keeps that the server stored `days`, unless sharing was turned off
+    /// meanwhile.
+    async fn energy_stored(&self, sink: &Sink, days: &[(platform_sync::EnergyDay, String)]) {
+        let mut stored = sink.stored.lock().await;
+        if !stored.energy.on || sink.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let today = Utc::now().date_naive();
+        for (day, digest) in days {
+            stored.energy.sent.insert(day.day, digest.clone());
+        }
+        crate::energy_share::prune(&mut stored.energy.sent, today);
+        if let Err(error) = self.services.vault.save(&stored).await {
+            // Sent again next time: the server replaces a day.
+            tracing::warn!(%error, "the battery days sent were not stored");
+        }
+        if let Ok(mut runtime) = self.energy_runtime.lock() {
+            runtime.last_sent_at = Some(Utc::now());
+        }
+    }
+
+    async fn exchange_energy(
+        &self,
+        source: Arc<dyn EnergyDays>,
+        workspace: Uuid,
+        session: &DeviceSession,
+        sink: &Sink,
+    ) -> EnergyOutcome {
+        use platform_sync::EnergyError;
+        let state = {
+            let stored = sink.stored.lock().await;
+            if sink.closed.load(Ordering::SeqCst) {
+                return EnergyOutcome::Done;
+            }
+            stored.energy.clone()
+        };
+        if !state.on && !state.deletion_pending {
+            return EnergyOutcome::Done;
+        }
+        let _mark = self.mark(crate::marks::Action::EnergyShare);
+        let failed = |error: EnergyError| match error {
+            EnergyError::Auth(AuthError::WipeRequired) => EnergyOutcome::Wipe,
+            other => EnergyOutcome::Failed(other.code().to_owned()),
+        };
+        let token = match session.access().await {
+            Ok(token) => token,
+            Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)) => {
+                return EnergyOutcome::Wipe
+            }
+            Err(error) => return failed(EnergyError::Auth(error)),
+        };
+        let client = session.client();
+        if state.deletion_pending {
+            if let Err(error) = client.clear_energy(&token, workspace).await {
+                return failed(error);
+            }
+            let mut stored = sink.stored.lock().await;
+            if sink.closed.load(Ordering::SeqCst) {
+                return EnergyOutcome::Done;
+            }
+            stored.energy.deletion_pending = false;
+            // The server holds none of this device's days now, whatever
+            // was recorded since the deletion was asked for: an upload
+            // under way when sharing went off and on again records its
+            // days on return, and they must be sent again.
+            stored.energy.sent.clear();
+            if let Err(error) = self.services.vault.save(&stored).await {
+                // Asked again next time; deleting twice is harmless.
+                tracing::warn!(%error, "the confirmed deletion was not stored");
+            }
+            self.energy_wanted.store(stored.energy.on, Ordering::SeqCst);
+        }
+        if !Self::energy_on(sink).await {
+            return EnergyOutcome::Done;
+        }
+        let days = match tokio::task::spawn_blocking(move || source.days()).await {
+            Ok(Ok(days)) => days,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "the battery summaries could not be read");
+                return EnergyOutcome::Failed("device.energy_unavailable".into());
+            }
+            Err(_) => return EnergyOutcome::Failed("device.energy_unavailable".into()),
+        };
+        let sent = sink.stored.lock().await.energy.sent.clone();
+        let pending = crate::energy_share::unsent(days, &sent, Utc::now().date_naive());
+        let mut refused = None;
+        for chunk in pending.chunks(platform_sync::energy::ENERGY_DAYS_MAX) {
+            // Turned off meanwhile: stop at once.
+            if !Self::energy_on(sink).await {
+                return EnergyOutcome::Done;
+            }
+            let days: Vec<_> = chunk.iter().map(|(day, _)| day.clone()).collect();
+            match client.set_energy(&token, workspace, &days).await {
+                Ok(_) => self.energy_stored(sink, chunk).await,
+                Err(EnergyError::Refused { .. }) => {
+                    // Each day alone, so one the server refuses does not
+                    // hold back the rest. A refused day is kept as settled:
+                    // sent as it is, it would be refused again.
+                    for one in chunk {
+                        if !Self::energy_on(sink).await {
+                            return EnergyOutcome::Done;
+                        }
+                        match client
+                            .set_energy(&token, workspace, std::slice::from_ref(&one.0))
+                            .await
+                        {
+                            Ok(_) => {}
+                            Err(EnergyError::Refused { code }) => refused = Some(code),
+                            Err(error) => return failed(error),
+                        }
+                        self.energy_stored(sink, std::slice::from_ref(one)).await;
+                    }
+                }
+                Err(error) => return failed(error),
+            }
+        }
+        refused.map_or(EnergyOutcome::Done, EnergyOutcome::Refused)
+    }
+
     /// One short sync for an app the platform woke in the background, after
     /// a content-free push or a scheduled refresh (ADR 0024, "Continual
     /// sync"). It never overlaps the foreground loop's steps, and stops
@@ -1771,7 +2205,16 @@ impl Controller {
     }
 
     async fn forget(&self, active: &Active) {
+        // Held until the stored session is deleted: a save that checked
+        // `closed` before it was set finishes first, and none follows.
+        let _stored = active.sink.stored.lock().await;
         active.sink.closed.store(true, Ordering::SeqCst);
+        // Sharing goes with the session. The server deletes what the
+        // device sent when it revokes it, on the web or at a sign-out it
+        // heard; `sign_out` asks for the deletion first. Days left after
+        // a sign-out the server never heard stay until the device is
+        // revoked there or they are 90 days old.
+        self.energy_reset(false);
         if active.files.wipe(active.workspace).await.is_err() {
             tracing::error!("the workspace files could not be deleted");
         }
@@ -1780,9 +2223,11 @@ impl Controller {
         }
     }
 
-    /// Signs the device out: tells the server, then deletes the replica,
-    /// its key and the stored session, even when the server cannot be
-    /// reached (the member can still revoke the device on the web).
+    /// Signs the device out: asks the server to delete the battery days
+    /// it shared, if sharing is on or a deletion is pending, and tells it
+    /// of the sign-out; then deletes the replica, its key and the stored
+    /// session, even when the server cannot be reached (the member can
+    /// still revoke the device on the web, which deletes those days too).
     pub async fn sign_out(&self) {
         self.cancel_sign_in();
         let active = self.active.lock().await.take();
@@ -1803,14 +2248,29 @@ impl Controller {
         self.local.feed().clear(&active.tap, ClearReason::SignedOut);
         self.local.assistant().drained().await;
         stop_worker(&mut active).await;
+        let shared = {
+            let stored = active.sink.stored.lock().await;
+            stored.energy.on || stored.energy.deletion_pending
+        };
+        let mut energy_deleted = !shared;
+        // An upload under way is stopped rather than waited for: it could
+        // spend the whole wait, and then neither the deletion nor the
+        // sign-out would be sent.
+        self.stop_energy_shares();
         let reached = tokio::time::timeout(SIGN_OUT_WAIT, async {
             let token = active.session.access().await.ok()?;
-            active
-                .session
-                .client()
-                .sign_out(&token, active.workspace)
+            let client = active.session.client();
+            if !energy_deleted {
+                // After the stopped upload lets go, never before it; on a
+                // budget of its own, so the sign-out is still sent.
+                energy_deleted = tokio::time::timeout(SIGN_OUT_ENERGY_WAIT, async {
+                    let _exchange = self.energy_lock.lock().await;
+                    client.clear_energy(&token, active.workspace).await.is_ok()
+                })
                 .await
-                .ok()
+                .unwrap_or(false);
+            }
+            client.sign_out(&token, active.workspace).await.ok()
         })
         .await
         .ok()
@@ -1819,8 +2279,10 @@ impl Controller {
         self.forget(&active).await;
         self.signed_out(Some(if reached {
             "Signed out. This device's copy of the workspace was deleted.".into()
-        } else {
+        } else if energy_deleted {
             "Signed out. This device's copy of the workspace was deleted; the server could not be reached, so revoke the device in Settings → Devices on the web.".into()
+        } else {
+            "Signed out. This device's copy of the workspace was deleted; the server could not be reached, so revoke the device in Settings → Devices on the web. The battery days it shared stay with the workspace until then, for at most 90 days.".into()
         }));
     }
 
@@ -3285,10 +3747,20 @@ mod tests {
         directory: &std::path::Path,
         workspace: Uuid,
     ) -> (Arc<Controller>, Arc<HeldKeys>) {
+        opened_on(directory, workspace, "http://127.0.0.1:1").await
+    }
+
+    /// A controller over a saved session for `server`, opened before any
+    /// network.
+    async fn opened_on(
+        directory: &std::path::Path,
+        workspace: Uuid,
+        server: &str,
+    ) -> (Arc<Controller>, Arc<HeldKeys>) {
         let vault = Arc::new(MemoryVault::default());
         vault
             .save(&StoredSession {
-                server: "http://127.0.0.1:1".into(),
+                server: server.into(),
                 refresh_token: "refresh".into(),
                 offline_limit_seconds: 3_600,
                 profile: DeviceProfile {
@@ -3307,6 +3779,7 @@ mod tests {
                     },
                 },
                 assistant: Default::default(),
+                energy: Default::default(),
             })
             .await
             .expect("saved");
@@ -3335,6 +3808,75 @@ mod tests {
         assert!(controller.bridge().is_some(), "the replica opens offline");
         assert!(keys.holds(workspace));
         (controller, keys)
+    }
+
+    /// A day the server refuses is shown as the problem, but the round
+    /// counts as done: the five-minute retry would only read the reports
+    /// again to send nothing.
+    #[tokio::test]
+    async fn a_refused_day_is_not_retried_soon() {
+        use axum::http::StatusCode;
+        let workspace = Uuid::now_v7();
+        let app = axum::Router::new()
+            .route(
+                "/oauth/token",
+                axum::routing::post(move || async move {
+                    axum::Json(serde_json::json!({
+                        "access_token": "access-1",
+                        "refresh_token": "refresh-1",
+                        "token_type": "Bearer",
+                        "expires_in": 900,
+                        "workspace_id": workspace,
+                        "device_id": Uuid::now_v7(),
+                        "offline_limit_seconds": 3_600,
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace/devices/current/energy",
+                axum::routing::put(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(serde_json::json!({"code": "device.energy_day_invalid"})),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        struct OneDay;
+        impl EnergyDays for OneDay {
+            fn days(&self) -> Result<Vec<platform_sync::EnergyDay>, String> {
+                Ok(vec![platform_sync::EnergyDay {
+                    day: Utc::now().date_naive() - chrono::Duration::days(1),
+                    app_version: "0.4.0".into(),
+                    os_version: "18.2".into(),
+                    model: "iPhone16,1".into(),
+                    totals: platform_sync::EnergyTotals::default(),
+                    actions: Vec::new(),
+                }])
+            }
+        }
+        let directory = tempfile::tempdir().expect("dir");
+        let (controller, _) =
+            opened_on(directory.path(), workspace, &format!("http://{address}")).await;
+        controller.set_energy_days(Arc::new(OneDay));
+        controller.set_energy_sharing(true).await.expect("on");
+        controller.energy_settled().await;
+        let status = controller.energy_sharing().await;
+        assert_eq!(status.problem.as_deref(), Some("device.energy_day_invalid"));
+        assert_eq!(status.sent_days, 1, "kept as settled");
+        let failed = controller
+            .energy_runtime
+            .lock()
+            .expect("runtime")
+            .attempted
+            .map(|(_, failed)| failed);
+        assert_eq!(failed, Some(false), "not retried in five minutes");
+        controller.shut_down().await;
     }
 
     /// A signed-out controller with no replica.

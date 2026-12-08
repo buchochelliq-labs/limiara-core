@@ -15,10 +15,12 @@
 //! calls the workspace API with the device's own access token (ADR 0029).
 //! [`auth`] is the app's side of device sign-in: PKCE, the token grants and
 //! a [`DeviceSession`] that refreshes and rotates the device's tokens;
-//! storing them in the platform keychain stays with the app.
+//! storing them in the platform keychain stays with the app. [`energy`]
+//! shares the device's daily battery summaries, once its member chose to.
 
 pub mod auth;
 pub mod client;
+pub mod energy;
 pub mod error;
 pub mod http;
 pub mod marks;
@@ -30,6 +32,7 @@ pub use auth::{
     Registration, SignIn, TokenClient, TokenSink, Tokens,
 };
 pub use client::{PendingConflict, SyncClient, SyncReport};
+pub use energy::{EnergyAction, EnergyDay, EnergyError, EnergyTotals};
 pub use error::SyncError;
 pub use http::{AccessToken, HttpTransport};
 pub use marks::{StepMarks, SyncStep};

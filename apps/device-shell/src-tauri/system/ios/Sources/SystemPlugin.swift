@@ -357,9 +357,14 @@ class SystemPlugin: Plugin {
     }
 
     /// The MetricKit reports kept on the phone, newest first: summaries
-    /// only, with measurements and the app's version.
+    /// only, with measurements, the app's version and the phone's model
+    /// and iOS version. `device` is this phone's model identifier and iOS
+    /// version now, for reports kept before their summaries carried them.
     @objc public func energyReports(_ invoke: Invoke) {
-        invoke.resolve(["reports": energy.summaries()])
+        invoke.resolve([
+            "reports": energy.summaries(),
+            "device": ["model": EnergyReports.model, "os_version": EnergyReports.osVersion],
+        ])
     }
 
     /// Writes the reports kept, with MetricKit's own payloads, to `path`

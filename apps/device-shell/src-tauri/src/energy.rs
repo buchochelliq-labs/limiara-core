@@ -15,10 +15,22 @@
 //!   payloads, to one JSON file in the app's scratch directory, offers it
 //!   through the export sheet, and deletes the app's copy whatever the
 //!   sheet answered. Only the member's choice in the sheet sends it on.
+//! - `GET /api/device/energy/sharing` and `PUT` with `{"on": bool}` read
+//!   and change the member's choice to share each day's summary with the
+//!   signed-in workspace's server, which the controller keeps with the
+//!   stored session and acts on (`platform_device::energy_share`). Only a
+//!   summary goes: [`ShareableDays`] builds it from the reports, with the
+//!   measurements, the phone's model and iOS version and the app's
+//!   version, never iOS's payload.
 
 use crate::backup::{remove_scratch, FileState, Shared};
-use device_system::EnergyReport;
-use http::{Method, Response, StatusCode};
+use chrono::{DateTime, NaiveDate, Utc};
+use device_system::{EnergyReport, MetricsReport};
+use http::{Method, Request, Response, StatusCode};
+use platform_device::app::Controller;
+use platform_device::energy_share::{
+    EnergyAction, EnergyDay, EnergyDays, EnergySharingError, EnergyTotals,
+};
 use platform_device::marks::{Action, ActionMarks};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +38,8 @@ use std::sync::Arc;
 
 /// The shell route for the reports.
 pub const ENERGY_PATH: &str = "/api/device/energy";
+/// The shell route for sharing their daily summaries with the workspace.
+pub const SHARING_PATH: &str = "/api/device/energy/sharing";
 /// The shell route that exports them through the export sheet.
 pub const EXPORT_PATH: &str = "/api/device/energy/export";
 /// The export file's name, as the sheet shows it.
@@ -180,6 +194,217 @@ pub async fn export(
     )
 }
 
+/// The day a report is filed under: the phone's calendar day it began,
+/// or, for a report kept before summaries carried it, the day in UTC.
+fn report_day(metrics: &MetricsReport) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(&metrics.day, "%Y-%m-%d")
+        .ok()
+        .or_else(|| {
+            DateTime::parse_from_rfc3339(&metrics.begin)
+                .ok()
+                .map(|begin| begin.with_timezone(&Utc).date_naive())
+        })
+}
+
+/// The version number in what the phone says of its system, written one
+/// way: `18.2` from `iPhone OS 18.2 (22C152)`, from `18.2.0` and from
+/// `18.2`; `18.2.1` stays. So the administrators' page never splits one
+/// version in two. Text with no version number is kept as it is.
+pub fn os_version_number(text: &str) -> String {
+    for word in text.split_whitespace() {
+        let parts: Vec<&str> = word.split('.').collect();
+        if parts.len() < 2
+            || !parts
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            continue;
+        }
+        let kept = if parts.len() == 3 && parts[2] == "0" {
+            2
+        } else {
+            parts.len().min(3)
+        };
+        return parts[..kept].join(".");
+    }
+    text.trim().to_owned()
+}
+
+/// One report's summary, before the day's reports are added up.
+fn summary(day: NaiveDate, metrics: &MetricsReport) -> EnergyDay {
+    EnergyDay {
+        day,
+        app_version: metrics.app_version.clone(),
+        os_version: os_version_number(&metrics.os_version),
+        model: metrics.model.clone(),
+        totals: EnergyTotals {
+            cpu_seconds: metrics.cpu_seconds,
+            gpu_seconds: metrics.gpu_seconds,
+            foreground_seconds: metrics.foreground_seconds,
+            background_seconds: metrics.background_seconds,
+            written_bytes: metrics.written_bytes,
+            wifi_up_bytes: metrics.wifi_up_bytes,
+            wifi_down_bytes: metrics.wifi_down_bytes,
+            cellular_up_bytes: metrics.cellular_up_bytes,
+            cellular_down_bytes: metrics.cellular_down_bytes,
+        },
+        actions: metrics
+            .actions
+            .iter()
+            .map(|action| EnergyAction {
+                name: action.name.clone(),
+                count: action.count,
+                cpu_seconds: action.cpu_seconds,
+                written_bytes: action.written_bytes,
+                average_memory_bytes: action.average_memory_bytes,
+                average_seconds: action.average_seconds,
+            })
+            .collect(),
+    }
+}
+
+/// Adds `later`, a report on the same day that ended after the ones in
+/// `day`, to `day`: totals and each action's runs, time and writes are
+/// summed, averages weighted by runs; the app version, iOS version and
+/// model are the later report's.
+fn add(day: &mut EnergyDay, later: EnergyDay) {
+    let totals = &mut day.totals;
+    let more = &later.totals;
+    totals.cpu_seconds += more.cpu_seconds;
+    totals.gpu_seconds += more.gpu_seconds;
+    totals.foreground_seconds += more.foreground_seconds;
+    totals.background_seconds += more.background_seconds;
+    totals.written_bytes += more.written_bytes;
+    totals.wifi_up_bytes += more.wifi_up_bytes;
+    totals.wifi_down_bytes += more.wifi_down_bytes;
+    totals.cellular_up_bytes += more.cellular_up_bytes;
+    totals.cellular_down_bytes += more.cellular_down_bytes;
+    for action in later.actions {
+        let Some(kept) = day.actions.iter_mut().find(|kept| kept.name == action.name) else {
+            day.actions.push(action);
+            continue;
+        };
+        let runs = kept.count.saturating_add(action.count);
+        let weighted = |kept_value: f64, value: f64| {
+            if runs == 0 {
+                value
+            } else {
+                (kept_value * kept.count as f64 + value * action.count as f64) / runs as f64
+            }
+        };
+        let average_seconds = weighted(kept.average_seconds, action.average_seconds);
+        let average_memory_bytes = weighted(kept.average_memory_bytes, action.average_memory_bytes);
+        kept.average_seconds = average_seconds;
+        kept.average_memory_bytes = average_memory_bytes;
+        kept.count = runs;
+        kept.cpu_seconds += action.cpu_seconds;
+        kept.written_bytes += action.written_bytes;
+    }
+    day.app_version = later.app_version;
+    day.os_version = later.os_version;
+    day.model = later.model;
+}
+
+/// The summaries the member may share, from the reports the phone keeps:
+/// one for each day whose reports have all ended as of `now`, with the
+/// day's totals, each marked action's, and which app version, iOS version
+/// and phone model made them. Nothing else: no diagnostics, no
+/// histograms, no payload.
+///
+/// A report belongs to the day its period began on in the phone's
+/// calendar, as the phone wrote it (`day`). When iOS sent more than one
+/// for a day, as after a change of time zone, they are added up; the same
+/// period kept twice counts once. Reports kept before they carried their
+/// day are filed by the UTC date their period began on, and added up with
+/// any other report filed on that date, like any other: a choice that
+/// touches only the days kept before the update, at most `keep_days`.
+pub fn shareable_days(reports: &[EnergyReport], now: DateTime<Utc>) -> Vec<EnergyDay> {
+    let mut by_day: std::collections::BTreeMap<
+        NaiveDate,
+        std::collections::BTreeMap<(DateTime<Utc>, String), &MetricsReport>,
+    > = std::collections::BTreeMap::new();
+    let mut open = std::collections::BTreeSet::new();
+    for report in reports {
+        let EnergyReport::Metrics(metrics) = report else {
+            continue;
+        };
+        let Some(end) = DateTime::parse_from_rfc3339(&metrics.end)
+            .ok()
+            .map(|end| end.with_timezone(&Utc))
+        else {
+            continue;
+        };
+        let Some(day) = report_day(metrics) else {
+            continue;
+        };
+        if end > now {
+            open.insert(day);
+            continue;
+        }
+        // Ordered by end, so the later report's versions are kept; the
+        // same period kept twice is one entry, the one kept last.
+        by_day
+            .entry(day)
+            .or_default()
+            .insert((end, metrics.begin.clone()), metrics);
+    }
+    by_day
+        .into_iter()
+        .filter(|(day, _)| !open.contains(day))
+        .filter_map(|(day, kept)| {
+            let mut reports = kept.into_values();
+            let mut summed = summary(day, reports.next()?);
+            for later in reports {
+                add(&mut summed, summary(day, later));
+            }
+            Some(summed)
+        })
+        .collect()
+}
+
+/// The daily summaries from an [`EnergySource`], for the controller.
+pub struct ShareableDays(pub Arc<dyn EnergySource>);
+
+impl EnergyDays for ShareableDays {
+    fn days(&self) -> Result<Vec<EnergyDay>, String> {
+        Ok(shareable_days(&self.0.reports()?, Utc::now()))
+    }
+}
+
+/// Answers `GET` and `PUT {"on": bool}` on `/api/device/energy/sharing`.
+pub async fn sharing(
+    request: &Request<Vec<u8>>,
+    controller: &Arc<Controller>,
+) -> Response<Vec<u8>> {
+    let status = match *request.method() {
+        Method::GET => controller.energy_sharing().await,
+        Method::PUT => {
+            let body: serde_json::Value =
+                serde_json::from_slice(request.body()).unwrap_or(serde_json::Value::Null);
+            let Some(on) = body["on"].as_bool() else {
+                return crate::problem(
+                    StatusCode::BAD_REQUEST,
+                    "device.energy_sharing_invalid",
+                    "send {\"on\": true} or {\"on\": false}",
+                );
+            };
+            match controller.set_energy_sharing(on).await {
+                Ok(status) => status,
+                Err(error) => {
+                    let code = match error {
+                        EnergySharingError::SignedOut => StatusCode::UNAUTHORIZED,
+                        EnergySharingError::NotKept => StatusCode::NOT_FOUND,
+                        EnergySharingError::Storage => StatusCode::SERVICE_UNAVAILABLE,
+                    };
+                    return crate::problem(code, error.code(), &error.to_string());
+                }
+            }
+        }
+        _ => return status(StatusCode::METHOD_NOT_ALLOWED),
+    };
+    crate::json_response(StatusCode::OK, &json!(status))
+}
+
 fn unavailable() -> Response<Vec<u8>> {
     crate::problem(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -289,6 +514,156 @@ mod tests {
 
     fn body_of(response: &Response<Vec<u8>>) -> serde_json::Value {
         body(response)
+    }
+
+    fn metrics(begin: &str, end: &str, day: &str, cpu: f64) -> EnergyReport {
+        EnergyReport::Metrics(MetricsReport {
+            begin: begin.into(),
+            end: end.into(),
+            day: day.into(),
+            app_version: "0.4.0".into(),
+            os_version: "iPhone OS 18.2 (22C152)".into(),
+            model: "iPhone16,1".into(),
+            cpu_seconds: cpu,
+            actions: vec![ActionReport {
+                name: "sync_push".into(),
+                count: 3,
+                cpu_seconds: 0.5,
+                durations: vec![device_system::DurationBucket {
+                    start_seconds: 0.0,
+                    end_seconds: 1.0,
+                    count: 3,
+                }],
+                ..ActionReport::default()
+            }],
+            ..MetricsReport::default()
+        })
+    }
+
+    #[test]
+    fn one_ios_version_is_written_one_way() {
+        assert_eq!(os_version_number("iPhone OS 18.2 (22C152)"), "18.2");
+        assert_eq!(os_version_number("18.2.0"), "18.2");
+        assert_eq!(os_version_number("18.2"), "18.2");
+        assert_eq!(os_version_number("iPhone OS 18.2.1 (22C161)"), "18.2.1");
+        assert_eq!(os_version_number("18.2.1"), "18.2.1");
+        assert_eq!(os_version_number(" unknown "), "unknown");
+    }
+
+    #[test]
+    fn a_day_ios_reported_twice_is_added_up() {
+        let mut first = metrics(
+            "2026-12-05T00:00:00Z",
+            "2026-12-05T12:00:00Z",
+            "2026-12-05",
+            1.0,
+        );
+        let mut second = metrics(
+            "2026-12-05T12:00:00Z",
+            "2026-12-05T23:00:00Z",
+            "2026-12-05",
+            2.0,
+        );
+        for (report, (count, average, version)) in [
+            (&mut first, (1, 0.4, "18.2")),
+            (&mut second, (3, 0.8, "18.2.1")),
+        ] {
+            let EnergyReport::Metrics(metrics) = report else {
+                unreachable!()
+            };
+            metrics.actions[0].count = count;
+            metrics.actions[0].average_seconds = average;
+            metrics.os_version = version.into();
+        }
+        let now = "2026-12-07T12:00:00Z".parse().expect("now");
+        let days = shareable_days(&[second, first], now);
+        assert_eq!(days.len(), 1);
+        let action = &days[0].actions[0];
+        assert_eq!(action.count, 4);
+        assert!((action.cpu_seconds - 1.0).abs() < 1e-9);
+        assert!((action.average_seconds - 0.7).abs() < 1e-9);
+        assert_eq!(days[0].os_version, "18.2.1", "the later report's");
+    }
+
+    #[test]
+    fn a_shared_summary_holds_each_completed_day_once() {
+        let now = "2026-12-07T12:00:00Z".parse().expect("now");
+        let reports = vec![
+            metrics(
+                "2026-12-04T23:00:00Z",
+                "2026-12-05T23:00:00Z",
+                "2026-12-05",
+                1.0,
+            ),
+            // A second report for the same day, as after a change of time
+            // zone: added up, its versions kept.
+            metrics(
+                "2026-12-05T23:00:00Z",
+                "2026-12-05T23:30:00Z",
+                "2026-12-05",
+                2.0,
+            ),
+            // The same period kept twice counts once.
+            metrics(
+                "2026-12-05T23:00:00Z",
+                "2026-12-05T23:30:00Z",
+                "2026-12-05",
+                2.0,
+            ),
+            // Kept before summaries carried their day: filed in UTC.
+            metrics("2026-12-03T10:00:00Z", "2026-12-04T10:00:00Z", "", 3.0),
+            // Not over yet.
+            metrics(
+                "2026-12-07T00:00:00Z",
+                "2026-12-08T00:00:00Z",
+                "2026-12-07",
+                4.0,
+            ),
+            EnergyReport::Diagnostics(device_system::DiagnosticsReport {
+                begin: "2026-12-05T00:00:00Z".into(),
+                end: "2026-12-06T00:00:00Z".into(),
+                hangs: 3,
+                ..device_system::DiagnosticsReport::default()
+            }),
+        ];
+        let days = shareable_days(&reports, now);
+        assert_eq!(
+            days.iter()
+                .map(|day| (day.day.to_string(), day.totals.cpu_seconds))
+                .collect::<Vec<_>>(),
+            [
+                ("2026-12-03".to_owned(), 3.0),
+                ("2026-12-05".to_owned(), 3.0)
+            ]
+        );
+        let day = &days[1];
+        assert_eq!(day.model, "iPhone16,1");
+        assert_eq!(day.os_version, "18.2");
+        assert_eq!(day.app_version, "0.4.0");
+        assert_eq!(day.actions[0].name, "sync_push");
+        assert_eq!(day.actions[0].count, 6);
+        // What goes is the server's schema, nothing more: no histogram,
+        // no diagnostics, no payload.
+        let sent = serde_json::to_value(day).expect("json");
+        let mut keys: Vec<&str> = sent
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "actions",
+                "app_version",
+                "day",
+                "model",
+                "os_version",
+                "totals"
+            ]
+        );
+        assert!(sent["actions"][0].get("durations").is_none());
     }
 
     /// The Swift half can only signpost the names it lists, since
