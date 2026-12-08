@@ -36,8 +36,8 @@ Decided by the product owner (2026-12-07):
   number, which the member sends. A provider-backed messaging connector is
   deferred.
 - **Apps** (added the same day): a member switches between apps, each
-  with its own navigation and home, and has a default. Sales, Service and
-  Visits come first. Apps are presentational and grant nothing.
+  with its own navigation and home, and has a default. Sales and Jobs
+  come first (amended below). Apps are presentational and grant nothing.
   Customers use an app as shipped, customise it through a workspace layer
   that survives upgrades, or build their own (§6).
 - **The first version is for one person, offline** (added the same day):
@@ -52,17 +52,20 @@ Decided by the product owner (2026-12-07):
   and the member accepts or declines. Arriving is never taken to mean
   starting: nothing changes unless the member accepts (§13).
 - **Today and My day are one page on the phone** (2026-12-08): the
-  Visits app's home is named Today and holds the next visit, today's
+  Jobs app's home is named Today and holds the next visit, today's
   visits in order and the app's cards (§8).
 - **Portugal first, in Portuguese** (2026-12-08): the first customer is in
   Portugal, so European Portuguese ships with English. An agent translates
   first and a second agent reviews; anything can be relabelled, while the
   names underneath stay the same and in English (§20, ADR 0042).
-- **Apps in the first version** (2026-12-08): the sole trader needs the
-  Sales, Service and Visits apps from the start, so apps part one moves
-  into the first version, after Today and before the Field Service
-  plugin, which declares Service and Visits as it lands. The app builder
-  and workspace layer (part two) stay later (§19).
+- **Two apps, Sales and Jobs, in the first version** (2026-12-08): the
+  sole trader does the office work and the visits, so the separate
+  Service and Visits apps first proposed become one **Jobs** app. Sales
+  and Jobs are needed from the start, so apps part one moves into the
+  first version, after Today and before the Field Service plugin, which
+  declares Jobs as it lands. The app builder and workspace layer (part
+  two) stay later, and a business that wants separate office and
+  technician apps builds them there (§6, §19).
 
 Security review (2026-12-07), folded into this proposal:
 
@@ -287,9 +290,9 @@ home. It is presentational only.
   label, an icon, ordered items (the plugin's objects, its dependencies'
   objects, saved reports, and views such as an object's calendar or map)
   and the home's cards. Sales declares **Sales** (leads, opportunities,
-  pipeline and reports). Field Service declares **Service** (requests,
-  jobs, the schedule, the map; invoices later) and **Visits** (Today,
-  which is My day, then visits, jobs, clients and the map).
+  pipeline and reports). Field Service declares **Jobs** (Today, which
+  is My day, then requests, jobs, visits, the schedule, clients and the
+  map; invoices later).
 - **Three ways to use apps,** as objects and fields are customised
   elsewhere:
   - **As shipped.** A plugin's apps are fixed and change only when the
@@ -323,7 +326,7 @@ home. It is presentational only.
 - **Default.** Administrators set a default app per role. A member may
   choose their own default, kept on the server as a member preference so
   it follows them across devices, and may override it on one device (for
-  example Visits on the phone, Service on the desktop). The app shown on
+  example Jobs on the phone, Sales on the desktop). The app shown on
   start is the first of: the device choice, the member's default, the
   role default, the first app available. A role default the member cannot
   use is skipped.
@@ -405,9 +408,9 @@ The plugin also ships:
   visit is created.
 - **Reports:** visits by status this week, jobs done this month, requests
   by source, and unscheduled jobs.
-- **Today cards** for each app (§5, §6): for Service, requests to assess,
-  unscheduled jobs and today's visits by member; for Visits, the next
-  visit and the rest of today.
+- **Today cards** for the Jobs app (§5, §6): the next visit, the rest of
+  today, requests to assess and unscheduled jobs; with several members,
+  today's visits by member.
 - **Areas and role templates** (ADR 0039): `platform.field_service:all`,
   an Office template (read and edit on every field service object, and
   `view_all` and `modify_all` on visits and checklist items, because
@@ -419,14 +422,14 @@ The plugin also ships:
 
 ### 8. My day on the phone
 
-**My day** is the Visits app's Today home: the member's visits today,
+**My day** is the Jobs app's Today home: the member's visits today,
 in order of start, with a `next` card on top.
 
 - **One page, called Today.** On the phone, Today and My day are the
   same page, named Today in the menu, the title bar and the shell's
   strings: the `next` card, today's visits in order, then the app's other
   cards (§5), such as progress. There is no separate My day item. Linking
-  to My day opens Today in the Visits app.
+  to My day opens Today in the Jobs app.
 
 - **The next visit card** shows the client, the time, the address and the
   job's instructions, with three full-width actions: **Navigate** (§3),
@@ -764,7 +767,7 @@ Each records the minimum iOS version it needs.
    the conversion, quick actions, validation, rollups, reports, apps,
    cards, areas and role templates. The Contacts lookups follow ADR 0035's
    migration, as Sales' do; signature and photos follow #198.
-7. **My day on the phone.** The Visits home, the next visit card, device
+7. **My day on the phone.** The Jobs home, the next visit card, device
    pins, On my way with `sms:` and the message template, offline queuing
    and conflicts.
 8. **The web map.** The provider settings and permission, the proxy, the
@@ -780,8 +783,8 @@ Each records the minimum iOS version it needs.
 
 **First version** (one person, offline, on the phone), in this order:
 address field (1); calendar (2); Today (3); apps, part one (4), with
-Sales declaring its app; the Field Service plugin (6), declaring Service
-and Visits; My day (7); the native map with "Use my current location"
+Sales declaring its app; the Field Service plugin (6), declaring Jobs;
+My day (7); the native map with "Use my current location"
 (9); the arrival prompt (§13); setup wizard and sample data for a
 standalone workspace (10); then the app builder and workspace layer (5),
 the web map (8) and iOS later (11).
