@@ -9,7 +9,9 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run --passWithNoTests",
     "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
-    "i18n:hashes": "node --disable-warning=ExperimentalWarning scripts/catalogue-hashes.mjs"
+    "i18n:hashes": "node --disable-warning=ExperimentalWarning scripts/catalogue-hashes.mjs",
+    "i18n:add-language": "node --disable-warning=ExperimentalWarning scripts/add-language.mjs",
+    "i18n:cldr-parents": "node scripts/cldr-parents.mjs"
   },
   "dependencies": {
     "@phosphor-icons/react": "2.1.10",
@@ -26,6 +28,7 @@
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.3",
+    "cldr-core": "49.0.0",
     "fake-indexeddb": "6.2.5",
     "happy-dom": "15.11.7",
     "typescript": "5.6.3",

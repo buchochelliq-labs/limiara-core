@@ -67,3 +67,34 @@ describe('formats and direction (ADR 0042 §7)', () => {
     expect(ownName('pt-PT')).toBe('Português (Portugal)');
   });
 });
+
+describe('any language, not only the shipped ones (ADR 0042 §1, §10)', () => {
+  it('follows CLDR’s parent table for every language', () => {
+    expect(fallbackChain('es-MX')).toEqual(['es-MX', 'es-419', 'es']);
+    expect(fallbackChain('en-AU')).toEqual(['en-AU', 'en-001', 'en']);
+    expect(fallbackChain('nb')).toEqual(['nb', 'no']);
+    expect(fallbackChain('hi-Latn')).toEqual(['hi-Latn', 'en-IN', 'en-001', 'en']);
+    expect(bestMatch('es-AR', ['en', 'es', 'es-419'])).toBe('es-419');
+    expect(bestMatch('fr-CA', ['en', 'fr'])).toBe('fr');
+  });
+
+  it('never falls back across scripts', () => {
+    expect(fallbackChain('zh-TW')).toEqual(['zh-TW', 'zh-Hant']);
+    expect(fallbackChain('zh-Hant-MO')).toEqual(['zh-MO', 'zh-HK', 'zh-Hant']);
+    expect(fallbackChain('sr-Latn-RS')).toEqual(['sr-Latn-RS', 'sr-Latn']);
+    expect(bestMatch('zh-TW', ['en', 'zh'])).toBeNull();
+    expect(bestMatch('zh-CN', ['en', 'zh'])).toBe('zh');
+    expect(bestMatch('zh-HK', ['en', 'zh', 'zh-Hant'])).toBe('zh-Hant');
+    expect(bestMatch('zh-Hant-TW', ['en', 'zh-TW'])).toBe('zh-TW');
+    expect(bestMatch('sr-Latn', ['en', 'sr'])).toBeNull();
+    expect(bestMatch('sr-RS', ['en', 'sr'])).toBe('sr');
+  });
+
+  it('takes the direction from the script, not a list of languages', () => {
+    expect(directionOf('fa-IR')).toBe('rtl');
+    expect(directionOf('ur')).toBe('rtl');
+    expect(directionOf('ks-Deva')).toBe('ltr');
+    expect(directionOf('az-Arab')).toBe('rtl');
+    expect(directionOf('ja')).toBe('ltr');
+  });
+});

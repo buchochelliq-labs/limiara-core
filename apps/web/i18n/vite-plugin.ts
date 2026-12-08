@@ -21,6 +21,7 @@ import type {Plugin} from 'vite';
 import {
   type Catalogue,
   checkCatalogues,
+  checkGlossaries,
   compileMessages,
   languageReviewed,
   LOCALES_DIR,
@@ -30,6 +31,7 @@ import {
   type PseudoLocale,
   readCatalogues,
   readCodeOwners,
+  readGlossaries,
   readManifest,
 } from './catalogues';
 
@@ -72,7 +74,7 @@ export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin 
     },
     buildStart() {
       const {manifest, catalogues, owners} = offered();
-      const problems = checkCatalogues(manifest, catalogues, owners);
+      const problems = [...checkCatalogues(manifest, catalogues, owners), ...checkGlossaries(manifest, readGlossaries(manifest, dir))];
       if (!problems.length) return;
       const message = `The message catalogues fail their checks:\n${problems.join('\n')}`;
       if (building) this.error(message);
