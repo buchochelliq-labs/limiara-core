@@ -1,0 +1,186 @@
+/**
+ * The shell's language (ADR 0042 §1, §2, §7): resolves it, loads its
+ * catalogue chunk, applies it at once without a reload, and sets the
+ * document's `lang` and `dir`.
+ */
+import React, {useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {createIntl, createIntlCache, RawIntlProvider, type IntlShape} from 'react-intl';
+import {languages, loaders, pseudoLocales, selectable, sourceLanguage, sourceMessages, type CompiledMessages} from 'virtual:limiara-locales';
+import {directionOf, formatLocaleFor, resolveLanguage} from './languages';
+import type {MessageId} from './messages';
+import {readLanguageChoice, writeLanguageChoice} from './storage';
+import {setActiveFormatLocale} from './format';
+
+/** Every language this build can resolve to: shipped catalogues, then pseudo-locales in development and test builds. */
+export const availableLanguages: readonly string[] = [...languages, ...pseudoLocales];
+export const selectableLanguages: readonly string[] = selectable;
+
+export type LanguageState = {
+  intl: IntlShape;
+  /** The resolved language, a shipped tag. */
+  language: string;
+  /** The language the system would give without the member's choice. */
+  systemLanguage: string;
+  /** The member's in-app choice, or null for the system language. */
+  choice: string | null;
+  formatLocale: string;
+  direction: 'ltr' | 'rtl';
+  /** Changes the member's choice; null goes back to the system language. */
+  setChoice: (tag: string | null) => void;
+};
+
+const cache = createIntlCache();
+
+function onError(error: {code?: string; message: string}) {
+  // A missing message already falls back to the source; development builds say so.
+  if (import.meta.env.DEV && import.meta.env.MODE !== 'test') console.warn(`[i18n] ${error.message}`);
+}
+
+export function createShellIntl(language: string, messages: CompiledMessages, formatLocale: string): IntlShape {
+  return createIntl({locale: formatLocale, defaultLocale: sourceLanguage, messages: {...sourceMessages, ...messages} as Record<MessageId, CompiledMessages[string]>, onError, textComponent: React.Fragment}, cache);
+}
+
+const sourceIntl = createShellIntl(sourceLanguage, {}, sourceLanguage);
+
+/** A message in the source language, for code with no member to ask, and for tests. */
+export function sourceText(id: MessageId, values?: MessageValues): string {
+  return formatText(sourceIntl, id, values);
+}
+
+const LanguageContext = React.createContext<LanguageState>({
+  intl: sourceIntl,
+  language: sourceLanguage,
+  systemLanguage: sourceLanguage,
+  choice: null,
+  formatLocale: sourceLanguage,
+  direction: 'ltr',
+  setChoice: () => undefined,
+});
+
+const loaded = new Map<string, CompiledMessages>([[sourceLanguage, {}]]);
+
+/** Loads a language's chunk from the fixed map; the source is always bundled. */
+export async function loadMessages(language: string): Promise<CompiledMessages> {
+  const known = loaded.get(language);
+  if (known) return known;
+  const loader = Object.prototype.hasOwnProperty.call(loaders, language) ? loaders[language] : undefined;
+  if (!loader) return {};
+  const messages = (await loader()).default;
+  if (import.meta.env.DEV && import.meta.env.MODE !== 'test') {
+    const missing = Object.keys(sourceMessages).filter(id => !(id in messages));
+    if (missing.length) console.warn(`[i18n] ${language} lacks ${missing.length} messages, shown in ${sourceLanguage}: ${missing.join(', ')}`);
+  }
+  loaded.set(language, messages);
+  return messages;
+}
+
+function preferredLanguages(): readonly string[] {
+  if (typeof navigator === 'undefined') return [];
+  const list = navigator.languages?.length ? navigator.languages : navigator.language ? [navigator.language] : [];
+  return list;
+}
+
+export type InitialLanguage = {language: string; messages: CompiledMessages};
+
+/** Resolves and loads the start language before the first render, so the shell never flashes another. */
+export async function prepareLanguage(workspaceDefault?: string | null): Promise<InitialLanguage> {
+  const language = resolveLanguage({choice: readLanguageChoice(), preferred: preferredLanguages(), workspaceDefault}, availableLanguages, sourceLanguage);
+  try {
+    return {language, messages: await loadMessages(language)};
+  } catch {
+    return {language: sourceLanguage, messages: {}};
+  }
+}
+
+type ProviderProps = {
+  children: React.ReactNode;
+  /** The language resolved and loaded before the first render. */
+  initial?: InitialLanguage;
+  /**
+   * The workspace's default language (§1). No server field carries it
+   * yet, so the shell passes none; see docs/roadmap/README.md.
+   */
+  workspaceDefault?: string | null;
+  /** The browser's preferred languages; read from `navigator` when omitted (tests pass them). */
+  preferred?: readonly string[];
+};
+
+export function LanguageProvider({children, initial, workspaceDefault = null, preferred: givenPreferred}: ProviderProps) {
+  const [choice, setChoiceState] = useState<string | null>(() => readLanguageChoice());
+  const [preferred, setPreferred] = useState<readonly string[]>(() => givenPreferred ?? preferredLanguages());
+  useEffect(() => {
+    if (givenPreferred) { setPreferred(givenPreferred); return; }
+    const update = () => setPreferred(preferredLanguages());
+    window.addEventListener('languagechange', update);
+    return () => window.removeEventListener('languagechange', update);
+  }, [givenPreferred]);
+
+  const systemLanguage = resolveLanguage({preferred, workspaceDefault}, availableLanguages, sourceLanguage);
+  const wanted = resolveLanguage({choice, preferred, workspaceDefault}, availableLanguages, sourceLanguage);
+  const [shown, setShown] = useState<InitialLanguage>(() => initial ?? {language: sourceLanguage, messages: {}});
+  const request = useRef(0);
+  useEffect(() => {
+    if (wanted === shown.language) return;
+    const sequence = ++request.current;
+    const known = loaded.get(wanted);
+    if (known) { setShown({language: wanted, messages: known}); return; }
+    loadMessages(wanted).then(messages => {
+      if (sequence === request.current) setShown({language: wanted, messages});
+    }).catch(() => undefined);
+  }, [wanted, shown.language]);
+
+  const formatLocale = formatLocaleFor(shown.language, preferred, pseudoLocales);
+  const direction = directionOf(shown.language);
+  const intl = useMemo(() => createShellIntl(shown.language, shown.messages, formatLocale), [shown, formatLocale]);
+  setActiveFormatLocale(formatLocale);
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.lang = shown.language;
+    root.dir = direction;
+  }, [shown.language, direction]);
+
+  const setChoice = useCallback((tag: string | null) => {
+    const next = tag && availableLanguages.includes(tag) ? tag : null;
+    writeLanguageChoice(next);
+    setChoiceState(next);
+  }, []);
+
+  const value = useMemo<LanguageState>(() => ({intl, language: shown.language, systemLanguage, choice, formatLocale, direction, setChoice}), [intl, shown.language, systemLanguage, choice, formatLocale, direction, setChoice]);
+  return <LanguageContext.Provider value={value}><RawIntlProvider value={intl}>{children}</RawIntlProvider></LanguageContext.Provider>;
+}
+
+export function useLanguage(): LanguageState {
+  return useContext(LanguageContext);
+}
+
+export type MessageValues = Record<string, string | number | boolean | Date | null | undefined>;
+export type RichValues = Record<string, React.ReactNode | ((chunks: React.ReactNode[]) => React.ReactNode)>;
+
+type FormatMessage = (descriptor: {id: string}, values?: Record<string, unknown>) => string | React.ReactNode | Array<string | React.ReactNode>;
+
+/** Formats a message as plain text. */
+export function formatText(intl: IntlShape, id: MessageId, values?: MessageValues): string {
+  return String((intl.formatMessage as FormatMessage)({id}, values));
+}
+
+/** Formats a message with React values or tag placeholders the shell maps to its own components (§9). */
+export function formatRich(intl: IntlShape, id: MessageId, values: RichValues): React.ReactNode {
+  const result = (intl.formatMessage as FormatMessage)({id}, values);
+  return Array.isArray(result) ? React.createElement(React.Fragment, null, ...result) : result;
+}
+
+/** `t` formats plain text; `rich` takes React values, such as a quoted label in `<bdi>`. */
+export function useT() {
+  const {intl} = useLanguage();
+  return useMemo(() => {
+    const t = (id: MessageId, values?: MessageValues) => formatText(intl, id, values);
+    const rich = (id: MessageId, values: RichValues) => formatRich(intl, id, values);
+    return Object.assign(t, {rich, intl});
+  }, [intl]);
+}
+
+/** Wraps a label or value quoted inside a message, so right-to-left text cannot reorder the sentence (§9). */
+export function quote(value: React.ReactNode): React.ReactNode {
+  return <bdi>{value}</bdi>;
+}

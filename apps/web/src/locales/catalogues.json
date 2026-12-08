@@ -1,0 +1,70 @@
+{
+  "source": "en",
+  "catalogues": {
+    "en": {
+      "parent": null
+    },
+    "pt": {
+      "parent": "en"
+    },
+    "pt-PT": {
+      "parent": "pt",
+      "overridesOnly": true
+    }
+  },
+  "selectable": [
+    "en",
+    "pt-PT"
+  ],
+  "critical": [
+    "common.cancel",
+    "common.delete",
+    "common.keep",
+    "device.bar.delete_workspace",
+    "device.bar.leave_demo",
+    "device.bar.owner_check_needed",
+    "device.bar.sign_out",
+    "device.browser.opened",
+    "device.browser.opened_for",
+    "device.browser.title",
+    "device.delete.confirm",
+    "device.delete.confirm_label",
+    "device.local.delete_ellipsis",
+    "device.local.delete_named",
+    "device.sign_in.address",
+    "device.sign_in.address_hint",
+    "device.sign_in.continue",
+    "device.sign_in.title",
+    "device.sign_out.confirm",
+    "device.sign_out.confirm_label",
+    "device.signing_out.deleting",
+    "device.signing_out.deleting_named",
+    "device.signing_out.title",
+    "devices.intro",
+    "devices.revoke",
+    "devices.revoke.confirm",
+    "devices.revoke.confirm_label",
+    "devices.revoke.done",
+    "devices.revoke.named",
+    "drafts.settings.permission",
+    "errors.device.owner_check_declined",
+    "errors.device.owner_check_unavailable",
+    "shell.organisations.no_write",
+    "shell.page.feature_unavailable",
+    "shell.state.denied",
+    "shell.user_menu.sign_out",
+    "shell.user_menu.signing_out"
+  ],
+  "reviews": {
+    "pt": {
+      "reviewer": "pending agent review",
+      "contentHash": "sha256-012eb514402594380b2b1c2076bcaf6e444654ff367114210ae1781effb736c0",
+      "criticalReviewer": "pending CODEOWNERS review with back-translation"
+    },
+    "pt-PT": {
+      "reviewer": "pending agent review",
+      "contentHash": "sha256-44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "criticalReviewer": "pending CODEOWNERS review with back-translation"
+    }
+  }
+}
