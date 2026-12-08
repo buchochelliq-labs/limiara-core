@@ -135,6 +135,13 @@ function NavLink({label, route, active, icon, onNavigate}: {label: string; route
  * view is named after the object, and the reports page in the member's
  * language. Labels are inert text from the host.
  */
+/** What an app item opens, for its caption on the app's home. */
+function appItemKind(item: ShellApp['items'][number] | undefined): string {
+  if (!item) return 'object';
+  if (item.kind !== 'object') return item.kind;
+  return item.view === 'board' || item.view === 'calendar' ? item.view : 'object';
+}
+
 function useAppNavigation(app: ShellApp | undefined, navigation: readonly NavigationContribution[]): NavigationContribution[] {
   const t = useT();
   return useMemo(() => {
@@ -207,10 +214,10 @@ function WorkspaceHome({model, app, onNavigate, headingRef}: Pick<AppShellProps,
     <section className="home-apps" aria-labelledby="home-apps-heading">
       <h2 id="home-apps-heading">{t.rich('shell.apps.home_items', {app: quote(text.label(app))})}</h2>
       <ul>
-        {appItems.map(item => <li key={item.id}>
+        {appItems.map((item, index) => <li key={item.id}>
           <a href={item.route} className="home-app" onClick={event => { event.preventDefault(); onNavigate(item.route); }}>
             <ObjectTile item={item} size="large" />
-            <span className="home-app__text"><strong>{item.label}</strong><span>{t.rich('shell.home.open_feature', {feature: quote(item.label)})}</span></span>
+            <span className="home-app__text"><strong>{item.label}</strong><span>{t('shell.apps.item_kind', {kind: appItemKind(app.items[index])})}</span></span>
             <ArrowRight aria-hidden="true" />
           </a>
         </li>)}

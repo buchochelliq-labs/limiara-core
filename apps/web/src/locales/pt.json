@@ -220,6 +220,7 @@
   "shell.apps.device_saved": "{app} abre agora primeiro neste dispositivo.",
   "shell.apps.heading": "Aplicações",
   "shell.apps.home_items": "Em {app}",
+  "shell.apps.item_kind": "{kind, select, report {Relatório} reports {Todos os relatórios guardados} board {Quadro} calendar {Calendário} other {Registos}}",
   "shell.apps.item_view": "{view, select, board {Quadro de {objects}} calendar {Calendário de {objects}} other {Lista de {objects}}}",
   "shell.apps.make_default": "Definir {app} como predefinição",
   "shell.apps.not_saved": "Este navegador não conseguiu guardar a sua escolha.",

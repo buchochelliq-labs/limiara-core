@@ -220,6 +220,7 @@
   "shell.apps.device_saved": "{app} now opens first on this device.",
   "shell.apps.heading": "Apps",
   "shell.apps.home_items": "In {app}",
+  "shell.apps.item_kind": "{kind, select, report {Report} reports {Every saved report} board {Board} calendar {Calendar} other {Records}}",
   "shell.apps.item_view": "{view, select, board {{objects} board} calendar {{objects} calendar} other {{objects} list}}",
   "shell.apps.make_default": "Make {app} my default",
   "shell.apps.not_saved": "This browser could not keep your choice.",
