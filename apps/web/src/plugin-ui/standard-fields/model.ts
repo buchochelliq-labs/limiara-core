@@ -1,5 +1,6 @@
 import standardFieldDocument from '../../../../../docs/architecture/standard-record-fields.json';
 import type {CallerSafeFieldDescriptor} from '../contracts';
+import {formatLocale} from '../../i18n/format';
 
 /**
  * The fields the kernel defines on every record (ADR 0014), read from the
@@ -48,5 +49,5 @@ export function formatRecordTimestamp(value: string | null | undefined, timeZone
   if (!value) return '';
   const timestamp = Date.parse(value);
   if (Number.isNaN(timestamp)) return '';
-  return new Date(timestamp).toLocaleString('en-GB', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', ...(timeZone ? {timeZone} : {})});
+  return new Date(timestamp).toLocaleString(formatLocale(), {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', ...(timeZone ? {timeZone} : {})});
 }

@@ -269,7 +269,8 @@ try {
   if (await page.getByText('Former member').count()) throw new Error('the device list did not name its members');
   await watch.getByRole('button', {name: "Revoke Viewer's watch"}).click();
   await watch.getByRole('button', {name: 'Revoke and erase'}).click();
-  await page.getByText("Viewer's watch is revoked.", {exact: false}).first().waitFor();
+  // Drawn text isolates a name with U+2068/U+2069, so its direction cannot reorder the sentence (ADR 0042 §9).
+  await page.getByText("\u2068Viewer's watch\u2069 is revoked.", {exact: false}).first().waitFor();
   await watch.getByText('Revoked', {exact: true}).waitFor();
   await shot(page, '07-devices');
 

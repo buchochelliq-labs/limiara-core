@@ -51,7 +51,7 @@ describe('the chip input for text lists (ADR 0035 G7)', () => {
     key('Enter');
     expect(chips()).toEqual(['VIP', 'Speaker, keynote']);
     expect(input().value).toBe('');
-    expect(status()).toBe('Speaker, keynote added.');
+    expect(status()).toBe('\u2068Speaker, keynote\u2069 added.');
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -68,7 +68,7 @@ describe('the chip input for text lists (ADR 0035 G7)', () => {
     type('vip');
     key('Enter');
     expect(chips()).toEqual(['VIP']);
-    expect(status()).toBe('vip is already added.');
+    expect(status()).toBe('\u2068vip\u2069 is already added.');
   });
 
   it('removes a chip by its button, or the last one with Backspace in an empty input', () => {
@@ -78,7 +78,7 @@ describe('the chip input for text lists (ADR 0035 G7)', () => {
     expect(document.activeElement).toBe(input());
     key('Backspace');
     expect(chips()).toEqual(['VIP']);
-    expect(status()).toBe('Partner removed.');
+    expect(status()).toBe('\u2068Partner\u2069 removed.');
     type('x');
     key('Backspace');
     expect(chips()).toEqual(['VIP']);

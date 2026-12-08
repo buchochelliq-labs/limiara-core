@@ -1,4 +1,5 @@
 import type {DraftDocument, DraftRefusal, DraftStore} from './types';
+import {formatLocale} from '../i18n/format';
 
 /** A write 1 second after the last change… */
 export const DRAFT_IDLE_MS = 1_000;
@@ -175,5 +176,5 @@ export function draftAnnouncement(state: DraftState | 'unavailable', maxDrafts =
 }
 
 function defaultTime(at: number) {
-  return new Date(at).toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'});
+  return new Date(at).toLocaleTimeString(formatLocale(), {hour: '2-digit', minute: '2-digit'});
 }
