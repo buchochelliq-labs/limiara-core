@@ -55,6 +55,7 @@ export function AppLauncher({apps, route, onNavigate}: AppLauncherProps) {
   return <div className="app-launcher">
     <button ref={buttonRef} type="button" className="shell-nav__link app-launcher__button" aria-label={t('shell.launcher.label')} aria-haspopup="dialog" aria-expanded={open} aria-controls="app-launcher-panel" onClick={() => setOpen(value => !value)}>
       <span className="shell-nav__icon"><SquaresFour aria-hidden="true" /></span>
+      <span className="shell-nav__caption" aria-hidden="true">{t('shell.launcher.features')}</span>
       <span className="shell-nav__label">{t('shell.launcher.features')}</span>
     </button>
     {open && <div ref={panelRef} id="app-launcher-panel" className="app-launcher__panel" role="dialog" aria-label={t('shell.launcher.label')}>
