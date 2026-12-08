@@ -52,7 +52,7 @@ describe('device sign-in', () => {
   it('waits for the browser and the first sync', () => {
     expect(render({...signedOut, phase: 'browser', server: 'https://limiara.example.com'})).toContain('Finish signing in in your browser');
     const syncing = render({...signedOut, phase: 'syncing', workspace: 'Engines', member: 'Ada', syncError: 'timed out'});
-    expect(syncing).toContain('Bringing Engines to this device');
+    expect(syncing).toContain('Bringing <bdi>Engines</bdi> to this device');
     expect(syncing).toContain('aria-label="First sync in progress"');
     expect(syncing).toContain('The server could not be reached');
   });
@@ -124,7 +124,7 @@ describe('device sign-in', () => {
     expect(html).toContain('Delete this workspace…');
     expect(html).not.toContain('Sign out of this device');
     const confirming = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}, confirmingDelete: 'l1'});
-    expect(confirming).toContain('Delete “Notebook” and everything in it');
+    expect(confirming).toContain('Delete “<bdi>Notebook</bdi>” and everything in it');
     expect(confirming).toContain('cannot be undone, and there is no backup');
     expect(confirming).toContain('Face ID, Touch ID or its passcode');
     const noCheck = render(localOpen, {locals: {workspaces: [notebook], canDelete: false, canExport: false, unavailable: null}});

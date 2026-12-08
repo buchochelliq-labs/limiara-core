@@ -2,6 +2,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {describe, expect, it, vi} from 'vitest';
 import {AppShell} from '../shell/AppShell';
 import {shellFixture} from '../shell/data';
+import {sourceText} from '../i18n';
 import {createFixtureObjectsClient, createObjectsApiClient, formatValue, sourceFromApi, ObjectsApiError, quickActionFromApi, recordFromApi, type ObjectDescription, type QuickAction} from './api';
 import {AllowlistForm, allowlistChoices, AssistantAccess, AssistantPolicyForm, AssistantSwitch, indexFields, LookupFilterForm, suggestName, ValidationRules} from './ObjectManager';
 import {ArchivedNotice, archiveProblem, describeLookupRestore, failed, LocalUnavailable, RecordForm, RecordModal, RecycleBinNotice, RelatedLists, valuesToSend} from './ObjectPages';
@@ -471,7 +472,7 @@ describe('global search', () => {
     expect(searchable('a')).toBe(false);
     expect(searchable('  !! ')).toBe(false);
     expect(searchable('ab')).toBe(true);
-    const options = searchOptions([{object: 'custom:project', label: 'Project', pluralLabel: 'Projects', records: [{id: '000abc', name: 'Apollo', fields: {}}], hasMore: false}], ' apo ', 'id');
+    const options = searchOptions([{object: 'custom:project', label: 'Project', pluralLabel: 'Projects', records: [{id: '000abc', name: 'Apollo', fields: {}}], hasMore: false}], ' apo ', 'id', q => sourceText('search.see_all', {q}));
     expect(options.map(option => option.route)).toEqual(['/o/custom%3Aproject/000abc', searchResultsRoute('apo')]);
     expect(options[1]?.label).toBe('See all results for “apo”');
     expect(searchResultsRoute('a b', 'custom:x')).toBe('/search?q=a+b&object=custom%3Ax');
@@ -492,7 +493,7 @@ describe('global search', () => {
     expect(groups.map(group => group.records.map(record => record.name))).toEqual([['Apollo']]);
     await expect(client.search('a')).rejects.toBeInstanceOf(ObjectsApiError);
     const page = renderToStaticMarkup(<SearchResultsPage client={client} search="?q=apollo" onNavigate={noop} />);
-    expect(page).toContain('Results for “apollo”');
+    expect(page).toContain('Results for “<bdi>apollo</bdi>”');
     expect(page).toContain('Searching');
   });
 });

@@ -72,7 +72,7 @@ describe('signed-in devices', () => {
     expect(html).toContain('iPhone or iPad');
     expect(html).toContain('Signed in');
     expect(html).toContain('Revoked');
-    expect(html).toContain('by Grace Hopper');
+    expect(html).toContain('by <bdi>Grace Hopper</bdi>');
     expect(html).toContain('Signed out');
     expect(html).toContain('Former member');
     expect(html).toContain('aria-label="Revoke Ada&#x27;s &lt;b&gt;phone&lt;/b&gt;"');

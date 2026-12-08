@@ -4,6 +4,7 @@ import type {ObjectDescription, ObjectsClient, ObjectSummary} from './api';
 import {failed, recordRoute, RecordModal, type Load} from './ObjectPages';
 import {parseKey, useDraftList} from '../drafts/lists';
 import type {StoredDraft} from '../drafts/types';
+import {quote, useT} from '../i18n';
 
 type Navigate = (route: string) => void;
 
@@ -37,6 +38,7 @@ export function continuable(objects: readonly ObjectSummary[], drafts: readonly 
  * current page. The list loads when the menu first opens.
  */
 export function GlobalNew({client, onNavigate}: {client: ObjectsClient; onNavigate: Navigate}) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   // Null until loaded; shown as loading while the menu is open.
   const [objects, setObjects] = useState<Load<ObjectSummary[]> | null>(null);
@@ -97,26 +99,26 @@ export function GlobalNew({client, onNavigate}: {client: ObjectsClient; onNaviga
       if (!open) setOpened(value => value + 1);
       setOpen(value => !value);
     }}>
-      <span><Plus aria-hidden="true" weight="bold" />New</span>
+      <span><Plus aria-hidden="true" weight="bold" />{t('new.button')}</span>
     </button>
     {open && <div ref={panelRef} id="global-new-panel" className="global-new__panel" role="group" aria-labelledby="global-new-heading">
-      <p className="global-new__heading" id="global-new-heading">Create a record</p>
+      <p className="global-new__heading" id="global-new-heading">{t('new.heading')}</p>
       {objects?.status === 'ready' && objects.value.length > 0 && <ul className="global-new__list">
         {objects.value.map(object => <li key={object.apiName}><button type="button" className="global-new__item" onClick={() => choose(object.apiName)}>{object.label}</button></li>)}
       </ul>}
       {objects?.status === 'ready' && continuable(objects.value, drafts.drafts).length > 0 && <>
-        <p className="global-new__heading" id="global-new-drafts-heading">Unsaved drafts</p>
+        <p className="global-new__heading" id="global-new-drafts-heading">{t('new.drafts_heading')}</p>
         <ul className="global-new__list" aria-labelledby="global-new-drafts-heading">
-          {continuable(objects.value, drafts.drafts).map(({object, count}) => <li key={object.apiName}><button type="button" className="global-new__item" onClick={() => choose(object.apiName)}>Continue: New {object.label}, {count === 1 ? '1 draft' : `${count} drafts`}</button></li>)}
+          {continuable(objects.value, drafts.drafts).map(({object, count}) => <li key={object.apiName}><button type="button" className="global-new__item" onClick={() => choose(object.apiName)}>{t.rich('new.continue_drafts', {object: quote(object.label), count})}</button></li>)}
         </ul>
       </>}
-      {objects?.status === 'ready' && objects.value.length === 0 && <p className="global-new__note" role="status" tabIndex={-1}>There is nothing you can create here yet.</p>}
-      {(!objects || objects.status === 'loading') && <p className="global-new__note" role="status" tabIndex={-1}>Loading objects…</p>}
-      {objects && objects.status !== 'ready' && objects.status !== 'loading' && <p className="global-new__note" role="status" tabIndex={-1}>The objects could not be loaded. Close the menu and try again.</p>}
+      {objects?.status === 'ready' && objects.value.length === 0 && <p className="global-new__note" role="status" tabIndex={-1}>{t('new.nothing')}</p>}
+      {(!objects || objects.status === 'loading') && <p className="global-new__note" role="status" tabIndex={-1}>{t('new.loading')}</p>}
+      {objects && objects.status !== 'ready' && objects.status !== 'loading' && <p className="global-new__note" role="status" tabIndex={-1}>{t('new.load_failed')}</p>}
     </div>}
     {chosen?.status === 'ready' && <RecordModal key={chosen.value.apiName} client={client} object={chosen.value} onNavigate={target => { setChosen(null); onNavigate(target); }} onClose={close} onSaved={(saved, next) => {
       if (next === 'close') { setChosen(null); onNavigate(recordRoute(chosen.value.apiName, saved.id)); }
     }} />}
-    {chosen && chosen.status !== 'ready' && chosen.status !== 'loading' && <p className="global-new__error" role="alert">The form could not be opened. Try again.</p>}
+    {chosen && chosen.status !== 'ready' && chosen.status !== 'loading' && <p className="global-new__error" role="alert">{t('new.open_failed')}</p>}
   </div>;
 }

@@ -4,6 +4,7 @@ import {Alert, Button, EmptyState, Skeleton} from '../components/ui';
 import {ObjectsApiError, type ObjectsClient, type SearchGroup} from './api';
 import {recordRoute} from './ObjectPages';
 import {formatCell} from './QueryConsole';
+import {quote, useT} from '../i18n';
 import './objects.css';
 
 export const searchRoute = '/search';
@@ -19,10 +20,10 @@ export function searchable(q: string): boolean {
 
 type Option = {id: string; label: string; route: string; group?: string};
 
-/** The options a suggestion list shows: records per group, then "See all". */
-export function searchOptions(groups: SearchGroup[], q: string, prefix: string): Option[] {
+/** The options a suggestion list shows: records per group, then "See all", worded by `seeAll`. */
+export function searchOptions(groups: SearchGroup[], q: string, prefix: string, seeAll: (q: string) => string): Option[] {
   const records = groups.flatMap(group => group.records.map(record => ({id: `${prefix}-${group.object}-${record.id}`, label: record.name, route: recordRoute(group.object, record.id), group: group.label})));
-  return [...records, {id: `${prefix}-all`, label: `See all results for “${q.trim()}”`, route: searchResultsRoute(q.trim())}];
+  return [...records, {id: `${prefix}-all`, label: seeAll(q.trim()), route: searchResultsRoute(q.trim())}];
 }
 
 function subtitle(fields: Record<string, unknown>): string {
@@ -37,6 +38,7 @@ type Suggestions = {status: 'idle'} | {status: 'loading'} | {status: 'ready'; gr
  * results page, Escape closes the list. `/` and Ctrl+K or ⌘K focus it.
  */
 export function GlobalSearch({client, onNavigate}: {client: Pick<ObjectsClient, 'search'>; onNavigate: (route: string) => void}) {
+  const t = useT();
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -72,7 +74,7 @@ export function GlobalSearch({client, onNavigate}: {client: Pick<ObjectsClient, 
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [client, q]);
 
-  const options = useMemo(() => suggestions.status === 'ready' ? searchOptions(suggestions.groups, q, id) : [], [suggestions, q, id]);
+  const options = useMemo(() => suggestions.status === 'ready' ? searchOptions(suggestions.groups, q, id, query => t('search.see_all', {q: query})) : [], [suggestions, q, id, t]);
   const expanded = open && searchable(q);
   const go = (route: string) => { setOpen(false); setActive(-1); input.current?.blur(); onNavigate(route); };
 
@@ -98,11 +100,11 @@ export function GlobalSearch({client, onNavigate}: {client: Pick<ObjectsClient, 
   return <div className="global-search-box">
     <label className="global-search">
       <MagnifyingGlass aria-hidden="true" />
-      <span className="sr-only">Search Limiara</span>
+      <span className="sr-only">{t('search.label')}</span>
       <input
         ref={input}
         type="search"
-        placeholder="Search Limiara"
+        placeholder={t('search.label')}
         role="combobox"
         aria-expanded={expanded}
         aria-controls={listId}
@@ -115,14 +117,14 @@ export function GlobalSearch({client, onNavigate}: {client: Pick<ObjectsClient, 
         onBlur={() => { closing.current = window.setTimeout(() => setOpen(false), 150); }}
         onKeyDown={keyDown}
       />
-      <kbd aria-hidden="true">⌘ K</kbd>
+      <kbd aria-hidden="true">{t('search.shortcut')}</kbd>
     </label>
     <div className="global-search__panel" hidden={!expanded}>
-      <div className="sr-only" aria-live="polite">{expanded && suggestions.status === 'ready' ? `${options.length - 1} results` : ''}</div>
-      {suggestions.status === 'loading' && <p className="global-search__note">Searching…</p>}
-      {suggestions.status === 'failed' && <p className="global-search__note">Search is unavailable. Try again in a moment.</p>}
-      {suggestions.status === 'ready' && groups.length === 0 && <p className="global-search__note">No records match “{q.trim()}”.</p>}
-      <ul id={listId} role="listbox" aria-label="Search results" className="global-search__list">
+      <div className="sr-only" aria-live="polite">{expanded && suggestions.status === 'ready' ? t('search.result_count', {count: options.length - 1}) : ''}</div>
+      {suggestions.status === 'loading' && <p className="global-search__note">{t('search.searching')}</p>}
+      {suggestions.status === 'failed' && <p className="global-search__note">{t('search.failed_inline')}</p>}
+      {suggestions.status === 'ready' && groups.length === 0 && <p className="global-search__note">{t.rich('search.no_match', {q: quote(q.trim())})}</p>}
+      <ul id={listId} role="listbox" aria-label={t('search.results')} className="global-search__list">
         {groups.map(group => <li key={group.object} role="presentation">
           <ul role="group" aria-label={group.pluralLabel} className="global-search__group">
             <li role="presentation" className="global-search__heading" aria-hidden="true">{group.pluralLabel}</li>
@@ -156,7 +158,8 @@ export function SearchResultsPage({client, search, onNavigate, headingRef}: {cli
   const [results, setResults] = useState<Results>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
   const [tabs, setTabs] = useState<{object: string; label: string}[]>([]);
-  useEffect(() => { document.title = q ? `Search: ${q} - Limiara` : 'Search - Limiara'; }, [q]);
+  const t = useT();
+  useEffect(() => { document.title = t('shell.document_title', {page: q ? t('search.document_title', {q}) : t('search.title')}); }, [q, t]);
   useEffect(() => {
     if (!searchable(q)) { setResults({status: 'invalid'}); return; }
     const controller = new AbortController();
@@ -174,22 +177,22 @@ export function SearchResultsPage({client, search, onNavigate, headingRef}: {cli
   const link = (route: string, label: React.ReactNode, current = false) => <a href={route} aria-current={current ? 'page' : undefined} onClick={event => { event.preventDefault(); onNavigate(route); }}>{label}</a>;
   return <div className="content-canvas object-page">
     <header className="page-header"><div>
-      <p className="page-header__breadcrumb">Search</p>
-      <h1 ref={headingRef} tabIndex={-1}>{q ? <>Results for “{q}”</> : 'Search'}</h1>
-      <p>Records you can see, from every searchable object.</p>
+      <p className="page-header__breadcrumb">{t('search.title')}</p>
+      <h1 ref={headingRef} tabIndex={-1}>{q ? t.rich('search.results_for', {q: quote(q)}) : t('search.title')}</h1>
+      <p>{t('search.intro')}</p>
     </div></header>
-    {tabs.length > 1 && <nav aria-label="Filter results by object" className="search-tabs">
-      {link(searchResultsRoute(q), 'All', !object)}
+    {tabs.length > 1 && <nav aria-label={t('search.filter_by_object')} className="search-tabs">
+      {link(searchResultsRoute(q), t('search.all'), !object)}
       {tabs.map(tab => <React.Fragment key={tab.object}>{link(searchResultsRoute(q, tab.object), tab.label, object === tab.object)}</React.Fragment>)}
     </nav>}
-    {results.status === 'loading' && <Skeleton label="Searching" lines={4} />}
-    {results.status === 'invalid' && <Alert variant="info" title="Search with at least two letters or digits">Type a name, an email address or another value of a searchable field.</Alert>}
-    {results.status === 'failed' && <div className="object-page__state"><Alert variant="danger" title="Search is unavailable">Try again in a moment.</Alert><Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>Try again</Button></div>}
-    {results.status === 'ready' && results.groups.length === 0 && <EmptyState title="No results" description={`No records you can see match “${q}”.`} />}
+    {results.status === 'loading' && <Skeleton label={t('search.searching_label')} lines={4} />}
+    {results.status === 'invalid' && <Alert variant="info" title={t('search.too_short.title')}>{t('search.too_short')}</Alert>}
+    {results.status === 'failed' && <div className="object-page__state"><Alert variant="danger" title={t('search.failed.title')}>{t('common.try_again_soon')}</Alert><Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>{t('common.try_again')}</Button></div>}
+    {results.status === 'ready' && results.groups.length === 0 && <EmptyState title={t('search.empty.title')} description={t('search.empty', {q})} />}
     {results.status === 'ready' && results.groups.map(group => <section key={group.object} className="object-section" aria-labelledby={`search-${group.object}`}>
       <div className="object-section__header">
         <h2 id={`search-${group.object}`}>{group.pluralLabel}</h2>
-        {group.hasMore && !object && link(searchResultsRoute(q, group.object), `See all ${group.pluralLabel.toLowerCase()}`)}
+        {group.hasMore && !object && link(searchResultsRoute(q, group.object), t.rich('search.see_all_object', {object: quote(group.pluralLabel)}))}
       </div>
       <ul className="search-results">
         {group.records.map(record => <li key={record.id}>
@@ -197,7 +200,7 @@ export function SearchResultsPage({client, search, onNavigate, headingRef}: {cli
           {Object.keys(record.fields).length > 0 && <span className="global-search__detail">{subtitle(record.fields)}</span>}
         </li>)}
       </ul>
-      {group.hasMore && object && <p className="global-search__note">Showing the first {group.records.length}. Add words to narrow the search.</p>}
+      {group.hasMore && object && <p className="global-search__note">{t('search.showing_first', {count: group.records.length})}</p>}
     </section>)}
   </div>;
 }
