@@ -1,3 +1,4 @@
+import {formatLocale} from '../../i18n/format';
 // Fields that other plugins add to a host record (ADR 0012).
 //
 // The kernel extension service decides which fields exist for the caller and
@@ -63,7 +64,7 @@ export function extensionFieldFromApi(field: ApiExtensionField): ExtensionField 
 }
 
 /** Display text for a stored value; empty when the value is not set. */
-export function formatExtensionValue(field: ExtensionField, value: unknown, locale = 'en-GB'): string {
+export function formatExtensionValue(field: ExtensionField, value: unknown, locale = formatLocale()): string {
   if (value === null || value === undefined || value === '') return '';
   switch (field.fieldType) {
     case 'boolean':
