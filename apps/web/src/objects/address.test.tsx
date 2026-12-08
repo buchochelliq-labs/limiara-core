@@ -50,6 +50,16 @@ describe('address fields (ADR 0041)', () => {
     expect(addressApiValue(withDraftPart(addressDraft(null), 'country', 'gb'))).toEqual({country: 'GB'});
   });
 
+  it('reads coordinates only as plain decimals, and sends anything else as typed for the API to refuse', () => {
+    const at = (latitude: string, longitude: string) =>
+      addressApiValue(withDraftPart(withDraftPart(addressDraft(null), 'latitude', latitude), 'longitude', longitude));
+    expect(at('51.5034', '-0.1276')).toEqual({latitude: 51.5034, longitude: -0.1276});
+    expect(at('+45', '7')).toEqual({latitude: 45, longitude: 7});
+    for (const typed of ['0x5A', '1e2', 'Infinity', '0b1', '0o7', '.5', '5.', '1_000', '١٢']) {
+      expect(at(typed, '0')).toEqual({latitude: typed, longitude: 0});
+    }
+  });
+
   it('orders and labels the form by the country, with the same parts everywhere', () => {
     const form = (country: string) => labels(renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={withDraftPart(addressDraft(null), 'country', country)} onChange={() => undefined} />));
     expect(form('GB')).toEqual(['Country', 'Address line 1', 'Address line 2', 'Town or city', 'County', 'Postcode', 'Latitude', 'Longitude']);

@@ -294,10 +294,14 @@ export function withDraftPart(draft: unknown, key: AddressDraftKey, text: string
   return next;
 }
 
+/** A coordinate as a person types it: an optional sign, digits, an optional decimal fraction. */
+const DECIMAL = /^[+-]?\d+(?:\.\d+)?$/;
+
 /**
  * The value the record API takes for a draft, or `null` when every part is
- * empty. Coordinates that are not numbers are sent as typed, so the API
- * names the problem.
+ * empty. A coordinate that is not a plain decimal (`0x5A`, `1e2`,
+ * `Infinity`) is sent as typed, so the API refuses it and the form marks
+ * the field invalid with its message.
  */
 export function addressApiValue(draft: unknown): Record<string, unknown> | null {
   const value: Record<string, unknown> = {};
@@ -305,7 +309,7 @@ export function addressApiValue(draft: unknown): Record<string, unknown> | null 
     const text = draftPart(draft, key).trim();
     if (!text) continue;
     if (key === 'latitude' || key === 'longitude') {
-      const number = Number(text);
+      const number = DECIMAL.test(text) ? Number(text) : Number.NaN;
       value[key] = Number.isFinite(number) ? number : text;
     } else {
       value[key] = key === 'country' ? text.toUpperCase() : text;
