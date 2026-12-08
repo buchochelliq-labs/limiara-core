@@ -690,6 +690,42 @@ expect 200 "$(call "$member_cookie" GET "$workspace/devices")" "devices.manage l
 stored=$(sql --command="SELECT count(*) FROM device_tokens WHERE token_hash = '$phone_refresh';")
 [[ "$stored" == 0 ]] || fail "only token hashes are stored"
 
+log "battery summaries: a device shares its days, administrators compare them"
+energy_day() {
+  printf '{"day":"%s","app_version":"0.4.0","os_version":"18.2 (22C152)","model":"%s","totals":{"cpu_seconds":%s,"gpu_seconds":0,"foreground_seconds":600,"background_seconds":30,"written_bytes":2500000,"wifi_up_bytes":1000,"wifi_down_bytes":9000,"cellular_up_bytes":0,"cellular_down_bytes":0},"actions":[{"name":"sync_push","count":12,"cpu_seconds":3.2,"written_bytes":4096,"average_memory_bytes":0,"average_seconds":0.2}]}' "$1" "$2" "$3"
+}
+today=$(date -u +%F)
+expect 200 "$(call "$phone_bearer" PUT "$workspace/devices/current/energy" "{\"days\":[$(energy_day "$today" iPhone16,1 42.5)]}")" "the device shares a day"
+[[ "$(field '.stored')" == 1 ]] || fail "shared days: $(cat "$body")"
+expect 200 "$(call "$phone_bearer" PUT "$workspace/devices/current/energy" "{\"days\":[$(energy_day "$today" iPhone16,1 50)]}")" "a day sent again replaces the first"
+expect 400 "$(call "$phone_bearer" PUT "$workspace/devices/current/energy" "{\"days\":[$(energy_day "$today" '<b>phone</b>' 1)]}")" "a model the server does not keep"
+[[ "$(field '.code')" == devices.energy_label_invalid ]] || fail "label code: $(cat "$body")"
+expect 400 "$(call "$phone_bearer" PUT "$workspace/devices/current/energy" "{\"days\":[$(energy_day 2020-01-01 iPhone16,1 1)]}")" "a day past retention"
+[[ "$(field '.code')" == devices.energy_day_invalid ]] || fail "day code: $(cat "$body")"
+expect 400 "$(call "$phone_bearer" PUT "$workspace/devices/current/energy" "{\"days\":[$(energy_day "$today" iPhone16,1 1),$(energy_day "$today" iPhone16,1 2)]}")" "a day twice"
+expect 400 "$(call "$phone_bearer" PUT "$workspace/devices/current/energy" '{"days":[],"workspace":"other"}')" "unknown fields"
+expect 404 "$(call "$viewer_cookie" PUT "$workspace/devices/current/energy" "{\"days\":[$(energy_day "$today" iPhone16,1 1)]}")" "a browser session is no device"
+expect 403 "$(call "$viewer_cookie" GET "$workspace/devices/energy")" "members without devices.energy.read"
+expect 403 "$(call "$phone_bearer" GET "$workspace/devices/energy")" "a device reads no one's summaries"
+expect 200 "$(call "$member_cookie" GET "$workspace/devices/energy?days=7")" "administrators read the summaries"
+[[ "$(field '.data | length')" == 1 && "$(field '.data[0].device.id')" == "$phone" && "$(field '.data[0].totals.cpu_seconds == 50')" == true ]] || fail "shared summaries: $(cat "$body")"
+[[ "$(field '.data[0].device.member.name | type')" == string && "$(field '.data[0].actions[0].name')" == sync_push && "$(field '.days')" == 7 && "$(field '.next')" == null ]] || fail "summary shape: $(cat "$body")"
+[[ "$(sql --command="SELECT count(*) FROM audit_log WHERE action = 'devices.energy.shared' AND target = 'device:$phone';")" == 1 ]] || fail "turning sharing on is audited once"
+expect 400 "$(call "$member_cookie" GET "$workspace/devices/energy?days=91")" "past retention"
+yesterday=$(date -u -d yesterday +%F)
+expect 200 "$(call "$phone_bearer" PUT "$workspace/devices/current/energy" "{\"days\":[$(energy_day "$yesterday" iPhone16,1 7)]}")" "an earlier day"
+expect 200 "$(call "$member_cookie" GET "$workspace/devices/energy?limit=1")" "a page of one"
+next=$(field '.next')
+[[ "$(field '.data[0].day')" == "$today" && "$next" != null ]] || fail "first page: $(cat "$body")"
+expect 200 "$(call "$member_cookie" GET "$workspace/devices/energy?limit=1&after=$next")" "the next page"
+[[ "$(field '.data[0].day')" == "$yesterday" && "$(field '.next')" == null ]] || fail "second page: $(cat "$body")"
+expect 400 "$(call "$member_cookie" GET "$workspace/devices/energy?after=yesterday")" "a cursor the server did not write"
+[[ "$(field '.code')" == devices.energy_cursor_invalid ]] || fail "cursor code: $(cat "$body")"
+expect 204 "$(call "$phone_bearer" DELETE "$workspace/devices/current/energy")" "turning sharing off deletes what was sent"
+expect 200 "$(call "$member_cookie" GET "$workspace/devices/energy")" "nothing is left"
+[[ "$(field '.data | length')" == 0 ]] || fail "deleted summaries: $(cat "$body")"
+[[ "$(sql --command="SELECT count(*) FROM audit_log WHERE action = 'devices.energy.deleted' AND target = 'device:$phone' AND metadata->>'days' = '2';")" == 1 ]] || fail "turning sharing off is audited"
+
 log "push notifications (ADR 0030 §3): the worker claims devices whose workspace moved"
 due() { sql --command="SELECT count(*) FROM platform_claim_device_notifications(500, 180) WHERE device = '$phone';"; }
 [[ "$(due)" == 0 ]] || fail "a device that just registered for push has nothing to be told"
@@ -731,11 +767,11 @@ expect 200 "$(call "$laptop_bearer" DELETE "$workspace/devices/current")" "sign 
 expect 401 "$(call "$laptop_bearer" GET "$workspace/objects")" "a signed-out device wipes too"
 expect 400 "$(token_form --data-urlencode grant_type=refresh_token --data-urlencode "refresh_token=$laptop_refresh")" "a signed-out device refreshing"
 [[ "$(field '.wipe')" == true ]] || fail "refresh after sign-out wipes: $(cat "$body")"
-audited=$(sql --command="SELECT string_agg(action || ':' || coalesce(metadata->>'reason', ''), ',' ORDER BY occurred_at, id) FROM audit_log WHERE action LIKE 'devices.%';")
+audited=$(sql --command="SELECT string_agg(action || ':' || coalesce(metadata->>'reason', ''), ',' ORDER BY occurred_at, id) FROM audit_log WHERE action LIKE 'devices.device.%';")
 [[ "$audited" == "devices.device.registered:,devices.device.revoked:refresh_reused,devices.device.registered:,devices.device.revoked:revoked,devices.device.registered:,devices.device.revoked:signed_out" ]] || fail "device evidence: $audited"
 
 log "forced RLS: the application role sees no engine rows without tenant context"
-for table in object_definitions field_definitions object_permissions records record_index record_unique record_references record_shares reporting_lines record_history record_changes change_counters record_search_terms validation_rules quick_actions field_reference_objects automations automation_runs automation_jobs bulk_jobs bulk_job_rows api_clients api_client_tokens formula_index_marks devices device_tokens timeline_sources assistant_settings assistant_object_policies record_draft_settings record_cleared_lookups; do
+for table in object_definitions field_definitions object_permissions records record_index record_unique record_references record_shares reporting_lines record_history record_changes change_counters record_search_terms validation_rules quick_actions field_reference_objects automations automation_runs automation_jobs bulk_jobs bulk_job_rows api_clients api_client_tokens formula_index_marks devices device_tokens device_energy_days timeline_sources assistant_settings assistant_object_policies record_draft_settings record_cleared_lookups; do
   rows=$(app_sql --command="SELECT count(*) FROM $table;")
   [[ "$rows" == 0 ]] || fail "$table leaks $rows rows without tenant context"
   forced=$(sql --command="SELECT relforcerowsecurity FROM pg_class WHERE relname = '$table';")

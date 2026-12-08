@@ -1,0 +1,4 @@
+# Review owners (ADR 0042 §8): a change to the shell's message catalogues,
+# their review records or glossaries needs one of these reviewers, and
+# catalogues.json accepts only these handles as the critical reviewer.
+/apps/web/src/locales/ @n1ckyb

@@ -92,9 +92,9 @@ export function shellFixture(status: ShellViewModel['status']): ShellViewModel {
     activationRevision: 'fixture-contacts-enabled',
     user: fixtureUser,
   };
-  if (status === 'empty') return {...base, navigation: [], permissions: [], message: 'No features are enabled for this workspace yet.'};
-  if (status === 'denied') return {...base, navigation: [], permissions: [], message: 'You do not have permission to view this workspace’s features.'};
-  if (status === 'error') return {...base, navigation: [], permissions: [], message: 'Feature navigation could not be loaded.'};
+  if (status === 'empty') return {...base, navigation: [], permissions: [], message: 'no-features'};
+  if (status === 'denied') return {...base, navigation: [], permissions: [], message: 'denied'};
+  if (status === 'error') return {...base, navigation: [], permissions: [], message: 'load-failed'};
   if (status === 'loading') return {...base, navigation: [], permissions: []};
   return base;
 }

@@ -163,7 +163,9 @@ export default {
             { text: "Sales: leads, opportunities and pipelines", link: "/adr/0037-sales-pipeline" },
             { text: "Personal data protection", link: "/adr/0038-personal-data-protection" },
             { text: "Object areas and administration", link: "/adr/0039-object-areas-and-administration" },
-            { text: "Plugin capability grants", link: "/adr/0040-plugin-capability-grants" }
+            { text: "Plugin capability grants", link: "/adr/0040-plugin-capability-grants" },
+            { text: "Field service", link: "/adr/0041-field-service" },
+            { text: "Languages", link: "/adr/0042-languages" }
           ]
         }
       ],

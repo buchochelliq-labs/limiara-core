@@ -57,8 +57,9 @@ async fn opening_an_encrypted_workspace_logs_no_key() {
     let restored_key = DatabaseKey::from_bytes([0x69; 32]);
     let restored_keys = Arc::new(MemoryKeys::new());
     restored_keys.set(tenant, restored_key.clone()).await;
-    SqliteTenantDatabases::new(directory.path().join("restored"), &[])
-        .with_keys(restored_keys)
+    let restored =
+        SqliteTenantDatabases::new(directory.path().join("restored"), &[]).with_keys(restored_keys);
+    restored
         .import_copy(tenant, &backup, &backup_key)
         .await
         .expect("import");
@@ -70,6 +71,10 @@ async fn opening_an_encrypted_workspace_logs_no_key() {
         .execute(&plain_pool)
         .await
         .expect("plain query");
+    drop(plain_pool);
+    for opened in [&databases, &restored, &plain] {
+        opened.close_all().await;
+    }
 
     let logs = String::from_utf8_lossy(&captured.0.lock().expect("logs")).into_owned();
     assert!(

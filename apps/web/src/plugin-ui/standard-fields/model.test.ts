@@ -1,5 +1,8 @@
-import {describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it} from 'vitest';
+import {setActiveFormatLocale} from '../../i18n/format';
 import {formatRecordTimestamp, formatUserReference, standardRecordFields, userReference, withStandardFields} from './model';
+
+afterEach(() => setActiveFormatLocale('en'));
 
 describe('standard record fields', () => {
   it('lists the kernel fields in display order, all read-only system fields', () => {
@@ -23,7 +26,11 @@ describe('standard record fields', () => {
   });
 
   it('formats timestamps and ignores missing ones', () => {
+    // Formats follow the shell's format locale (ADR 0042 §7), never a fixed one.
+    setActiveFormatLocale('en-GB');
     expect(formatRecordTimestamp('2026-09-01T10:05:00Z', 'UTC')).toBe('1 Sept 2026, 10:05');
+    setActiveFormatLocale('pt-PT');
+    expect(formatRecordTimestamp('2026-09-01T10:05:00Z', 'UTC')).toBe(new Date('2026-09-01T10:05:00Z').toLocaleString('pt-PT', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC'}));
     expect(formatRecordTimestamp(null)).toBe('');
     expect(formatRecordTimestamp('not a date')).toBe('');
   });
