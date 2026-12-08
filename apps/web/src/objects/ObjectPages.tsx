@@ -111,7 +111,13 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   const showBoard = view === 'board' && boardField !== undefined && !bin;
   const showCalendar = view === 'calendar' && calendarFields.length > 0 && !bin;
   const showTable = !showBoard && !showCalendar;
-  const chooseView = (next: ObjectView) => { setView(next); rememberView(viewKey, next); };
+  const chooseView = (next: ObjectView) => {
+    setView(next);
+    rememberView(viewKey, next);
+    // An address that asks for a view follows the choice, so an app item asking for another view
+    // opens it again and a reload keeps what the member chose.
+    if (requestedView !== undefined && next !== requestedView) onNavigate(`${objectRoute(apiName)}?view=${next === 'table' ? 'list' : next}`);
+  };
   // On a phone, search and filters fold into one row with the view switch, so records start near the top;
   // the folded row says when a search or filter is in use.
   const compact = useResponsiveFormFactor() === 'compact';
