@@ -351,4 +351,68 @@ describe('the calendar view (#357)', () => {
       expect(moveProblem('en-GB', new Error('TypeError: fetch failed at bridge.ts:41'), 'Visit A', 'Starts at')).toBe('Visit A could not be moved.');
     });
   });
+
+  describe('PR review fixes', () => {
+    const deferred = <T,>() => {
+      let resolve: (value: T) => void = () => undefined;
+      let reject: (reason: unknown) => void = () => undefined;
+      const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+      return {promise, resolve, reject};
+    };
+
+    it('sends nothing when Move is submitted unchanged for a time with seconds', async () => {
+      const client = createCalendarFixtureClient({today});
+      const [annual] = (await client.query(`SELECT name, version, ${STARTS_AT} AS calendar_value FROM ${VISIT} WHERE ${STARTS_AT} >= ${new Date(2026, 11, 10).toISOString()} AND ${STARTS_AT} < ${new Date(2026, 11, 11).toISOString()} ORDER BY ${STARTS_AT} ASC`)).rows;
+      await client.updateRecord(VISIT, String(annual?.id), 1, {[STARTS_AT]: new Date(2026, 11, 10, 8, 0, 45, 123).toISOString().replace(/Z$/, '456Z')});
+      const update = vi.spyOn(client, 'updateRecord');
+      await calendar(client);
+      await click(button('Move Annual inspection, Moulin school to…'));
+      await act(async () => { (document.querySelector('.ui-modal form') as HTMLFormElement).requestSubmit(); });
+      await settle();
+      expect(update).not.toHaveBeenCalled();
+      expect(document.querySelector('.ui-modal')).toBeNull();
+    });
+
+    it('focuses the day keyboard navigation chose once a new range has loaded', async () => {
+      const client = createCalendarFixtureClient({today});
+      const query = client.query.bind(client);
+      const january = deferred<void>();
+      client.query = async (q, options, signal) => {
+        if (q.includes(new Date(2026, 11, 28).toISOString())) await january.promise;
+        return query(q, options, signal);
+      };
+      await calendar(client);
+      act(() => cell('2026-12-14').focus());
+      await act(async () => { cell('2026-12-14').dispatchEvent(new KeyboardEvent('keydown', {key: 'PageDown', bubbles: true})); });
+      await settle();
+      expect(container.querySelector('table[role="grid"]')).toBeNull();
+      await act(async () => { january.resolve(); });
+      await settle();
+      expect(title()).toBe('January 2027');
+      expect(document.activeElement).toBe(cell('2027-01-14'));
+    });
+
+    it('leaves the new date field\'s entries alone when an earlier move settles', async () => {
+      for (const outcome of ['saved', 'refused'] as const) {
+        const client = createCalendarFixtureClient({today});
+        const update = client.updateRecord.bind(client);
+        const patch = deferred<void>();
+        client.updateRecord = async (...args) => { await patch.promise; if (outcome === 'refused') throw new Error('refused'); return update(...args); };
+        await calendar(client);
+        await drag('Annual inspection, Moulin school', '2026-12-15');
+        const select = container.querySelector('.record-calendar__options select') as HTMLSelectElement;
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+        await act(async () => { setter?.call(select, DUE_ON); select.dispatchEvent(new Event('change', {bubbles: true})); });
+        await settle();
+        expect(cell('2026-12-10').textContent).toContain('Annual inspection, Moulin school');
+        await act(async () => { patch.resolve(); });
+        await settle();
+        expect(cell('2026-12-10').textContent).toContain('Annual inspection, Moulin school');
+        expect(cell('2026-12-15').textContent).not.toContain('Annual inspection');
+        act(() => root.unmount());
+        root = createRoot(container);
+        window.localStorage.clear();
+      }
+    });
+  });
 });

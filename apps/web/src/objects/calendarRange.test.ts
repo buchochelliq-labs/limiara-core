@@ -199,3 +199,14 @@ describe('values from the server (#357 review)', () => {
     expect(rangeQuery(object, startsAt, viewRange('month', new Date(1000, 0, 15), 1))).not.toMatch(/[+-]\d{6}-/);
   });
 });
+
+describe('the Move dialog keeps what the member did not change (#369)', () => {
+  it('keeps seconds and fractions unless the time of day changes', () => {
+    const entry = entryFromRow(startsAt, {id: 'v1', name: 'Visit', version: 1, [VALUE_KEY]: '2026-12-09T08:30:45.123456Z'});
+    if (!entry) throw new Error('entry');
+    const unchanged = valueFromInput(startsAt, inputValue(startsAt, entry), entry);
+    expect(unchanged && sameValue(startsAt, unchanged, entry.value)).toBe(true);
+    expect(valueFromInput(startsAt, '2026-12-10T09:30', entry)).toBe('2026-12-10T08:30:45.123Z');
+    expect(valueFromInput(startsAt, '2026-12-10T10:00', entry)).toBe('2026-12-10T09:00:00.000Z');
+  });
+});

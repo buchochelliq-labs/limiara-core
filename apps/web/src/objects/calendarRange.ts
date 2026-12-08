@@ -216,15 +216,20 @@ export function inputValue(field: ObjectField, entry: Pick<CalendarEntry, 'at'>)
   return `${dayKey(entry.at)}T${pad(entry.at.getHours())}:${pad(entry.at.getMinutes())}`;
 }
 
-/** A Move dialog input as the value to save; undefined when it is empty or not a date. */
-export function valueFromInput(field: ObjectField, text: string): string | undefined {
+/**
+ * A Move dialog input as the value to save; undefined when it is empty or
+ * not a date. The input shows minutes only, so when its time of day is the
+ * entry's, the entry's seconds and fraction are kept.
+ */
+export function valueFromInput(field: ObjectField, text: string, keep?: Pick<CalendarEntry, 'at'>): string | undefined {
   if (field.type === 'date') return parseDayKey(text) ? text : undefined;
   const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})$/.exec(text);
   const day = match ? parseDayKey(match[1] ?? '') : undefined;
   if (!match || !day) return undefined;
   const [hours, minutes] = [Number(match[2]), Number(match[3])];
   if (hours > 23 || minutes > 59) return undefined;
-  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes).toISOString();
+  const sameTime = keep !== undefined && keep.at.getHours() === hours && keep.at.getMinutes() === minutes;
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes, sameTime ? keep.at.getSeconds() : 0, sameTime ? keep.at.getMilliseconds() : 0).toISOString();
 }
 
 /** Entries by day, each day in the order the calendar lists them: all-day first, then by time, then by name. */

@@ -9,7 +9,8 @@ import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_MAX_PAGES, CALENDAR_PAGE, dayKey
 /** Values a new record starts with; the same shape the record form takes as presets. */
 type SlotPresets = Record<string, {value: string; label: string}>;
 
-type Loaded = {entries: CalendarEntry[]; truncated: boolean};
+/** A loaded range's entries; `range` is the first and last day it was loaded for. */
+type Loaded = {entries: CalendarEntry[]; truncated: boolean; range: string};
 type Load = {status: 'loading'} | {status: 'ready'; value: Loaded} | {status: 'denied'} | {status: 'local'} | {status: 'unavailable'};
 type WideView = Exclude<CalendarView, 'agenda'>;
 
@@ -111,6 +112,8 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const [dropTarget, setDropTarget] = useState('');
   const [focus, setFocus] = useState<Focus>({day: dayKey(today)});
   const focusPending = useRef(false);
+  // Counts loads, so a move that settles after another load began leaves that load's entries alone.
+  const loadGeneration = useRef(0);
   const gridRef = useRef<HTMLTableElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const titleId = `calendar-title-${object.keyPrefix}`;
@@ -120,6 +123,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   useEffect(() => {
     if (!field) return;
     const controller = new AbortController();
+    loadGeneration.current += 1;
     setLoad({status: 'loading'});
     (async () => {
       const q = rangeQuery(object, field, range, {search, status});
@@ -138,7 +142,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
         cursor = page.nextCursor ?? undefined;
         if (cursor && (entries.length >= CALENDAR_MAX_ENTRIES || pages >= CALENDAR_MAX_PAGES)) { truncated = true; break; }
       } while (cursor);
-      if (!controller.signal.aborted) setLoad({status: 'ready', value: {entries: entries.slice(0, CALENDAR_MAX_ENTRIES), truncated}});
+      if (!controller.signal.aborted) setLoad({status: 'ready', value: {entries: entries.slice(0, CALENDAR_MAX_ENTRIES), truncated, range: `${startKey}|${endKey}`}});
     })().catch(reason => { if (!controller.signal.aborted) setLoad(failedLoad(reason)); });
     return () => controller.abort();
     // `range` is keyed by its first and last day.
@@ -149,8 +153,9 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const activeDay = shownKeys.has(focus.day) ? focus.day : shownKeys.has(dayKey(today)) ? dayKey(today) : view === 'month' ? dayKey(new Date(anchor.getFullYear(), anchor.getMonth(), 1)) : startKey;
   const timed = field?.type === 'date_time' && (view === 'week' || view === 'day');
   const activeHour = timed ? focus.hour ?? 9 : undefined;
+  // A focus request waits while a new range loads, for the grid that shows it.
   useEffect(() => {
-    if (!focusPending.current) return;
+    if (!focusPending.current || load.status === 'loading' || (load.status === 'ready' && load.value.range !== `${startKey}|${endKey}`)) return;
     focusPending.current = false;
     gridRef.current?.querySelector<HTMLElement>(`[data-cell="${cellKey(activeDay, activeHour)}"]`)?.focus();
   });
@@ -192,15 +197,17 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     setError('');
     setMoving(entry.id);
     replace(entry.id, optimistic);
+    const generation = loadGeneration.current;
+    const settle = (next: CalendarEntry) => { if (loadGeneration.current === generation) replace(entry.id, next); };
     try {
       const saved = await client.updateRecord(object.apiName, entry.id, entry.version, {[field.apiName]: value});
       const savedValue = saved.values[field.apiName];
       const next = entryFromRow(field, {id: saved.id, name: saved.name, version: saved.version, [VALUE_KEY]: typeof savedValue === 'string' ? savedValue : value}) ?? optimistic;
-      replace(entry.id, next);
+      settle(next);
       setAnnouncement(t('moved', {name: next.name, when: moment(next)}));
       return '';
     } catch (reason) {
-      replace(entry.id, entry);
+      settle(entry);
       const problem = moveProblem(locale, reason, entry.name, field.label);
       if (!fromDialog) setError(problem);
       return problem;
@@ -437,12 +444,14 @@ export function RecordCalendar({client, object, fields, search, status = 'active
 
 /** The keyboard and touch way to move an entry: a date (and time) input, saved as one update. */
 function MoveDialog({locale, field, entry, onClose, onMove}: {locale: string; field: ObjectField; entry: CalendarEntry; onClose: () => void; onMove: (value: string) => Promise<string>}) {
-  const [text, setText] = useState(() => inputValue(field, entry));
+  const shown = inputValue(field, entry);
+  const [text, setText] = useState(shown);
   const [problem, setProblem] = useState('');
   const [saving, setSaving] = useState(false);
   const zone = zoneName();
   const submit = async () => {
-    const value = valueFromInput(field, text);
+    // Unchanged, the entry keeps its value to the microsecond, and nothing is sent.
+    const value = text === shown ? entry.value : valueFromInput(field, text, entry);
     if (!value) { setProblem(message(locale, field.type === 'date' ? 'enterDate' : 'enterDateTime')); return; }
     setSaving(true);
     setProblem('');
