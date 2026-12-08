@@ -124,6 +124,7 @@ export function workspaceStateKey(model: Pick<ShellViewModel, 'activeWorkspaceId
 function NavLink({label, route, active, icon, onNavigate}: {label: string; route: string; active: boolean; icon: React.ReactNode; onNavigate: (route: string) => void}) {
   return <a href={route} className="shell-nav__link" aria-current={active ? 'page' : undefined} onClick={event => { event.preventDefault(); onNavigate(route); }}>
     <span className="shell-nav__icon">{icon}</span>
+    <span className="shell-nav__caption" aria-hidden="true">{label}</span>
     <span className="shell-nav__label">{label}</span>
   </a>;
 }

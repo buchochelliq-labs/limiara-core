@@ -51,9 +51,11 @@
 .shell-nav { display: flex; min-height: 0; flex: 1; flex-direction: column; align-items: center; gap: var(--space-1); padding: var(--space-3) 0; }
 .shell-nav__link {
   position: relative;
-  width: 3rem;
-  min-height: 3rem;
+  width: 4rem;
+  min-height: 3.5rem;
   display: flex;
+  flex-direction: column;
+  gap: 2px;
   align-items: center;
   justify-content: center;
   padding: 0;
@@ -86,6 +88,8 @@
   transition: opacity var(--motion-fast) var(--ease-standard);
 }
 .shell-nav__link:hover .shell-nav__label, .shell-nav__link:focus-visible .shell-nav__label { opacity: 1; }
+/* A short label under each rail icon (ADR 0011); the full label still shows as a tooltip on hover and focus. */
+.shell-nav__caption { max-width: 100%; padding-inline: 2px; overflow: hidden; font-size: .6875rem; font-weight: 500; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .shell-nav__bottom { margin-top: auto; }
 
 .object-tile { display: inline-grid; place-items: center; flex: none; color: #fff; border-radius: var(--radius-sm); background: var(--object-app); }
@@ -270,6 +274,7 @@
   .mobile-nav .shell-nav__link[aria-current="page"] { box-shadow: inset 3px 0 0 var(--color-sage-200); }
   .mobile-nav .shell-nav__label { position: static; padding: 0; background: transparent; opacity: 1; pointer-events: auto; font-weight: 500; }
   .mobile-nav .shell-nav__icon { width: 1.75rem; height: 1.75rem; }
+  .mobile-nav .shell-nav__caption { display: none; }
 }
 
 @media (max-width: 36rem) {
