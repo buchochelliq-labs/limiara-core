@@ -46,6 +46,17 @@ describe('plugin-aware application shell', () => {
     expect(markup).toContain('Amelia Hart');
   });
 
+  it('labels every rail icon under it, hidden from assistive technology, and keeps the tooltip label', () => {
+    const rail = render('ready').split('<aside class="shell-rail">')[1]?.split('</aside>')[0] ?? '';
+    const links = rail.match(/class="shell-nav__link[^"]*"/g) ?? [];
+    const captions = rail.match(/<span class="shell-nav__caption" aria-hidden="true">[^<]+<\/span><span class="shell-nav__label">/g) ?? [];
+    expect(links.length).toBeGreaterThan(1);
+    // The Features launcher and every navigation link carry a caption before their tooltip label.
+    expect(captions).toHaveLength(links.length);
+    expect(rail).toContain('<span class="shell-nav__caption" aria-hidden="true">Home</span><span class="shell-nav__label">Home</span>');
+    expect(rail).toContain('<span class="shell-nav__caption" aria-hidden="true">Features</span><span class="shell-nav__label">Features</span>');
+  });
+
   it('keeps shell landmarks present while features load', () => {
     const markup = render('loading');
     expect(markup).toContain('Loading workspace');
