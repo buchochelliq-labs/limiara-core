@@ -251,6 +251,24 @@ describe('the calendar view (#357)', () => {
     expect(document.activeElement).toBe(cell('2026-12-10'));
   });
 
+  it('folds search and filters into one row on a phone, so the agenda starts near the top', async () => {
+    phone = true;
+    window.localStorage.setItem(`limiara.objects.view.${VISIT}`, 'calendar');
+    await act(async () => { root.render(<ObjectHome client={createCalendarFixtureClient({today})} apiName={VISIT} onNavigate={vi.fn()} />); });
+    await settle();
+    const form = container.querySelector('form[role="search"]') as HTMLFormElement;
+    const toggle = button('Search and filters') as HTMLButtonElement;
+    expect(form.hidden).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-controls')).toBe(form.id);
+    expect(container.querySelector('.object-toolbar--compact [aria-label="View"]')).toBeTruthy();
+    expect(container.querySelector('.record-calendar__strip')).toBeTruthy();
+    await click(toggle);
+    expect(form.hidden).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toBe('Hide search and filters');
+  });
+
   it('is offered on an object home with an indexed date field, beside Table', async () => {
     const client = createCalendarFixtureClient({today});
     await act(async () => { root.render(<ObjectHome client={client} apiName={VISIT} onNavigate={vi.fn()} />); });

@@ -8,6 +8,7 @@ import {ActivityTimeline} from './ActivityTimeline';
 import {pathFieldOf, RecordPath} from './RecordPath';
 import {boardFieldOf, RecordBoard} from './RecordBoard';
 import {RecordCalendar} from './RecordCalendar';
+import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
 import {calendarFieldsOf} from './calendarRange';
 import {BlockedDraft, CancelChoice, CreateDraftChooser, DraftMessages, DraftStatus, formatDraftTime, RestorePrompt} from '../drafts/components';
 import {changedFields} from '../drafts/model';
@@ -108,6 +109,12 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
   const showCalendar = view === 'calendar' && calendarFields.length > 0 && !bin;
   const showTable = !showBoard && !showCalendar;
   const chooseView = (next: ObjectView) => { setView(next); rememberView(apiName, next); };
+  // On a phone, search and filters fold into one row with the view switch, so records start near the top;
+  // the folded row says when a search or filter is in use.
+  const compact = useResponsiveFormFactor() === 'compact';
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtering = submitted !== '' || shown !== 'active' || bin;
+  const showFilters = !compact || filtersOpen;
 
   useEffect(() => {
     if (!object || !showTable) return;
@@ -138,6 +145,12 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
 
   if (!object) return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="Records" headingRef={headingRef} /><LoadState load={objectLoad} noun="object" onRetry={retryObject} /></div>;
 
+  const viewSwitch = (boardField || calendarFields.length > 0) && !bin && <div className="object-view-switch" role="group" aria-label="View">
+        <Button type="button" size="small" variant={showTable ? 'secondary' : 'quiet'} aria-pressed={showTable} onClick={() => chooseView('table')}>Table</Button>
+        {boardField && <Button type="button" size="small" variant={showBoard ? 'secondary' : 'quiet'} aria-pressed={showBoard} onClick={() => chooseView('board')}>Board</Button>}
+        {calendarFields.length > 0 && <Button type="button" size="small" variant={showCalendar ? 'secondary' : 'quiet'} aria-pressed={showCalendar} onClick={() => chooseView('calendar')}>Calendar</Button>}
+      </div>;
+
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={bin ? `${object.pluralLabel} recycle bin` : object.pluralLabel} headingRef={headingRef}>
       {object.access.create && !bin && <Button aria-haspopup="dialog" onClick={() => setCreating({})}>New {object.label.toLowerCase()}</Button>}
@@ -148,7 +161,11 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
     }} />}
     <div className="sr-only" aria-live="polite">{notice}</div>
     {notice && <Alert variant="info" title={notice} />}
-    <form className="object-toolbar" role="search" onSubmit={event => { event.preventDefault(); setCursor(undefined); setSubmitted(search.trim()); }}>
+    {compact && <div className="object-toolbar object-toolbar--compact">
+      <Button type="button" variant="secondary" size="small" aria-expanded={showFilters} aria-controls={`object-filters-${object.keyPrefix}`} onClick={() => setFiltersOpen(value => !value)}>{showFilters ? 'Hide search and filters' : filtering ? 'Search and filters (in use)' : 'Search and filters'}</Button>
+      {viewSwitch}
+    </div>}
+    <form id={`object-filters-${object.keyPrefix}`} hidden={!showFilters} className="object-toolbar" role="search" onSubmit={event => { event.preventDefault(); setCursor(undefined); setSubmitted(search.trim()); }}>
       <TextField label={`Search ${object.pluralLabel.toLowerCase()}`} hideLabel placeholder={`Search ${object.pluralLabel.toLowerCase()}`} value={search} maxLength={100} onChange={event => setSearch(event.target.value)} />
       <Button type="submit" variant="secondary">Search</Button>
       {!bin && <Select label="Show" value={shown} onChange={event => { setCursor(undefined); setShown(event.target.value as typeof shown); }}>
@@ -157,11 +174,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
         <option value="all">All records</option>
       </Select>}
       {object.access.delete && <Button type="button" variant="quiet" aria-pressed={bin} onClick={() => { setCursor(undefined); setBin(value => !value); }}>{bin ? 'Back to records' : 'Recycle bin'}</Button>}
-      {(boardField || calendarFields.length > 0) && !bin && <div className="object-view-switch" role="group" aria-label="View">
-        <Button type="button" size="small" variant={showTable ? 'secondary' : 'quiet'} aria-pressed={showTable} onClick={() => chooseView('table')}>Table</Button>
-        {boardField && <Button type="button" size="small" variant={showBoard ? 'secondary' : 'quiet'} aria-pressed={showBoard} onClick={() => chooseView('board')}>Board</Button>}
-        {calendarFields.length > 0 && <Button type="button" size="small" variant={showCalendar ? 'secondary' : 'quiet'} aria-pressed={showCalendar} onClick={() => chooseView('calendar')}>Calendar</Button>}
-      </div>}
+      {!compact && viewSwitch}
     </form>
     {showBoard && boardField && <RecordBoard key={`${submitted}|${shown}|${attempt}`} client={client} object={object} field={boardField} search={submitted} status={shown} onOpen={record => onNavigate(recordRoute(object.apiName, record.id))} />}
     {showCalendar && <RecordCalendar key={`${submitted}|${shown}|${attempt}`} client={client} object={object} fields={calendarFields} search={submitted} status={shown} onOpen={id => onNavigate(recordRoute(object.apiName, id))} onNew={presets => setCreating({presets})} />}
