@@ -183,11 +183,37 @@ version adds it here. Like the page, the export is the
 device's, not a member's, so it needs no sign-in and no owner check. With
 no report yet, it answers `device.energy_none_yet` and offers nothing.
 
+## Sharing with the workspace
+
+A member can share their phone's daily summaries with the workspace's
+server, so administrators can compare devices. The server half is built:
+
+- The phone sends each day's summary to `PUT /devices/current/energy`
+  with its own device token: the day's totals, each marked action's count,
+  processor time, writes, memory and duration, and which app version, iOS
+  version and phone model made them. Never a diagnostic's payload, a
+  record, an object's or workspace's name, or a person: the device and its
+  member come from the device's own row, not from what it sends.
+- The server keeps them in `device_energy_days`, one row per device and
+  day, under the workspace's row-level security. A day sent again replaces
+  the one before. The worker deletes days after 90 days, and those of a
+  device whose member left the workspace.
+- Administrators read them at `GET /devices/energy` with
+  `devices.energy.read`, which the administrator role has, a page at a
+  time. Which device and member each day came from is shown only to those
+  who may also manage devices (`devices.manage`).
+- Turning sharing on and off is audited. Turning it off deletes everything
+  the device sent (`DELETE /devices/current/energy`), and so does revoking
+  the device. Sharing is the member's choice for their phone, so stopping
+  it takes back what it gave.
+
+Still to come: the switch in the app, off by default, and the sending,
+and the administrators' page comparing devices per action and per day.
+
 ## Planned
 
-- **Opt-in sharing (#347).** A per-device setting, off by default, sends
-  the daily summaries to the workspace's server, with no record data in
-  them, so administrators can compare devices.
+- **Opt-in sharing, in the app (#347).** The per-device switch, off by
+  default, the sending, and the administrators' page (see above).
 
 It is on the roadmap under ADR 0024.
 
