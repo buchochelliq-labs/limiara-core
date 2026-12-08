@@ -40,6 +40,22 @@ fn manifests() -> Vec<Manifest> {
         .collect()
 }
 
+/// The carried manifests, for the apps they declare (ADR 0041 §6). The
+/// engine offers a plugin's apps only while its objects are in service,
+/// so a plugin the workspace has not enabled contributes none. A plugin
+/// with no objects can never be enabled on the device, so it is left out:
+/// the engine would otherwise treat it as always serving.
+pub(crate) fn bundled_manifests() -> Vec<Manifest> {
+    with_objects(manifests())
+}
+
+fn with_objects(manifests: Vec<Manifest>) -> Vec<Manifest> {
+    manifests
+        .into_iter()
+        .filter(|manifest| !manifest.objects.is_empty())
+        .collect()
+}
+
 /// The plugins the app carries, as a new workspace would start: none
 /// enabled.
 pub fn carried() -> Vec<LocalPlugin> {
@@ -124,6 +140,11 @@ pub async fn set(
         if *enabled {
             engine.install_plugin_objects(manifest, context).await?;
             engine.resume_plugin_objects(&manifest.id, context).await?;
+            // App items naming a dependency's object or report the workspace
+            // lacks are never shown (ADR 0041 §6); say which.
+            for issue in engine.check_plugin_apps(manifest).await? {
+                tracing::warn!(plugin_id = %manifest.id, app = %issue.app, item = %issue.item, code = issue.code, "plugin app item unresolved");
+            }
             let dormant: Vec<String> = manifest
                 .objects
                 .iter()
@@ -146,6 +167,21 @@ pub async fn set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_without_objects_contributes_no_apps() {
+        let mut manifests = manifests();
+        let carried = manifests.len();
+        let mut objectless = manifests[0].clone();
+        objectless.id = "platform.objectless".into();
+        objectless.objects.clear();
+        manifests.push(objectless);
+        let kept = with_objects(manifests);
+        assert_eq!(kept.len(), carried);
+        assert!(kept
+            .iter()
+            .all(|manifest| manifest.id != "platform.objectless"));
+    }
 
     #[test]
     fn every_carried_manifest_parses_and_declares_objects() {

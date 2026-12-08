@@ -166,6 +166,8 @@ async fn the_owner_defines_objects_and_works_with_records() {
         .filter_map(|entry| entry["route"].as_str())
         .collect();
     assert_eq!(routes, ["/o/custom:ticket"], "{ui}");
+    // No plugin is enabled, so no app is offered (ADR 0041 §6).
+    assert_eq!(ui["apps"], json!([]), "{ui}");
 
     // Records, with the rule and the formula applied by the engine.
     let (status, refused) = world
