@@ -210,7 +210,7 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
   - master-detail and roll-up summary fields in manifests (ADR 0033 slice 2 follow-up): Checklist item's visit as master-detail, so items follow their visit's sharing instead of being private to their owner; and on Job, visits scheduled, visits done and the next visit's start; plus an automation that sets a job to Scheduled when its first visit is made, which needs automations across records;
   - a visit's address filled from its job's site address when the visit is made: formulas cannot yet produce an address value for an automation to set;
   - `calendar_start` and `calendar_end` in object metadata, so visits span their scheduled start to end on the calendar (the calendar follow-up above); today the calendar offers any indexed date-time field and draws a visit as an hour;
-  - the Jobs app, now that `[[apps]]` has landed (#365), and its Today cards, with `[[dashboard_cards]]`;
+  - in the Jobs app, which is declared (requests, jobs, visits and the visit calendar as the schedule; [Using Field Service](../product/field-service.md#the-jobs-app)): Today as its home with its cards, with `[[dashboard_cards]]`; clients, once Contacts is a dependency; and the map, once a map view exists;
   - the `platform.fieldservice:all` area and the Office and Technician role templates, with ADR 0039;
   - European Portuguese labels from the Portuguese glossary (request, job and visit have entries; checklist item needs one), with plugin label translations (ADR 0042 slice 2);
   - signature and photos on visits, with the file field (#198); a quote lookup on jobs, with quotes (ADR 0041 §14).

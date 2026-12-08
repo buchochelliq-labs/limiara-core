@@ -256,6 +256,70 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let ben = service(&store, caller(tenant, ben_id, &[], &[technician_role]));
     let dispatcher = service(&store, caller(tenant, Uuid::now_v7(), &[], &[office_role]));
 
+    // --- The Jobs app (ADR 0041 §6), resolved as each member ---------------
+    let manifest = field_service();
+    let plugins: [&Manifest; 1] = [&manifest];
+    let item_ids = |apps: &[ResolvedApp]| -> Vec<(String, Vec<String>)> {
+        apps.iter()
+            .map(|app| {
+                (
+                    app.id.clone(),
+                    app.items.iter().map(|item| item.id.clone()).collect(),
+                )
+            })
+            .collect()
+    };
+    let every_item = vec![
+        "objects.platform.fieldservice:request".to_owned(),
+        "objects.platform.fieldservice:job".to_owned(),
+        "objects.platform.fieldservice:visit".to_owned(),
+        "objects.platform.fieldservice:visit.calendar".to_owned(),
+    ];
+    let apps = ana.resolve_apps(&plugins, true).await.expect("apps");
+    assert_eq!(
+        item_ids(&apps),
+        [("platform.fieldservice:jobs".to_owned(), every_item.clone())]
+    );
+    assert_eq!(apps[0].label, "Jobs");
+    assert_eq!(apps[0].icon, "jobs");
+    assert_eq!(
+        apps[0].items[3].route,
+        "/o/platform.fieldservice:visit?view=calendar"
+    );
+    assert_eq!(
+        item_ids(&dispatcher.resolve_apps(&plugins, true).await.expect("apps")),
+        [("platform.fieldservice:jobs".to_owned(), every_item)]
+    );
+    // A member who reads only visits sees visits and the schedule.
+    let visits_role = Uuid::now_v7();
+    office
+        .set_object_permission(VISIT, visits_role, read_only, context())
+        .await
+        .expect("visits only");
+    let visits_only = service(&store, caller(tenant, Uuid::now_v7(), &[], &[visits_role]));
+    assert_eq!(
+        item_ids(
+            &visits_only
+                .resolve_apps(&plugins, true)
+                .await
+                .expect("apps")
+        ),
+        [(
+            "platform.fieldservice:jobs".to_owned(),
+            vec![
+                "objects.platform.fieldservice:visit".to_owned(),
+                "objects.platform.fieldservice:visit.calendar".to_owned(),
+            ]
+        )]
+    );
+    // A member who reads none of them is not offered the app.
+    let nobody = service(&store, caller(tenant, Uuid::now_v7(), &[], &[]));
+    assert!(nobody
+        .resolve_apps(&plugins, true)
+        .await
+        .expect("apps")
+        .is_empty());
+
     let refused = ana
         .create_record(VISIT, &body(json!({"name": "First visit"})), context())
         .await

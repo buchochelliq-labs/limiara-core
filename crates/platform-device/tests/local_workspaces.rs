@@ -1688,7 +1688,27 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
         ],
         "{ui}"
     );
-    assert_eq!(ui["apps"].as_array().map(Vec::len), Some(1), "{ui}");
+    // Field Service's Jobs app: requests, jobs, visits and the schedule.
+    assert_eq!(ui["apps"].as_array().map(Vec::len), Some(2), "{ui}");
+    assert_eq!(ui["apps"][1]["id"], "platform.fieldservice:jobs", "{ui}");
+    assert_eq!(ui["apps"][1]["label"], "Jobs", "{ui}");
+    assert_eq!(ui["apps"][1]["icon"], "jobs", "{ui}");
+    let items: Vec<&str> = ui["apps"][1]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["route"].as_str())
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "/o/platform.fieldservice:request",
+            "/o/platform.fieldservice:job",
+            "/o/platform.fieldservice:visit",
+            "/o/platform.fieldservice:visit?view=calendar",
+        ],
+        "{ui}"
+    );
 
     // Their records go through the bridge's engine routes, as the owner.
     let base = format!("/api/v1/workspaces/{}", created.id);
