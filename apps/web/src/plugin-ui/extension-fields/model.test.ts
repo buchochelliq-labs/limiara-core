@@ -44,7 +44,9 @@ describe('extension field model', () => {
   it('formats values for reading and leaves unset values empty', () => {
     expect(formatExtensionValue(byId('example.loyalty.tier'), 'gold')).toBe('Gold');
     expect(formatExtensionValue(byId('example.loyalty.points'), 1200)).toBe('1,200');
-    expect(formatExtensionValue(byId('example.loyalty.member_since'), '2019-05-01')).toBe('1 May 2019');
+    expect(formatExtensionValue(byId('example.loyalty.member_since'), '2019-05-01', 'en-GB')).toBe('1 May 2019');
+    // The format locale follows the member's language and region (ADR 0042 §7).
+    expect(formatExtensionValue(byId('example.loyalty.member_since'), '2019-05-01', 'pt-PT')).toBe(new Intl.DateTimeFormat('pt-PT', {dateStyle: 'medium', timeZone: 'UTC'}).format(new Date('2019-05-01T00:00:00Z')));
     expect(formatExtensionValue(byId('example.billing.paperless'), false)).toBe('No');
     expect(formatExtensionValue(byId('example.billing.account_code'), undefined)).toBe('');
   });

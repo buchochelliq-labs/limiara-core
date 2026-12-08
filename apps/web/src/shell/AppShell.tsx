@@ -29,7 +29,9 @@ import {AppLauncher} from './AppLauncher';
 import {activeContributionFor, movedRoute} from './navigation';
 export {activeContributionFor} from './navigation';
 import {ObjectGlyph, ObjectTile} from './ObjectIcon';
-import type {NavigationContribution, ShellViewModel} from './types';
+import type {NavigationContribution, ShellMessage, ShellViewModel} from './types';
+import {quote, useT, type MessageId} from '../i18n';
+import {LanguageSettingsPage, languageSettingsRoute} from './LanguageSettings';
 import './app-shell.css';
 import {resolveUsersClient, type UsersClient} from '../users/api';
 import {resolveDevicesClient, type DevicesClient} from '../devices/api';
@@ -124,62 +126,75 @@ function NavLink({label, route, active, icon, onNavigate}: {label: string; route
 }
 
 function ShellNavigation({model, route, onNavigate, mobile = false}: Pick<AppShellProps, 'model' | 'route' | 'onNavigate'> & {mobile?: boolean}) {
+  const t = useT();
   const active = activeContributionFor(model.navigation, route);
-  return <nav className={mobile ? 'mobile-nav' : 'shell-nav'} aria-label="Primary navigation">
+  return <nav className={mobile ? 'mobile-nav' : 'shell-nav'} aria-label={t('shell.nav.primary')}>
     {!mobile && <AppLauncher apps={model.navigation} route={route} onNavigate={onNavigate} />}
-    <NavLink label="Home" route="/" active={route === '/'} icon={<House aria-hidden="true" />} onNavigate={onNavigate} />
+    <NavLink label={t('shell.nav.home')} route="/" active={route === '/'} icon={<House aria-hidden="true" />} onNavigate={onNavigate} />
     {model.navigation.map(item => <NavLink key={item.id} label={item.label} route={item.route} active={active?.id === item.id} icon={<ObjectGlyph icon={item.icon} />} onNavigate={onNavigate} />)}
     {mobile
-      ? <NavLink label="Settings" route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} />
-      : <div className="shell-nav__bottom"><NavLink label="Settings" route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} /></div>}
+      ? <NavLink label={t('shell.nav.settings')} route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} />
+      : <div className="shell-nav__bottom"><NavLink label={t('shell.nav.settings')} route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} /></div>}
   </nav>;
 }
 
-function greeting(now: Date) {
+function partOfDay(now: Date): 'morning' | 'afternoon' | 'evening' {
   const hour = now.getHours();
-  return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  return hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
 }
+
+/** The shell's text for each reason it shows no features (ADR 0042 §3). */
+const shellMessageIds: Record<ShellMessage, MessageId> = {
+  'no-features': 'shell.state.no_features',
+  'no-workspaces': 'shell.state.no_workspaces',
+  denied: 'shell.state.denied',
+  'load-failed': 'shell.state.load_failed',
+  'revalidate-failed': 'shell.state.revalidate_failed',
+};
 
 /** The workspace home: the apps the workspace has enabled, each opening its own destination. */
 function WorkspaceHome({model, onNavigate, headingRef}: Pick<AppShellProps, 'model' | 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>}) {
+  const t = useT();
   const workspace = model.workspaces.find(item => item.id === model.activeWorkspaceId);
   const now = new Date();
   // A workspace with nothing in navigation yet (a new local workspace, say)
   // still opens its pages; its home points at where features come from.
   if (model.navigation.length === 0) return <div className="content-canvas">
-    <header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 ref={headingRef} tabIndex={-1}>{workspace?.name ?? 'Workspace'}</h1></div></header>
+    <header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{workspace?.name ?? t('shell.breadcrumb.workspace')}</h1></div></header>
     {model.permissions.includes('objects.manage')
-      ? <EmptyState title="No features enabled" description="Create an object in the Object Manager to start keeping records here." action={<Button size="small" variant="secondary" onClick={() => onNavigate(objectManagerRoute)}>Open the Object Manager</Button>} />
-      : <EmptyState title="No features enabled" description={model.message ?? 'No features are enabled for this workspace yet. Ask a workspace administrator to set some up.'} />}
+      ? <EmptyState title={t('shell.home.no_features.title')} description={t('shell.home.no_features.create_object')} action={<Button size="small" variant="secondary" onClick={() => onNavigate(objectManagerRoute)}>{t('shell.home.no_features.open_object_manager')}</Button>} />
+      : <EmptyState title={t('shell.home.no_features.title')} description={model.message ? t(shellMessageIds[model.message]) : t('shell.home.no_features.ask_admin')} />}
   </div>;
+  const firstName = model.user.displayName.split(' ')[0] ?? '';
   return <div className="content-canvas workspace-home">
     <header className="page-header">
       <div>
-        <p className="page-header__breadcrumb">{now.toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'})}</p>
-        <h1 ref={headingRef} tabIndex={-1}>{greeting(now)}, {model.user.displayName.split(' ')[0]}</h1>
-        <p>{model.navigation.length === 1 ? '1 feature enabled' : `${model.navigation.length} features enabled`} in {workspace?.name ?? 'this workspace'}.</p>
+        <p className="page-header__breadcrumb">{t.intl.formatDate(now, {weekday: 'long', day: 'numeric', month: 'long'})}</p>
+        <h1 ref={headingRef} tabIndex={-1}>{t.rich('shell.home.greeting', {part: partOfDay(now), name: quote(firstName)})}</h1>
+        <p>{workspace ? t.rich('shell.home.features_enabled', {count: model.navigation.length, workspace: quote(workspace.name)}) : t('shell.home.features_enabled_here', {count: model.navigation.length})}</p>
       </div>
     </header>
     <section className="home-apps" aria-labelledby="home-apps-heading">
-      <h2 id="home-apps-heading">Your features</h2>
+      <h2 id="home-apps-heading">{t('shell.home.your_features')}</h2>
       <ul>
         {model.navigation.map(item => <li key={item.id}>
           <a href={item.route} className="home-app" onClick={event => { event.preventDefault(); onNavigate(item.route); }}>
             <ObjectTile item={item} size="large" />
-            <span className="home-app__text"><strong>{item.label}</strong><span>Open {item.label.toLowerCase()}</span></span>
+            <span className="home-app__text"><strong>{item.label}</strong><span>{t.rich('shell.home.open_feature', {feature: quote(item.label)})}</span></span>
             <ArrowRight aria-hidden="true" />
           </a>
         </li>)}
       </ul>
-      <p className="home-apps__note">Cards from your features (recent records, counts and tasks) will appear here as features contribute them.</p>
+      <p className="home-apps__note">{t('shell.home.cards_note')}</p>
     </section>
   </div>;
 }
 
 function WorkspaceControl({model, onWorkspaceChange, compact = false}: Pick<AppShellProps, 'model' | 'onWorkspaceChange'> & {compact?: boolean}) {
   const workspace = model.workspaces.find(item => item.id === model.activeWorkspaceId);
+  const t = useT();
   return <label className={compact ? 'workspace-control workspace-control--compact' : 'workspace-control'}>
-    <span className="sr-only">Active workspace</span>
+    <span className="sr-only">{t('shell.workspace.active')}</span>
     {!compact && <span className="workspace-control__icon"><Buildings aria-hidden="true" weight="fill" /></span>}
     <select value={model.activeWorkspaceId} onChange={event => onWorkspaceChange(event.target.value)} disabled={model.status === 'loading' || model.workspaces.length === 0}>
       {model.workspaces.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -189,6 +204,7 @@ function WorkspaceControl({model, onWorkspaceChange, compact = false}: Pick<AppS
 }
 
 function UserMenu({model, onNavigate, onSignOut}: Pick<AppShellProps, 'model' | 'onNavigate' | 'onSignOut'>) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -211,37 +227,46 @@ function UserMenu({model, onNavigate, onSignOut}: Pick<AppShellProps, 'model' | 
       <span className="user-menu__identity"><strong>{model.user.displayName}</strong><small>{model.user.role}</small></span>
       <CaretDown aria-hidden="true" />
     </button>
-    {open && <div className="user-menu__popover" aria-label="Account menu">
+    {open && <div className="user-menu__popover" aria-label={t('shell.user_menu.label')}>
       <div className="user-menu__summary"><Avatar name={model.user.displayName} /><div><strong>{model.user.displayName}</strong><span>{model.user.role}</span></div></div>
-      <button><UserCircle aria-hidden="true" />Account settings</button>
-      {hasDrafts && <button onClick={() => { setOpen(false); onNavigate(draftsRoute); }}><Note aria-hidden="true" />Drafts ({drafts.drafts.length})</button>}
-      <button disabled={!onSignOut || signingOut} aria-busy={signingOut || undefined} onClick={() => { if (!onSignOut) return; setSigningOut(true); onSignOut(); }}><SignOut aria-hidden="true" />{signingOut ? 'Signing out…' : 'Sign out'}</button>
+      <button><UserCircle aria-hidden="true" />{t('shell.user_menu.account_settings')}</button>
+      {hasDrafts && <button onClick={() => { setOpen(false); onNavigate(draftsRoute); }}><Note aria-hidden="true" />{t('shell.user_menu.drafts', {count: drafts.drafts.length})}</button>}
+      <button disabled={!onSignOut || signingOut} aria-busy={signingOut || undefined} onClick={() => { if (!onSignOut) return; setSigningOut(true); onSignOut(); }}><SignOut aria-hidden="true" />{signingOut ? t('shell.user_menu.signing_out') : t('shell.user_menu.sign_out')}</button>
     </div>}
   </div>;
 }
 
 function ShellState({model, onRetry}: Pick<AppShellProps, 'model' | 'onRetry'>) {
-  if (model.status === 'loading') return <section className="shell-state" aria-label="Loading workspace features"><Skeleton label="Loading workspace features" lines={3} /><Skeleton label="Loading feature navigation" lines={2} /></section>;
-  if (model.status === 'empty') return <EmptyState title="No features enabled" description={model.message ?? 'This workspace does not have any features enabled yet.'} />;
-  if (model.status === 'denied') return <div className="shell-state"><Alert variant="warning" title="Workspace access is limited">{model.message}</Alert><p>Ask a workspace administrator to review your role. Unavailable features and routes are not shown.</p></div>;
-  if (model.status === 'error') return <div className="shell-state"><Alert variant="danger" title="Feature navigation is unavailable">{model.message}</Alert><Button variant="secondary" onClick={onRetry}>Try again</Button></div>;
+  const t = useT();
+  const message = model.message ? t(shellMessageIds[model.message]) : undefined;
+  if (model.status === 'loading') return <section className="shell-state" aria-label={t('shell.state.loading_features')}><Skeleton label={t('shell.state.loading_features')} lines={3} /><Skeleton label={t('shell.state.loading_navigation')} lines={2} /></section>;
+  if (model.status === 'empty') return <EmptyState title={t('shell.home.no_features.title')} description={message ?? t('shell.state.empty')} />;
+  if (model.status === 'denied') return <div className="shell-state"><Alert variant="warning" title={t('shell.state.denied_title')}>{message}</Alert><p>{t('shell.state.denied_help')}</p></div>;
+  if (model.status === 'error') return <div className="shell-state"><Alert variant="danger" title={t('shell.state.error_title')}>{message}</Alert><Button variant="secondary" onClick={onRetry}>{t('common.try_again')}</Button></div>;
   return null;
 }
 
+function SettingsLink({route, title, description, onNavigate}: {route: string; title: string; description: string; onNavigate: (route: string) => void}) {
+  return <li><a href={route} onClick={event => { event.preventDefault(); onNavigate(route); }}><strong>{title}</strong><span>{description}</span></a></li>;
+}
+
 function SettingsHome({onNavigate, headingRef, canManageObjects}: Pick<AppShellProps, 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>; canManageObjects: boolean}) {
+  const t = useT();
   return <div className="content-canvas">
-    <header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 ref={headingRef} tabIndex={-1}>Settings</h1></div></header>
+    <header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{t('settings.title')}</h1></div></header>
     <ul className="settings-links">
-      <li><a href={objectManagerRoute} onClick={event => { event.preventDefault(); onNavigate(objectManagerRoute); }}><strong>Object Manager</strong><span>Objects, fields, record access and access by role</span></a></li>
-      <li><a href={membersRoute} onClick={event => { event.preventDefault(); onNavigate(membersRoute); }}><strong>Members</strong><span>Who reports to whom, for record access</span></a></li>
-      <li><a href={devicesRoute} onClick={event => { event.preventDefault(); onNavigate(devicesRoute); }}><strong>Devices</strong><span>Phones and computers signed in with the app, and revoking them</span></a></li>
-      <li><a href={queryRoute} onClick={event => { event.preventDefault(); onNavigate(queryRoute); }}><strong>Query</strong><span>Query records of any object with the query language</span></a></li>
-      {canManageObjects && <li><a href={draftSettingsRoute} onClick={event => { event.preventDefault(); onNavigate(draftSettingsRoute); }}><strong>Record drafts</strong><span>How long members’ unsaved record changes are kept</span></a></li>}
+      <SettingsLink route={objectManagerRoute} title={t('settings.object_manager.title')} description={t('settings.object_manager.description')} onNavigate={onNavigate} />
+      <SettingsLink route={membersRoute} title={t('settings.members.title')} description={t('settings.members.description')} onNavigate={onNavigate} />
+      <SettingsLink route={devicesRoute} title={t('settings.devices.title')} description={t('settings.devices.description')} onNavigate={onNavigate} />
+      <SettingsLink route={queryRoute} title={t('settings.query.title')} description={t('settings.query.description')} onNavigate={onNavigate} />
+      {canManageObjects && <SettingsLink route={draftSettingsRoute} title={t('settings.record_drafts.title')} description={t('settings.record_drafts.description')} onNavigate={onNavigate} />}
+      <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t('settings.language.description')} onNavigate={onNavigate} />
     </ul>
   </div>;
 }
 
 function PageContent({route, search = '', model, onNavigate, contactsClient, usersClient, devicesClient, objectsClient}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'objectsClient'>) {
+  const t = useT();
   const callerPermissions = useMemo(() => new Set(model.permissions), [model.permissions]);
   // The client is recreated only when the workspace or a forced write state
   // changes; other query values must not discard its caches.
@@ -275,18 +300,19 @@ function PageContent({route, search = '', model, onNavigate, contactsClient, use
   const detailPersonName = detailPersonId ? detailPersonId.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') : '';
   const organisationName = (editOrganisationId ?? detailOrganisationId)?.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') ?? '';
   const draftId = new URLSearchParams(search).get('draft') ?? undefined;
-  const title = isHome ? 'Workspace overview' : userId ? 'User' : route === draftsRoute ? 'Drafts' : route === draftSettingsRoute ? 'Record drafts' : route === '/settings' ? 'Settings' : route === objectManagerRoute || managedObject ? 'Object Manager' : route === membersRoute ? 'Members' : route === devicesRoute ? 'Devices' : route === queryRoute ? 'Query' : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? 'Reports' : route === searchRoute ? 'Search' : objectApiName ? (activeContribution?.label ?? 'Records') : route === '/contacts/people/new' ? 'Add person' : route === '/contacts/organisations/new' ? 'Add organisation' : editPersonId ? `Edit ${editPersonName}` : detailPersonId ? detailPersonName : editOrganisationId ? `Edit ${organisationName}` : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? 'Organisations' : activeContribution?.label ?? 'Page unavailable';
-  const subtitle = activeContribution ? `Manage ${activeContribution.label.toLowerCase()} across this workspace.` : 'This route is not available in the current workspace.';
+  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
+  const subtitle = activeContribution ? t.rich('shell.page.manage_feature', {feature: quote(activeContribution.label)}) : t('shell.page.route_unavailable_here');
   const headingRef = useRef<HTMLHeadingElement>(null);
   const hasMounted = useRef(false);
 
   useEffect(() => {
-    document.title = `${title} - Limiara`;
+    document.title = t('shell.document_title', {page: title});
     if (hasMounted.current) headingRef.current?.focus({preventScroll: true});
     hasMounted.current = true;
-  }, [title, model.activeWorkspaceId]);
+  }, [title, model.activeWorkspaceId, t]);
 
   if (route === '/settings') return <SettingsHome onNavigate={onNavigate} headingRef={headingRef} canManageObjects={callerPermissions.has('objects.manage')} />;
+  if (route === languageSettingsRoute) return <LanguageSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === draftSettingsRoute) return <DraftSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;
   if (route === membersRoute) return <MembersPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
@@ -299,26 +325,26 @@ function PageContent({route, search = '', model, onNavigate, contactsClient, use
   if (objectApiName && objectRecordId === 'new') return <NewRecordPage key={`${objectApiName}/${draftId ?? ''}`} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} draftId={draftId} />;
   if (objectApiName && objectRecordId) return <ObjectRecordPage key={`${objectApiName}/${objectRecordId}/${draftId ?? ''}`} client={resolvedObjects} apiName={objectApiName} recordId={objectRecordId} onNavigate={onNavigate} headingRef={headingRef} draftId={draftId} />;
   if (objectApiName) return <ObjectHome key={objectApiName} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} />;
-  if (userId) return <UserRecordPage key={userId} userId={decodeRouteSegment(userId)} client={resolvedUsers} headingRef={headingRef} onNavigate={onNavigate} onTitle={name => { document.title = `${name} - Limiara`; }} />;
+  if (userId) return <UserRecordPage key={userId} userId={decodeRouteSegment(userId)} client={resolvedUsers} headingRef={headingRef} onNavigate={onNavigate} onTitle={name => { document.title = t('shell.document_title', {page: name}); }} />;
   if (route === '/contacts/people/new' && contactsActive) return <PersonForm client={resolvedClient} onNavigate={onNavigate} permissions={callerPermissions} />;
   if (editPersonId && contactsActive) return <PersonForm key={editPersonId} client={resolvedClient} personId={editPersonId} onNavigate={onNavigate} permissions={callerPermissions} />;
   if (detailPersonId && contactsActive) return <PersonDetail key={detailPersonId} client={resolvedClient} personId={detailPersonId} workspaceId={model.activeWorkspaceId} onNavigate={onNavigate} permissions={callerPermissions} forcedState={forcedDetailState} />;
   if ((route === '/contacts/organisations/new' || editOrganisationId) && contactsActive) {
-    if (!callerPermissions.has('contacts.organisations.write')) return <div className="content-canvas"><Alert variant="warning" title="Route unavailable">You do not have permission to create or edit organisations.</Alert></div>;
-    return <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">Contacts / Organisations</p><h1 tabIndex={-1}>{title}</h1></div></header><Alert variant="info" title="Organisation form route ready">The create and edit form will bind to this route when the organisation form metadata is delivered.</Alert><Button variant="secondary" onClick={() => onNavigate('/contacts/organisations')}>Back to organisations</Button></div>;
+    if (!callerPermissions.has('contacts.organisations.write')) return <div className="content-canvas"><Alert variant="warning" title={t('shell.page.route_unavailable')}>{t('shell.organisations.no_write')}</Alert></div>;
+    return <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.organisations.breadcrumb')}</p><h1 tabIndex={-1}>{title}</h1></div></header><Alert variant="info" title={t('shell.organisations.form_ready_title')}>{t('shell.organisations.form_ready')}</Alert><Button variant="secondary" onClick={() => onNavigate('/contacts/organisations')}>{t('shell.organisations.back')}</Button></div>;
   }
   if (detailOrganisationId && contactsActive) return <OrganisationDetail key={detailOrganisationId} organisationId={detailOrganisationId} workspaceId={model.activeWorkspaceId} onNavigate={onNavigate} callerPermissions={callerPermissions} />;
   if (route === '/contacts/organisations' && contactsActive) return <OrganisationDirectory search={search} onNavigate={onNavigate} callerPermissions={callerPermissions} />;
   if (route === '/contacts' && contactsActive) return <PeopleDirectory route={route} search={search} client={resolvedClient} onNavigate={onNavigate} permissions={callerPermissions} forcedState={forcedPeopleState} />;
 
   if (isHome) return <WorkspaceHome model={model} onNavigate={onNavigate} headingRef={headingRef} />;
-  if (!activeContribution) return <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 ref={headingRef} tabIndex={-1}>{title}</h1><p>{subtitle}</p></div></header><Alert variant="warning" title="Route unavailable">This feature is disabled or you do not have permission to open it.</Alert></div>;
+  if (!activeContribution) return <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{title}</h1><p>{subtitle}</p></div></header><Alert variant="warning" title={t('shell.page.route_unavailable')}>{t('shell.page.feature_unavailable')}</Alert></div>;
 
   return <div className="content-canvas">
     <header className="page-header">
-      <div><p className="page-header__breadcrumb">Features / {activeContribution.label}</p><h1 ref={headingRef} tabIndex={-1}>{title}</h1><p>{subtitle}</p></div>
+      <div><p className="page-header__breadcrumb">{t.rich('shell.breadcrumb.feature', {feature: quote(activeContribution.label)})}</p><h1 ref={headingRef} tabIndex={-1}>{title}</h1><p>{subtitle}</p></div>
     </header>
-    <section className="module-ready" aria-labelledby="module-ready-heading"><div className="module-ready__icon"><ObjectGlyph icon={activeContribution.icon} /></div><div><p className="app-eyebrow">Feature enabled</p><h2 id="module-ready-heading">{activeContribution.label} is ready</h2><p>The application shell has loaded this destination from the feature's contribution. Lists and records will appear here without changing the surrounding workspace context.</p></div></section>
+    <section className="module-ready" aria-labelledby="module-ready-heading"><div className="module-ready__icon"><ObjectGlyph icon={activeContribution.icon} /></div><div><p className="app-eyebrow">{t('shell.feature.enabled')}</p><h2 id="module-ready-heading">{t.rich('shell.feature.ready', {feature: quote(activeContribution.label)})}</h2><p>{t('shell.feature.ready_detail')}</p></div></section>
   </div>;
 }
 
@@ -331,6 +357,7 @@ function decodeRouteSegment(segment: string): string {
 }
 
 export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, objectsClient, onSignOut, draftRuntime}: AppShellProps) {
+  const t = useT();
   // A workspace with no navigation yet still opens its pages, and their
   // forms keep drafts as in a ready one.
   const pagesOpen = model.status === 'ready' || (model.status === 'empty' && model.activeWorkspaceId !== '');
@@ -380,29 +407,29 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   }, [model.activeWorkspaceId, model.status]);
 
   const navigate = (nextRoute: string) => { setDrawerOpen(false); onNavigate(nextRoute); };
-  const shellLabel = useMemo(() => `${activeWorkspace?.name ?? 'Limiara'} application`, [activeWorkspace]);
+  const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
 
   return <DraftsContext.Provider value={drafts}><div className="shell" aria-label={shellLabel}>
-    <a className="skip-link" href="#main-content">Skip to main content</a>
+    <a className="skip-link" href="#main-content">{t('shell.skip_to_main')}</a>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
 
     <aside className="shell-rail">
-      <a className="brand" href="/" aria-label="Limiara home" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>Limiara</span></a>
+      <a className="brand" href="/" aria-label={t('shell.brand_home')} onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a>
       <ShellNavigation model={model} route={route} onNavigate={navigate} />
     </aside>
 
     <header className="shell-topbar">
-      <button ref={menuButtonRef} className="mobile-menu-button" aria-label="Open navigation" aria-expanded={drawerOpen} aria-controls="mobile-navigation" onClick={() => setDrawerOpen(true)}><List aria-hidden="true" /></button>
+      <button ref={menuButtonRef} className="mobile-menu-button" aria-label={t('shell.nav.open')} aria-expanded={drawerOpen} aria-controls="mobile-navigation" onClick={() => setDrawerOpen(true)}><List aria-hidden="true" /></button>
       <WorkspaceControl model={model} onWorkspaceChange={onWorkspaceChange} />
-      {model.status === 'ready' ? <GlobalSearch key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} /> : <label className="global-search"><MagnifyingGlass aria-hidden="true" /><span className="sr-only">Search Limiara</span><input type="search" placeholder="Search Limiara" disabled /><kbd>⌘ K</kbd></label>}
-      <div className="topbar-actions">{model.status === 'ready' && <GlobalNew key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} />}<IconButton label="Help" variant="quiet" icon={<Question aria-hidden="true" />} /><UserMenu model={model} onNavigate={navigate} onSignOut={onSignOut} /></div>
+      {model.status === 'ready' ? <GlobalSearch key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} /> : <label className="global-search"><MagnifyingGlass aria-hidden="true" /><span className="sr-only">{t('search.label')}</span><input type="search" placeholder={t('search.label')} disabled /><kbd>{t('search.shortcut')}</kbd></label>}
+      <div className="topbar-actions">{model.status === 'ready' && <GlobalNew key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} />}<IconButton label={t('shell.help')} variant="quiet" icon={<Question aria-hidden="true" />} /><UserMenu model={model} onNavigate={navigate} onSignOut={onSignOut} /></div>
     </header>
 
-    {drawerOpen && <div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" aria-label="Close navigation" onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /><div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label="Navigation menu"><div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>Limiara</span></a><IconButton label="Close navigation" variant="quiet" icon={<X aria-hidden="true" />} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /></div><WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} /><ShellNavigation mobile model={model} route={route} onNavigate={navigate} /></div></div>}
+    {drawerOpen && <div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" aria-label={t('shell.nav.close')} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /><div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label={t('shell.nav.menu')}><div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a><IconButton label={t('shell.nav.close')} variant="quiet" icon={<X aria-hidden="true" />} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /></div><WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} /><ShellNavigation mobile model={model} route={route} onNavigate={navigate} /></div></div>}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} objectsClient={objectsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">Workspace</p><h1 tabIndex={-1}>{model.status === 'loading' ? 'Loading workspace' : 'Workspace features'}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} objectsClient={objectsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
   </div></DraftsContext.Provider>;
 }

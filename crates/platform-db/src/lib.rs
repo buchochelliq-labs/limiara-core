@@ -11,14 +11,16 @@ use ui_metadata::{
 };
 use uuid::Uuid;
 
+mod device_energy;
 mod devices;
 mod draft_keys;
 pub mod preflight;
+pub use device_energy::*;
 pub use devices::*;
 pub use draft_keys::*;
 
 /// Latest core migration required before runtime services can report ready.
-pub const CORE_MIGRATION_SENTINEL: &str = "0059_plugin_capability_grants.sql";
+pub const CORE_MIGRATION_SENTINEL: &str = "0060_device_energy.sql";
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error(transparent)]

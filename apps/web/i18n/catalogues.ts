@@ -1,0 +1,433 @@
+/**
+ * The shell's message catalogues (ADR 0042 §3, §8): loading, the fallback
+ * chain, content hashes, the CI checks and compilation through the
+ * FormatJS command-line tool. Runs in Node only, in the Vite build and in
+ * the tests; nothing here reaches the browser bundle.
+ */
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {parse, TYPE, type MessageFormatElement} from '@formatjs/icu-messageformat-parser';
+
+export const LOCALES_DIR = fileURLToPath(new URL('../src/locales/', import.meta.url));
+
+/** A catalogue file: stable, namespaced ids to ICU MessageFormat messages. */
+export type Catalogue = Record<string, string>;
+
+export type CatalogueEntry = {
+  /** The catalogue it falls back to; the source has none. */
+  parent: string | null;
+  /** Holds only the messages that differ from its parent (`pt-PT` over `pt`). */
+  overridesOnly?: boolean;
+};
+
+export type ReviewRecord = {
+  /**
+   * Who reviewed the catalogue: `independent agent review`, or a handle
+   * that `.github/CODEOWNERS` names for the catalogues. A value starting
+   * with `pending` records a review still to come.
+   */
+  reviewer: string;
+  /** The hash of what the reviewer reviewed (`contentHash`): every message with its English source. */
+  contentHash: string;
+  /** The second reviewer of the critical messages (§8): a CODEOWNERS handle, or `pending …`. */
+  criticalReviewer: string;
+  /** The hash of what the critical reviewer reviewed (`criticalHash`): the critical list, and each critical message with its source. */
+  criticalHash: string;
+};
+
+export type CatalogueManifest = {
+  source: string;
+  catalogues: Record<string, CatalogueEntry>;
+  /** The languages a member can choose in Settings → Language, in order. */
+  selectable: string[];
+  /** Ids of security-critical messages (§8): confirmations, destructive verbs, grants, sign-in, wipe, reveal. */
+  critical: string[];
+  reviews: Record<string, ReviewRecord>;
+};
+
+/** Pseudo-locales for development and test builds only (§8), with the FormatJS transform each uses. */
+export const PSEUDO_LOCALES = {'en-XA': 'en-XA', 'ar-XB': 'en-XB'} as const;
+export type PseudoLocale = keyof typeof PSEUDO_LOCALES;
+
+/** A review that has not happened yet; such a catalogue is not offered in release builds. */
+export const PENDING_REVIEW = /^pending\b/i;
+
+/**
+ * The keys an object in a JSON text repeats. `JSON.parse` keeps the last
+ * of them silently, so a second copy of a message could hide the reviewed
+ * one; the catalogues refuse them instead.
+ */
+export function duplicateKeys(text: string): string[] {
+  const found: string[] = [];
+  const objects: (Set<string> | null)[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (character === '"') {
+      let end = index + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      let next = end + 1;
+      while (/\s/.test(text[next] ?? '')) next += 1;
+      const object = objects[objects.length - 1];
+      if (text[next] === ':' && object) {
+        const key = JSON.parse(text.slice(index, end + 1)) as string;
+        if (object.has(key)) found.push(key);
+        object.add(key);
+      }
+      index = end;
+    } else if (character === '{') objects.push(new Set());
+    else if (character === '[') objects.push(null);
+    else if (character === '}' || character === ']') objects.pop();
+  }
+  return found;
+}
+
+/** Reads a JSON file, refusing repeated keys. */
+export function readJson(path: string): unknown {
+  const text = readFileSync(path, 'utf8');
+  const value: unknown = JSON.parse(text);
+  const repeated = duplicateKeys(text);
+  if (repeated.length) throw new Error(`${path} repeats ${repeated.map(key => JSON.stringify(key)).join(', ')}`);
+  return value;
+}
+
+export function readManifest(dir = LOCALES_DIR): CatalogueManifest {
+  return readJson(join(dir, 'catalogues.json')) as CatalogueManifest;
+}
+
+export function readCatalogue(tag: string, dir = LOCALES_DIR): Catalogue {
+  const value: unknown = readJson(join(dir, `${tag}.json`));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${tag}.json is not an object of messages`);
+  for (const [id, message] of Object.entries(value)) {
+    if (typeof message !== 'string') throw new Error(`${tag}.json: ${id} is not a string`);
+  }
+  return value as Catalogue;
+}
+
+export function readCatalogues(manifest = readManifest(), dir = LOCALES_DIR): Record<string, Catalogue> {
+  return Object.fromEntries(Object.keys(manifest.catalogues).map(tag => [tag, readCatalogue(tag, dir)]));
+}
+
+/** The chain a catalogue falls back along, itself first, ending at the source. */
+export function chainOf(tag: string, manifest: CatalogueManifest): string[] {
+  const chain: string[] = [];
+  let current: string | null = tag;
+  while (current) {
+    if (chain.includes(current)) throw new Error(`catalogues.json: the fallback chain of ${tag} loops`);
+    const entry: CatalogueEntry | undefined = manifest.catalogues[current];
+    if (!entry) throw new Error(`catalogues.json: ${current} is not a catalogue`);
+    chain.push(current);
+    current = entry.parent;
+  }
+  return chain;
+}
+
+/**
+ * A language's catalogue merged along its chain, without the source: what
+ * its chunk carries. Missing ids fall back to the source at run time.
+ */
+export function mergedWithoutSource(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>): Catalogue {
+  const chain = chainOf(tag, manifest).filter(item => item !== manifest.source).reverse();
+  return Object.assign({}, ...chain.map(item => catalogues[item] ?? {})) as Catalogue;
+}
+
+/** The full catalogue a language shows: the source, then each catalogue down its chain. */
+export function merged(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>): Catalogue {
+  return {...catalogues[manifest.source], ...mergedWithoutSource(tag, manifest, catalogues)};
+}
+
+// ---------------------------------------------------------------------------
+// Reviews (ADR 0042 §8).
+
+/** Accepted as a catalogue's reviewer besides a CODEOWNERS handle: the independent agent reviewer of §8. */
+export const INDEPENDENT_AGENT_REVIEW = 'independent agent review';
+
+/** Where the repository's CODEOWNERS file is, and the path in it that owns the catalogues. */
+export const CODEOWNERS_PATH = fileURLToPath(new URL('../../../.github/CODEOWNERS', import.meta.url));
+const CATALOGUES_PATH = 'apps/web/src/locales/';
+
+/** The handles CODEOWNERS names for the catalogues; none when the file or the line is missing. */
+export function readCodeOwners(path = CODEOWNERS_PATH): string[] {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return [];
+  }
+  const owners: string[] = [];
+  for (const line of text.split('\n')) {
+    const [pattern, ...handles] = line.replace(/#.*/, '').trim().split(/\s+/);
+    if (pattern && pattern.replace(/^\//, '') === CATALOGUES_PATH) owners.push(...handles.filter(handle => /^@[\w.-]+(\/[\w.-]+)?$/.test(handle)));
+  }
+  return owners;
+}
+
+/** Whether a review record names an accepted reviewer: the independent agent review, or a catalogue owner. */
+export function reviewerAccepted(reviewer: string, owners: readonly string[]): boolean {
+  return reviewer === INDEPENDENT_AGENT_REVIEW || owners.includes(reviewer);
+}
+
+/** The critical reviewer must be a catalogue owner from CODEOWNERS (§8). */
+export function criticalReviewerAccepted(reviewer: string, owners: readonly string[]): boolean {
+  return owners.includes(reviewer);
+}
+
+/**
+ * Each message a language shows, with its English source: `[id, source,
+ * shown]` for every source id, ids sorted. A regional catalogue shows its
+ * merged result (`pt-PT` over `pt` over `en`), so a change to the source
+ * or to any catalogue on the chain changes what was reviewed.
+ */
+export function reviewedPairs(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, ids?: readonly string[]): [string, string, string][] {
+  const source = catalogues[manifest.source] ?? {};
+  const shown = merged(tag, manifest, catalogues);
+  const wanted = ids ? new Set(ids) : null;
+  return Object.keys(source).filter(id => !wanted || wanted.has(id)).sort().map(id => [id, source[id] ?? '', shown[id] ?? '']);
+}
+
+function hashOf(value: unknown): string {
+  return `sha256-${createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex')}`;
+}
+
+/** The content hash a review is bound to: SHA-256 over `reviewedPairs`, as JSON. */
+export function contentHash(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>): string {
+  return hashOf({language: tag, messages: reviewedPairs(tag, manifest, catalogues)});
+}
+
+/**
+ * The hash a critical review is bound to: the critical list itself, so
+ * removing an id from it is a change, and each critical message with its
+ * source.
+ */
+export function criticalHash(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>): string {
+  const critical = [...new Set(manifest.critical)].sort();
+  return hashOf({language: tag, critical, messages: reviewedPairs(tag, manifest, catalogues, critical)});
+}
+
+/**
+ * Whether a catalogue's review covers it as built: an accepted reviewer at
+ * the current content hash, and a CODEOWNERS reviewer of its critical
+ * messages at the current critical hash. A language is offered in release
+ * builds only when every catalogue on its chain is covered.
+ */
+export function reviewCovers(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): boolean {
+  if (tag === manifest.source) return true;
+  const review = manifest.reviews[tag];
+  if (!review || !catalogues[tag]) return false;
+  return reviewerAccepted(review.reviewer, owners)
+    && review.contentHash === contentHash(tag, manifest, catalogues)
+    && criticalReviewerAccepted(review.criticalReviewer, owners)
+    && review.criticalHash === criticalHash(tag, manifest, catalogues);
+}
+
+export function languageReviewed(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): boolean {
+  return chainOf(tag, manifest).every(item => reviewCovers(item, manifest, catalogues, owners));
+}
+
+/** What a build offers, as the catalogue plugin records it in `i18n-offered.json`. */
+export type OfferedLanguages = {development: boolean; languages: string[]; pseudoLocales: string[]; selectable: string[]};
+
+/** Why a release build may not ship with what it offers: a development build, a pseudo-locale, or a language not reviewed as built. */
+export function releaseProblems(offered: OfferedLanguages, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): string[] {
+  const problems: string[] = [];
+  if (offered.development) problems.push('the catalogues were built for development');
+  for (const tag of offered.pseudoLocales) problems.push(`the build offers the pseudo-locale ${tag}`);
+  for (const tag of new Set([...offered.languages, ...offered.selectable])) {
+    if (tag in PSEUDO_LOCALES) problems.push(`the build offers the pseudo-locale ${tag}`);
+    else if (!manifest.catalogues[tag]) problems.push(`the build offers ${tag}, which is not a catalogue`);
+    else if (!languageReviewed(tag, manifest, catalogues, owners)) problems.push(`the build offers ${tag}, which is not reviewed as built`);
+  }
+  return problems;
+}
+
+// ---------------------------------------------------------------------------
+// Checks (ADR 0042 §3, §4 "Text", §8). Each returns problems as sentences.
+
+/** Controls, format characters (bidirectional controls, zero-width characters, the byte order mark), private use and unassigned. */
+const FORBIDDEN_CHARACTER = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}]/u;
+
+export function textProblems(tag: string, id: string, message: string): string[] {
+  const problems: string[] = [];
+  if (message.normalize('NFC') !== message) problems.push(`${tag}: ${id} is not in Unicode normalisation form NFC`);
+  const forbidden = message.match(FORBIDDEN_CHARACTER);
+  if (forbidden) problems.push(`${tag}: ${id} contains U+${forbidden[0].codePointAt(0)?.toString(16).toUpperCase().padStart(4, '0')}, a control, format, private-use or unassigned character`);
+  if (message !== message.trim()) problems.push(`${tag}: ${id} has leading or trailing whitespace`);
+  if (message.length === 0) problems.push(`${tag}: ${id} is empty`);
+  return problems;
+}
+
+/**
+ * What a message takes from its caller: each argument with its kind, each
+ * tag, and each select's closed set of values. Plural categories differ by
+ * language (CLDR), so they are not compared.
+ */
+export function signature(elements: MessageFormatElement[]): string[] {
+  const found = new Set<string>();
+  const walk = (items: MessageFormatElement[]) => {
+    for (const element of items) {
+      switch (element.type) {
+        case TYPE.argument: found.add(`{${element.value}}`); break;
+        case TYPE.number: found.add(`{${element.value}, number}`); break;
+        case TYPE.date: found.add(`{${element.value}, date}`); break;
+        case TYPE.time: found.add(`{${element.value}, time}`); break;
+        case TYPE.plural:
+          found.add(`{${element.value}, ${element.pluralType === 'ordinal' ? 'selectordinal' : 'plural'}}`);
+          for (const option of Object.values(element.options)) walk(option.value);
+          break;
+        case TYPE.select:
+          found.add(`{${element.value}, select, ${Object.keys(element.options).sort().join('|')}}`);
+          for (const option of Object.values(element.options)) walk(option.value);
+          break;
+        case TYPE.tag:
+          found.add(`<${element.value}>`);
+          walk(element.children);
+          break;
+        default: break;
+      }
+    }
+  };
+  walk(elements);
+  return [...found].sort();
+}
+
+export function parseMessage(message: string): MessageFormatElement[] {
+  return parse(message, {requiresOtherClause: true});
+}
+
+const SHA256 = /^sha256-[0-9a-f]{64}$/;
+
+/**
+ * The characters a language's messages may use (§4 "Text"): its script,
+ * digits, spaces and common punctuation, including ICU's syntax. Anything
+ * else, such as a look-alike letter from another script, fails the check.
+ * Pseudo-locales are made at build time and are not checked.
+ */
+const LATIN = /^[\p{Script=Latin}0-9 \u00A0\u202F.,;:!?…'’‘"“”«»()[\]{}<>/\\\-–—·•#%&*+=@_|~^$€£→←⌘]*$/u;
+export const SCRIPT_ALLOWLIST: Record<string, RegExp> = {en: LATIN, pt: LATIN};
+
+function scriptOf(tag: string): RegExp | undefined {
+  const language = tag.split('-')[0] ?? tag;
+  return Object.prototype.hasOwnProperty.call(SCRIPT_ALLOWLIST, language) ? SCRIPT_ALLOWLIST[language] : undefined;
+}
+
+function scriptProblems(tag: string, id: string, message: string, script: RegExp): string[] {
+  if (script.test(message)) return [];
+  const outside = [...message].find(character => !script.test(character)) ?? '';
+  return [`${tag}: ${id} uses U+${outside.codePointAt(0)?.toString(16).toUpperCase().padStart(4, '0')}, outside the language's script allowlist`];
+}
+
+/** How much longer than its source a message may be: generous, and tighter for critical messages. */
+export const LENGTH_CAP = {ratio: 2.5, slack: 10, criticalRatio: 2, criticalSlack: 10} as const;
+
+function lengthProblems(tag: string, id: string, message: string, source: string, critical: boolean): string[] {
+  const ratio = critical ? LENGTH_CAP.criticalRatio : LENGTH_CAP.ratio;
+  const slack = critical ? LENGTH_CAP.criticalSlack : LENGTH_CAP.slack;
+  const limit = Math.floor(source.length * ratio + slack);
+  return message.length > limit ? [`${tag}: ${id} is ${message.length} characters, more than ${ratio} times its source plus ${slack} (${limit})`] : [];
+}
+
+/**
+ * Every check CI runs on the catalogues:
+ * - each full catalogue has exactly the source's ids, and an overrides-only
+ *   catalogue no id the source lacks;
+ * - every message parses as ICU MessageFormat, with the same arguments,
+ *   tags and select values as the source;
+ * - every message is NFC text without Cc, Cf, Co or Cn characters;
+ * - every message keeps to its language's script allowlist, and is at most
+ *   `LENGTH_CAP` longer than its source;
+ * - every critical id exists once, and every non-source catalogue has a
+ *   review record with accepted (or pending) reviewers and well-formed
+ *   hashes.
+ */
+export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): string[] {
+  const problems: string[] = [];
+  const source = catalogues[manifest.source];
+  if (!source) return [`the source catalogue ${manifest.source} is missing`];
+  const critical = new Set(manifest.critical);
+  const sourceScript = scriptOf(manifest.source);
+  if (!sourceScript) problems.push(`${manifest.source}: no script allowlist for this language`);
+  const sourceSignatures = new Map<string, string>();
+  for (const [id, message] of Object.entries(source)) {
+    if (!/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/.test(id)) problems.push(`${manifest.source}: ${id} is not a stable, namespaced id (lower-case words joined by dots)`);
+    problems.push(...textProblems(manifest.source, id, message));
+    if (sourceScript) problems.push(...scriptProblems(manifest.source, id, message, sourceScript));
+    try {
+      sourceSignatures.set(id, signature(parseMessage(message)).join(' '));
+    } catch (error) {
+      problems.push(`${manifest.source}: ${id} does not parse as ICU MessageFormat (${(error as Error).message})`);
+    }
+  }
+  for (const [tag, entry] of Object.entries(manifest.catalogues)) {
+    if (tag === manifest.source) continue;
+    const catalogue = catalogues[tag];
+    if (!catalogue) { problems.push(`${tag}: the catalogue file is missing`); continue; }
+    for (const id of Object.keys(catalogue)) if (!(id in source)) problems.push(`${tag}: ${id} is not in the source catalogue`);
+    if (!entry.overridesOnly) for (const id of Object.keys(source)) if (!(id in catalogue)) problems.push(`${tag}: ${id} is missing`);
+    const script = scriptOf(tag);
+    if (!script) problems.push(`${tag}: no script allowlist for this language`);
+    for (const [id, message] of Object.entries(catalogue)) {
+      problems.push(...textProblems(tag, id, message));
+      if (script) problems.push(...scriptProblems(tag, id, message, script));
+      const original = source[id];
+      if (original !== undefined) problems.push(...lengthProblems(tag, id, message, original, critical.has(id)));
+      let translated: string;
+      try {
+        translated = signature(parseMessage(message)).join(' ');
+      } catch (error) {
+        problems.push(`${tag}: ${id} does not parse as ICU MessageFormat (${(error as Error).message})`);
+        continue;
+      }
+      const expected = sourceSignatures.get(id);
+      if (expected !== undefined && expected !== translated) problems.push(`${tag}: ${id} takes [${translated}] but the source takes [${expected}]`);
+    }
+    const review = manifest.reviews[tag];
+    if (!review) problems.push(`${tag}: no review record`);
+    else {
+      if (typeof review.reviewer !== 'string' || !(PENDING_REVIEW.test(review.reviewer) || reviewerAccepted(review.reviewer, owners))) {
+        problems.push(`${tag}: the reviewer ${JSON.stringify(review.reviewer)} is not "${INDEPENDENT_AGENT_REVIEW}", a CODEOWNERS handle for the catalogues, or pending`);
+      }
+      if (typeof review.criticalReviewer !== 'string' || !(PENDING_REVIEW.test(review.criticalReviewer) || criticalReviewerAccepted(review.criticalReviewer, owners))) {
+        problems.push(`${tag}: the critical reviewer ${JSON.stringify(review.criticalReviewer)} is not a CODEOWNERS handle for the catalogues, or pending`);
+      }
+      if (!SHA256.test(review.contentHash)) problems.push(`${tag}: the review record's content hash is not a SHA-256 hash`);
+      if (!SHA256.test(review.criticalHash)) problems.push(`${tag}: the review record's critical hash is not a SHA-256 hash`);
+    }
+  }
+  for (const id of manifest.critical) if (!(id in source)) problems.push(`critical: ${id} is not in the source catalogue`);
+  if (new Set(manifest.critical).size !== manifest.critical.length) problems.push('critical: an id is listed twice');
+  for (const tag of manifest.selectable) if (!manifest.catalogues[tag]) problems.push(`selectable: ${tag} is not a catalogue`);
+  return problems;
+}
+
+// ---------------------------------------------------------------------------
+// Compilation, through the FormatJS command-line tool (`formatjs compile --ast`).
+
+const require = createRequire(import.meta.url);
+
+function formatjsCli(): string {
+  return join(dirname(require.resolve('@formatjs/cli/package.json')), 'bin', 'formatjs');
+}
+
+/**
+ * Compiles messages to the abstract syntax tree react-intl formats from,
+ * so the bundle needs no message parser. With a pseudo-locale, the tool
+ * rewrites the English messages: `en-XA` accents and lengthens them,
+ * bracketed; `en-XB` (served as `ar-XB`) mirrors them right to left.
+ */
+export function compileMessages(catalogue: Catalogue, pseudo?: (typeof PSEUDO_LOCALES)[PseudoLocale]): Record<string, MessageFormatElement[]> {
+  if (Object.keys(catalogue).length === 0) return {};
+  const dir = mkdtempSync(join(tmpdir(), 'limiara-locales-'));
+  try {
+    const input = join(dir, 'messages.json');
+    writeFileSync(input, JSON.stringify(catalogue));
+    const args = [formatjsCli(), 'compile', input, '--format', 'simple', '--ast', ...(pseudo ? ['--pseudo-locale', pseudo] : [])];
+    const output = execFileSync(process.execPath, args, {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024});
+    return JSON.parse(output) as Record<string, MessageFormatElement[]>;
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+}

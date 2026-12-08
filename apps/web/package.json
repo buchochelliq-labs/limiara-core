@@ -5,19 +5,24 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "tsc -b && vite build",
-    "typecheck": "tsc --noEmit",
+    "build": "tsc -b && tsc --noEmit -p tsconfig.node.json && vite build && node --disable-warning=ExperimentalWarning scripts/check-release-catalogues.mjs",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run --passWithNoTests",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
+    "i18n:hashes": "node --disable-warning=ExperimentalWarning scripts/catalogue-hashes.mjs"
   },
   "dependencies": {
     "@phosphor-icons/react": "2.1.10",
     "@tanstack/react-query": "5.101.2",
     "@tanstack/react-router": "1.170.18",
     "react": "19.2.7",
-    "react-dom": "19.2.7"
+    "react-dom": "19.2.7",
+    "react-intl": "12.2.0"
   },
   "devDependencies": {
+    "@formatjs/cli": "6.23.0",
+    "@formatjs/icu-messageformat-parser": "3.5.23",
+    "@types/node": "22.20.5",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.3",
