@@ -215,6 +215,41 @@ impl World {
             )
             .await
             .expect("field");
+        // An indexed date-time, for the web calendar's range query (#357).
+        admin
+            .create_field(
+                ACCOUNT,
+                CreateField {
+                    name: "visit_at".into(),
+                    label: "Visit at".into(),
+                    field_type: FieldType::DateTime,
+                    description: None,
+                    required: false,
+                    unique: false,
+                    indexed: true,
+                    searchable: false,
+                    track_history: false,
+                    max_length: None,
+                    scale: None,
+                    options: Vec::new(),
+                    default_value: None,
+                    reference_object: None,
+                    reference_objects: None,
+                    delete_behaviour: None,
+                    formula: None,
+                    formula_type: None,
+                    rollup: None,
+                    lookup_filter: None,
+                    read_permission: None,
+                    write_permission: None,
+                    governance: Default::default(),
+                    read_only: false,
+                    plugin_settings: None,
+                },
+                context(),
+            )
+            .await
+            .expect("date-time field");
         admin
             .set_object_permission(
                 ACCOUNT,
@@ -531,6 +566,52 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
         Some(1),
         "{queried}"
     );
+    // The web calendar (#357) on the replica: a move is an update with
+    // the version, and the range query finds the record on its new day.
+    let (status, moved) = world
+        .call(
+            "PATCH",
+            &record,
+            Some(json!({"expected_version": version + 1, "custom:visit_at": "2026-12-09T08:30:00.000Z"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{moved}");
+    let calendar = |from: &str, to: &str| {
+        format!(
+            "/query?q=SELECT%20name%2C%20version%2C%20custom%3Avisit_at%20AS%20calendar_value%20FROM%20custom%3Aaccount%20\
+             WHERE%20custom%3Avisit_at%20%3E%3D%20{from}%20AND%20custom%3Avisit_at%20%3C%20{to}%20ORDER%20BY%20custom%3Avisit_at%20ASC&page_size=200"
+        )
+    };
+    let (status, week) = world
+        .call(
+            "GET",
+            &world.path(&calendar(
+                "2026-12-06T23%3A00%3A00.000Z",
+                "2026-12-13T23%3A00%3A00.000Z",
+            )),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{week}");
+    assert_eq!(week["data"][0]["name"], "Globex", "{week}");
+    assert_eq!(week["data"][0]["version"], json!(version + 2), "{week}");
+    assert_eq!(
+        week["data"][0]["calendar_value"], "2026-12-09T08:30:00.000000Z",
+        "{week}"
+    );
+    assert_eq!(week["data"].as_array().map(Vec::len), Some(1), "{week}");
+    let (status, next) = world
+        .call(
+            "GET",
+            &world.path(&calendar(
+                "2026-12-13T23%3A00%3A00.000Z",
+                "2026-12-20T23%3A00%3A00.000Z",
+            )),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{next}");
+    assert_eq!(next["data"].as_array().map(Vec::len), Some(0), "{next}");
 
     // Changes only the server makes are refused, not stranded on the
     // device.

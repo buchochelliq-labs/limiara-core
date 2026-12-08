@@ -228,6 +228,189 @@ async fn the_owner_defines_objects_and_works_with_records() {
     world.finish().await;
 }
 
+/// The query text as a URL query value: everything but unreserved
+/// characters percent-encoded.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+/// The names a calendar query returns, in order.
+fn calendar_names(result: &Value) -> Vec<String> {
+    result["data"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter_map(|row| row["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The web calendar (#357) in a local workspace: it reads only the shown
+/// days through the record query language, moves an entry with an
+/// ordinary update and creates one with its date, all through the bridge.
+#[tokio::test]
+async fn a_calendar_reads_moves_and_creates_records_in_a_local_workspace() {
+    let world = World::new();
+    world
+        .ok(
+            "POST",
+            "/objects",
+            Some(json!({"name": "visit", "label": "Visit", "plural_label": "Visits"})),
+        )
+        .await;
+    for (name, label, field_type) in [
+        ("starts_at", "Starts at", "date_time"),
+        ("report_due", "Report due", "date"),
+    ] {
+        world
+            .ok(
+                "POST",
+                "/objects/custom:visit/fields",
+                Some(json!({"name": name, "label": label, "field_type": field_type, "indexed": true})),
+            )
+            .await;
+    }
+    world
+        .ok(
+            "POST",
+            "/objects/custom:visit/validation-rules",
+            Some(json!({
+                "name": "due_this_year", "condition": "YEAR(custom:report_due) = 2027",
+                "message": "Reports are due this year", "error_field": "custom:report_due",
+            })),
+        )
+        .await;
+    let mut ids = Vec::new();
+    for (name, starts, due) in [
+        ("Boiler service", "2026-12-09T08:30:00Z", "2026-12-10"),
+        ("O'Brien leak", "2026-12-12T23:30:00Z", "2026-12-31"),
+        ("Next week", "2026-12-14T09:00:00Z", "2026-12-21"),
+    ] {
+        let created = world
+            .ok(
+                "POST",
+                "/objects/custom:visit/records",
+                Some(json!({"name": name, "custom:starts_at": starts, "custom:report_due": due})),
+            )
+            .await;
+        ids.push(created["id"].as_str().expect("id").to_owned());
+    }
+
+    // The week of 7 December in Paris: local midnights as UTC instants.
+    let week = |extra: &str| {
+        format!(
+            "SELECT name, version, custom:starts_at AS calendar_value FROM custom:visit \
+             WHERE custom:starts_at >= 2026-12-06T23:00:00.000Z AND custom:starts_at < 2026-12-13T23:00:00.000Z{extra} \
+             ORDER BY custom:starts_at ASC"
+        )
+    };
+    let result = world
+        .ok(
+            "GET",
+            &format!("/query?q={}&page_size=200", encode(&week(""))),
+            None,
+        )
+        .await;
+    assert_eq!(
+        calendar_names(&result),
+        ["Boiler service", "O'Brien leak"],
+        "{result}"
+    );
+    let row = &result["data"][0];
+    assert_eq!(row["id"], json!(ids[0]), "{result}");
+    assert_eq!(row["version"], json!(1), "{result}");
+    assert_eq!(
+        row["calendar_value"], "2026-12-09T08:30:00.000000Z",
+        "{result}"
+    );
+    // The search, as the calendar escapes it.
+    let searched = world
+        .ok(
+            "GET",
+            &format!("/query?q={}", encode(&week(" AND name LIKE '%o\\'brien%'"))),
+            None,
+        )
+        .await;
+    assert_eq!(calendar_names(&searched), ["O'Brien leak"], "{searched}");
+
+    // A date field's month, whole weeks from Monday: dates as dates.
+    let month = "SELECT name, version, custom:report_due AS calendar_value FROM custom:visit \
+                 WHERE custom:report_due >= 2026-11-30 AND custom:report_due < 2027-01-04 \
+                 ORDER BY custom:report_due ASC";
+    let result = world
+        .ok("GET", &format!("/query?q={}", encode(month)), None)
+        .await;
+    assert_eq!(
+        calendar_names(&result),
+        ["Boiler service", "Next week", "O'Brien leak"],
+        "{result}"
+    );
+    assert_eq!(
+        result["data"][2]["calendar_value"], "2026-12-31",
+        "{result}"
+    );
+
+    // A move is an update with the version: a rule refuses it, and a
+    // stale version conflicts.
+    let path = format!("/objects/custom:visit/records/{}", ids[1]);
+    let (status, refused) = world
+        .call(
+            "PATCH",
+            &world.path(&path),
+            Some(json!({"expected_version": 1, "custom:report_due": "2027-01-01"})),
+        )
+        .await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(
+        refused.to_string().contains("Reports are due this year"),
+        "{refused}"
+    );
+    let moved = world
+        .ok(
+            "PATCH",
+            &path,
+            Some(json!({"expected_version": 1, "custom:starts_at": "2026-12-15T23:30:00.000Z"})),
+        )
+        .await;
+    assert_eq!(moved["version"], json!(2), "{moved}");
+    let (status, _) = world
+        .call(
+            "PATCH",
+            &world.path(&path),
+            Some(json!({"expected_version": 1, "custom:starts_at": "2026-12-16T09:00:00.000Z"})),
+        )
+        .await;
+    assert_eq!(status, 409);
+    let result = world
+        .ok("GET", &format!("/query?q={}", encode(&week(""))), None)
+        .await;
+    assert_eq!(calendar_names(&result), ["Boiler service"], "{result}");
+
+    // New from a slot: the record starts with the slot's date.
+    world
+        .ok(
+            "POST",
+            "/objects/custom:visit/records",
+            Some(json!({"name": "Fitted from the calendar", "custom:starts_at": "2026-12-11T08:00:00.000Z"})),
+        )
+        .await;
+    let result = world
+        .ok("GET", &format!("/query?q={}", encode(&week(""))), None)
+        .await;
+    assert_eq!(
+        calendar_names(&result),
+        ["Boiler service", "Fitted from the calendar"],
+        "{result}"
+    );
+    world.finish().await;
+}
+
 /// Every route the bridge serves, with whether a standalone workspace
 /// serves it. `{o}` is an object, `{r}` a record and `_` any other segment.
 const ROUTES: &[(&str, &str, bool)] = &[
