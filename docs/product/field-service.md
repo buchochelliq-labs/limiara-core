@@ -24,6 +24,23 @@ the workspace's features.
 Disabling the plugin hides its records and reports everywhere. Nothing is
 deleted. Enabling it again brings everything back unchanged.
 
+## The Jobs app
+
+Field Service brings the **Jobs** app (ADR 0041 §6), which a member picks
+from the app switcher next to the workspace name. Its rail holds, in order:
+
+- **Requests**, the request list;
+- **Jobs**, the job list;
+- **Visits**, the visit list;
+- **Visits calendar**, the schedule: visits on the calendar by their
+  scheduled start.
+
+Like every app, Jobs only arranges navigation and grants nothing. Each
+member sees only the items whose objects they may read, and a member who
+may read none of them is not offered the app. Requests, jobs and visits
+stay under **All features** too. Until the Today home is built, the app's
+home lists its items.
+
 ## Requests
 
 A request is what a client asks for, before it becomes a job. Everyone who
@@ -141,7 +158,8 @@ take them from a plugin:
   Scheduled when its first visit is made;
 - a visit's address filled from its job's site address;
 - checklist items that follow their visit's sharing;
-- the Jobs app, Today cards, areas and the Office and
-  Technician role templates;
+- in the Jobs app, Today as its home with its cards, clients (once
+  Contacts is a dependency) and the map;
+- areas and the Office and Technician role templates;
 - Portuguese labels;
 - signature and photos, once the file field exists.

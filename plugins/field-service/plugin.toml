@@ -408,3 +408,18 @@ label = "Unscheduled jobs"
 description = "Jobs with no visit scheduled yet, oldest first"
 query = "SELECT name, platform.fieldservice:client_name, created_at FROM platform.fieldservice:job WHERE platform.fieldservice:status = 'unscheduled' ORDER BY created_at"
 chart = "table"
+
+# The Jobs app (ADR 0041 §6): Today is its home; then requests, jobs,
+# visits and the schedule. Clients and the map join once Contacts is a
+# dependency and a map view exists (docs/roadmap).
+[[apps]]
+name = "jobs"
+label = "Jobs"
+description = "Requests, jobs, visits and the schedule"
+icon = "jobs"
+items = [
+  { object = "request" },
+  { object = "job" },
+  { object = "visit" },
+  { object = "visit", view = "calendar" },
+]
