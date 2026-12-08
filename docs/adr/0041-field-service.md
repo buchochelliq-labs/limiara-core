@@ -36,15 +36,15 @@ Decided by the product owner (2026-12-07):
   number, which the member sends. A provider-backed messaging connector is
   deferred.
 - **Apps** (added the same day): a member switches between apps, each
-  with its own navigation and home, and has a default. Sales, Service and
-  Visits come first. Apps are presentational and grant nothing.
+  with its own navigation and home, and has a default. Sales and Jobs
+  come first (amended below). Apps are presentational and grant nothing.
   Customers use an app as shipped, customise it through a workspace layer
   that survives upgrades, or build their own (§6).
 - **The first version is for one person, offline** (added the same day):
   a sole trader running a standalone workspace on their phone (ADR 0024),
   with no server. Slices are delivered in the order of §19's "First
   version" list. Features that need a server or several members (the web
-  map's proxy, role defaults, the dispatch board) follow later.
+  map's proxy, the dispatch board) follow later.
 - **No customer self-booking** in this version. Booking by customers
   belongs with the customer-facing portal (§15), later.
 - **The arrival prompt** (added the same day): when the member arrives at
@@ -52,12 +52,21 @@ Decided by the product owner (2026-12-07):
   and the member accepts or declines. Arriving is never taken to mean
   starting: nothing changes unless the member accepts (§13).
 - **Today and My day are one page on the phone** (2026-12-08): the
-  Visits app's home is named Today and holds the next visit, today's
+  Jobs app's home is named Today and holds the next visit, today's
   visits in order and the app's cards (§8).
 - **Portugal first, in Portuguese** (2026-12-08): the first customer is in
   Portugal, so European Portuguese ships with English. An agent translates
   first and a second agent reviews; anything can be relabelled, while the
   names underneath stay the same and in English (§20, ADR 0042).
+- **Two apps, Sales and Jobs, in the first version** (2026-12-08): the
+  sole trader does the office work and the visits, so the separate
+  Service and Visits apps first proposed become one **Jobs** app. Sales
+  and Jobs are needed from the start, so apps part one moves into the
+  first version, ahead of Today and the Field Service plugin, which
+  declares Jobs as it lands. Until Today is built, an app's home lists
+  its items. The app builder and workspace layer (part
+  two) stay later, and a business that wants separate office and
+  technician apps builds them there (§6, §19).
 
 Security review (2026-12-07), folded into this proposal:
 
@@ -282,9 +291,9 @@ home. It is presentational only.
   label, an icon, ordered items (the plugin's objects, its dependencies'
   objects, saved reports, and views such as an object's calendar or map)
   and the home's cards. Sales declares **Sales** (leads, opportunities,
-  pipeline and reports). Field Service declares **Service** (requests,
-  jobs, the schedule, the map; invoices later) and **Visits** (Today,
-  which is My day, then visits, jobs, clients and the map).
+  pipeline and reports). Field Service declares **Jobs** (Today, which
+  is My day, then requests, jobs, visits, the schedule, clients and the
+  map; invoices later).
 - **Three ways to use apps,** as objects and fields are customised
   elsewhere:
   - **As shipped.** A plugin's apps are fixed and change only when the
@@ -298,30 +307,36 @@ home. It is presentational only.
     app, which no longer follows upgrades.
   - **Bespoke.** Administrators build workspace apps from scratch in
     Settings, in an app builder: a name, an icon, items from any object,
-    page or report the platform exposes, home cards, the roles that see
-    the app, and the roles it is the default for.
+    page or report the platform exposes, and home cards.
+- **App policies, an extension point.** What a workspace with a team
+  needs around apps is supplied through a domain-neutral extension point,
+  `app_policy`: role defaults, which roles list an app in their launcher,
+  app templates shared across workspaces, moving apps between
+  environments and a history of app layouts. A policy can only narrow
+  what a launcher lists or choose a default among apps the member can
+  already use; it never adds an item, a record or a permission. Without
+  a policy every member is offered every app they can use, and the
+  default comes from the device and the member (below).
 - **Customising never grants access.** Administrators with
   `ui.metadata.manage` customise and build apps. Adding an item to an app
-  shows it only to members who can already read it; "the roles that see
-  it" decides whose launcher lists the app, nothing more.
+  shows it only to members who can already read it; an app policy's
+  roles decide whose launcher lists the app, nothing more.
 - **Metadata.** Apps and their layers are workspace metadata: versioned,
   audited and published as events (`platform.ui.app-created.v1`,
   `-updated.v1`, `-deleted.v1`, carrying ids and versions only), moving
-  the metadata version so devices refetch, and later moved between
-  environments with the rest (ADR 0039, solutions).
+  the metadata version so devices refetch.
 - **Switching.** The launcher (its "Apps" heading) lists the apps the
   member can use: those with at least one readable item. It shows no
   app, item or count from an app the member cannot use. A saved report
   in an app follows the report's own sharing (ADR 0027). The rail shows
   the current app's items. The top bar shows the current app's name. On
   the phone the switcher is at the top of the navigation drawer.
-- **Default.** Administrators set a default app per role. A member may
-  choose their own default, kept on the server as a member preference so
+- **Default.** A member may choose their own default, kept on the server as a member preference so
   it follows them across devices, and may override it on one device (for
-  example Visits on the phone, Service on the desktop). The app shown on
-  start is the first of: the device choice, the member's default, the
-  role default, the first app available. A role default the member cannot
-  use is skipped.
+  example Jobs on the phone, Sales on the desktop). The app shown on
+  start is the first of: the device choice, the member's default, an
+  app policy's role default when one is in place, the first app
+  available. A default the member cannot use is skipped.
 - **Deep links.** A link to a record works whatever the current app. When
   the current app does not include the record's object, the shell
   switches to the first app that does, for this visit only, and the
@@ -400,9 +415,9 @@ The plugin also ships:
   visit is created.
 - **Reports:** visits by status this week, jobs done this month, requests
   by source, and unscheduled jobs.
-- **Today cards** for each app (§5, §6): for Service, requests to assess,
-  unscheduled jobs and today's visits by member; for Visits, the next
-  visit and the rest of today.
+- **Today cards** for the Jobs app (§5, §6): the next visit, the rest of
+  today, requests to assess and unscheduled jobs; with several members,
+  today's visits by member.
 - **Areas and role templates** (ADR 0039): `platform.field_service:all`,
   an Office template (read and edit on every field service object, and
   `view_all` and `modify_all` on visits and checklist items, because
@@ -414,14 +429,14 @@ The plugin also ships:
 
 ### 8. My day on the phone
 
-**My day** is the Visits app's Today home: the member's visits today,
+**My day** is the Jobs app's Today home: the member's visits today,
 in order of start, with a `next` card on top.
 
 - **One page, called Today.** On the phone, Today and My day are the
   same page, named Today in the menu, the title bar and the shell's
   strings: the `next` card, today's visits in order, then the app's other
   cards (§5), such as progress. There is no separate My day item. Linking
-  to My day opens Today in the Visits app.
+  to My day opens Today in the Jobs app.
 
 - **The next visit card** shows the client, the time, the address and the
   job's instructions, with three full-width actions: **Navigate** (§3),
@@ -748,18 +763,18 @@ Each records the minimum iOS version it needs.
    presentations, workspace cards from reports, personal order, replica
    answers.
 4. **Apps, part one** (#365). `[[apps]]` in manifests, the launcher,
-   rail, top bar and phone switcher, role, member and device defaults,
+   rail, top bar and phone switcher, member and device defaults,
    deep links, apps in the contribution endpoint and the bridge, and
    Today per app. Sales declares its app.
 5. **Apps, part two: the app builder and the workspace layer.** Workspace
    layers over plugin apps with "Reset to shipped", copying a plugin app,
    bespoke apps built in Settings, and their metadata versions, audit and
-   events.
+   events; the `app_policy` extension point.
 6. **The Field Service plugin.** Request, Job, Visit and Checklist item,
    the conversion, quick actions, validation, rollups, reports, apps,
    cards, areas and role templates. The Contacts lookups follow ADR 0035's
    migration, as Sales' do; signature and photos follow #198.
-7. **My day on the phone.** The Visits home, the next visit card, device
+7. **My day on the phone.** The Jobs home, the next visit card, device
    pins, On my way with `sms:` and the message template, offline queuing
    and conflicts.
 8. **The web map.** The provider settings and permission, the proxy, the
@@ -774,10 +789,18 @@ Each records the minimum iOS version it needs.
 12. **Later items** (§18), each with its own design note or ADR.
 
 **First version** (one person, offline, on the phone), in this order:
-address field (1); calendar (2); Today (3); the Field Service plugin (6);
-My day (7); the native map with "Use my current location" (9); the
-arrival prompt (§13); setup wizard and sample data for a standalone
-workspace (10); then apps (4, 5), the web map (8) and iOS later (11).
+address field (1); calendar (2); apps, part one (4), with Sales
+declaring its app; Today (3); the Field Service plugin (6), declaring Jobs;
+My day (7); the native map with "Use my current location"
+(9); the arrival prompt (§13); setup wizard and sample data for a
+standalone workspace (10); then the app builder and workspace layer (5),
+the web map (8) and iOS later (11).
+
+In a standalone workspace there is one member and no server, so apps part
+one uses the device's choice and the member's own default, kept in the
+workspace's local preferences, on the device first and kept on the server
+for members of a server workspace; role defaults come only through an app
+policy.
 
 Each slice:
 
