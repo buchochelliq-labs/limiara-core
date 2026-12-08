@@ -89,7 +89,7 @@ function shortForm(tag: string): string {
  */
 export function parentOf(tag: string): string | null {
   const short = shortForm(tag);
-  const listed = CLDR_PARENTS[short] ?? CLDR_PARENTS[withScript(tag)] ?? CLDR_PARENTS[tag];
+  const listed = [short, withScript(tag), tag].map(key => (Object.hasOwn(CLDR_PARENTS, key) ? CLDR_PARENTS[key] : undefined)).find(Boolean);
   if (listed) return listed === ROOT ? null : shortForm(listed);
   const locale = localeOf(short);
   if (!locale) {

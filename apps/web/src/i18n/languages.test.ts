@@ -98,3 +98,12 @@ describe('any language, not only the shipped ones (ADR 0042 §1, §10)', () => {
     expect(directionOf('ja')).toBe('ltr');
   });
 });
+
+describe('hostile tags', () => {
+  it('never read a parent from the object prototype', () => {
+    for (const tag of ['constructor', '__proto__', 'hasOwnProperty', 'toString']) {
+      expect(() => fallbackChain(tag), tag).not.toThrow();
+      expect(fallbackChain(tag), tag).toEqual([tag]);
+    }
+  });
+});

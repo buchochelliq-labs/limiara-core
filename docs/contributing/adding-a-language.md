@@ -25,10 +25,14 @@ writes, in `apps/web/src/locales/`:
 - **A regional variant** of a language that already has a catalogue
   (`pt-BR` over `pt`, `es-419` over `es`): an empty catalogue that holds
   only the messages that differ from its parent, sharing its language's
-  glossary. `--parent <tag>` chooses another parent.
+  glossary. `--parent <tag>` chooses another parent. A variant in another
+  script than its language (`sr-Latn` beside Cyrillic `sr`, `zh-Hant`
+  beside Simplified `zh`) is a language of its own, with a full catalogue
+  and its own glossary, and never falls back to the other script.
 - An entry in `catalogues.json`, falling back along its parent to English,
   listed in Settings → Language (unless `--not-selectable`), with both
-  reviews pending.
+  reviews pending at a placeholder hash, so a reviewer records the hashes
+  of what they reviewed.
 
 It then prints what the checks still report. A release build offers the
 language only once it is translated and reviewed; until then, development
@@ -49,8 +53,11 @@ independently, reviews every message. The catalogue checks, run by
   needs `few` and `many`, Arabic `zero`, `two`, `few` and `many`; the
   check names each missing form with a count that takes it;
 - letters outside the language's script, taken from its tag (Latin for
-  `de`, Cyrillic for `sr`, Han and kana for `ja`); languages in another
-  script may also use Latin letters, for names and abbreviations;
+  `de`, Cyrillic for `sr`, Han and kana for `ja`), more than two combining
+  marks in a row, and full-width Latin letters; languages in another
+  script may also use Latin letters, for names and abbreviations, but not
+  inside a word of their own script, where a Latin letter could pass for
+  one of theirs;
 - control, format, private-use or unassigned characters, text not in NFC,
   and a message much longer than its source;
 - a glossary without its variant, how it addresses the member, or a

@@ -26,10 +26,13 @@ import {
   criticalHash,
   GLOSSARY_DIR,
   type Glossary,
+  glossaryKey,
   LOCALES_DIR,
   readCatalogues,
   readGlossaries,
   readManifest,
+  scriptOf,
+  scriptsOf,
 } from './catalogues.ts';
 
 export type AddLanguageOptions = {
@@ -66,6 +69,7 @@ export function languageTag(tag: string): string {
   const canonical = [locale.language, locale.script, locale.region].filter(Boolean).join('-');
   if (canonical !== tag) throw new Error(`write the tag as ${canonical}, without extensions`);
   if (/^(qa[a-t]|x-)/i.test(locale.language) || /^(XA|XB)$/.test(locale.region ?? '')) throw new Error(`${tag} is a private-use or pseudo-locale tag`);
+  if (!scriptsOf(canonical)) throw new Error(`${tag}'s script writes no language`);
   return canonical;
 }
 
@@ -73,14 +77,16 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-/** Records the catalogue's pending reviews at its current hashes. */
-function recordPendingReview(manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, tag: string): void {
-  manifest.reviews[tag] = {
-    reviewer: PENDING.reviewer,
-    contentHash: contentHash(tag, manifest, catalogues),
-    criticalReviewer: PENDING.criticalReviewer,
-    criticalHash: criticalHash(tag, manifest, catalogues),
-  };
+/**
+ * A hash no catalogue has: a new catalogue's reviews start with it, so a
+ * reviewer records the hashes of what they reviewed (`pnpm i18n:hashes`)
+ * rather than those of the untranslated scaffold.
+ */
+export const PLACEHOLDER_HASH = `sha256-${'0'.repeat(64)}`;
+
+/** Records the catalogue's pending reviews. */
+function recordPendingReview(manifest: CatalogueManifest, tag: string): void {
+  manifest.reviews[tag] = {reviewer: PENDING.reviewer, contentHash: PLACEHOLDER_HASH, criticalReviewer: PENDING.criticalReviewer, criticalHash: PLACEHOLDER_HASH};
 }
 
 /** Ids whose message a catalogue still has as the English source. */
@@ -96,8 +102,11 @@ export function addLanguage(requested: string, options: AddLanguageOptions = {})
   const manifest = readManifest(dir);
   if (manifest.catalogues[tag]) throw new Error(`${tag} already has a catalogue`);
   const language = tag.split('-')[0] ?? tag;
-  const parent = options.parent ?? (language !== tag && manifest.catalogues[language] ? language : manifest.source);
-  if (!manifest.catalogues[parent]) throw new Error(`the parent ${parent} is not a catalogue`);
+  // A variant falls back to its language only when both are written in the same script.
+  const sameScript = (other: string) => scriptOf(other) === scriptOf(tag);
+  const parent = options.parent ?? (language !== tag && Object.hasOwn(manifest.catalogues, language) && sameScript(language) ? language : manifest.source);
+  if (!Object.hasOwn(manifest.catalogues, parent)) throw new Error(`the parent ${parent} is not a catalogue`);
+  if (parent !== manifest.source && !sameScript(parent)) throw new Error(`${tag} is written in ${scriptOf(tag)}, its parent ${parent} in ${scriptOf(parent)}`);
   const overridesOnly = parent !== manifest.source;
 
   const catalogues = readCatalogues(manifest, dir);
@@ -107,27 +116,28 @@ export function addLanguage(requested: string, options: AddLanguageOptions = {})
   catalogues[tag] = catalogue;
 
   const glossaries = readGlossaries(manifest, dir);
-  if (!glossaries[tag] && !glossaries[language]) {
+  const shared = glossaryKey(tag);
+  if (!glossaries[tag] && !glossaries[shared]) {
     // The words every glossary fixes, from the first one there is, for the translator to translate.
     const words = Object.values(glossaries)[0]?.terms.map(term => ({source: term.source, translation: ''})) ?? [];
-    const glossary: Glossary = {language, variant: '', address: '', terms: words};
+    const glossary: Glossary = {language: shared, variant: '', address: '', terms: words};
     mkdirSync(join(dir, GLOSSARY_DIR), {recursive: true});
-    const path = join(dir, GLOSSARY_DIR, `${language}.json`);
+    const path = join(dir, GLOSSARY_DIR, `${shared}.json`);
     if (!existsSync(path)) {
       writeJson(path, glossary);
-      written.push(`${GLOSSARY_DIR}/${language}.json`);
+      written.push(`${GLOSSARY_DIR}/${shared}.json`);
     }
   }
 
   manifest.catalogues[tag] = overridesOnly ? {parent, overridesOnly: true} : {parent};
   if (options.selectable !== false) manifest.selectable.push(tag);
-  recordPendingReview(manifest, catalogues, tag);
+  recordPendingReview(manifest, tag);
   writeJson(join(dir, 'catalogues.json'), manifest);
   written.push('catalogues.json');
 
   const remaining = [
     ...checkCatalogues(manifest, catalogues).filter(problem => problem.startsWith(`${tag}: `)),
-    ...checkGlossaries(manifest, readGlossaries(manifest, dir)).filter(problem => problem.includes(`/${language}.json`) || problem.startsWith(`${tag}: `)),
+    ...checkGlossaries(manifest, readGlossaries(manifest, dir)).filter(problem => problem.includes(`/${shared}.json`) || problem.startsWith(`${tag}: `)),
   ];
   return {tag, parent, overridesOnly, written, remaining, untranslated: untranslatedIds(tag, manifest, catalogues)};
 }

@@ -122,6 +122,27 @@ describe('adding a language needs no code change (ADR 0042 §10)', () => {
     expect(directionOf('ar')).toBe('rtl');
   });
 
+  it('never makes a variant in another script fall back to its language', () => {
+    addLanguage('sr', {dir});
+    const latin = addLanguage('sr-Latn', {dir});
+    expect(latin).toMatchObject({parent: 'en', overridesOnly: false, written: ['sr-Latn.json', 'glossary/sr-Latn.json', 'catalogues.json']});
+    const manifest = readManifest(dir);
+    expect(checkCatalogues({...manifest, catalogues: {...manifest.catalogues, 'sr-Latn': {parent: 'sr', overridesOnly: true}}}, readCatalogues(manifest, dir), OWNERS))
+      .toContain('sr-Latn: falls back to sr, written in another script (Latn, not Cyrl)');
+    expect(() => addLanguage('zh-Hant', {dir, parent: 'pt'})).toThrow(/zh-Hant is written in Hant, its parent pt in Latn/);
+  });
+
+  it('records placeholder hashes, so a review must take the hashes of what it reviewed', () => {
+    addLanguage('de', {dir});
+    const review = readManifest(dir).reviews.de!;
+    expect(review.contentHash).toBe(`sha256-${'0'.repeat(64)}`);
+    expect(review.criticalHash).toBe(`sha256-${'0'.repeat(64)}`);
+  });
+
+  it('refuses a tag whose script writes no language', () => {
+    expect(() => languageTag('en-Zyyy')).toThrow(/writes no language/);
+  });
+
   it('refuses a tag that is malformed, private-use, a pseudo-locale or already there', () => {
     expect(() => languageTag('not a tag')).toThrow(/not a BCP 47 language tag/);
     expect(() => languageTag('de-de')).toThrow(/write the tag as de-DE/);

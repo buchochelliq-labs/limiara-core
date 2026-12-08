@@ -350,11 +350,13 @@ const SHA256 = /^sha256-[0-9a-f]{64}$/;
 
 /**
  * Punctuation, symbols and spaces any language's messages may use, with
- * ICU's own syntax: ASCII punctuation, typographic quotes and dashes of
- * every script's conventions (« », „ “, ‹ ›, ¿ ¡, 「 」), the currency
- * signs and arrows the shell draws, and CJK and full-width punctuation.
+ * ICU's own syntax: ASCII digits and punctuation, typographic quotes and
+ * dashes of every script's conventions (« », „ “, ‹ ›, ¿ ¡), and the
+ * currency signs and arrows the shell draws. Each is written as a code
+ * point, so none is read as syntax of the pattern.
  */
-const SHARED_PUNCTUATION = String.raw`0-9 \u00A0\u202F.,;:!?…'’‘‚"“”„«»‹›()[\]{}<>/\\\-–—·•#%&*+=@_|~^$€£¥₹₽₺₩₪→←⌘¡¿§°×\u3000-\u303F\uFF01-\uFF65`;
+const SHARED_CHARACTERS = '0123456789   .,;:!?…\'’‘‚"“”„«»‹›()[]{}<>/\\-–—·•#%&*+=@_|~^$€£¥₹₽₺₩₪→←⌘¡¿§°×';
+const codePoints = (characters: string) => [...characters].map(character => `\\u{${character.codePointAt(0)?.toString(16)}}`).join('');
 
 /**
  * The script a tag is written in: its own, or the likely one for its
@@ -372,6 +374,16 @@ export function scriptOf(tag: string): string | undefined {
   }
 }
 
+/** Han, kana and Hangul add the ideographic space and full-width punctuation, never full-width letters. */
+const CJK_SCRIPTS = new Set(['Hani', 'Hira', 'Kana', 'Hang', 'Bopo']);
+const CJK_EXTRA = String.raw`\u{3000}[[\u{FF01}-\u{FF65}]&&[\p{P}\p{S}]]`;
+
+/** Script codes that name no writing system: common, inherited, unknown, unwritten, symbols, and private use. */
+const NOT_A_WRITING_SYSTEM = /^(Zyyy|Zinh|Zzzz|Zxxx|Zmth|Zsym|Zsye|Qa(a[a-z]|b[a-x]))$/;
+
+/** At most two combining marks in a row: enough for any script's vowel signs, too few to stack marks over other text. */
+const MAX_COMBINING_MARKS = 2;
+
 /**
  * The Unicode scripts a writing system uses: most are one script, and
  * Japanese and Korean mix theirs with Han.
@@ -383,28 +395,70 @@ const SCRIPTS_OF: Readonly<Record<string, readonly string[]>> = {
   Hant: ['Hani'],
 };
 
+/** The scripts a tag's messages are written in, or null when it names none that writes a language. */
+export function scriptsOf(tag: string): string[] | null {
+  const script = scriptOf(tag);
+  if (!script || NOT_A_WRITING_SYSTEM.test(script)) return null;
+  const scripts = [...(SCRIPTS_OF[script] ?? [script])];
+  try {
+    for (const name of scripts) new RegExp(`\\p{Script=${name}}`, 'u');
+  } catch {
+    return null;
+  }
+  return scripts;
+}
+
 /**
  * The characters a language's messages may use (§4 "Text"): the letters
- * of its script, taken from its tag (`pt` is Latin, `sr` Cyrillic,
- * `sr-Latn` Latin, `zh-TW` Traditional Han), with the shared punctuation.
- * Languages in another script may also use Latin letters, for product
- * names and abbreviations; Latin-script languages may not use letters
+ * and marks of its script, taken from its tag (`pt` is Latin, `sr`
+ * Cyrillic, `sr-Latn` Latin, `zh-TW` Traditional Han), the punctuation
+ * and digits that script shares with others (the Arabic comma, the
+ * Devanagari danda, the kana length mark), and the shared punctuation.
+ * Letters come from the script itself (`Script`), not from the characters
+ * it merely shares (`Script_Extensions`), so a combining mark or a
+ * modifier letter that looks like punctuation is not Latin. No more than
+ * two combining marks follow one another. Languages in another script may
+ * also use Latin letters, for product names and abbreviations, a word at a
+ * time (`mixedScriptProblems`); Latin-script languages may not use letters
  * from other scripts, so a look-alike letter (Cyrillic `О` for Latin `O`)
  * fails the check. Null when the tag names no script Unicode knows, so a
  * new language works without a code change unless its script is unknown.
  * Pseudo-locales are made at build time and are not checked.
  */
 export function scriptAllowlist(tag: string): RegExp | null {
-  const script = scriptOf(tag);
-  if (!script) return null;
-  const scripts = new Set(SCRIPTS_OF[script] ?? [script]);
-  if (!scripts.has('Latn')) scripts.add('Latn');
-  const letters = [...scripts].map(name => `\\p{Script_Extensions=${name}}`).join('');
+  const scripts = scriptsOf(tag);
+  if (!scripts) return null;
+  const parts = new Set<string>();
+  for (const name of [...scripts, 'Latn']) {
+    if (name === 'Latn') {
+      // Latin letters, without their full-width forms, which pass for other text in Han, kana and Hangul.
+      parts.add(String.raw`[\p{Script=Latn}--[\u{FF00}-\u{FFEF}]]`);
+      continue;
+    }
+    parts.add(`\\p{Script=${name}}`);
+    parts.add(`[\\p{Script_Extensions=${name}}&&[\\p{P}\\p{Lm}\\p{Nd}]]`);
+    if (!CJK_SCRIPTS.has(name)) parts.add(`[\\p{Script_Extensions=${name}}&&\\p{M}]`);
+  }
+  if (scripts.some(name => CJK_SCRIPTS.has(name))) parts.add(CJK_EXTRA);
   try {
-    return new RegExp(`^[${letters}${SHARED_PUNCTUATION}]*$`, 'u');
+    return new RegExp(`^(?![^]*\\p{M}{${MAX_COMBINING_MARKS + 1}})[${[...parts].join('')}${codePoints(SHARED_CHARACTERS)}]*$`, 'v');
   } catch {
     return null;
   }
+}
+
+/**
+ * In a language written in another script than Latin, each word is in one
+ * script: a Russian word with a Latin `a` in it, which looks the same, is
+ * refused; a Latin name between Russian words is not. Han, kana and Hangul
+ * are written without spaces, mixing Latin abbreviations into a run of
+ * text, and are not checked word by word.
+ */
+export function mixedScriptProblems(tag: string, id: string, message: string): string[] {
+  const scripts = scriptsOf(tag);
+  if (!scripts || scripts.includes('Latn') || scripts.some(name => CJK_SCRIPTS.has(name))) return [];
+  const mixed = (message.match(/[\p{L}\p{M}]+/gu) ?? []).find(word => /\p{Script=Latn}/u.test(word) && /[^\p{Script=Latn}\p{M}]/u.test(word));
+  return mixed ? [`${tag}: ${id} mixes scripts in one word (${JSON.stringify(mixed)})`] : [];
 }
 
 function scriptProblems(tag: string, id: string, message: string, script: RegExp): string[] {
@@ -461,13 +515,17 @@ export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<
     if (tag === manifest.source) continue;
     const catalogue = catalogues[tag];
     if (!catalogue) { problems.push(`${tag}: the catalogue file is missing`); continue; }
+    // A catalogue that holds only its differences shows its parent's text for the rest, which must be in its own script.
+    if (entry.overridesOnly && entry.parent && entry.parent !== manifest.source && scriptOf(tag) !== scriptOf(entry.parent)) {
+      problems.push(`${tag}: falls back to ${entry.parent}, written in another script (${scriptOf(tag) ?? 'none'}, not ${scriptOf(entry.parent) ?? 'none'})`);
+    }
     for (const id of Object.keys(catalogue)) if (!(id in source)) problems.push(`${tag}: ${id} is not in the source catalogue`);
     if (!entry.overridesOnly) for (const id of Object.keys(source)) if (!(id in catalogue)) problems.push(`${tag}: ${id} is missing`);
     const script = scriptAllowlist(tag);
     if (!script) problems.push(`${tag}: no script allowlist for this language`);
     for (const [id, message] of Object.entries(catalogue)) {
       problems.push(...textProblems(tag, id, message));
-      if (script) problems.push(...scriptProblems(tag, id, message, script));
+      if (script) problems.push(...scriptProblems(tag, id, message, script), ...mixedScriptProblems(tag, id, message));
       const original = source[id];
       if (original !== undefined) problems.push(...lengthProblems(tag, id, message, original, critical.has(id)));
       let translated: string;
@@ -517,15 +575,27 @@ export type Glossary = {
 
 export const GLOSSARY_DIR = 'glossary';
 
-/** The glossary a catalogue is translated with: its own tag's, else its language's (`pt-PT` uses `pt`). */
+/**
+ * The glossary a language shares with its variants: its language's
+ * (`pt-PT` and `pt-BR` use `pt`), unless it is written in another script
+ * than its language's likely one (`sr-Latn` has its own, apart from
+ * Cyrillic `sr`).
+ */
+export function glossaryKey(tag: string): string {
+  const language = tag.split('-')[0] ?? tag;
+  const script = scriptOf(tag);
+  return script === scriptOf(language) ? language : `${language}-${script ?? ''}`;
+}
+
+/** The glossary a catalogue is translated with: its own tag's, else the one it shares (`glossaryKey`). */
 export function glossaryFor(tag: string, glossaries: Record<string, Glossary>): Glossary | undefined {
-  return glossaries[tag] ?? glossaries[tag.split('-')[0] ?? tag];
+  return Object.hasOwn(glossaries, tag) ? glossaries[tag] : Object.hasOwn(glossaries, glossaryKey(tag)) ? glossaries[glossaryKey(tag)] : undefined;
 }
 
 export function readGlossaries(manifest: CatalogueManifest, dir = LOCALES_DIR): Record<string, Glossary> {
   const found: Record<string, Glossary> = {};
   for (const tag of Object.keys(manifest.catalogues)) {
-    for (const name of [tag, tag.split('-')[0] ?? tag]) {
+    for (const name of [tag, glossaryKey(tag)]) {
       if (name in found) continue;
       let value: unknown;
       try {
@@ -548,7 +618,7 @@ export function readGlossaries(manifest: CatalogueManifest, dir = LOCALES_DIR): 
 export function checkGlossaries(manifest: CatalogueManifest, glossaries: Record<string, Glossary>): string[] {
   const problems: string[] = [];
   for (const tag of Object.keys(manifest.catalogues)) {
-    if (tag !== manifest.source && !glossaryFor(tag, glossaries)) problems.push(`${tag}: no glossary (${GLOSSARY_DIR}/${tag.split('-')[0]}.json)`);
+    if (tag !== manifest.source && !glossaryFor(tag, glossaries)) problems.push(`${tag}: no glossary (${GLOSSARY_DIR}/${glossaryKey(tag)}.json)`);
   }
   for (const [name, glossary] of Object.entries(glossaries)) {
     const where = `${GLOSSARY_DIR}/${name}.json`;

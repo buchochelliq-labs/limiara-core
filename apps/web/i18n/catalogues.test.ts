@@ -192,6 +192,29 @@ describe('the catalogue checks', () => {
     expect(scriptAllowlist('qaa')).toBeNull();
   });
 
+  it('take letters from the script itself, refusing stacked marks and look-alikes it only shares', () => {
+    for (const [tag, text] of [
+      ['pt', 'Excluir\u0301\u0301\u0301'], ['pt', 'x\u0301'], ['pt', 'Can\u02BCt'], ['pt', 'Elimina\u2E17r'], ['pt', 'Ola\u0363'],
+      ['ja', '保存\u302A'], ['ja', 'ＡＤＭＩＮ'], ['ru', 'Удалить\u0301\u0301\u0301'], ['hi', 'सहेजा\u0901\u0901\u0901'],
+    ] as const) expect(scriptAllowlist(tag)?.test(text), `${tag}: ${JSON.stringify(text)}`).toBe(false);
+    for (const [tag, text] of [
+      ['ja', 'ユーザー、保存しました！'], ['ar', 'تم الحفظ، ٣ سجلات؟'], ['ar', 'مُرْحَبًا'], ['hi', 'सहेजा गया।'], ['zh', '已保存。'], ['he', 'נִשְׁמַר'],
+    ] as const) expect(scriptAllowlist(tag)?.test(text), `${tag}: ${JSON.stringify(text)}`).toBe(true);
+  });
+
+  it('refuse a word that mixes the language\'s script with Latin look-alikes', () => {
+    const {manifest: m, catalogues: c} = fixture(goodPortuguese);
+    const russian = {...m, catalogues: {...m.catalogues, ru: {parent: 'en'}}, reviews: {...m.reviews, ru: m.reviews.pt!}};
+    const ok = {'test.greeting': 'Привет, {name}, это Limiara', 'test.count': '{count, plural, one {# запись} few {# записи} many {# записей} other {# записи}}', 'test.part': '{part, select, morning {Доброе утро} other {Добрый вечер}}', 'test.link': 'Прочтите <link>руководство</link>'};
+    expect(checkCatalogues(russian, {...c, ru: ok}, OWNERS)).toEqual([]);
+    expect(checkCatalogues(russian, {...c, ru: {...ok, 'test.greeting': 'Привет, {name}, Удaлить'}}, OWNERS))
+      .toEqual(['ru: test.greeting mixes scripts in one word ("Удaлить")']);
+  });
+
+  it('refuse scripts that are not a writing system', () => {
+    for (const tag of ['en-Zyyy', 'pt-Zinh', 'en-Zzzz', 'en-Zmth', 'en-Qaaa']) expect(scriptAllowlist(tag), tag).toBeNull();
+  });
+
   it('fail on a plural without a form its language needs', () => {
     // Polish whole counts never take `other` (it is for fractions), which ICU requires in every plural anyway.
     expect([...requiredPluralForms('pl', 'cardinal').keys()].sort()).toEqual(['few', 'many', 'one']);

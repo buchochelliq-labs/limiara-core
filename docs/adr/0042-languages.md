@@ -516,13 +516,16 @@ The shell's catalogues hold to that with nothing written per language:
   `sr-Latn` never shows Cyrillic;
 - the text direction (§7) comes from the script;
 - the script allowlist (§4 "Text") follows the script the tag names or
-  implies, and languages in a script other than Latin may also use Latin
-  letters, for names and abbreviations;
+  implies, letters from the script itself and not from characters it only
+  shares, with at most two combining marks in a row; languages in a script
+  other than Latin may also use Latin letters, for names and
+  abbreviations, but never inside one of their own words;
 - every `plural` must have each form its language needs for whole
   counts, from CLDR's plural rules;
 - each glossary (§8) has the same shape, checked with the catalogues;
 - `pnpm i18n:add-language <tag>` writes a language's catalogue, glossary
-  and pending reviews ([Adding a language](../contributing/adding-a-language.md)).
+  and pending reviews at a placeholder hash, and never makes a variant in
+  another script fall back to its language ([Adding a language](../contributing/adding-a-language.md)).
 
 The bridge's catalogues, the iOS String Catalogs, plugin translations and
 API error messages are keyed by the same tags, with the same fallback and
