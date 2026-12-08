@@ -44,7 +44,7 @@ Decided by the product owner (2026-12-07):
   a sole trader running a standalone workspace on their phone (ADR 0024),
   with no server. Slices are delivered in the order of §19's "First
   version" list. Features that need a server or several members (the web
-  map's proxy, role defaults, the dispatch board) follow later.
+  map's proxy, the dispatch board) follow later.
 - **No customer self-booking** in this version. Booking by customers
   belongs with the customer-facing portal (§15), later.
 - **The arrival prompt** (added the same day): when the member arrives at
@@ -307,30 +307,36 @@ home. It is presentational only.
     app, which no longer follows upgrades.
   - **Bespoke.** Administrators build workspace apps from scratch in
     Settings, in an app builder: a name, an icon, items from any object,
-    page or report the platform exposes, home cards, the roles that see
-    the app, and the roles it is the default for.
+    page or report the platform exposes, and home cards.
+- **App policies, an extension point.** What a workspace with a team
+  needs around apps is supplied through a domain-neutral extension point,
+  `app_policy`: role defaults, which roles list an app in their launcher,
+  app templates shared across workspaces, moving apps between
+  environments and a history of app layouts. A policy can only narrow
+  what a launcher lists or choose a default among apps the member can
+  already use; it never adds an item, a record or a permission. Without
+  a policy every member is offered every app they can use, and the
+  default comes from the device and the member (below).
 - **Customising never grants access.** Administrators with
   `ui.metadata.manage` customise and build apps. Adding an item to an app
-  shows it only to members who can already read it; "the roles that see
-  it" decides whose launcher lists the app, nothing more.
+  shows it only to members who can already read it; an app policy's
+  roles decide whose launcher lists the app, nothing more.
 - **Metadata.** Apps and their layers are workspace metadata: versioned,
   audited and published as events (`platform.ui.app-created.v1`,
   `-updated.v1`, `-deleted.v1`, carrying ids and versions only), moving
-  the metadata version so devices refetch, and later moved between
-  environments with the rest (ADR 0039, solutions).
+  the metadata version so devices refetch.
 - **Switching.** The launcher (its "Apps" heading) lists the apps the
   member can use: those with at least one readable item. It shows no
   app, item or count from an app the member cannot use. A saved report
   in an app follows the report's own sharing (ADR 0027). The rail shows
   the current app's items. The top bar shows the current app's name. On
   the phone the switcher is at the top of the navigation drawer.
-- **Default.** Administrators set a default app per role. A member may
-  choose their own default, kept on the server as a member preference so
+- **Default.** A member may choose their own default, kept on the server as a member preference so
   it follows them across devices, and may override it on one device (for
   example Jobs on the phone, Sales on the desktop). The app shown on
-  start is the first of: the device choice, the member's default, the
-  role default, the first app available. A role default the member cannot
-  use is skipped.
+  start is the first of: the device choice, the member's default, an
+  app policy's role default when one is in place, the first app
+  available. A default the member cannot use is skipped.
 - **Deep links.** A link to a record works whatever the current app. When
   the current app does not include the record's object, the shell
   switches to the first app that does, for this visit only, and the
@@ -757,13 +763,13 @@ Each records the minimum iOS version it needs.
    presentations, workspace cards from reports, personal order, replica
    answers.
 4. **Apps, part one** (#365). `[[apps]]` in manifests, the launcher,
-   rail, top bar and phone switcher, role, member and device defaults,
+   rail, top bar and phone switcher, member and device defaults,
    deep links, apps in the contribution endpoint and the bridge, and
    Today per app. Sales declares its app.
 5. **Apps, part two: the app builder and the workspace layer.** Workspace
    layers over plugin apps with "Reset to shipped", copying a plugin app,
    bespoke apps built in Settings, and their metadata versions, audit and
-   events.
+   events; the `app_policy` extension point.
 6. **The Field Service plugin.** Request, Job, Visit and Checklist item,
    the conversion, quick actions, validation, rollups, reports, apps,
    cards, areas and role templates. The Contacts lookups follow ADR 0035's
@@ -792,8 +798,9 @@ the web map (8) and iOS later (11).
 
 In a standalone workspace there is one member and no server, so apps part
 one uses the device's choice and the member's own default, kept in the
-workspace's local preferences; role defaults apply once a workspace has
-several members, and are built in the same slice for the server.
+workspace's local preferences, on the device first and kept on the server
+for members of a server workspace; role defaults come only through an app
+policy.
 
 Each slice:
 
