@@ -627,13 +627,26 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     }
     permissions.sort();
     permissions.dedup();
+    // The apps the carried plugins declare (ADR 0041 §6), resolved by the
+    // engine for the member as on the server. A local workspace serves no
+    // reports, so their items and the reports page are left out there.
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    let apps = platform_objects_http::app_contributions(
+        &host,
+        host.caller(),
+        &manifests,
+        host.0.mode == Mode::Replica,
+    )
+    .await;
     let revision = format!(
         "device.{:016x}",
-        stable_hash(&json!([navigation, permissions, host.0.mode.as_str()]).to_string())
+        stable_hash(&json!([navigation, permissions, apps, host.0.mode.as_str()]).to_string())
     );
     let mut contributions = json!({
         "navigation": navigation,
         "permissions": permissions,
+        "apps": apps,
         "revision": revision,
         "mode": host.0.mode.as_str(),
     });

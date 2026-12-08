@@ -243,6 +243,36 @@ pub async fn ui_contributions<H: ObjectsHost>(
     (navigation, permissions)
 }
 
+/// The apps the workspace's plugins declare (ADR 0041 §6), resolved for
+/// the caller by the engine: only items they can read, and no app without
+/// one. `plugins` are the manifests of the plugins the workspace has;
+/// `reports` says whether the host serves reports. When the engine is
+/// unavailable the workspace shows no apps, and the shell falls back to
+/// "All features", which grants nothing either.
+pub async fn app_contributions<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    plugins: &[&plugin_contract::Manifest],
+    reports: bool,
+) -> Vec<Value> {
+    if plugins.iter().all(|manifest| manifest.apps.is_empty()) {
+        return Vec::new();
+    }
+    let Ok(service) = service(state, caller).await else {
+        return Vec::new();
+    };
+    match service.resolve_apps(plugins, reports).await {
+        Ok(apps) => apps
+            .iter()
+            .filter_map(|app| serde_json::to_value(app).ok())
+            .collect(),
+        Err(_) => {
+            tracing::warn!("apps unavailable");
+            Vec::new()
+        }
+    }
+}
+
 /// Engine objects follow feature navigation.
 const OBJECT_NAVIGATION_ORDER: i32 = 1000;
 /// Reports follow the objects they report on.
