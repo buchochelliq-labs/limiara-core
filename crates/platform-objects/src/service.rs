@@ -1052,7 +1052,7 @@ impl ObjectService {
             required: input.required || input.field_type == FieldType::MasterDetail,
             unique: shape.unique,
             indexed: input.indexed || shape.unique,
-            searchable: input.searchable && input.field_type.is_textual(),
+            searchable: input.searchable && input.field_type.may_be_searchable(),
             track_history: input.track_history,
             max_length: shape.max_length,
             scale: rollup.as_ref().map_or(shape.scale, |found| found.scale),
@@ -1309,7 +1309,7 @@ impl ObjectService {
             field.indexed = indexed || field.unique;
         }
         if let Some(searchable) = input.searchable {
-            field.searchable = searchable && field.field_type.is_textual();
+            field.searchable = searchable && field.field_type.may_be_searchable();
         }
         if let Some(permission) = input.read_permission {
             match crate::field_security::permission_id("read_permission", permission.as_deref()) {

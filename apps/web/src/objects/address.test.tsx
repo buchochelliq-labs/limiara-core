@@ -1,0 +1,158 @@
+import {renderToStaticMarkup} from 'react-dom/server';
+import {describe, expect, it} from 'vitest';
+import {createFixtureObjectsClient, fieldTypes, formatValue, type ObjectDescription, type ObjectField} from './api';
+import {AddressDisplay, AddressInput} from './AddressField';
+import {
+  addressApiValue, addressDraft, addressFormat, addressFormats, addressLines, COUNTRY_CODES, countryName,
+  countryOptions, linkSafe, mapsWebUrl, readAddress, withDraftPart,
+} from './address';
+import {RecordForm} from './ObjectPages';
+import {toApiValue, toDraftValue} from './formValues';
+
+const home: ObjectField = {apiName: 'custom:home', label: 'Site address', description: null, type: 'address', origin: 'workspace', required: false, unique: false, indexed: true, options: [], referenceObject: null, deleteBehaviour: null, trackHistory: false, version: 1};
+
+const london = {line1: '10 Downing Street', locality: 'London', postcode: 'SW1A 2AA', country: 'GB'};
+const cupertino = {line1: '1 Infinite Loop', locality: 'Cupertino', region: 'CA', postcode: '95014', country: 'US', latitude: 37.3318, longitude: -122.0312};
+const paris = {line1: '1 Rue de Rivoli', locality: 'Paris', postcode: '75001', country: 'FR'};
+const rome = {line1: 'Via del Corso 1', locality: 'Roma', region: 'RM', postcode: '00186', country: 'IT'};
+
+/** The labels of the form's inputs, in document order. */
+function labels(markup: string): string[] {
+  return [...markup.matchAll(/<label class="ui-field__label" for="[^"]+">([^<]+)<\/label>/g)].map(match => match[1] ?? '');
+}
+
+describe('address fields (ADR 0041)', () => {
+  it('is a type administrators can add', () => {
+    expect(fieldTypes.some(type => type.value === 'address')).toBe(true);
+  });
+
+  it('writes each country the way it addresses mail', () => {
+    expect(addressLines(london, 'en')).toEqual(['10 Downing Street', 'London', 'SW1A 2AA', 'United Kingdom']);
+    expect(addressLines(cupertino, 'en')).toEqual(['1 Infinite Loop', 'Cupertino, CA 95014', 'United States']);
+    expect(addressLines(paris, 'en')).toEqual(['1 Rue de Rivoli', '75001 Paris', 'France']);
+    expect(addressLines(rome, 'en')).toEqual(['Via del Corso 1', '00186 Roma RM', 'Italy']);
+    // No comma without a part after it; a part the country does not write is kept.
+    expect(addressLines({locality: 'Cupertino', country: 'US'}, 'en')).toEqual(['Cupertino', 'United States']);
+    expect(addressLines({locality: 'Paris', region: 'Île-de-France', country: 'FR'}, 'en')).toEqual(['Paris', 'Île-de-France', 'France']);
+    expect(addressLines({line1: 'Somewhere 1', locality: 'Oslo', postcode: '0150'}, 'en')).toEqual(['Somewhere 1', 'Oslo 0150']);
+  });
+
+  it('names countries in the member\'s locale and keeps the code', () => {
+    expect(countryName('GB', 'fr')).toBe('Royaume-Uni');
+    expect(countryName('DE', 'de')).toBe('Deutschland');
+    expect(addressLines(london, 'de').at(-1)).toBe('Vereinigtes Königreich');
+    const options = countryOptions('fr');
+    expect(options).toHaveLength(COUNTRY_CODES.length);
+    expect(options.find(option => option.code === 'DE')?.name).toBe('Allemagne');
+    // Sorted by name in that locale, not by code.
+    const names = options.map(option => option.name);
+    expect(names.indexOf('Allemagne')).toBeLessThan(names.indexOf('Belgique'));
+    expect(addressApiValue(withDraftPart(addressDraft(null), 'country', 'gb'))).toEqual({country: 'GB'});
+  });
+
+  it('reads coordinates only as plain decimals, and sends anything else as typed for the API to refuse', () => {
+    const at = (latitude: string, longitude: string) =>
+      addressApiValue(withDraftPart(withDraftPart(addressDraft(null), 'latitude', latitude), 'longitude', longitude));
+    expect(at('51.5034', '-0.1276')).toEqual({latitude: 51.5034, longitude: -0.1276});
+    expect(at('+45', '7')).toEqual({latitude: 45, longitude: 7});
+    for (const typed of ['0x5A', '1e2', 'Infinity', '0b1', '0o7', '.5', '5.', '1_000', '١٢']) {
+      expect(at(typed, '0')).toEqual({latitude: typed, longitude: 0});
+    }
+  });
+
+  it('orders and labels the form by the country, with the same parts everywhere', () => {
+    const form = (country: string) => labels(renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={withDraftPart(addressDraft(null), 'country', country)} onChange={() => undefined} />));
+    expect(form('GB')).toEqual(['Country', 'Address line 1', 'Address line 2', 'Town or city', 'County', 'Postcode', 'Latitude', 'Longitude']);
+    expect(form('US')).toEqual(['Country', 'Address line 1', 'Address line 2', 'City', 'State', 'ZIP code', 'Latitude', 'Longitude']);
+    expect(form('FR')).toEqual(['Country', 'Address line 1', 'Address line 2', 'Postcode', 'City', 'Region', 'Latitude', 'Longitude']);
+    expect(form('IE')).toContain('Eircode');
+    expect(form('')).toEqual(['Country', 'Address line 1', 'Address line 2', 'City', 'Region', 'Postal code', 'Latitude', 'Longitude']);
+    for (const format of Object.values(addressFormats)) {
+      expect(format.rows.flat().sort()).toEqual(['line1', 'line2', 'locality', 'postcode', 'region']);
+    }
+    expect(addressFormat('us').required).toContain('region');
+    expect(addressFormat('GB').required).not.toContain('region');
+  });
+
+  it('marks the parts a country needs, limits each part, and shows an error', () => {
+    const markup = renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={addressDraft(cupertino)} error="postcode has at most 20 printable characters" onChange={() => undefined} />);
+    expect(markup).toContain('<legend>Site address</legend>');
+    const input = (name: string) => markup.match(new RegExp(`<input[^>]*name="${name}"[^>]*/>`))?.[0] ?? '';
+    expect(input('region')).toContain('aria-required="true"');
+    expect(input('line2')).not.toContain('aria-required');
+    expect(input('postcode')).toContain('maxLength="20"');
+    expect(input('line1')).toContain('maxLength="200"');
+    expect(markup).toContain('aria-invalid="true"');
+    expect(markup).toContain('postcode has at most 20 printable characters');
+    expect(markup).toMatch(/aria-describedby="[^"]+-error"/);
+    expect(markup).toContain('value="Cupertino"');
+    expect(markup).toContain('<option value="US" selected="">United States</option>');
+  });
+
+  it('is drafted part by part and sent as one value', () => {
+    expect(toDraftValue(home, cupertino)).toEqual(['1 Infinite Loop', '', 'Cupertino', 'CA', '95014', 'US', '37.3318', '-122.0312']);
+    expect(toApiValue(home, toDraftValue(home, cupertino))).toEqual(cupertino);
+    expect(toApiValue(home, [' 1 Main St ', '', '', '', '', 'us', '', ''])).toEqual({line1: '1 Main St', country: 'US'});
+    expect(toApiValue(home, addressDraft(null))).toBeNull();
+    expect(toApiValue(home, '')).toBeNull();
+    // Coordinates that are not numbers go as typed, for the API to name.
+    expect(toApiValue(home, ['', '', '', '', '', '', 'north', '2'])).toEqual({latitude: 'north', longitude: 2});
+    expect(formatValue(home, london)).toMatch(/^10 Downing Street, London, SW1A 2AA, /);
+  });
+
+  it('shows the address as lines with an Open in Maps link in a new tab', () => {
+    const markup = renderToStaticMarkup(<AddressDisplay value={cupertino} locale="en" empty="Not set" />);
+    expect(markup).toContain('<span class="object-address__line">Cupertino, CA 95014</span>');
+    expect(markup).toContain('href="https://maps.apple.com/?q=1%20Infinite%20Loop,%20Cupertino,%20CA,%2095014,%20US&amp;ll=37.3318,-122.0312"');
+    expect(markup).toContain('target="_blank"');
+    expect(markup).toContain('rel="noopener noreferrer"');
+    expect(markup).toContain('Open in Maps');
+    expect(renderToStaticMarkup(<AddressDisplay value={null} empty="Not set" />)).toBe('Not set');
+  });
+
+  it('never links a masked address, and shows its mask', () => {
+    const masked = {masked: '••••', revealable: true};
+    const markup = renderToStaticMarkup(<AddressDisplay value={masked} empty="Not set" />);
+    expect(markup).toContain('••••');
+    expect(markup).not.toContain('href');
+    expect(mapsWebUrl(masked)).toBeNull();
+    expect(readAddress(masked)).toBeNull();
+    expect(formatValue(home, masked)).toBe('••••');
+  });
+
+  it('keeps every part inside its own query value', () => {
+    const hostile = {
+      line1: '1 Main St&daddr=evil.example#frag',
+      line2: 'javascript:alert(1)',
+      locality: 'Spring\nfield\r',
+      region: '‮evil‬ ⁦x⁩‎',
+      postcode: '?q=1&ll=0,0',
+      country: 'US',
+    };
+    const url = mapsWebUrl(hostile) ?? '';
+    expect(url.startsWith('https://maps.apple.com/?q=')).toBe(true);
+    const parsed = new URL(url);
+    expect(parsed.origin).toBe('https://maps.apple.com');
+    expect(parsed.hash).toBe('');
+    expect([...parsed.searchParams.keys()]).toEqual(['q']);
+    expect(parsed.searchParams.get('q')).toBe('1 Main St&daddr=evil.example#frag, javascript:alert(1), Spring field, evil x, ?q=1&ll=0,0, US');
+    expect(url).not.toMatch(/[\u0000-\u001f‎‏‪-‮⁦-⁩]/);
+    expect(linkSafe('a\u0000b‮c')).toBe('a b c');
+    // Coordinates are only stored numbers, in range.
+    expect(mapsWebUrl({latitude: '1&q=x', longitude: 2})).toBeNull();
+    expect(mapsWebUrl({latitude: 91, longitude: 2})).toBeNull();
+    expect(mapsWebUrl({latitude: 48.85, longitude: 2.35})).toBe('https://maps.apple.com/?ll=48.85,2.35');
+    // Unknown keys never reach the link.
+    expect(mapsWebUrl({locality: 'Paris', href: 'javascript:alert(1)'})).toBe('https://maps.apple.com/?q=Paris');
+  });
+
+  it('puts the address input in the record form', () => {
+    const access = {read: true, create: true, edit: true, delete: true, view_all: false, modify_all: false};
+    const site = {apiName: 'custom:site', label: 'Site', pluralLabel: 'Sites', description: null, origin: 'workspace', keyPrefix: '002', nameLabel: 'Name', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, version: 1, access, fields: [home]} as ObjectDescription;
+    const record = {id: '0020000000000001', name: 'Campus', owner: null, createdAt: '2026-11-20T10:00:00Z', createdBy: null, updatedAt: '2026-11-20T10:00:00Z', updatedBy: null, version: 1, isDeleted: false, archivedAt: null, values: {'custom:home': cupertino}, related: {}};
+    const markup = renderToStaticMarkup(<RecordForm client={createFixtureObjectsClient()} object={site} record={record} onCancel={() => undefined} onSaved={() => undefined} />);
+    expect(markup).toContain('<legend>Site address</legend>');
+    expect(markup).toContain('value="1 Infinite Loop"');
+    expect(markup).toContain('ZIP code');
+  });
+});

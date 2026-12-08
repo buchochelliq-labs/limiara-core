@@ -1683,6 +1683,22 @@ delete_behaviour = "restrict""#,
     }
 
     #[test]
+    fn address_fields_may_be_declared_searchable_but_not_unique() {
+        let declared = |extra: &str| {
+            objects_manifest(
+                "example.work",
+                &format!("{TASK}\n[[objects.fields]]\nname = \"site\"\nlabel = \"Site\"\nfield_type = \"address\"\n{extra}"),
+            )
+        };
+        let parsed = declared("searchable = true\n").expect("an address (ADR 0041)");
+        let site = &parsed.objects[0].fields[0];
+        assert_eq!(site.field_type, ObjectFieldType::Address);
+        assert_eq!(site.field_type.as_str(), "address");
+        assert!(declared("unique = true\n").is_err());
+        assert!(declared("max_length = 20\n").is_err());
+    }
+
+    #[test]
     fn text_list_fields_may_be_declared() {
         let parsed = objects_manifest(
             "example.work",

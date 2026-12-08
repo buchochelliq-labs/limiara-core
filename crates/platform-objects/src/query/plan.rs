@@ -9,10 +9,12 @@ use super::parse::{
     Aggregate, AggregateCall, Comparison, Condition, Expr, Literal, Operator, OrderTarget, Path,
     Query, RelativeDate, SelectItem,
 };
+use crate::address::AddressPart;
 use crate::values::name_key;
 use crate::{FieldDefinition, FieldType, ObjectDefinition, ObjectError, RecordStatus, Visibility};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 /// A bound parameter.
@@ -420,7 +422,8 @@ fn too_complex(position: usize, detail: impl std::fmt::Display) -> ObjectError {
     error("query.too_complex", position, detail)
 }
 
-/// A resolved path: relationship hops, then a leaf.
+/// A resolved path: relationship hops, then a leaf, and the part of an
+/// address leaf the path names (ADR 0041).
 struct ResolvedPath<'c> {
     hops: Vec<(
         &'c FieldDefinition,
@@ -428,6 +431,7 @@ struct ResolvedPath<'c> {
         Option<Visibility>,
     )>,
     leaf: Leaf,
+    part: Option<AddressPart>,
 }
 
 impl<'a> Catalog<'a> {
@@ -444,7 +448,7 @@ impl<'a> Catalog<'a> {
             .segments
             .split_last()
             .ok_or_else(|| error("query.syntax", path.position, "expected a name"))?;
-        for segment in through {
+        for (index, segment) in through.iter().enumerate() {
             let Some(field) = object.field(segment) else {
                 return Err(error(
                     "query.field_unknown",
@@ -452,6 +456,23 @@ impl<'a> Catalog<'a> {
                     format!("{} has no field {segment}", object.api_name),
                 ));
             };
+            // `address.part` names one part of an address (ADR 0041).
+            if field.field_type == FieldType::Address && index + 1 == through.len() {
+                let part = AddressPart::parse(last).ok_or_else(|| {
+                    error(
+                        "query.address_part_unknown",
+                        path.position,
+                        format!(
+                            "{segment} is an address; name one of its parts: line1, line2, locality, region, postcode or country"
+                        ),
+                    )
+                })?;
+                return Ok(ResolvedPath {
+                    hops,
+                    leaf: Leaf::Field(Box::new(field.clone())),
+                    part: Some(part),
+                });
+            }
             if field.field_type == FieldType::RelatedTo {
                 return Err(error(
                     "query.relationship_unsupported",
@@ -491,7 +512,11 @@ impl<'a> Catalog<'a> {
                 )
             })?)),
         };
-        Ok(ResolvedPath { hops, leaf })
+        Ok(ResolvedPath {
+            hops,
+            leaf,
+            part: None,
+        })
     }
 
     fn base_path(&self, path: &Path, clause: &str) -> Result<Leaf, ObjectError> {
@@ -523,6 +548,8 @@ enum Category {
     User,
     Reference,
     Multi,
+    /// An address, filtered on one of its parts (ADR 0041).
+    Address,
 }
 
 impl Catalog<'_> {
@@ -594,6 +621,7 @@ fn category(
                 FieldType::MultiPicklist | FieldType::TextList => {
                     (Category::Multi, PivotKind::Text)
                 }
+                FieldType::Address => (Category::Address, PivotKind::Text),
                 FieldType::Boolean => (Category::Bool, PivotKind::Text),
                 FieldType::Date | FieldType::DateTime => (Category::Time, PivotKind::Time),
                 kind if kind.is_numeric() => (Category::Number, PivotKind::Number),
@@ -669,7 +697,11 @@ impl<'a> Catalog<'a> {
     ) -> Result<Value, ObjectError> {
         let mismatch = || {
             let needs = match category {
-                Category::Text | Category::Exact | Category::Reference | Category::Multi => "text",
+                Category::Text
+                | Category::Exact
+                | Category::Reference
+                | Category::Multi
+                | Category::Address => "text",
                 Category::Number | Category::Int => "a number",
                 Category::Time => "a date or date-time",
                 Category::Bool | Category::Deleted => "true or false",
@@ -775,6 +807,15 @@ impl<'a> Catalog<'a> {
             Value::Point(param) => test(Test::Compare(source, Op::Eq, param)),
             Value::Period(start, end) => test(Test::Range(source, start, end)),
         };
+        if category == Category::Address {
+            return self.address_condition(
+                condition,
+                resolved.part,
+                source,
+                &test,
+                &operator_invalid,
+            );
+        }
         Ok(match &condition.operator {
             Operator::Compare(comparison, Literal::Null) => match comparison {
                 Comparison::Eq => not(test(Test::HasValue(source))),
@@ -915,6 +956,117 @@ impl<'a> Catalog<'a> {
         })
     }
 
+    /// A condition on an address (ADR 0041): the whole address is only
+    /// tested for a value; a part is compared through its index rows, each
+    /// kept as `part:value` without case.
+    fn address_condition(
+        &self,
+        condition: &Condition,
+        part: Option<AddressPart>,
+        source: Source,
+        test: &dyn Fn(Test) -> Predicate,
+        operator_invalid: &dyn Fn(&str) -> ObjectError,
+    ) -> Result<Predicate, ObjectError> {
+        let position = condition.position;
+        let not = |predicate: Predicate| Predicate::Not(Box::new(predicate));
+        let negate = |negated: bool, predicate: Predicate| {
+            if negated {
+                not(predicate)
+            } else {
+                predicate
+            }
+        };
+        let Some(part) = part else {
+            // Every stored address has an index row, `address::PRESENT_KEY`
+            // when no indexed part holds a value, so any row means a value.
+            return match &condition.operator {
+                Operator::Compare(Comparison::Eq, Literal::Null) => {
+                    Ok(not(test(Test::HasValue(source))))
+                }
+                Operator::Compare(Comparison::Ne, Literal::Null) => {
+                    Ok(test(Test::HasValue(source)))
+                }
+                _ => Err(operator_invalid(
+                    "a value; compare one of its parts, such as locality, region, postcode or country",
+                )),
+            };
+        };
+        if !part.is_indexed() {
+            return Err(error(
+                "query.address_part_not_filterable",
+                position,
+                format!(
+                    "{} cannot be filtered; filter on locality, region, postcode or country",
+                    condition.path.text()
+                ),
+            ));
+        }
+        let key = |literal: &Literal| match literal {
+            Literal::Text { value, .. } => Ok(Param::Text(part.index_key(value))),
+            other => Err(error(
+                "query.value_invalid",
+                position,
+                format!(
+                    "{} needs text, not {}",
+                    condition.path.text(),
+                    other.describe()
+                ),
+            )),
+        };
+        // Any row of the part, whatever its value.
+        let present = || Test::Like(source, format!("{}:%", part.as_str()));
+        Ok(match &condition.operator {
+            Operator::Compare(Comparison::Eq, Literal::Null) => not(test(present())),
+            Operator::Compare(Comparison::Ne, Literal::Null) => test(present()),
+            Operator::Compare(Comparison::Eq, literal) => {
+                test(Test::Compare(source, Op::Eq, key(literal)?))
+            }
+            Operator::Compare(Comparison::Ne, literal) => {
+                not(test(Test::Compare(source, Op::Eq, key(literal)?)))
+            }
+            Operator::Compare(..) => return Err(operator_invalid("<, <=, > or >=")),
+            Operator::In { negated, values } => {
+                if values.len() > limits::IN_VALUES {
+                    return Err(too_complex(
+                        position,
+                        format!("use at most {} values in IN", limits::IN_VALUES),
+                    ));
+                }
+                if values.contains(&Literal::Null) {
+                    return Err(operator_invalid("null in IN; use = null"));
+                }
+                let keys = values.iter().map(key).collect::<Result<Vec<_>, _>>()?;
+                negate(*negated, test(Test::In(source, keys)))
+            }
+            Operator::Like { negated, pattern } => {
+                let Literal::Text { pattern, .. } = pattern else {
+                    return Err(error(
+                        "query.value_invalid",
+                        position,
+                        "LIKE needs a text pattern",
+                    ));
+                };
+                // The part's name holds no wildcard, so it stays a prefix.
+                // The pattern is composed as stored parts are (NFC); `%`,
+                // `_` and the `\` escape are ASCII starters, which
+                // composition neither changes nor reorders around.
+                let composed: String = pattern.nfc().collect();
+                negate(
+                    *negated,
+                    test(Test::Like(
+                        source,
+                        format!("{}:{}", part.as_str(), composed.to_lowercase()),
+                    )),
+                )
+            }
+            Operator::Includes { .. } => {
+                return Err(operator_invalid(
+                    "INCLUDES or EXCLUDES, which need a multi-select picklist or a text list",
+                ))
+            }
+        })
+    }
+
     fn expr(&self, expr: &Expr, count: &mut usize) -> Result<Predicate, ObjectError> {
         Ok(match expr {
             Expr::And(terms) => Predicate::And(
@@ -952,6 +1104,7 @@ impl<'a> Catalog<'a> {
             Category::Multi => Err(refuse(
                 "multi-select picklists and text lists hold several values",
             )),
+            Category::Address => Err(refuse("an address holds several parts")),
             Category::Reference if clause == "ORDER BY" => Err(refuse(
                 "sort by a field of the target, such as its name, once that is supported",
             )),
@@ -1079,6 +1232,16 @@ fn resolve_records(
             ));
         }
         let resolved = catalog.path(path)?;
+        if resolved.part.is_some() {
+            return Err(error(
+                "query.address_part_unsupported",
+                path.position,
+                format!(
+                    "{} is part of an address; select the whole address, and filter on its parts",
+                    path.text()
+                ),
+            ));
+        }
         selections.push(Selection {
             key,
             hops: resolved
@@ -1331,6 +1494,9 @@ fn aggregate_expr(
         )
     };
     match call.function {
+        Aggregate::Count if category == Category::Address => {
+            return Err(refuse("an address holds several parts"))
+        }
         Aggregate::Count if category == Category::Multi => {
             return Err(refuse(
                 "multi-select picklists and text lists hold several values",

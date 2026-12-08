@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod activity;
+pub mod addresses;
 pub mod archive;
 pub mod assistant_policy;
 pub mod assistant_policy_replicas;

@@ -23,6 +23,7 @@
 //!   a plugin declares (ADR 0033 §2).
 
 pub mod access;
+pub mod address;
 pub mod assistant_policy;
 pub mod automation;
 pub mod bulk;

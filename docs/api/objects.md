@@ -77,9 +77,9 @@ can read returns `403 auth.permission_denied`.
 Field types are `text`, `long_text`, `email`, `phone`, `url`, `number`,
 `currency`, `percent`, `boolean`, `date`, `date_time`, `picklist`,
 `multi_picklist`, `lookup`, `formula`, `master_detail`, `rollup`,
-`related_to` and `text_list`. A field may be `required`, `unique` (text,
+`related_to`, `text_list` and `address`. A field may be `required`, `unique` (text,
 email, phone, URL and number types; case-insensitive), `indexed` (for filters
-and sorting) and `searchable`. Text fields take a `max_length` from 1 to
+and sorting) and `searchable` (text types and addresses). Text fields take a `max_length` from 1 to
 255 (255 by default), long text from 1 to 131,072, and email fields from 1
 to 320, for the longest addresses mail allows (255 by default; ADR 0035 G8);
 it can be raised later. An email's local part has at most 64 characters and
@@ -100,6 +100,47 @@ value and without case, so queries filter it with `INCLUDES` and
 it with `INCLUDES` and `ISBLANK`, also without case. It takes no options or
 `max_length` and is never unique. The Object Manager types it as one line
 of comma-separated values.
+
+An `address` field (ADR 0041) holds a postal address as one JSON object
+whose keys are its parts: `line1` and `line2` (up to 200 characters each),
+`locality` and `region` (up to 100), `postcode` (up to 20), `country` (an
+ISO 3166-1 alpha-2 code such as `FR`, or `XK`) and optional `latitude`
+(-90 to 90) and `longitude` (-180 to 180), which come together or not at
+all. Only parts with a value are stored: each is trimmed and put in
+Unicode normalisation form C, an empty part is dropped, the country is
+kept in capitals, and an object with no part clears the field. A part
+that is too long, or holds a control character, a format character
+(bidirectional embeddings, overrides and isolates, U+061C, zero-width
+characters, U+FEFF), a private-use or unassigned code point, or a line or
+paragraph separator answers `records.address_part_invalid`, an unknown key
+`records.address_part_unknown`, a country that is not a code
+`records.address_country_invalid`, coordinates out of range or without
+their pair `records.address_coordinates_invalid`, and anything but an
+object of text parts `records.value_type`. The parts are the same for
+every country; only clients order, label and write them out by country.
+
+```json
+{"custom:site": {"line1": "1 Rue de Rivoli", "locality": "Paris",
+  "postcode": "75001", "country": "FR", "latitude": 48.8606, "longitude": 2.3376}}
+```
+
+An address is always indexed by its `locality`, `region`, `postcode` and
+`country`, without case, so queries filter on a part named after the field
+with a dot: `custom:site.locality = 'paris'`, `custom:site.postcode IN
+('75001', '75002')`, `custom:site.country = 'FR'`, `custom:site.locality
+LIKE 'par%'` and `custom:site.postcode = null`; the whole field takes only
+`= null` and `!= null`. The street lines and coordinates are not filtered
+(`query.address_part_not_filterable`), an unknown part answers
+`query.address_part_unknown`, and a part cannot be selected, sorted or
+grouped (`query.address_part_unsupported`, `query.sort_invalid`); select
+the whole address instead. A searchable address is searched by its text,
+never by its coordinates. Formulas read an address as one line of text
+(`1 Rue de Rivoli, Paris 75001, FR`), so `CONTAINS`, `BEGINS` and
+`ISBLANK` take it. History keeps old and new values like any field, while
+events, the outbox, audit and the change log name the field and never
+carry its parts. An address takes no options or `max_length` and is never
+unique. A field read permission hides the address and its parts in every
+place, filters included.
 
 A `master_detail` field (ADR 0025) is a lookup to the record's master. It
 takes `reference_object`, is always required, and has no delete behaviour,
@@ -773,7 +814,8 @@ LIMIT 500
 - Names are API names; standard fields are `id`, `name`, `owner`,
   `created_at`, `created_by`, `updated_at`, `updated_by`, `touched_at`,
   `version`, `is_deleted`, `deleted_at` and `archived_at`. A dot follows a
-  lookup, up to three hops.
+  lookup, up to three hops, or names a part of an address field
+  (`custom:site.locality`).
 - Conditions: `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `LIKE`,
   `NOT LIKE`, `= null`, `!= null`, and `INCLUDES` / `EXCLUDES` for
   multi-select picklists and text lists, with `AND`, `OR`, `NOT` and parentheses. Text
@@ -1394,7 +1436,9 @@ change or remove one with `expected_version`.
   publishes a `platform.objects.workspace-event.v1` event through the
   outbox, carrying the event name, object, record, automation and fields.
   It is not allowed before saving. Problems include
-  `automations.event_invalid`.
+  `automations.event_invalid`, and `automations.field_not_publishable`
+  for a value whose formula reads an address field, directly or through a
+  formula field: events carry ids and field names, never an address.
 - `GET …/automations/{name}/jobs?limit=` lists the automation's jobs,
   newest first: `status` (`pending`, `running`, `succeeded`, `failed` or
   `cancelled`), `due_at`, `attempts` and `last_error`.
