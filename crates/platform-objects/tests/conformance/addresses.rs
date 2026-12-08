@@ -257,6 +257,16 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         names(&admin, "custom:home.region = 'RHÔNE'").await,
         ["Lyon"]
     );
+    // A LIKE pattern is composed as stored values are: a decomposed
+    // "Rhô" (o and a combining circumflex) finds the composed "Rhône".
+    assert_eq!(
+        names(&admin, "custom:home.region LIKE 'Rho\u{0302}%'").await,
+        ["Lyon"]
+    );
+    assert_eq!(
+        names(&admin, "custom:home.region LIKE 'rh\u{00F4}n_'").await,
+        ["Lyon"]
+    );
     // A part's null, and the whole address's.
     assert_eq!(
         names(&admin, "custom:home.postcode = null").await,

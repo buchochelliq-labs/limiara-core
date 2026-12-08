@@ -14,6 +14,7 @@ use crate::values::name_key;
 use crate::{FieldDefinition, FieldType, ObjectDefinition, ObjectError, RecordStatus, Visibility};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 /// A bound parameter.
@@ -976,6 +977,8 @@ impl<'a> Catalog<'a> {
             }
         };
         let Some(part) = part else {
+            // Every stored address has an index row, `address::PRESENT_KEY`
+            // when no indexed part holds a value, so any row means a value.
             return match &condition.operator {
                 Operator::Compare(Comparison::Eq, Literal::Null) => {
                     Ok(not(test(Test::HasValue(source))))
@@ -1044,11 +1047,15 @@ impl<'a> Catalog<'a> {
                     ));
                 };
                 // The part's name holds no wildcard, so it stays a prefix.
+                // The pattern is composed as stored parts are (NFC); `%`,
+                // `_` and the `\` escape are ASCII starters, which
+                // composition neither changes nor reorders around.
+                let composed: String = pattern.nfc().collect();
                 negate(
                     *negated,
                     test(Test::Like(
                         source,
-                        format!("{}:{}", part.as_str(), pattern.to_lowercase()),
+                        format!("{}:{}", part.as_str(), composed.to_lowercase()),
                     )),
                 )
             }
