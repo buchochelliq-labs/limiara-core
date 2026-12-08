@@ -345,6 +345,25 @@ async fn postgres_store_installs_contacts_objects_dormant() {
     conformance::contacts::run(store, tenant).await;
 }
 
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_installs_the_field_service_plugin() {
+    conformance::on_large_stack(field_service_suite);
+}
+
+async fn field_service_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Field service conformance')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::field_service::run(store, tenant).await;
+}
+
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_store_resolves_apps_for_each_member() {

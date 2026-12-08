@@ -16,8 +16,9 @@ use uuid::Uuid;
 /// The plugins a local workspace can enable, in the order they are
 /// installed: those another plugin optionally uses come first, so its
 /// fields allow their objects as soon as both are in service.
-const BUNDLED: [&str; 3] = [
+const BUNDLED: [&str; 4] = [
     include_str!("../../../plugins/sales/plugin.toml"),
+    include_str!("../../../plugins/field-service/plugin.toml"),
     include_str!("../../../plugins/contacts/plugin.toml"),
     include_str!("../../../plugins/activities/plugin.toml"),
 ];

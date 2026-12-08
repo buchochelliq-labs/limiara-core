@@ -559,6 +559,7 @@ platform = ">=0.1.0,<0.2.0"
             root.join("plugins/contacts/plugin.toml"),
             root.join("plugins/activities/plugin.toml"),
             root.join("plugins/sales/plugin.toml"),
+            root.join("plugins/field-service/plugin.toml"),
         ];
         for backend in [
             plugin_contract::StorageBackend::Postgres,
@@ -579,6 +580,7 @@ platform = ">=0.1.0,<0.2.0"
                 .collect();
             assert!(ids.contains(&"platform.activities"), "{ids:?}");
             assert!(ids.contains(&"platform.sales"), "{ids:?}");
+            assert!(ids.contains(&"platform.fieldservice"), "{ids:?}");
         }
     }
 
