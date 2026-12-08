@@ -69,15 +69,15 @@
   "reviews": {
     "pt": {
       "reviewer": "independent agent review",
-      "contentHash": "sha256-a3ea14bef9613bd1dc2caa76d72fadbc8de6edbaf175942504802f206ff579bf",
+      "contentHash": "sha256-919d848c7c01c2e82f23072f7f5d6adb007ee2a26d17749717d14f6bde3b945f",
       "criticalReviewer": "pending CODEOWNERS review with back-translation",
-      "criticalHash": "sha256-0b1b7e1f9f753bc35806c411558a040d87f5662e7a74f169584dfae40f246464"
+      "criticalHash": "sha256-22103b7a1123048c1f66afaf39b544218f9238cca5ec4446ae0b2c7746bc3837"
     },
     "pt-PT": {
       "reviewer": "independent agent review",
-      "contentHash": "sha256-44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "contentHash": "sha256-5adf2987f9ff3d2b561c6bda58e501d47e6b487267fab61573766774c395d8ee",
       "criticalReviewer": "pending CODEOWNERS review with back-translation",
-      "criticalHash": "sha256-4d87041dd7c126b1451dc213f52dd09a98e203ca59049a239361de105b319a33"
+      "criticalHash": "sha256-92880222c7a7a10e416b74a9d3df5d6c5e54c369cd75b26e3d9a4df1e0f31227"
     }
   }
 }

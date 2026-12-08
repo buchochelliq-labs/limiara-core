@@ -18,7 +18,7 @@
     {"en": "manager (reporting line)", "pt": "gestor"},
     {"en": "reports to", "pt": "reporta a"},
     {"en": "role", "pt": "função"},
-    {"en": "permission", "pt": "permissão"},
+    {"en": "permission", "pt": "permissão", "note": "Name a permission by its label, after \"a permissão\", without quotes: \"a permissão Gerir dispositivos\", \"a permissão Gerir objetos\"."},
     {"en": "device", "pt": "dispositivo"},
     {"en": "phone", "pt": "telemóvel", "note": "Brazilian Portuguese uses celular."},
     {"en": "screen", "pt": "ecrã", "note": "Brazilian Portuguese uses tela."},

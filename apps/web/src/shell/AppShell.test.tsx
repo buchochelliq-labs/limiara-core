@@ -93,7 +93,7 @@ describe('plugin-aware application shell', () => {
   it('explains permission denial without exposing unavailable routes', () => {
     const markup = render('denied');
     expect(markup).toContain('Workspace access is limited');
-    expect(markup).toContain('Unavailable features and routes are not shown');
+    expect(markup).toContain('Unavailable features and pages are not shown');
     expect(markup).not.toContain('href="/contacts"');
   });
 

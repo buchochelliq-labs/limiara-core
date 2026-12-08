@@ -254,7 +254,7 @@
   "shell.page.route_unavailable_here": "This route is not available in the current workspace.",
   "shell.skip_to_main": "Skip to main content",
   "shell.state.denied": "You do not have permission to view this workspace’s features.",
-  "shell.state.denied_help": "Ask a workspace administrator to review your role. Unavailable features and routes are not shown.",
+  "shell.state.denied_help": "Ask a workspace administrator to review your role. Unavailable features and pages are not shown.",
   "shell.state.denied_title": "Workspace access is limited",
   "shell.state.empty": "This workspace does not have any features enabled yet.",
   "shell.state.error_title": "Feature navigation is unavailable",
