@@ -51,6 +51,9 @@ Decided by the product owner (2026-12-07):
   a visit's address, the phone asks whether they are starting that job,
   and the member accepts or declines. Arriving is never taken to mean
   starting: nothing changes unless the member accepts (§13).
+- **Today and My day are one page on the phone** (2026-12-08): the
+  Visits app's home is named Today and holds the next visit, today's
+  visits in order and the app's cards (§8).
 - **Portugal first, in Portuguese** (2026-12-08): the first customer is in
   Portugal, so European Portuguese ships with English. An agent translates
   first and a second agent reviews; anything can be relabelled, while the
@@ -280,8 +283,8 @@ home. It is presentational only.
   objects, saved reports, and views such as an object's calendar or map)
   and the home's cards. Sales declares **Sales** (leads, opportunities,
   pipeline and reports). Field Service declares **Service** (requests,
-  jobs, the schedule, the map; invoices later) and **Visits** (My day,
-  visits, the next job and directions).
+  jobs, the schedule, the map; invoices later) and **Visits** (Today,
+  which is My day, then visits, jobs, clients and the map).
 - **Three ways to use apps,** as objects and fields are customised
   elsewhere:
   - **As shipped.** A plugin's apps are fixed and change only when the
@@ -414,6 +417,12 @@ The plugin also ships:
 **My day** is the Visits app's Today home: the member's visits today,
 in order of start, with a `next` card on top.
 
+- **One page, called Today.** On the phone, Today and My day are the
+  same page, named Today in the menu, the title bar and the shell's
+  strings: the `next` card, today's visits in order, then the app's other
+  cards (§5), such as progress. There is no separate My day item. Linking
+  to My day opens Today in the Visits app.
+
 - **The next visit card** shows the client, the time, the address and the
   job's instructions, with three full-width actions: **Navigate** (§3),
   **On my way** (§9) and **Start**. Once started, the card shows the
@@ -440,7 +449,7 @@ in order of start, with a `next` card on top.
   visit no longer theirs leaves the replica once the change arrives, and
   their unsent notes are kept as a draft (ADR 0036) to send to the office.
 - **Notifications** stay content-free (ADR 0030). A new or moved visit
-  wakes the device to sync; the member sees it in My day, never in a push
+  wakes the device to sync; the member sees it on Today, never in a push
   text.
 
 ### 9. "On my way" texts
