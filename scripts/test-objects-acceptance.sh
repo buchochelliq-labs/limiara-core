@@ -1178,6 +1178,26 @@ won_report=$(field '.data[] | select(.name == "Won this year") | .id')
 expect 200 "$(call "$member_cookie" GET "$workspace/reports/$won_report")" "run a Sales report"
 [[ "$(field '.chart')" == metric && "$(field '.result.data | length')" == 1 ]] || fail "won this year: $(cat "$body")"
 
+log "Field Service (ADR 0041 slice 6): requests, jobs, visits and checklists"
+field_service="$workspace/plugins/platform.fieldservice"
+job_api="$workspace/objects/platform.fieldservice:job"
+visit_api="$workspace/objects/platform.fieldservice:visit"
+expect 200 "$(call "$member_cookie" POST "$field_service/enable")" "enable Field Service"
+expect 200 "$(call "$member_cookie" GET "$visit_api")" "describe visits"
+[[ "$(field '.owner_plugin')" == platform.fieldservice && "$(field '.key_prefix')" == vis && "$(field '.path_field')" == platform.fieldservice:status && "$(field '.sharing_model')" == private ]] || fail "visit metadata: $(cat "$body")"
+expect 201 "$(call "$member_cookie" POST "$job_api/records" '{"name":"Boiler service","platform.fieldservice:site_address":{"line1":"Rua Augusta 100","locality":"Lisboa","country":"PT"}}')" "a job"
+job=$(field '.id')
+[[ "$job" == job* && "$(field '."platform.fieldservice:status"')" == unscheduled ]] || fail "a job starts unscheduled: $(cat "$body")"
+expect 400 "$(call "$member_cookie" POST "$visit_api/records" '{"name":"First visit"}')" "a visit needs its job and start"
+expect 201 "$(call "$member_cookie" POST "$visit_api/records" "{\"name\":\"First visit\",\"platform.fieldservice:job\":\"$job\",\"platform.fieldservice:scheduled_start\":\"${tomorrow}T09:00:00Z\"}")" "a visit"
+visit=$(field '.id')
+visit_version=$(field '.version')
+[[ "$visit" == vis* && "$(field '."platform.fieldservice:status"')" == scheduled ]] || fail "a visit starts scheduled: $(cat "$body")"
+expect 200 "$(call "$member_cookie" PATCH "$visit_api/records/$visit" "{\"expected_version\":$visit_version,\"platform.fieldservice:status\":\"in_progress\"}")" "the visit starts"
+[[ "$(field '."platform.fieldservice:started_at" != null')" == true ]] || fail "started at is noted: $(cat "$body")"
+expect 200 "$(call "$member_cookie" GET "$workspace/reports")" "reports after enabling Field Service"
+[[ "$(field '[.data[] | select(.owner_plugin == "platform.fieldservice") | .name] | sort | join(",")')" == "Jobs done this month,Requests by source,Unscheduled jobs,Visits by status this week" ]] || fail "Field Service adds its reports: $(cat "$body")"
+
 log "assistant policy (ADR 0034 §4 and §6): off until turned on, and pushed assistant writes re-checked"
 policy="$workspace/objects/assistant-policy"
 project_policy="$workspace/objects/custom:project/assistant-policy"
