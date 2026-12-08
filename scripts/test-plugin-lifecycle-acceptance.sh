@@ -269,7 +269,7 @@ surfaces_concealed() {
   missing=$(curl --max-time 20 --silent --header "$member_cookie" "$workspace/contacts/people/per000000000000000")
   [[ "$existing" == "$missing" ]] || fail "disabled responses differ for existing and missing records"
   curl --max-time 20 --fail --silent --header "$member_cookie" "$workspace/ui/contributions" |
-    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const b=JSON.parse(s);const kernel=["objects.manage","records.view_all","records.modify_all","records.transfer","reports.manage","members.manage"];if(b.navigation.some(item=>!item.id.startsWith("objects.")&&item.id!=="reports")||b.permissions.some(p=>!kernel.includes(p)))process.exit(1)})' ||
+    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const b=JSON.parse(s);const kernel=["objects.manage","records.view_all","records.modify_all","records.transfer","reports.manage","members.manage","devices.energy.read"];if(b.navigation.some(item=>!item.id.startsWith("objects.")&&item.id!=="reports")||b.permissions.some(p=>!kernel.includes(p)))process.exit(1)})' ||
     fail "disabled workspace still advertises the plugin's navigation or permissions"
 }
 

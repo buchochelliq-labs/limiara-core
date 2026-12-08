@@ -81,6 +81,11 @@ async fn main() -> anyhow::Result<()> {
         pool.clone(),
         Duration::from_secs(60 * 60),
     ));
+    // Shared device battery summaries past their 90 days.
+    tokio::spawn(worker::device_energy::run(
+        pool.clone(),
+        Duration::from_secs(60 * 60),
+    ));
     let plugin_runtime = start_plugin_runtime(&settings, &pool, worker::linked_worker_plugins()?)?;
     start_automation_jobs(&settings, &pool)?;
 
