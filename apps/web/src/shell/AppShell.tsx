@@ -407,7 +407,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   }, [model.activeWorkspaceId, model.status]);
 
   const navigate = (nextRoute: string) => { setDrawerOpen(false); onNavigate(nextRoute); };
-  const shellLabel = useMemo(() => t('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
+  const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
 
   return <DraftsContext.Provider value={drafts}><div className="shell" aria-label={shellLabel}>

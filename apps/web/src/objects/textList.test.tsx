@@ -43,8 +43,8 @@ describe('text list fields (ADR 0035 G7)', () => {
     const person = {apiName: 'custom:person', label: 'Person', pluralLabel: 'People', description: null, origin: 'workspace', keyPrefix: '002', nameLabel: 'Name', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, version: 1, access, fields: [tags]} as ObjectDescription;
     const record = {id: '0020000000000001', name: 'Ada', owner: null, createdAt: '2026-11-20T10:00:00Z', createdBy: null, updatedAt: '2026-11-20T10:00:00Z', updatedBy: null, version: 1, isDeleted: false, archivedAt: null, values: {'custom:tags': ['VIP', 'Speaker, keynote']}, related: {}};
     const markup = renderToStaticMarkup(<RecordForm client={createFixtureObjectsClient()} object={person} record={record} onCancel={() => undefined} onSaved={() => undefined} />);
-    expect(markup).toContain('aria-label="Remove \u2068VIP\u2069"');
-    expect(markup).toContain('aria-label="Remove \u2068Speaker, keynote\u2069"');
+    expect(markup).toContain('aria-label="Remove VIP"');
+    expect(markup).toContain('aria-label="Remove Speaker, keynote"');
     expect(markup).not.toContain('value="VIP, Speaker, keynote"');
     const initial = {name: 'Ada', 'custom:tags': ['VIP', 'Speaker, keynote', '']};
     const draft = {...initial, 'custom:tags': ['VIP', 'Speaker, keynote', 'Partner']};

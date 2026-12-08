@@ -75,7 +75,7 @@ describe('the sign-in screen after the phone unlocks (review P2)', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(LOCALS_RECHECK_MS); });
     expect(fake.reads()).toBe(3);
     expect(container.textContent).not.toContain('Local workspaces are unavailable on this device');
-    expect(container.querySelector('[aria-label="Delete \u2068Notebook\u2069"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Delete Notebook"]')).not.toBeNull();
   });
 });
 

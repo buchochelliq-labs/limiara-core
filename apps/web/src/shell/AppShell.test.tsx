@@ -41,7 +41,7 @@ describe('plugin-aware application shell', () => {
     expect(markup).toContain('aria-label="Primary navigation"');
     expect(markup).toContain('href="/contacts"');
     expect(markup).toContain('aria-current="page"');
-    expect(markup).toContain('\u2068Northstar Services\u2069 application');
+    expect(markup).toContain('Northstar Services application');
     expect(markup).toContain('Search people');
     expect(markup).toContain('Amelia Hart');
   });

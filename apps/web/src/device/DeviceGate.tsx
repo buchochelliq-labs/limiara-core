@@ -176,8 +176,8 @@ function LocalWorkspaces({locals, localName = '', localOwner = '', localError, b
         {confirmingDelete === local.id
           ? <DeleteConfirmation name={local.name} busy={busy} onDelete={() => onDeleteLocal?.(local.id)} onKeep={onKeep} />
           : <span className="device-gate__actions">
-              <Button size="small" variant="secondary" disabled={busy || unavailable} aria-label={t('device.local.open_named', {name: local.name})} onClick={() => onOpenLocal?.(local.id)}>{t('common.open')}</Button>
-              {locals.canDelete && <Button size="small" variant="quiet" disabled={busy || unavailable} aria-label={t('device.local.delete_named', {name: local.name})} onClick={() => onAskDelete?.(local.id)}>{t('device.local.delete_ellipsis')}</Button>}
+              <Button size="small" variant="secondary" disabled={busy || unavailable} aria-label={t.accessibleName('device.local.open_named', {name: local.name})} onClick={() => onOpenLocal?.(local.id)}>{t('common.open')}</Button>
+              {locals.canDelete && <Button size="small" variant="quiet" disabled={busy || unavailable} aria-label={t.accessibleName('device.local.delete_named', {name: local.name})} onClick={() => onAskDelete?.(local.id)}>{t('device.local.delete_ellipsis')}</Button>}
             </span>}
       </li>)}
     </ul>}

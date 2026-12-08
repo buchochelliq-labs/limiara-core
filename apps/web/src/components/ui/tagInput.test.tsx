@@ -58,9 +58,9 @@ describe('the chip input for text lists (ADR 0035 G7)', () => {
   it('labels the input and names each remove button by its value', () => {
     act(() => root.render(<Harness initial={['VIP']} />));
     expect(container.querySelector('label')?.getAttribute('for')).toBe('tags');
-    expect(container.querySelector('ul')?.getAttribute('aria-label')).toBe('\u2068Tags\u2069 values');
+    expect(container.querySelector('ul')?.getAttribute('aria-label')).toBe('Tags values');
     expect(input().getAttribute('aria-describedby')).toContain('tags-values');
-    expect(container.querySelector('.ui-tags__remove')?.getAttribute('aria-label')).toBe('Remove \u2068VIP\u2069');
+    expect(container.querySelector('.ui-tags__remove')?.getAttribute('aria-label')).toBe('Remove VIP');
   });
 
   it('does not add a duplicate, ignoring case', () => {
@@ -73,7 +73,7 @@ describe('the chip input for text lists (ADR 0035 G7)', () => {
 
   it('removes a chip by its button, or the last one with Backspace in an empty input', () => {
     act(() => root.render(<Harness initial={['VIP', 'Speaker', 'Partner']} />));
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Remove \u2068Speaker\u2069"]')!.click());
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Remove Speaker"]')!.click());
     expect(chips()).toEqual(['VIP', 'Partner']);
     expect(document.activeElement).toBe(input());
     key('Backspace');
@@ -123,7 +123,7 @@ describe('the chip input for text lists (ADR 0035 G7)', () => {
     expect(onDraft).toHaveBeenLastCalledWith(['VIP', 'Part'], '');
     expect(chips()).toEqual(['VIP', 'Part']);
     type('Spe');
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Remove \u2068VIP\u2069"]')!.click());
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Remove VIP"]')!.click());
     expect(onDraft).toHaveBeenLastCalledWith(['Part'], 'Spe');
     expect(input().value).toBe('Spe');
   });

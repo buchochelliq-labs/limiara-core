@@ -159,6 +159,30 @@ describe('arguments inside messages (ADR 0042 §9)', () => {
     expect(sourceText('search.showing_first', {count: 1000})).toBe('Showing the first 1,000. Add words to narrow the search.');
   });
 
+  function Spoofed() {
+    const t = useT();
+    return <button id="spoofed" aria-label={t.accessibleName('devices.revoke.named', {name: 'Ada\u202Eenoh\u2066p\u2069'})}>x</button>;
+  }
+
+  it('keeps an accessible name as people say it, without an override that could reorder it', async () => {
+    function Named() {
+      const t = useT();
+      return <div>
+        <label id="name" htmlFor="field" className="sr-only">{t.accessibleName('members.reports_to_label', {member: 'Riley Rep'})}</label>
+        <select id="field" />
+        <button id="shown" aria-label={t.accessibleName('devices.revoke.named', {name: 'Ada'})} title={t('devices.revoke.named', {name: 'Ada'})}>x</button>
+      </div>;
+    }
+    await act(async () => root.render(<LanguageProvider preferred={['en']}><Named /></LanguageProvider>));
+    expect(text('#name')).toBe('Riley Rep reports to');
+    expect(container.querySelector('#shown')?.getAttribute('aria-label')).toBe('Revoke Ada');
+    // A tooltip is drawn, so it keeps the isolates.
+    expect(container.querySelector('#shown')?.getAttribute('title')).toBe('Revoke \u2068Ada\u2069');
+    // An override or isolate in a name is dropped, so it cannot reorder the name where assistive technology draws it.
+    await act(async () => root.render(<LanguageProvider preferred={['en']}><Spoofed /></LanguageProvider>));
+    expect(container.querySelector('#spoofed')?.getAttribute('aria-label')).toBe('Revoke Adaenohp');
+  });
+
   it('isolates string arguments of rich messages too', async () => {
     function Rich() {
       const t = useT();

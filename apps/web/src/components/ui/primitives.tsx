@@ -146,10 +146,10 @@ export function TagInput({label, description, error, hideLabel = false, id: prov
     <label className={cx('ui-field__label', hideLabel && 'sr-only')} htmlFor={id}>{label}</label>
     {description && <span className="ui-field__description" id={descriptionId}>{description}</span>}
     <div className={cx('ui-field__control', 'ui-tags', error && 'ui-field__control--error', disabled && 'ui-tags--disabled')} onClick={event => { if (event.target === event.currentTarget) input.current?.focus(); }}>
-      {values.length > 0 && <ul className="ui-tags__list" id={listId} aria-label={t('ui.tags.values', {label})}>
+      {values.length > 0 && <ul className="ui-tags__list" id={listId} aria-label={t.accessibleName('ui.tags.values', {label})}>
         {values.map((value, index) => <li key={`${tagKey(value)}-${index}`} className="ui-tags__chip">
           <span className="ui-tags__text">{value}</span>
-          {!disabled && <button type="button" className="ui-tags__remove" aria-label={t('ui.tags.remove', {value})} title={t('ui.tags.remove', {value})} onClick={() => remove(index)}><X aria-hidden="true" /></button>}
+          {!disabled && <button type="button" className="ui-tags__remove" aria-label={t.accessibleName('ui.tags.remove', {value})} title={t('ui.tags.remove', {value})} onClick={() => remove(index)}><X aria-hidden="true" /></button>}
         </li>)}
       </ul>}
       <input

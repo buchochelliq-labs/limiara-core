@@ -78,11 +78,11 @@ export function DevicesView({load, confirming, revoking, notice, address, headin
           <td>{when(device.lastSeenAt)}</td>
           <td><Badge variant={state.variant}>{t(state.label)}</Badge>{device.revokedAt && <><br /><small>{device.revokedBy?.name ? t.rich('devices.revoked_by', {when: when(device.revokedAt), name: quote(device.revokedBy.name)}) : when(device.revokedAt)}</small></>}</td>
           <td>{!device.revokedAt && (confirming === device.id
-            ? <div role="group" aria-label={t('devices.revoke.confirm_label', {name: device.name})}>
+            ? <div role="group" aria-label={t.accessibleName('devices.revoke.confirm_label', {name: device.name})}>
               <Button variant="danger" size="small" loading={revoking === device.id} onClick={() => onRevoke(device)}>{t('devices.revoke.confirm')}</Button>{' '}
               <Button variant="secondary" size="small" disabled={revoking === device.id} onClick={onCancel}>{t('common.cancel')}</Button>
             </div>
-            : <Button variant="secondary" size="small" aria-label={t('devices.revoke.named', {name: device.name})} onClick={() => onAsk(device)}>{t('devices.revoke')}</Button>)}</td>
+            : <Button variant="secondary" size="small" aria-label={t.accessibleName('devices.revoke.named', {name: device.name})} onClick={() => onAsk(device)}>{t('devices.revoke')}</Button>)}</td>
         </tr>;
       })}</tbody>
     </table></div>}

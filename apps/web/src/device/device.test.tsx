@@ -109,11 +109,11 @@ describe('device sign-in', () => {
     expect(html).toContain('Local workspaces');
     expect(html).toContain('lives only on this device');
     expect(html).toContain('There is no backup on this device');
-    expect(html).toContain('aria-label="Open \u2068Notebook\u2069"');
-    expect(html).toContain('aria-label="Delete \u2068Notebook\u2069"');
+    expect(html).toContain('aria-label="Open Notebook"');
+    expect(html).toContain('aria-label="Delete Notebook"');
     expect(html).toContain('Create a local workspace');
     // No owner check on the device: no delete offered.
-    expect(render(signedOut, {locals: {workspaces: [notebook], canDelete: false, canExport: false, unavailable: null}})).not.toContain('aria-label="Delete \u2068Notebook\u2069"');
+    expect(render(signedOut, {locals: {workspaces: [notebook], canDelete: false, canExport: false, unavailable: null}})).not.toContain('aria-label="Delete Notebook"');
   });
 
   it('creates a local workspace with labelled fields and inline errors', () => {
@@ -131,7 +131,7 @@ describe('device sign-in', () => {
     expect(html).toContain('Local workspaces are unavailable on this device');
     expect(html).toContain('this phone could not protect them');
     expect(html).not.toContain('Create a local workspace');
-    expect(html).toMatch(/aria-label="Open \u2068Notebook\u2069"[^>]*disabled|disabled[^>]*aria-label="Open \u2068Notebook\u2069"/);
+    expect(html).toMatch(/aria-label="Open Notebook"[^>]*disabled|disabled[^>]*aria-label="Open Notebook"/);
   });
 
   it('opens a local workspace under a bar to close or delete it', () => {

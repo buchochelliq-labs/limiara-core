@@ -245,19 +245,49 @@ export function formatText(intl: IntlShape, id: MessageId, values?: MessageValue
   return String((intl.formatMessage as FormatMessage)({id}, isolated(intl, id, values)));
 }
 
+/** Embeddings, overrides and isolates (U+202A–U+202E, U+2066–U+2069). */
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g;
+
+/**
+ * Formats a message used only as an accessible name: an `aria-label`, or a
+ * label the shell hides visually. People say these names to voice control
+ * and find them with a screen reader, and tests find controls by them, so
+ * isolates would put characters in them that nobody can type or say.
+ * Instead each string argument loses its embeddings, overrides and
+ * isolates, so it still cannot reorder the name around it where assistive
+ * technology draws it (a caption panel, a braille display) (§9). Text that
+ * is drawn, a `title` tooltip included, uses `t` and keeps its isolates.
+ */
+export function formatAccessibleName(intl: IntlShape, id: MessageId, values?: MessageValues): string {
+  return String((intl.formatMessage as FormatMessage)({id}, withoutBidiControls(values)));
+}
+
+function withoutBidiControls(values: MessageValues | undefined): MessageValues | undefined {
+  if (!values) return values;
+  let result: MessageValues | undefined;
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value !== 'string' || !BIDI_CONTROLS.test(value)) continue;
+    BIDI_CONTROLS.lastIndex = 0;
+    result ??= {...values};
+    result[name] = value.replace(BIDI_CONTROLS, '');
+  }
+  return result ?? values;
+}
+
 /** Formats a message with React values or tag placeholders the shell maps to its own components (§9). */
 export function formatRich(intl: IntlShape, id: MessageId, values: RichValues): React.ReactNode {
   const result = (intl.formatMessage as FormatMessage)({id}, isolated(intl, id, values));
   return Array.isArray(result) ? React.createElement(React.Fragment, null, ...result) : result;
 }
 
-/** `t` formats plain text; `rich` takes React values, such as a quoted label in `<bdi>`. */
+/** `t` formats plain text; `rich` takes React values, such as a quoted label in `<bdi>`; `accessibleName` formats a name that is never drawn. */
 export function useT() {
   const {intl} = useLanguage();
   return useMemo(() => {
     const t = (id: MessageId, values?: MessageValues) => formatText(intl, id, values);
     const rich = (id: MessageId, values: RichValues) => formatRich(intl, id, values);
-    return Object.assign(t, {rich, intl});
+    const accessibleName = (id: MessageId, values?: MessageValues) => formatAccessibleName(intl, id, values);
+    return Object.assign(t, {rich, accessibleName, intl});
   }, [intl]);
 }
 

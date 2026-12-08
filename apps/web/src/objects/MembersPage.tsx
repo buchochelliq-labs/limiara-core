@@ -63,7 +63,7 @@ export function MembersPage({client, onNavigate, headingRef}: {client: Pick<Obje
         return <tr key={member.id}>
           <th scope="row"><a href={`/users/${encodeURIComponent(member.id)}`} onClick={event => { event.preventDefault(); onNavigate(`/users/${encodeURIComponent(member.id)}`); }}>{member.name}</a></th>
           <td>{load.value.canManage
-            ? <Select label={t('members.reports_to_label', {member: member.name})} hideLabel value={member.managerId ?? ''} disabled={saving === member.id} onChange={event => void change(member, event.target.value)}>
+            ? <Select label={t.accessibleName('members.reports_to_label', {member: member.name})} hideLabel value={member.managerId ?? ''} disabled={saving === member.id} onChange={event => void change(member, event.target.value)}>
               <option value="">{t('members.no_one')}</option>
               {load.value.members.filter(item => item.id !== member.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             </Select>
