@@ -165,7 +165,8 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .record-calendar__nav, .record-calendar__options { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .record-calendar__options { align-items: flex-end; }
 .record-calendar__options .object-view-switch { margin-inline-start: 0; }
-.record-calendar__options .ui-field { flex-direction: row; align-items: center; gap: var(--space-2); }
+.record-calendar__options .ui-field { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.record-calendar__options .ui-field__control { width: auto; min-width: 9rem; }
 .record-calendar__title { margin: 0; margin-inline-start: var(--space-2); font-size: var(--text-lg); overflow-wrap: anywhere; }
 .record-calendar__empty { color: var(--text-secondary); }
 .record-calendar__empty p { margin: 0; }
@@ -230,5 +231,7 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .record-calendar__nothing { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
 
 @media (max-width: 48rem) {
-  .record-calendar__title { flex-basis: 100%; margin: 0; }
+  .record-calendar { gap: var(--space-2); margin-top: var(--space-2); }
+  .record-calendar__title { font-size: var(--text-md); }
+  .record-calendar > .object-page__hint { font-size: var(--text-sm); }
 }
