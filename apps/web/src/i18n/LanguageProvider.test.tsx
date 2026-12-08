@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {availableLanguages, LanguageProvider, prepareLanguage, selectableLanguages, sourceText, useLanguage, useT} from './LanguageProvider';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {availableLanguages, LanguageProvider, loadMessages, prepareLanguage, selectableLanguages, sourceText, useLanguage, useT} from './LanguageProvider';
+import type {CompiledMessages} from 'virtual:limiara-locales';
 import {formatLocale} from './format';
 import {LANGUAGE_CHOICE_KEY} from './storage';
 import {LanguageSettingsPage} from '../shell/LanguageSettings';
@@ -115,6 +116,35 @@ describe('Settings → Language (ADR 0042 §2)', () => {
     expect(labels()[0]).toBe('Idioma do sistema (atualmente English)');
     expect(container.querySelector<HTMLInputElement>('input[value="pt-PT"]')?.checked).toBe(true);
     expect(document.documentElement.lang).toBe('pt-PT');
+  });
+});
+
+describe('Settings → Language while a language loads (ADR 0042 §2)', () => {
+  it('says a language is loading, says when it could not be loaded, and tries again', async () => {
+    let fail = true;
+    let release: () => void = () => undefined;
+    const load = vi.fn((tag: string) => fail
+      ? Promise.reject(new Error('Failed to fetch dynamically imported module'))
+      : new Promise<CompiledMessages>(resolve => { release = () => resolve(loadMessages(tag)); }));
+    await act(async () => root.render(<LanguageProvider preferred={['en-GB']} loadLanguage={load}><LanguageSettingsPage onNavigate={() => undefined} /></LanguageProvider>));
+    await act(async () => { container.querySelector<HTMLInputElement>('input[value="pt-PT"]')?.click(); });
+    await settle(() => Boolean(container.querySelector('[role="alert"]')));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('The language could not be loaded');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('so the app is still shown in');
+    expect(container.querySelector('h1')?.textContent).toBe('Language');
+    expect(document.documentElement.lang).toBe('en');
+
+    fail = false;
+    const retry = [...container.querySelectorAll('button')].find(button => button.textContent === 'Try again');
+    expect(retry).toBeDefined();
+    await act(async () => { retry?.click(); });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('.language-settings__loading')?.textContent).toMatch(/^Loading .*Português \(Portugal\).*…$/);
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => { release(); });
+    await settle(() => container.querySelector('h1')?.textContent === 'Idioma');
+    expect(container.querySelector('h1')?.textContent).toBe('Idioma');
+    expect(container.querySelector('.language-settings__loading')).toBeNull();
   });
 });
 

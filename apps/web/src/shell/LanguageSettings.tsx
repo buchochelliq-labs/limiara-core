@@ -1,5 +1,6 @@
 import {useEffect, useId, type ReactNode, type RefObject} from 'react';
 import {inDeviceShell} from '../device/session';
+import {Alert, Button} from '../components/ui';
 import {ownName, quote, selectableLanguages, useLanguage, useT} from '../i18n';
 
 export const languageSettingsRoute = '/settings/language';
@@ -8,11 +9,14 @@ export const languageSettingsRoute = '/settings/language';
  * Settings → Language (ADR 0042 §2): the system language, named with the
  * language it currently gives, then each shipped language by its own
  * name. A choice applies at once, without a reload, and is kept for this
- * browser or device only.
+ * browser or device only. While the chosen language's messages load, the
+ * page says so; if they cannot be loaded, the app stays in the language it
+ * shows, and the page says that and offers to try again.
  */
 export function LanguageSettingsPage({onNavigate, headingRef}: {onNavigate: (route: string) => void; headingRef?: RefObject<HTMLHeadingElement | null>}) {
   const t = useT();
-  const {choice, systemLanguage, language, setChoice} = useLanguage();
+  const {choice, systemLanguage, language, setChoice, pending, retry} = useLanguage();
+  const named = (tag: string) => quote(<span lang={tag}>{ownName(tag)}</span>);
   const name = useId();
   const descriptionId = `${name}-description`;
   useEffect(() => { document.title = t('shell.document_title', {page: t('settings.language.title')}); }, [t]);
@@ -37,7 +41,15 @@ export function LanguageSettingsPage({onNavigate, headingRef}: {onNavigate: (rou
           </div>;
         })}
       </fieldset>
-      <p className="language-settings__note" role="status" aria-live="polite">{t.rich('settings.language.current', {language: quote(<span lang={language}>{ownName(language)}</span>)})}</p>
+      <p className="language-settings__note" role="status" aria-live="polite">
+        {pending && !pending.failed
+          ? <span className="language-settings__loading">{t.rich('settings.language.loading', {language: named(pending.language)})}</span>
+          : t.rich('settings.language.current', {language: named(language)})}
+      </p>
+      {pending?.failed && <Alert variant="danger" title={t('settings.language.failed_title')}>
+        <p>{t.rich('settings.language.failed', {language: named(pending.language), current: named(language)})}</p>
+        <Button size="small" variant="secondary" onClick={retry}>{t('common.try_again')}</Button>
+      </Alert>}
       <p className="language-settings__note">{inDeviceShell() ? t('settings.language.device_note') : t('settings.language.browser_note')}</p>
     </form>
   </div>;

@@ -28,6 +28,14 @@ export type LanguageState = {
   direction: 'ltr' | 'rtl';
   /** Changes the member's choice; null goes back to the system language. */
   setChoice: (tag: string | null) => void;
+  /**
+   * The language being loaded, or the one that could not be loaded; null
+   * once the shown language is the resolved one. Until it loads, the
+   * shell stays in the language it shows.
+   */
+  pending: {language: string; failed: boolean} | null;
+  /** Tries again to load a language that could not be loaded. */
+  retry: () => void;
 };
 
 const cache = createIntlCache();
@@ -56,6 +64,8 @@ const LanguageContext = React.createContext<LanguageState>({
   formatLocale: sourceLanguage,
   direction: 'ltr',
   setChoice: () => undefined,
+  pending: null,
+  retry: () => undefined,
 });
 
 const loaded = new Map<string, CompiledMessages>([[sourceLanguage, {}]]);
@@ -104,9 +114,11 @@ type ProviderProps = {
   workspaceDefault?: string | null;
   /** The browser's preferred languages; read from `navigator` when omitted (tests pass them). */
   preferred?: readonly string[];
+  /** Loads a language's messages; `loadMessages` when omitted (tests pass one that fails). */
+  loadLanguage?: (language: string) => Promise<CompiledMessages>;
 };
 
-export function LanguageProvider({children, initial, workspaceDefault = null, preferred: givenPreferred}: ProviderProps) {
+export function LanguageProvider({children, initial, workspaceDefault = null, preferred: givenPreferred, loadLanguage}: ProviderProps) {
   const [choice, setChoiceState] = useState<string | null>(() => readLanguageChoice());
   const [preferred, setPreferred] = useState<readonly string[]>(() => givenPreferred ?? preferredLanguages());
   useEffect(() => {
@@ -120,15 +132,25 @@ export function LanguageProvider({children, initial, workspaceDefault = null, pr
   const wanted = resolveLanguage({choice, preferred, workspaceDefault}, availableLanguages, sourceLanguage);
   const [shown, setShown] = useState<InitialLanguage>(() => initial ?? {language: sourceLanguage, messages: {}});
   const request = useRef(0);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (wanted === shown.language) return;
     const sequence = ++request.current;
-    const known = loaded.get(wanted);
+    if (wanted === shown.language) { setFailed(null); return; }
+    const known = loadLanguage ? undefined : loaded.get(wanted);
     if (known) { setShown({language: wanted, messages: known}); return; }
-    loadMessages(wanted).then(messages => {
+    setFailed(null);
+    (loadLanguage ?? loadMessages)(wanted).then(messages => {
       if (sequence === request.current) setShown({language: wanted, messages});
-    }).catch(() => undefined);
-  }, [wanted, shown.language]);
+    }, (error: unknown) => {
+      // The shell stays in the language it shows, and Settings → Language says so and offers to try again.
+      if (sequence !== request.current) return;
+      setFailed(wanted);
+      if (import.meta.env.DEV && import.meta.env.MODE !== 'test') console.error(`[i18n] ${wanted} could not be loaded`, error);
+    });
+  }, [wanted, shown.language, attempt, loadLanguage]);
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
+  const pending = wanted === shown.language ? null : {language: wanted, failed: failed === wanted};
 
   const formatLocale = formatLocaleFor(shown.language, preferred, pseudoLocales);
   const direction = directionOf(shown.language);
@@ -147,7 +169,12 @@ export function LanguageProvider({children, initial, workspaceDefault = null, pr
     setChoiceState(next);
   }, []);
 
-  const value = useMemo<LanguageState>(() => ({intl, language: shown.language, systemLanguage, choice, formatLocale, direction, setChoice}), [intl, shown.language, systemLanguage, choice, formatLocale, direction, setChoice]);
+  const pendingLanguage = pending?.language ?? null;
+  const pendingFailed = pending?.failed ?? false;
+  const value = useMemo<LanguageState>(() => ({
+    intl, language: shown.language, systemLanguage, choice, formatLocale, direction, setChoice, retry,
+    pending: pendingLanguage === null ? null : {language: pendingLanguage, failed: pendingFailed},
+  }), [intl, shown.language, systemLanguage, choice, formatLocale, direction, setChoice, retry, pendingLanguage, pendingFailed]);
   return <LanguageContext.Provider value={value}><RawIntlProvider value={intl}>{children}</RawIntlProvider></LanguageContext.Provider>;
 }
 

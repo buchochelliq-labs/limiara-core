@@ -296,3 +296,5 @@
 .language-settings__option input { inline-size: 1.125rem; block-size: 1.125rem; margin: 0; flex: none; accent-color: var(--color-forest-700); }
 .language-settings__option label { cursor: pointer; overflow-wrap: anywhere; }
 .language-settings__note { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.language-settings .ui-alert__body { display: grid; gap: var(--space-2); justify-items: start; }
+.language-settings .ui-alert__body p { margin: 0; }
