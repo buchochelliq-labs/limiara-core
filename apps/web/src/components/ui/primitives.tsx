@@ -8,6 +8,7 @@ import {
   UsersThree,
   X,
 } from '@phosphor-icons/react';
+import {useT} from '../../i18n';
 import './primitives.css';
 
 const cx = (...values: Array<string | false | null | undefined>) => values.filter(Boolean).join(' ');
@@ -106,6 +107,7 @@ const tagKey = (value: string) => value.trim().toLocaleLowerCase();
  * and every change is announced.
  */
 export function TagInput({label, description, error, hideLabel = false, id: providedId, values, onChange, text: givenText, max, maxLength, required = false, disabled = false}: TagInputProps) {
+  const t = useT();
   const generatedId = useId();
   const id = providedId ?? generatedId;
   const [ownText, setOwnText] = useState('');
@@ -125,18 +127,18 @@ export function TagInput({label, description, error, hideLabel = false, id: prov
     const value = text.trim();
     if (!value) return;
     if (values.some(item => tagKey(item) === tagKey(value))) {
-      setAnnouncement(`${value} is already added.`);
+      setAnnouncement(t('ui.tags.already_added', {value}));
       update(values, '');
       return;
     }
     if (full) return;
     update([...values, value], '');
-    setAnnouncement(`${value} added.`);
+    setAnnouncement(t('ui.tags.added', {value}));
   };
   const remove = (index: number) => {
     const value = values[index];
     update(values.filter((_, position) => position !== index), text);
-    setAnnouncement(`${value} removed.`);
+    setAnnouncement(t('ui.tags.removed', {value: value ?? ''}));
     input.current?.focus();
   };
 
@@ -144,10 +146,10 @@ export function TagInput({label, description, error, hideLabel = false, id: prov
     <label className={cx('ui-field__label', hideLabel && 'sr-only')} htmlFor={id}>{label}</label>
     {description && <span className="ui-field__description" id={descriptionId}>{description}</span>}
     <div className={cx('ui-field__control', 'ui-tags', error && 'ui-field__control--error', disabled && 'ui-tags--disabled')} onClick={event => { if (event.target === event.currentTarget) input.current?.focus(); }}>
-      {values.length > 0 && <ul className="ui-tags__list" id={listId} aria-label={`${label} values`}>
+      {values.length > 0 && <ul className="ui-tags__list" id={listId} aria-label={t.accessibleName('ui.tags.values', {label})}>
         {values.map((value, index) => <li key={`${tagKey(value)}-${index}`} className="ui-tags__chip">
           <span className="ui-tags__text">{value}</span>
-          {!disabled && <button type="button" className="ui-tags__remove" aria-label={`Remove ${value}`} title={`Remove ${value}`} onClick={() => remove(index)}><X aria-hidden="true" /></button>}
+          {!disabled && <button type="button" className="ui-tags__remove" aria-label={t.accessibleName('ui.tags.remove', {value})} title={t('ui.tags.remove', {value})} onClick={() => remove(index)}><X aria-hidden="true" /></button>}
         </li>)}
       </ul>}
       <input
@@ -158,7 +160,7 @@ export function TagInput({label, description, error, hideLabel = false, id: prov
         disabled={disabled || full}
         maxLength={maxLength}
         required={required && values.length === 0}
-        placeholder={full ? `Up to ${max} values` : values.length ? 'Add another' : 'Type and press Enter'}
+        placeholder={full ? t('ui.tags.full', {max: max ?? 0}) : values.length ? t('ui.tags.add_another') : t('ui.tags.type_and_enter')}
         aria-invalid={error ? true : undefined}
         aria-describedby={cx(descriptionId, values.length > 0 && listId, errorId) || undefined}
         onChange={event => update(values, event.target.value)}
@@ -239,8 +241,9 @@ export function EmptyState({title, description, action, icon = <UsersThree aria-
 
 export type SkeletonProps = {label?: string; lines?: number};
 
-export function Skeleton({label = 'Loading content', lines = 3}: SkeletonProps) {
-  return <div className="ui-skeleton" role="status" aria-label={label}>
+export function Skeleton({label, lines = 3}: SkeletonProps) {
+  const t = useT();
+  return <div className="ui-skeleton" role="status" aria-label={label ?? t('ui.skeleton.loading')}>
     <span className="ui-skeleton__avatar" aria-hidden="true" />
     <span className="ui-skeleton__content" aria-hidden="true">
       {Array.from({length: lines}, (_, index) => <span className="ui-skeleton__line" key={index} />)}
@@ -264,6 +267,7 @@ const focusable = 'a[href], button:not([disabled]), input:not([disabled]):not([t
  * Escape closes it, and focus returns to whatever opened it.
  */
 export function Modal({title, onClose, busy = false, children}: ModalProps) {
+  const t = useT();
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -306,7 +310,7 @@ export function Modal({title, onClose, busy = false, children}: ModalProps) {
     <div ref={panelRef} className="ui-modal__panel" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
       <header className="ui-modal__header">
         <h2 id={titleId}>{title}</h2>
-        <button type="button" className="ui-modal__close" aria-label="Close" title="Close" onClick={() => { if (closable.current) close.current(); }} disabled={busy}><X aria-hidden="true" /></button>
+        <button type="button" className="ui-modal__close" aria-label={t('common.close')} title={t('common.close')} onClick={() => { if (closable.current) close.current(); }} disabled={busy}><X aria-hidden="true" /></button>
       </header>
       <div className="ui-modal__body">{children}</div>
     </div>

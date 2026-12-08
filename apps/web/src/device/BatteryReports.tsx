@@ -1,23 +1,24 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Alert, Button} from '../components/ui';
 import {EnergyError, type ActionEnergy, type DiagnosticsReport, type EnergyClient, type EnergyReports, type EnergySharing, type MetricsReport} from './energy';
+import {formatLocale} from '../i18n/format';
 
 function day(value: string): string {
-  return new Date(value).toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
+  return new Date(value).toLocaleDateString(formatLocale(), {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
 }
 
 /** A report's period within its day, for a day with more than one. */
 function period(begin: string, end: string): string {
-  const time = (value: string) => new Date(value).toLocaleTimeString(undefined, {hour: 'numeric', minute: '2-digit'});
+  const time = (value: string) => new Date(value).toLocaleTimeString(formatLocale(), {hour: 'numeric', minute: '2-digit'});
   return `${time(begin)} to ${time(end)}`;
 }
 
 /** A duration in seconds, as the member reads it. */
 export function duration(seconds: number): string {
-  if (seconds < 1) return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 0}).format(seconds * 1000)} ms`;
-  if (seconds < 60) return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 1}).format(seconds)} s`;
-  if (seconds < 3600) return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 1}).format(seconds / 60)} min`;
-  return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 1}).format(seconds / 3600)} h`;
+  if (seconds < 1) return `${new Intl.NumberFormat(formatLocale(), {maximumFractionDigits: 0}).format(seconds * 1000)} ms`;
+  if (seconds < 60) return `${new Intl.NumberFormat(formatLocale(), {maximumFractionDigits: 1}).format(seconds)} s`;
+  if (seconds < 3600) return `${new Intl.NumberFormat(formatLocale(), {maximumFractionDigits: 1}).format(seconds / 60)} min`;
+  return `${new Intl.NumberFormat(formatLocale(), {maximumFractionDigits: 1}).format(seconds / 3600)} h`;
 }
 
 /** An amount of data in bytes, as the member reads it. */
@@ -29,7 +30,7 @@ export function size(bytes: number): string {
     value /= 1000;
     unit += 1;
   }
-  return new Intl.NumberFormat(undefined, {style: 'unit', unit: units[unit], unitDisplay: 'short', maximumFractionDigits: 1}).format(value);
+  return new Intl.NumberFormat(formatLocale(), {style: 'unit', unit: units[unit], unitDisplay: 'short', maximumFractionDigits: 1}).format(value);
 }
 
 function actionName(name: string): string {
@@ -38,7 +39,7 @@ function actionName(name: string): string {
 }
 
 function plural(count: number, one: string, many: string): string {
-  return `${new Intl.NumberFormat().format(count)} ${count === 1 ? one : many}`;
+  return `${new Intl.NumberFormat(formatLocale()).format(count)} ${count === 1 ? one : many}`;
 }
 
 /** What the member is told when the reports could not be exported. */
@@ -168,7 +169,7 @@ function Actions({actions}: {actions: ActionEnergy[]}) {
       <tbody>
         {sorted.map(action => <tr key={action.name}>
           <th scope="row">{actionName(action.name)}</th>
-          <td>{new Intl.NumberFormat().format(action.count)}</td>
+          <td>{new Intl.NumberFormat(formatLocale()).format(action.count)}</td>
           <td>{duration(action.cpuSeconds)}</td>
           <td>{size(action.writtenBytes)}</td>
           <td>{action.averageSeconds > 0 ? duration(action.averageSeconds) : '—'}</td>

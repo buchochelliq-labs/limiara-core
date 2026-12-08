@@ -9,6 +9,7 @@ import {DeviceGate, FEATURES_CHANGED_EVENT} from './device/DeviceGate';
 import {inDeviceShell} from './device/session';
 import {prepareBrowserDrafts, signOut} from './drafts/runtime';
 import {RouteReporter} from './shell/route-context';
+import {LanguageProvider, prepareLanguage, useT} from './i18n';
 import './styles/global.css';
 
 const debugStatus = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('shell-state') as ShellStatus | null : null;
@@ -23,6 +24,9 @@ function LimiaraApp() {
   const [reloadKey, setReloadKey] = useState(0);
   const requestSequence = useRef(new WorkspaceRequestSequence());
   const revalidationInFlight = useRef(false);
+  const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const commitModel = useCallback((next: ShellViewModel) => {
     modelRef.current = next;
@@ -36,12 +40,12 @@ function LimiaraApp() {
       const {navigation, permissions, revision, routeContext, drafts} = await loadWorkspaceNavigation(workspaceId);
       if (!requestSequence.current.isCurrent(sequence)) return;
       const workspace = baseModel.workspaces.find(item => item.id === workspaceId);
-      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: baseModel.user, message: navigation.length ? undefined : 'No features are enabled for this workspace yet.', routeContext, drafts});
-      if (announce) setAnnouncement(`${workspace?.name ?? 'Workspace'} loaded. ${navigation.length ? `${navigation.length === 1 ? '1 feature' : `${navigation.length} features`} available.` : 'No features are enabled.'}`);
+      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: baseModel.user, message: navigation.length ? undefined : 'no-features', routeContext, drafts});
+      if (announce) setAnnouncement(tRef.current('shell.announce.workspace_loaded', {workspace: workspace?.name ?? tRef.current('shell.breadcrumb.workspace'), count: navigation.length}));
     } catch (reason) {
       if (!requestSequence.current.isCurrent(sequence)) return;
       const status = (reason as {status?: number}).status === 403 ? 'denied' : 'error';
-      commitModel({status, workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: baseModel.user, message: status === 'denied' ? 'You do not have permission to view this workspace’s features.' : 'Feature navigation could not be loaded.'});
+      commitModel({status, workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: baseModel.user, message: status === 'denied' ? 'denied' : 'load-failed'});
     }
   }, [commitModel]);
 
@@ -57,14 +61,14 @@ function LimiaraApp() {
       const latest = modelRef.current;
       if (latest.activeWorkspaceId !== workspaceId || latest.activationRevision === revision) return;
       const workspace = latest.workspaces.find(item => item.id === workspaceId);
-      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: latest.user, message: navigation.length ? undefined : 'No features are enabled for this workspace yet.', routeContext, drafts});
-      setAnnouncement(`${workspace?.name ?? 'Workspace'} permissions and features refreshed.`);
+      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: latest.user, message: navigation.length ? undefined : 'no-features', routeContext, drafts});
+      setAnnouncement(tRef.current('shell.announce.workspace_refreshed', {workspace: workspace?.name ?? tRef.current('shell.breadcrumb.workspace')}));
     } catch (reason) {
       if (!requestSequence.current.isCurrent(sequence)) return;
       const latest = modelRef.current;
       if (latest.activeWorkspaceId !== workspaceId) return;
       const status = (reason as {status?: number}).status === 403 ? 'denied' : 'error';
-      commitModel({status, workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: latest.user, message: status === 'denied' ? 'You do not have permission to view this workspace’s features.' : 'Feature navigation could not be revalidated.'});
+      commitModel({status, workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: latest.user, message: status === 'denied' ? 'denied' : 'revalidate-failed'});
     } finally {
       revalidationInFlight.current = false;
     }
@@ -82,7 +86,7 @@ function LimiaraApp() {
       if (controller.signal.aborted) return;
       const activeWorkspaceId = context.workspaces[0]?.id ?? '';
       if (!activeWorkspaceId) {
-        commitModel({status: 'empty', workspaces: [], activeWorkspaceId: '', navigation: [], permissions: [], activationRevision: '', user: context.user, message: 'No workspaces are available for this account.'});
+        commitModel({status: 'empty', workspaces: [], activeWorkspaceId: '', navigation: [], permissions: [], activationRevision: '', user: context.user, message: 'no-workspaces'});
         return;
       }
       void loadNavigation(activeWorkspaceId, context);
@@ -145,7 +149,7 @@ function LimiaraApp() {
 
   const changeWorkspace = (workspaceId: string) => {
     if (debugStatus || workspaceId === model.activeWorkspaceId) return;
-    setAnnouncement('Switching workspace. Previous feature data cleared.');
+    setAnnouncement(t('shell.announce.switching_workspace'));
     void loadNavigation(workspaceId, model, true);
   };
 
@@ -161,4 +165,11 @@ const malformedExternalRoute = !externalRoute && isExternalRoutePath(window.loca
 // In the native device shell the workspace opens only after the app signs
 // in (ADR 0029); its gate shows sign-in, the first sync and the lease.
 const workspaceApp = inDeviceShell() ? <DeviceGate><LimiaraApp /></DeviceGate> : <LimiaraApp />;
-createRoot(document.getElementById('root')!).render(showDevelopmentShowcase ? <UiShowcase /> : externalRoute ? <ExternalHostApp route={externalRoute} /> : malformedExternalRoute ? <ExternalUnavailableApp host={window.location.pathname.startsWith('/portal') ? 'portal' : 'public-form'} /> : workspaceApp);
+const root = createRoot(document.getElementById('root')!);
+// The external host keeps its own copy for now (docs/roadmap/README.md);
+// the workspace app resolves its language and loads that catalogue before
+// it first renders, so it never flashes another (ADR 0042 §1, §3).
+if (showDevelopmentShowcase) root.render(<UiShowcase />);
+else if (externalRoute) root.render(<ExternalHostApp route={externalRoute} />);
+else if (malformedExternalRoute) root.render(<ExternalUnavailableApp host={window.location.pathname.startsWith('/portal') ? 'portal' : 'public-form'} />);
+else void prepareLanguage().then(initial => root.render(<LanguageProvider initial={initial}>{workspaceApp}</LanguageProvider>));

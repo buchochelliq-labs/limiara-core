@@ -5,6 +5,8 @@ import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient,
 import {autoBackupProblem, autoBackupSummary, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
 import {BatteryUse} from './BatteryReports';
 import {createEnergyClient, type EnergyClient} from './energy';
+import {formatLocale, quote, useT} from '../i18n';
+import type {MessageId} from '../i18n/messages';
 import './device.css';
 
 /** How long after returning to the foreground the local list is read again. */
@@ -20,7 +22,7 @@ export const LOCAL_REFRESH_MS = 60_000;
 const LEASE_WARNING_MS = 2 * 24 * 3600 * 1000;
 
 function when(value: string): string {
-  return new Date(value).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+  return new Date(value).toLocaleString(formatLocale(), {dateStyle: 'medium', timeStyle: 'short'});
 }
 
 export type DeviceViewProps = {
@@ -90,6 +92,7 @@ export type DeviceViewProps = {
 
 /** The device's sign-in states, and the bar above an open workspace. */
 export function DeviceSessionView(props: DeviceViewProps) {
+  const t = useT();
   const {status} = props;
   if (status.phase === 'ready' || status.phase === 'demo' || status.phase === 'local') {
     return <div className="device-app">
@@ -104,61 +107,58 @@ export function DeviceSessionView(props: DeviceViewProps) {
       {status.phase === 'signed_out' && <LocalWorkspaces {...props} />}
       {status.phase === 'signed_out' && props.energy && <div className="device-gate__battery"><BatteryUse client={props.energy} disabled={props.busy} /></div>}
       {status.phase === 'browser' && <>
-        <h1 id="device-gate-title">Finish signing in in your browser</h1>
-        <p>Your browser opened the sign-in page{status.server ? ` for ${status.server}` : ''}. Come back here when it says you can close it.</p>
-        <progress aria-label="Waiting for the browser" />
-        <Button variant="secondary" onClick={props.onCancel}>Cancel</Button>
+        <h1 id="device-gate-title">{t('device.browser.title')}</h1>
+        <p>{status.server ? t.rich('device.browser.opened_for', {server: quote(status.server)}) : t('device.browser.opened')}</p>
+        <progress aria-label={t('device.browser.waiting')} />
+        <Button variant="secondary" onClick={props.onCancel}>{t('common.cancel')}</Button>
       </>}
       {status.phase === 'signing_out' && <>
-        <h1 id="device-gate-title">Signing out</h1>
-        <p>Deleting this device's copy of {status.workspace ?? 'the workspace'}. You can sign in again in a moment.</p>
-        <progress aria-label="Deleting this device's copy" />
+        <h1 id="device-gate-title">{t('device.signing_out.title')}</h1>
+        <p>{status.workspace ? t.rich('device.signing_out.deleting_named', {workspace: quote(status.workspace)}) : t('device.signing_out.deleting')}</p>
+        <progress aria-label={t('device.signing_out.progress')} />
       </>}
       {status.phase === 'syncing' && <>
-        <h1 id="device-gate-title">Bringing {status.workspace ?? 'your workspace'} to this device</h1>
-        <p>Signed in{status.member ? ` as ${status.member}` : ''}. The first sync copies the records you can see, so you can keep working offline.</p>
+        <h1 id="device-gate-title">{status.workspace ? t.rich('device.syncing.title_named', {workspace: quote(status.workspace)}) : t('device.syncing.title')}</h1>
+        <p>{status.member ? t.rich('device.syncing.signed_in_as', {member: quote(status.member)}) : t('device.syncing.signed_in')}</p>
         {status.syncHeld
-          ? <Alert variant="info" title={status.syncHeldFor === 'power' ? 'Waiting for power' : 'Waiting for Wi-Fi'}>
-              {status.syncHeldFor === 'power'
-                ? 'Syncing only while charging is on in this app’s settings. The first sync starts once the device is charging.'
-                : 'Syncing on mobile data is off in this app’s settings. The first sync starts on another network.'}
+          ? <Alert variant="info" title={status.syncHeldFor === 'power' ? t('device.sync_held.power_title') : t('device.sync_held.wifi_title')}>
+              {status.syncHeldFor === 'power' ? t('device.syncing.held_power') : t('device.syncing.held_wifi')}
             </Alert>
-          : <progress aria-label="First sync in progress" />}
-        {status.syncError && <Alert variant="warning" title="The server could not be reached">The app keeps trying. {status.syncError}</Alert>}
+          : <progress aria-label={t('device.syncing.progress')} />}
+        {/* The device's sync error is its own English text, with no code yet: the member gets the catalogue's words, never that text (ADR 0042 §5). */}
+        {status.syncError && <Alert variant="warning" title={t('device.syncing.unreachable_title')}>{t('device.syncing.unreachable')}</Alert>}
       </>}
     </section>
   </main>;
 }
 
 function SignInForm({status, address, error, busy, onAddressChange, onSignIn, onDemo}: DeviceViewProps) {
+  const t = useT();
   const submit = (event: FormEvent) => {
     event.preventDefault();
     onSignIn();
   };
   return <>
-    <h1 id="device-gate-title">Sign in to your workspace</h1>
+    <h1 id="device-gate-title">{t('device.sign_in.title')}</h1>
     {status.notice && <Alert variant="info" title={status.notice} />}
     <form className="device-gate__form" onSubmit={submit} noValidate>
-      <label htmlFor="device-address">Workspace address</label>
+      <label htmlFor="device-address">{t('device.sign_in.address')}</label>
       <input id="device-address" name="address" type="url" inputMode="url" autoComplete="url" required
-        placeholder="https://limiara.example.com/workspaces/…" value={address}
+        placeholder={t('device.sign_in.address_placeholder')} value={address}
         aria-invalid={error ? true : undefined} aria-describedby={error ? 'device-address-hint device-address-error' : 'device-address-hint'}
         onChange={event => onAddressChange(event.target.value)} />
-      <p id="device-address-hint" className="device-gate__hint">Find it on the web in Settings → Devices. You sign in in your browser, so this app never sees your password.</p>
+      <p id="device-address-hint" className="device-gate__hint">{t('device.sign_in.address_hint')}</p>
       {error && <p id="device-address-error" className="device-gate__error" role="alert">{error}</p>}
-      <Button type="submit" loading={busy}>Continue in your browser</Button>
+      <Button type="submit" loading={busy}>{t('device.sign_in.continue')}</Button>
     </form>
-    <Button variant="quiet" onClick={onDemo} disabled={busy}>Explore a demonstration workspace</Button>
+    <Button variant="quiet" onClick={onDemo} disabled={busy}>{t('device.sign_in.demo')}</Button>
   </>;
-}
-
-function when_(value: string | null): string | null {
-  return value ? when(value) : null;
 }
 
 /** The sign-in screen's local workspaces: open one, or create one. */
 function LocalWorkspaces({locals, localName = '', localOwner = '', localError, busy, creatingLocal, confirmingDelete, plugins, chosenPlugins, onChoosePlugin, backupActions, onRestored,
   onLocalNameChange, onLocalOwnerChange, onStartCreating, onStopCreating, onCreateLocal, onOpenLocal, onAskDelete, onDeleteLocal, onKeep}: DeviceViewProps) {
+  const t = useT();
   if (!locals) return null;
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -166,43 +166,41 @@ function LocalWorkspaces({locals, localName = '', localOwner = '', localError, b
   };
   const unavailable = locals.unavailable !== null;
   return <section className="device-gate__local" aria-labelledby="device-local-title">
-    <h2 id="device-local-title">Local workspaces</h2>
-    <p>A local workspace lives only on this device, with no server and no account. {locals.canExport && backupActions
-      ? 'Export a backup from the workspace’s Backups to keep a copy: if this device is lost, a workspace without one is lost with it.'
-      : 'There is no backup on this device: if it is lost, so is the workspace.'}</p>
-    {unavailable && <Alert variant="warning" title="Local workspaces are unavailable on this device">{locals.unavailable}</Alert>}
+    <h2 id="device-local-title">{t('device.local.title')}</h2>
+    <p>{locals.canExport && backupActions ? t('device.local.intro_backups') : t('device.local.intro_no_backups')}</p>
+    {unavailable && <Alert variant="warning" title={t('device.local.unavailable')}>{locals.unavailable}</Alert>}
     {localError && !creatingLocal && <p className="device-gate__error" role="alert">{localError}</p>}
     {locals.workspaces.length > 0 && <ul className="device-gate__locals">
       {locals.workspaces.map(local => <li key={local.id}>
-        <span><strong>{local.name}</strong><br /><span className="device-gate__hint">{local.ownerName}{when_(local.openedAt) ? ` · opened ${when_(local.openedAt)}` : ''}</span></span>
+        <span><strong>{local.name}</strong><br /><span className="device-gate__hint">{local.openedAt ? t.rich('device.local.owner_opened', {owner: quote(local.ownerName), opened: when(local.openedAt)}) : local.ownerName}</span></span>
         {confirmingDelete === local.id
           ? <DeleteConfirmation name={local.name} busy={busy} onDelete={() => onDeleteLocal?.(local.id)} onKeep={onKeep} />
           : <span className="device-gate__actions">
-              <Button size="small" variant="secondary" disabled={busy || unavailable} aria-label={`Open ${local.name}`} onClick={() => onOpenLocal?.(local.id)}>Open</Button>
-              {locals.canDelete && <Button size="small" variant="quiet" disabled={busy || unavailable} aria-label={`Delete ${local.name}`} onClick={() => onAskDelete?.(local.id)}>Delete…</Button>}
+              <Button size="small" variant="secondary" disabled={busy || unavailable} aria-label={t.accessibleName('device.local.open_named', {name: local.name})} onClick={() => onOpenLocal?.(local.id)}>{t('common.open')}</Button>
+              {locals.canDelete && <Button size="small" variant="quiet" disabled={busy || unavailable} aria-label={t.accessibleName('device.local.delete_named', {name: local.name})} onClick={() => onAskDelete?.(local.id)}>{t('device.local.delete_ellipsis')}</Button>}
             </span>}
       </li>)}
     </ul>}
-    {!unavailable && !creatingLocal && <Button variant="secondary" onClick={onStartCreating} disabled={busy}>Create a local workspace</Button>}
+    {!unavailable && !creatingLocal && <Button variant="secondary" onClick={onStartCreating} disabled={busy}>{t('device.local.create')}</Button>}
     {!unavailable && !creatingLocal && locals.canExport && backupActions && <RestoreBackup actions={backupActions} disabled={busy} onRestored={() => onRestored?.()} />}
-    {!unavailable && creatingLocal && <form className="device-gate__form" onSubmit={submit} noValidate aria-label="Create a local workspace">
-      <label htmlFor="device-local-name">Workspace name</label>
+    {!unavailable && creatingLocal && <form className="device-gate__form" onSubmit={submit} noValidate aria-label={t('device.local.create')}>
+      <label htmlFor="device-local-name">{t('device.local.name')}</label>
       <input id="device-local-name" name="name" maxLength={80} required autoComplete="off" value={localName}
         aria-invalid={localError ? true : undefined} aria-describedby={localError ? 'device-local-error' : undefined}
         onChange={event => onLocalNameChange?.(event.target.value)} />
-      <label htmlFor="device-local-owner">Your name</label>
+      <label htmlFor="device-local-owner">{t('device.local.owner')}</label>
       <input id="device-local-owner" name="owner" maxLength={80} required autoComplete="name" value={localOwner}
         aria-describedby="device-local-owner-hint" onChange={event => onLocalOwnerChange?.(event.target.value)} />
-      <p id="device-local-owner-hint" className="device-gate__hint">Shown as the owner of what you create. It stays on this device.</p>
+      <p id="device-local-owner-hint" className="device-gate__hint">{t('device.local.owner_hint')}</p>
       {plugins && plugins.plugins.length > 0 && <fieldset className="device-gate__plugins">
-        <legend>Start with</legend>
+        <legend>{t('device.local.start_with')}</legend>
         {plugins.plugins.map(plugin => <PluginChoice key={plugin.id} plugin={plugin} name="device-local-plugin" disabled={busy}
           checked={chosenPlugins?.includes(plugin.id) ?? true} onChange={chosen => onChoosePlugin?.(plugin.id, chosen)} />)}
-        <p className="device-gate__hint">You can turn these on or off later from the workspace’s Features.</p>
+        <p className="device-gate__hint">{t('device.local.start_with_hint')}</p>
       </fieldset>}
       {localError && <p id="device-local-error" className="device-gate__error" role="alert">{localError}</p>}
-      <Button type="submit" loading={busy}>Create and open</Button>
-      <Button variant="quiet" onClick={onStopCreating} disabled={busy}>Cancel</Button>
+      <Button type="submit" loading={busy}>{t('device.local.create_and_open')}</Button>
+      <Button variant="quiet" onClick={onStopCreating} disabled={busy}>{t('common.cancel')}</Button>
     </form>}
   </section>;
 }
@@ -220,17 +218,18 @@ function PluginChoice({plugin, name, checked, disabled, onChange}: {plugin: Loca
 
 /** The open local workspace's features: the plugins the app carries, each on or off. */
 function LocalFeatures({plugins, busy, featuresError, onShowFeatures, onSetPlugin}: DeviceViewProps) {
+  const t = useT();
   return <section className="device-bar__features" aria-labelledby="device-features-title">
-    <h2 id="device-features-title">Features</h2>
+    <h2 id="device-features-title">{t('device.features.title')}</h2>
     {!plugins
-      ? <progress aria-label="Reading the features" />
+      ? <progress aria-label={t('device.features.reading')} />
       : <>
-          <p className="device-gate__hint">Turning a feature off hides its pages and keeps its records, ready for when it is turned on again.</p>
+          <p className="device-gate__hint">{t('device.features.hint')}</p>
           {plugins.plugins.map(plugin => <PluginChoice key={plugin.id} plugin={plugin} name="device-feature" disabled={busy || !plugins.open}
             checked={plugin.enabled} onChange={enabled => onSetPlugin?.(plugin.id, enabled)} />)}
         </>}
     {featuresError && <p className="device-gate__error" role="alert">{featuresError}</p>}
-    <Button size="small" variant="secondary" onClick={() => onShowFeatures?.(false)}>Done</Button>
+    <Button size="small" variant="secondary" onClick={() => onShowFeatures?.(false)}>{t('common.done')}</Button>
   </section>;
 }
 
@@ -240,11 +239,13 @@ function DeviceBar(props: DeviceViewProps) {
 }
 
 /** Asks before a delete, which the device then confirms with its owner check. */
-function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string; busy?: boolean; onDelete: () => void; onKeep: () => void}) {
-  return <div className="device-bar__confirm" role="group" aria-label={`Confirm deleting ${name}`}>
-    <span>Delete “{name}” and everything in it from this device? This cannot be undone, and there is no backup. The device asks for Face ID, Touch ID or its passcode first.</span>
-    <Button size="small" variant="danger" loading={busy} onClick={onDelete}>Delete</Button>
-    <Button size="small" variant="secondary" onClick={onKeep}>Keep</Button>
+function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string | null; busy?: boolean; onDelete: () => void; onKeep: () => void}) {
+  const t = useT();
+  // A workspace without a name has its own sentence: a critical message never takes a translated fragment (ADR 0042 §8).
+  return <div className="device-bar__confirm" role="group" aria-label={name === null ? t('device.delete.confirm_label_unnamed') : t('device.delete.confirm_label', {name})}>
+    <span>{name === null ? t('device.delete.confirm_unnamed') : t.rich('device.delete.confirm', {name: quote(name)})}</span>
+    <Button size="small" variant="danger" loading={busy} onClick={onDelete}>{t('common.delete')}</Button>
+    <Button size="small" variant="secondary" onClick={onKeep}>{t('common.keep')}</Button>
   </div>;
 }
 
@@ -255,24 +256,25 @@ function LocalBar(props: DeviceViewProps) {
   // While a recovery key is shown, nothing may close the panel that holds it.
   const waiting = busy || Boolean(showingKey);
   const id = status.localId;
-  return <div className="device-bar" role="region" aria-label="This device">
-    <p className="device-bar__summary"><strong>{status.workspace ?? 'Workspace'}</strong> · local workspace, only on this device{autoBackupSummary(status.autoBackup) ? ` · ${autoBackupSummary(status.autoBackup)}` : ''}</p>
+  const t = useT();
+  return <div className="device-bar" role="region" aria-label={t('device.bar.label')}>
+    <p className="device-bar__summary"><strong>{status.workspace ?? t('shell.breadcrumb.workspace')}</strong>{' · '}{t('device.bar.local')}{autoBackupSummary(status.autoBackup) ? <>{' · '}{autoBackupSummary(status.autoBackup)}</> : null}</p>
     {autoBackupProblem(status.autoBackup) && !showingBackups && <p className="device-gate__error" role="alert">{autoBackupProblem(status.autoBackup)}</p>}
-    {backupReminder && <Alert variant="warning" title="There is no backup of this workspace">
-      It lives only on this device: if the device is lost, reset or replaced, the workspace is gone.{canBackUp ? ' Turn on automatic backups, or export a backup, from Backups to keep a copy.' : ''} You can turn this reminder off in the app’s settings.
-      {' '}<Button size="small" variant="secondary" onClick={onDismissReminder}>OK</Button>
+    {backupReminder && <Alert variant="warning" title={t('device.reminder.title')}>
+      {canBackUp ? t('device.reminder.body_backups') : t('device.reminder.body')}
+      {' '}<Button size="small" variant="secondary" onClick={onDismissReminder}>{t('common.ok')}</Button>
     </Alert>}
     {localError && <p className="device-gate__error" role="alert">{localError}</p>}
     {id && confirmingDelete === id
-      ? <DeleteConfirmation name={status.workspace ?? 'this workspace'} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
+      ? <DeleteConfirmation name={status.workspace} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
       : <>
-          <Button size="small" variant="secondary" onClick={onSignOut} disabled={waiting}>Close</Button>
-          <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={waiting}>Features</Button>
-          {canBackUp && <Button size="small" variant="secondary" aria-expanded={showingBackups ?? false} onClick={() => onShowBackups?.(!showingBackups)} disabled={waiting}>Backups</Button>}
+          <Button size="small" variant="secondary" onClick={onSignOut} disabled={waiting}>{t('common.close')}</Button>
+          <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={waiting}>{t('device.features.title')}</Button>
+          {canBackUp && <Button size="small" variant="secondary" aria-expanded={showingBackups ?? false} onClick={() => onShowBackups?.(!showingBackups)} disabled={waiting}>{t('device.bar.backups')}</Button>}
           <BatteryUse client={props.energy} disabled={waiting} />
           {id && locals?.canDelete
-            ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={waiting}>Delete this workspace…</Button>
-            : <span className="device-bar__note">Deleting needs this device's owner check: Face ID, Touch ID or a passcode.</span>}
+            ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={waiting}>{t('device.bar.delete_workspace')}</Button>
+            : <span className="device-bar__note">{t('device.bar.owner_check_needed')}</span>}
         </>}
     {showingFeatures && <LocalFeatures {...props} />}
     {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} autoBackup={status.autoBackup}
@@ -281,49 +283,61 @@ function LocalBar(props: DeviceViewProps) {
 }
 
 function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), energy, onAskSignOut, onKeep, onSignOut}: DeviceViewProps) {
+  const t = useT();
   const lease = status.lease;
   const expires = lease?.expiresAt ? new Date(lease.expiresAt).getTime() : null;
   const demo = status.phase === 'demo';
-  return <div className="device-bar" role="region" aria-label="This device">
+  return <div className="device-bar" role="region" aria-label={t('device.bar.label')}>
     <p className="device-bar__summary">
-      <strong>{status.workspace ?? 'Workspace'}</strong>
-      {demo ? ' · demonstration, nothing is saved' : status.syncHeld
+      <strong>{status.workspace ?? t('shell.breadcrumb.workspace')}</strong>
+      {' · '}
+      {demo ? t('device.bar.demo') : status.syncHeld
         ? status.syncHeldFor === 'power'
-          ? ' · waiting for power, syncing only while charging in settings'
-          : ' · waiting for Wi-Fi, syncing on mobile data is off in settings'
+          ? t('device.bar.held_power')
+          : t('device.bar.held_wifi')
         : status.syncError
-        ? ' · offline, changes sync when you reconnect'
-        : status.lastSyncedAt ? ` · synced ${when(status.lastSyncedAt)}` : ' · syncing'}
+        ? t('device.bar.offline')
+        : status.lastSyncedAt ? t('device.bar.synced', {when: when(status.lastSyncedAt)}) : t('device.bar.syncing')}
     </p>
-    {lease?.locked && <Alert variant="danger" title="This device has been offline too long">Connect to the internet so it can sync; the workspace opens again once it reaches the server.</Alert>}
-    {!lease?.locked && expires !== null && expires - now < LEASE_WARNING_MS && <Alert variant="warning" title={`Connect by ${when(new Date(expires).toISOString())} to keep working offline`}>After that the workspace locks on this device until it syncs.</Alert>}
+    {lease?.locked && <Alert variant="danger" title={t('device.lease.locked_title')}>{t('device.lease.locked')}</Alert>}
+    {!lease?.locked && expires !== null && expires - now < LEASE_WARNING_MS && <Alert variant="warning" title={t('device.lease.warning_title', {when: when(new Date(expires).toISOString())})}>{t('device.lease.warning')}</Alert>}
     {confirmingSignOut
-      ? <div className="device-bar__confirm" role="group" aria-label="Confirm sign-out">
-          <span>Sign out and delete this device's copy of the workspace?</span>
-          <Button size="small" variant="danger" loading={busy} onClick={onSignOut}>Sign out</Button>
-          <Button size="small" variant="secondary" onClick={onKeep}>Keep</Button>
+      ? <div className="device-bar__confirm" role="group" aria-label={t('device.sign_out.confirm_label')}>
+          <span>{t('device.sign_out.confirm')}</span>
+          <Button size="small" variant="danger" loading={busy} onClick={onSignOut}>{t('shell.user_menu.sign_out')}</Button>
+          <Button size="small" variant="secondary" onClick={onKeep}>{t('common.keep')}</Button>
         </div>
       : <>
-          <Button size="small" variant="secondary" onClick={demo ? onSignOut : onAskSignOut}>{demo ? 'Leave the demonstration' : 'Sign out of this device'}</Button>
+          <Button size="small" variant="secondary" onClick={demo ? onSignOut : onAskSignOut}>{demo ? t('device.bar.leave_demo') : t('device.bar.sign_out')}</Button>
           <BatteryUse client={energy} disabled={busy} canShare={status.phase === 'ready'} />
         </>}
   </div>;
 }
 
-/** What the member is told when a local workspace request is refused. */
-function localMessage(error: DeviceSessionError): string {
+/** What a local workspace request asked the device's owner check for: deleting the workspace, or anything else. */
+export type LocalAction = 'delete' | 'other';
+
+/**
+ * What the member is told when a local workspace request is refused. An
+ * owner check that did not pass is said by what was asked: deleting kept
+ * the workspace, anything else did nothing. Backups have their own words
+ * (`backupMessage` in LocalBackups.tsx).
+ */
+export function localMessage(error: DeviceSessionError, t: (id: MessageId) => string, action: LocalAction): string {
   switch (error.code) {
-    case 'device.owner_check_declined': return 'The workspace was kept: the device’s owner check did not pass.';
-    case 'device.owner_check_unavailable': return 'Deleting needs this device’s owner check. Set a passcode in the device’s settings, then try again.';
-    case 'local.files_missing': return 'This workspace’s files are no longer on this device, so it cannot be opened. You can delete it.';
-    case 'local.busy': return 'Close the workspace that is open first.';
-    case 'device.local_unavailable': return 'Local workspaces are unavailable on this device.';
-    case 'local.plugin_unknown': return 'This app does not carry that feature.';
-    case 'local.plugin_refused': return 'That feature could not be set up. Check which features are on, then try again.';
-    case 'local.not_open': return 'Open the workspace first.';
+    case 'device.owner_check_declined': return action === 'delete' ? t('errors.device.owner_check_declined') : t('errors.device.owner_check_declined_other');
+    case 'device.owner_check_unavailable': return action === 'delete' ? t('errors.device.owner_check_unavailable') : t('errors.device.owner_check_unavailable_other');
+    case 'local.files_missing': return t('errors.local.files_missing');
+    case 'local.busy': return t('errors.local.busy');
+    case 'device.local_unavailable': return t('device.local.unavailable');
+    case 'local.plugin_unknown': return t('errors.local.plugin_unknown');
+    case 'local.plugin_refused': return t('errors.local.plugin_refused');
+    case 'local.not_open': return t('errors.local.not_open');
+    // Other codes keep the device's own text until messages come from every code (ADR 0042 §5, slice 4).
     default: return error.message.charAt(0).toUpperCase() + error.message.slice(1) + (error.message.endsWith('.') ? '' : '.');
   }
 }
+
 
 const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null, keySharing: null};
 
@@ -332,6 +346,7 @@ const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: 
  * web shell under a bar with its sync state, offline lease and sign-out.
  */
 export function DeviceGate({children, client: given, energy: givenEnergy}: {children: ReactNode; client?: DeviceSessionClient; energy?: EnergyClient}) {
+  const t = useT();
   const client = useRef(given ?? createDeviceSessionClient()).current;
   const energy = useRef(givenEnergy ?? createEnergyClient()).current;
   const [status, setStatus] = useState<DeviceStatus>();
@@ -398,10 +413,10 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
     const controller = new AbortController();
     setPlugins(undefined);
     client.localPlugins(controller.signal).then(setPlugins).catch(() => {
-      if (!controller.signal.aborted && showingFeatures) setFeaturesError('The features could not be read. Try again.');
+      if (!controller.signal.aborted && showingFeatures) setFeaturesError(t('device.features.read_failed'));
     });
     return () => controller.abort();
-  }, [client, creatingLocal, showingFeatures]);
+  }, [client, creatingLocal, showingFeatures, t]);
   const readLocals = useCallback(async (signal?: AbortSignal) => {
     try {
       setLocals(await client.localWorkspaces(signal));
@@ -461,21 +476,21 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
     try {
       setStatus(await action());
     } catch (reason) {
-      setError(reason instanceof DeviceSessionError ? reason.message : 'The app could not do that. Try again.');
+      setError(reason instanceof DeviceSessionError ? reason.message : t('device.error.generic'));
     } finally {
       setBusy(false);
       setConfirming(false);
     }
   };
 
-  const runLocal = async (action: () => Promise<DeviceStatus>, after?: () => void) => {
+  const runLocal = async (asked: LocalAction, action: () => Promise<DeviceStatus>, after?: () => void) => {
     setBusy(true);
     setLocalError(undefined);
     try {
       setStatus(await action());
       after?.();
     } catch (reason) {
-      setLocalError(reason instanceof DeviceSessionError ? localMessage(reason) : 'The app could not do that. Try again.');
+      setLocalError(reason instanceof DeviceSessionError ? localMessage(reason, t, asked) : t('device.error.generic'));
     } finally {
       setBusy(false);
       setConfirmingDelete(undefined);
@@ -490,18 +505,18 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
       setPlugins(await client.setLocalPlugins({[id]: enabled}));
       window.dispatchEvent(new Event(FEATURES_CHANGED_EVENT));
     } catch (reason) {
-      setFeaturesError(reason instanceof DeviceSessionError ? localMessage(reason) : 'The app could not do that. Try again.');
+      setFeaturesError(reason instanceof DeviceSessionError ? localMessage(reason, t, 'other') : t('device.error.generic'));
     } finally {
       setBusy(false);
     }
   };
 
-  if (unavailable) return <main className="device-gate"><section className="device-gate__panel"><Alert variant="danger" title="The app could not start">Close Limiara and open it again.</Alert></section></main>;
-  if (!status) return <main className="device-gate" aria-busy="true"><section className="device-gate__panel"><progress aria-label="Opening Limiara" /></section></main>;
+  if (unavailable) return <main className="device-gate"><section className="device-gate__panel"><Alert variant="danger" title={t('device.start_failed.title')}>{t('device.start_failed')}</Alert></section></main>;
+  if (!status) return <main className="device-gate" aria-busy="true"><section className="device-gate__panel"><progress aria-label={t('device.opening')} /></section></main>;
   return <DeviceSessionView status={status ?? loadingStatus} address={address} error={error} busy={busy} confirmingSignOut={confirming}
     onAddressChange={setAddress}
     onSignIn={() => {
-      if (!address.trim()) { setError('Enter the workspace address from Settings → Devices on the web.'); return; }
+      if (!address.trim()) { setError(t('device.sign_in.address_missing')); return; }
       void run(() => client.signIn(address.trim()));
     }}
     onDemo={() => void run(() => client.openDemo())}
@@ -517,19 +532,19 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
     onStartCreating={() => { setLocalError(undefined); setCreatingLocal(true); }}
     onStopCreating={() => { setLocalError(undefined); setCreatingLocal(false); }}
     onCreateLocal={() => {
-      if (!localName.trim()) { setLocalError('Enter a name for the workspace.'); return; }
-      if (!localOwner.trim()) { setLocalError('Enter your name.'); return; }
+      if (!localName.trim()) { setLocalError(t('device.local.name_missing')); return; }
+      if (!localOwner.trim()) { setLocalError(t('device.local.owner_missing')); return; }
       // Without the list, the app's own default: every plugin it carries.
       const chosen = plugins?.plugins.map(plugin => plugin.id).filter(id => !unchosen.includes(id));
-      void runLocal(() => client.createLocal(localName.trim(), localOwner.trim(), chosen), () => {
+      void runLocal('other', () => client.createLocal(localName.trim(), localOwner.trim(), chosen), () => {
         setCreatingLocal(false);
         setLocalName('');
         setUnchosen([]);
       });
     }}
-    onOpenLocal={id => void runLocal(() => client.openLocal(id))}
+    onOpenLocal={id => void runLocal('other', () => client.openLocal(id))}
     onAskDelete={id => { setLocalError(undefined); setConfirmingDelete(id); }}
-    onDeleteLocal={id => void runLocal(() => client.deleteLocal(id))}
+    onDeleteLocal={id => void runLocal('delete', () => client.deleteLocal(id))}
     plugins={plugins} showingFeatures={showingFeatures} featuresError={featuresError}
     chosenPlugins={plugins?.plugins.map(plugin => plugin.id).filter(id => !unchosen.includes(id))}
     onChoosePlugin={(id, chosen) => setUnchosen(current => chosen ? current.filter(item => item !== id) : [...current.filter(item => item !== id), id])}

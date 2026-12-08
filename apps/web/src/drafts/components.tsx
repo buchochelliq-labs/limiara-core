@@ -4,13 +4,14 @@ import {draftAnnouncement, draftStatusText, type DraftState} from './autosave';
 import {draftTitle} from './model';
 import {expiresSoon, type DraftNotices, type StoredDraft} from './types';
 import './drafts.css';
+import {formatLocale} from '../i18n/format';
 
 export function formatDraftTime(at: number, now = Date.now()): string {
   const date = new Date(at);
   const today = new Date(now);
-  const time = date.toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'});
+  const time = date.toLocaleTimeString(formatLocale(), {hour: '2-digit', minute: '2-digit'});
   if (date.toDateString() === today.toDateString()) return time;
-  return `${date.toLocaleDateString('en-GB', {day: 'numeric', month: 'short'})}, ${time}`;
+  return `${date.toLocaleDateString(formatLocale(), {day: 'numeric', month: 'short'})}, ${time}`;
 }
 
 /** "3 drafts expired", "1 draft could not be restored": shown once, then reset (ADR 0036 §8). */

@@ -4,6 +4,7 @@ import {defaultHostRegistry} from './hostComponents';
 import {MetadataInteractionBoundary, type MetadataFormMode, type MetadataInteractionAdapter, type MetadataInteractionRuntime, type MetadataValues} from './interactions';
 import type {HostComponentRegistry, HostRenderContext} from './registry';
 import './renderer.css';
+import {formatLocale} from '../../i18n/format';
 
 export type ResolvedUiPage = ResolvedPage;
 
@@ -158,7 +159,7 @@ function MetadataNodeView(props: NodeViewProps): ReactNode {
 export function MetadataPageRenderer({
   page,
   host,
-  locale = 'en-GB',
+  locale = formatLocale(),
   messages = {},
   registry = defaultHostRegistry,
   development = false,

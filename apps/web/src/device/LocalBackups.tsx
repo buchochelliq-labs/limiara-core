@@ -1,12 +1,13 @@
 import React, {useState, type FormEvent} from 'react';
 import {Alert, Button} from '../components/ui';
 import {DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type ExportOutcome, type RestoredWorkspace} from './session';
+import {formatLocale} from '../i18n/format';
 
 /** What the backup panel and the restore flow ask of the device (ADR 0024, "Export to Files and backup to a folder"). */
 export type BackupActions = Pick<DeviceSessionClient, 'exportBackup' | 'exportReadable' | 'newRecoveryKey' | 'restoreBackup' | 'forgetPickedBackup' | 'chooseBackupFolder' | 'stopBackups' | 'shareBackupKey' | 'unshareBackupKey'>;
 
 function when(value: string): string {
-  return new Date(value).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+  return new Date(value).toLocaleString(formatLocale(), {dateStyle: 'medium', timeStyle: 'short'});
 }
 
 /** The folder, in quotes, or a plain name when the device gave none. */

@@ -3,6 +3,7 @@ import {MagnifyingGlass, SquaresFour} from '@phosphor-icons/react';
 import {activeContributionFor} from './navigation';
 import {ObjectTile} from './ObjectIcon';
 import type {NavigationContribution} from './types';
+import {useT} from '../i18n';
 
 type AppLauncherProps = {
   apps: readonly NavigationContribution[];
@@ -16,6 +17,7 @@ type AppLauncherProps = {
  * on an outside click, or when a feature is chosen.
  */
 export function AppLauncher({apps, route, onNavigate}: AppLauncherProps) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -51,15 +53,15 @@ export function AppLauncher({apps, route, onNavigate}: AppLauncherProps) {
   };
 
   return <div className="app-launcher">
-    <button ref={buttonRef} type="button" className="shell-nav__link app-launcher__button" aria-label="Feature launcher" aria-haspopup="dialog" aria-expanded={open} aria-controls="app-launcher-panel" onClick={() => setOpen(value => !value)}>
+    <button ref={buttonRef} type="button" className="shell-nav__link app-launcher__button" aria-label={t('shell.launcher.label')} aria-haspopup="dialog" aria-expanded={open} aria-controls="app-launcher-panel" onClick={() => setOpen(value => !value)}>
       <span className="shell-nav__icon"><SquaresFour aria-hidden="true" /></span>
-      <span className="shell-nav__label">Features</span>
+      <span className="shell-nav__label">{t('shell.launcher.features')}</span>
     </button>
-    {open && <div ref={panelRef} id="app-launcher-panel" className="app-launcher__panel" role="dialog" aria-label="Feature launcher">
-      <label className="app-launcher__search"><MagnifyingGlass aria-hidden="true" /><span className="sr-only">Find a feature</span><input ref={inputRef} type="search" placeholder="Find a feature…" value={filter} onChange={event => setFilter(event.target.value)} /></label>
-      <p className="app-launcher__heading" id="app-launcher-apps">Apps</p>
+    {open && <div ref={panelRef} id="app-launcher-panel" className="app-launcher__panel" role="dialog" aria-label={t('shell.launcher.label')}>
+      <label className="app-launcher__search"><MagnifyingGlass aria-hidden="true" /><span className="sr-only">{t('shell.launcher.find')}</span><input ref={inputRef} type="search" placeholder={t('shell.launcher.find_placeholder')} value={filter} onChange={event => setFilter(event.target.value)} /></label>
+      <p className="app-launcher__heading" id="app-launcher-apps">{t('shell.launcher.apps')}</p>
       {visible.length === 0
-        ? <p className="app-launcher__empty" role="status">{apps.length === 0 ? 'No features are enabled for this workspace yet.' : 'No features match.'}</p>
+        ? <p className="app-launcher__empty" role="status">{apps.length === 0 ? t('shell.state.no_features') : t('shell.launcher.no_match')}</p>
         : <ul className="app-launcher__list" aria-labelledby="app-launcher-apps">
           {visible.map(app => <li key={app.id}>
             <a href={app.route} className="app-launcher__item" aria-current={active?.id === app.id ? 'page' : undefined} onClick={event => { event.preventDefault(); choose(app.route); }}>
@@ -69,8 +71,8 @@ export function AppLauncher({apps, route, onNavigate}: AppLauncherProps) {
           </li>)}
         </ul>}
       <div className="app-launcher__footer">
-        <span>{apps.length === 1 ? '1 feature enabled' : `${apps.length} features enabled`}</span>
-        <a href="/settings" onClick={event => { event.preventDefault(); choose('/settings'); }}>Manage features</a>
+        <span>{t('shell.launcher.enabled_count', {count: apps.length})}</span>
+        <a href="/settings" onClick={event => { event.preventDefault(); choose('/settings'); }}>{t('shell.launcher.manage')}</a>
       </div>
     </div>}
   </div>;
