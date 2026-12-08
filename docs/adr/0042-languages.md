@@ -24,10 +24,17 @@ Decided by the product owner (2026-12-07):
 - **The member can override it.** A setting offers "System language
   (currently X)" and each shipped language. The default is the system
   language.
-- **Portuguese is needed first.** The first customer needs Portuguese.
-  Whether that is European Portuguese (`pt-PT`) or Brazilian Portuguese
-  (`pt-BR`) is an open question to the product owner, so both are
-  designed for, as separate catalogues falling back to `pt` (§3).
+- **Portuguese is needed first.** The first customer needs Portuguese,
+  and is in Portugal, so European Portuguese (`pt-PT`) is the first
+  variant. Brazilian Portuguese (`pt-BR`) stays designed for, as a
+  separate catalogue falling back to `pt` (§3), and ships when it has been
+  translated and reviewed.
+- **An agent translates first.** Catalogues are drafted by an agent and
+  checked by a second, independent agent before they ship; a native
+  speaker's review follows rather than gating the first release (§8).
+- **Anything can be relabelled.** A workspace may rename any label, in
+  any language, plugin-shipped labels included. The names underneath, API
+  names and table names, stay the same and in English (§4).
 - **English and Portuguese ship first.**
 
 Security review (2026-12-07), folded into this proposal:
@@ -149,7 +156,8 @@ no `Accept-Language` get the workspace's default language.
   name (`English`, `Português (Portugal)`, `Português (Brasil)`), through
   `Intl.DisplayNames` in that language. The default is the system
   language. Only languages with a complete, reviewed catalogue are listed
-  (§8); while only one Portuguese is reviewed, only that one is offered.
+  (§8); until `pt-BR` is reviewed, only `Português (Portugal)` is
+  offered.
 - **Where it is kept.** In the first version the choice is **per device**,
   kept with the app's settings like the server address (ADR 0024), and on
   the web per browser, like other per-browser settings. Later it is also a
@@ -169,8 +177,8 @@ no `Accept-Language` get the workspace's default language.
   message in a catalogue, one file per language
   (`apps/web/src/locales/<language>.json`), keyed by stable, namespaced
   ids (`records.form.save`, `errors.objects.version_conflict`). English
-  (`en`) is the source. Portuguese is `pt`, complete, written in the
-  variant the first customer needs; `pt-PT` and `pt-BR` hold only the
+  (`en`) is the source. Portuguese is `pt`, complete, written in European
+  Portuguese for Portugal; `pt-PT` and `pt-BR` hold only the
   strings that differ from it (`ficheiro` and `arquivo`, `ecrã` and `tela`). A
   language's catalogue is the merge along its fallback chain, and every
   check (below) runs on the merged result.
@@ -298,8 +306,18 @@ and they change with metadata versions, not app releases.
   workbench of #186 (side-by-side editing, filters for what is missing,
   export and import for translators) comes later (slice 5). Translations
   of a plugin's own metadata stay the plugin's, through a new version, as
-  relabelling does (ADR 0033 §2); whether a workspace may override them is
-  an open question, with ADR 0041's question on the customer's own words.
+  relabelling does (ADR 0033 §2).
+- **Workspaces may relabel anything.** A workspace may override any
+  label in any language, a plugin's shipped translation included (for
+  example `Ordem de trabalho` instead of `Trabalho` for job), and its own
+  source-language label too. The override is a `workspace` row (above): it
+  wins in resolution, survives the plugin's upgrades, and removing it
+  brings the plugin's label back. Only labels change. API names, table
+  names, event names, error codes and catalogue ids stay the same and in
+  English, so queries, formulas, automations, integrations and the
+  assistant's requests are unaffected by any relabelling. A relabel passes
+  the same checks as any translation (length, text, distinctness), is
+  audited and needs the metadata-manage permission.
 - **Distinct labels.** Within one object, the labels of its fields, the
   labels of its quick actions, and the labels of one field's picklist
   values must each be distinct in every language, compared after case
@@ -408,12 +426,18 @@ slice 1.
 
 ### 8. Translation quality
 
-- **Reviewed before shipping.** A language ships only when a native
-  speaker of that variant has reviewed its whole catalogue, the shell's,
-  the bridge's and the first-party plugins' translations, in the running
-  app at phone and desktop widths. Machine translation may draft a
-  catalogue, but never ships unreviewed. Each catalogue records its
-  reviewer and a hash of the content they reviewed. CI compares that hash
+- **Reviewed before shipping.** A language ships only when its whole
+  catalogue, the shell's, the bridge's and the first-party plugins'
+  translations, has been reviewed. First, an agent drafts the catalogue
+  from the English source and the glossary, and a second agent, working
+  independently and without the drafter's notes, reviews every message
+  against the source, the glossary and the placeholders, and checks the
+  running app at phone and desktop widths for truncation. A native
+  speaker of that variant reviews it afterwards (for `pt-PT`, the first
+  customer, who uses the app daily), and their corrections are a pull
+  request like any other. Nothing ships unreviewed. Each catalogue records
+  its reviewer, agent or person, and a hash of the content they
+  reviewed. CI compares that hash
   with the catalogue as built, not a date, and a language whose catalogue
   changed since its review is not offered in release builds until it is
   reviewed again.
@@ -421,7 +445,8 @@ slice 1.
   permission and capability grants, wipe, sign-in and reveal are tagged
   `critical` in the catalogue. A change to one needs a second reviewer
   from `CODEOWNERS`, who checks a back-translation into English against
-  the source.
+  the source; the back-translation is made by a third agent that has not
+  seen the source.
 - **Translators deliver by pull request.** External translators deliver
   catalogues only by pull request, reviewed like code; nothing writes a
   catalogue from a translation tool directly.
@@ -559,7 +584,12 @@ Each slice:
   the replica already carries metadata.
 - **One Portuguese catalogue.** Rejected: European and Brazilian
   Portuguese differ in everyday interface words and forms of address, and
-  the first customer's variant is not yet known.
+  a Brazilian customer would see Portugal's words.
+- **Waiting for a native speaker before the first release.** Rejected
+  for the first version: it would hold the first customer back, and an
+  agent's draft checked by an independent agent, with the customer's own
+  corrections following, reaches them sooner. Critical messages keep a
+  person in the loop through `CODEOWNERS`.
 - **Loading catalogues from a translation service at run time.**
   Rejected: it fetches content into the authenticated origin from
   elsewhere, fails offline and makes a shipped build's text change without
@@ -587,19 +617,15 @@ Each slice:
   amended accordingly.
 - On iOS, an in-app language choice does not reach the strings iOS draws
   itself; the setting explains this and links to iOS Settings.
-- A language cannot ship without a native speaker's review, which can
-  hold a release back.
+- A language cannot ship without a review, by an agent at first and a
+  native speaker after, and a changed catalogue loses its review until it
+  is reviewed again.
+- Relabelling can make two workspaces call the same thing by different
+  names; support and documentation refer to the API name, which never
+  changes.
 
 ## Open questions
 
-- **Which Portuguese.** Does the first customer need European (`pt-PT`)
-  or Brazilian (`pt-BR`) Portuguese? The answer decides which variant `pt`
-  is written in and which is reviewed first.
-- **Who reviews.** Which native speaker reviews each catalogue, and does
-  the first customer take part?
-- **Workspace overrides of plugin labels.** May a workspace replace a
-  plugin's shipped translation (for example `Ordem de trabalho` for job)?
-  This joins ADR 0041's question on the customer's own words.
 - **The assistant's language.** Should bridge answers follow the system
   assistant's own language, when it differs from the app's, rather than
   the app's?
