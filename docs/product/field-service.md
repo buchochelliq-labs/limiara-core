@@ -75,13 +75,17 @@ all visits, such as the office's, sees every one.
 | Status | The visit's path: Scheduled (the default), On the way, In progress, then Done or Cancelled. |
 | Address | Where the visit takes place. |
 | Started at, Finished at | When the work began and ended. |
-| Completion notes | What was done, as long text. |
+| Completion notes | What was done, as long text; personal data. |
 
 ## Checklist items
 
 A checklist item is a step to do on a visit: its label, the visit, a
 position to order the steps, whether it is done and a note. Checklist
 items are private like visits: a technician sees the items they own.
+Until checklist items follow their visit's sharing (a master-detail
+link, in the roadmap), reassigning a visit does not move its items:
+reassign the visit's checklist items to the same member with it. Items
+someone else creates for a technician's visit stay theirs until then.
 
 ## Times noted for you
 

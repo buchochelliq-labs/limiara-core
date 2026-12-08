@@ -213,6 +213,8 @@ name = "instructions"
 label = "Instructions"
 description = "What the technician needs to know on a visit"
 field_type = "long_text"
+data_classification = "personal"
+purpose = "Tell the technician what the client needs on the visit"
 
 # Indexed so the Jobs done this month report can filter on it.
 [[objects.fields]]
@@ -310,6 +312,8 @@ track_history = true
 name = "completion_notes"
 label = "Completion notes"
 field_type = "long_text"
+data_classification = "personal"
+purpose = "Record what was done for the client"
 
 [[objects.automations]]
 name = "started_at_on_start"

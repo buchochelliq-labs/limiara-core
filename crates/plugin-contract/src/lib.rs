@@ -1734,7 +1734,8 @@ delete_behaviour = "restrict""#,
             field("checklist_item", "visit").reference_object.as_deref(),
             Some("platform.fieldservice:visit")
         );
-        // Client details and addresses are personal data (ADR 0041 §13).
+        // Client details, addresses and the notes written about the work
+        // are personal data (ADR 0041 §13).
         for (object, name) in [
             ("request", "client_name"),
             ("request", "client_phone"),
@@ -1742,7 +1743,9 @@ delete_behaviour = "restrict""#,
             ("job", "client_name"),
             ("job", "client_phone"),
             ("job", "site_address"),
+            ("job", "instructions"),
             ("visit", "address"),
+            ("visit", "completion_notes"),
         ] {
             let declared = field(object, name);
             assert_eq!(
