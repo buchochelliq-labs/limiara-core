@@ -128,6 +128,13 @@ impl SqliteTenantDatabases {
     /// `migrations` are the plugin migrations to apply after the kernel's,
     /// in order.
     pub fn new(directory: impl Into<PathBuf>, migrations: &[TenantMigration]) -> Self {
+        // SQLCipher's OpenSSL would otherwise register a handler that frees
+        // its state when the process exits, while connections may still be
+        // closing on other threads and using it: a double free at exit
+        // (#308). OpenSSL keeps the choice its first initialisation makes,
+        // so it is made here, before any connection opens.
+        #[cfg(feature = "encryption")]
+        openssl_sys::init();
         let mut all = KERNEL_TENANT_MIGRATIONS.to_vec();
         all.extend_from_slice(migrations);
         Self {
@@ -321,7 +328,7 @@ impl SqliteTenantDatabases {
         let mut copy = SqliteConnectOptions::from_str("sqlite://")?
             .filename(source)
             .create_if_missing(true)
-            .pragma("key", key.sqlcipher_literal())
+            .pragma("key", sqlcipher_key(key))
             .disable_statement_logging()
             .connect()
             .await
@@ -379,7 +386,7 @@ impl SqliteTenantDatabases {
         let mut copy = SqliteConnectOptions::from_str("sqlite://")?
             .filename(source)
             .read_only(true)
-            .pragma("key", key.sqlcipher_literal())
+            .pragma("key", sqlcipher_key(key))
             .disable_statement_logging()
             .connect()
             .await
@@ -434,7 +441,7 @@ impl SqliteTenantDatabases {
             // whose statement and slow-statement logs carry the SQL text, so
             // both are off: the key must never reach a log.
             options = options
-                .pragma("key", key.sqlcipher_literal())
+                .pragma("key", sqlcipher_key(&key))
                 .disable_statement_logging();
         }
         // Writes take the file's lock (`BEGIN IMMEDIATE`), so more
@@ -561,6 +568,18 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// delete the `-wal` and `-shm` files at the same path, which by then may
 /// belong to a workspace created again after the wipe. sqlx 0.9 closes a
 /// pool in one call (docs/roadmap/README.md).
+/// The key pragma's value for `key`. Every keyed connection takes its key
+/// from here, so OpenSSL is initialised without its exit handler before
+/// SQLCipher first uses it, whichever way the connection was reached
+/// (see [`SqliteTenantDatabases::new`]). This holds for the OpenSSL that
+/// `libsqlite3-sys` vendors: a system OpenSSL older than 1.1.1b, or
+/// LibreSSL, has no such option.
+fn sqlcipher_key(key: &crate::keys::DatabaseKey) -> String {
+    #[cfg(feature = "encryption")]
+    openssl_sys::init();
+    key.sqlcipher_literal()
+}
+
 /// Copies the connection's main database into a new file at `path`
 /// encrypted with `key`, attached as `name`, then does `finish`
 /// on the copy in the same transaction. ATTACH cannot run inside a transaction, so the
@@ -586,7 +605,7 @@ async fn copy_into(
     // connection's statement logging is off, so it never reaches a log.
     sqlx::query(&format!(
         "ATTACH DATABASE ?1 AS {name} KEY {}",
-        key.sqlcipher_literal()
+        sqlcipher_key(key)
     ))
     .bind(path)
     .execute(&mut *connection)

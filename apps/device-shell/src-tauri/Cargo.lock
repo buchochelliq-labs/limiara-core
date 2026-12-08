@@ -3223,6 +3223,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "libsqlite3-sys",
+ "openssl-sys",
  "platform-audit",
  "platform-config",
  "platform-events",
