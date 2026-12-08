@@ -58,7 +58,8 @@ async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn()) {
 
 // Labels inside messages are isolated (ADR 0042 §9); the marks are not part of the text compared.
 const text = (element: Element | null | undefined) => (element?.textContent ?? '').replace(/[\u2068\u2069]/g, '');
-const rail = () => Array.from(container?.querySelectorAll<HTMLAnchorElement>('.shell-rail .shell-nav__link') ?? []).map(text);
+// The tooltip label names each rail item; a caption may also sit under its icon.
+const rail = () => Array.from(container?.querySelectorAll<HTMLElement>('.shell-rail .shell-nav__link .shell-nav__label') ?? []).map(text);
 const switcher = () => container?.querySelector<HTMLButtonElement>('.shell-topbar .app-switcher__button');
 const key = (target: Element, name: string) => act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', {key: name, bubbles: true})); });
 
