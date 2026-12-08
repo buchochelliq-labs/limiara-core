@@ -51,6 +51,10 @@ Decided by the product owner (2026-12-07):
   a visit's address, the phone asks whether they are starting that job,
   and the member accepts or declines. Arriving is never taken to mean
   starting: nothing changes unless the member accepts (§13).
+- **Portugal first, in Portuguese** (2026-12-08): the first customer is in
+  Portugal, so European Portuguese ships with English. An agent translates
+  first and a second agent reviews; anything can be relabelled, while the
+  names underneath stay the same and in English (§20, ADR 0042).
 
 Security review (2026-12-07), folded into this proposal:
 
@@ -818,9 +822,15 @@ needs on its way there.
   left and right), so a right-to-left language flips correctly; the map
   renderer's right-to-left text support is bundled (§12).
 - **Sorting and search** of client names follow the locale (#186).
-- **Languages** shipped first, and the order of later ones, are the
-  product owner's call (open questions). Until #186 lands, English is the
-  only shipped language, but nothing in field service assumes it.
+- **Languages.** English and European Portuguese (`pt-PT`) ship first:
+  the first customer is in Portugal. Catalogues are drafted by an agent
+  and checked by a second, independent agent, with the customer's own
+  review following (ADR 0042 §8). Until those land, English is the only
+  shipped language, but nothing in field service assumes it.
+- **The customer's own words.** Any label can be relabelled per workspace
+  and per language, the plugin's shipped ones included (for example
+  `Ordem de trabalho` for job). API names and table names (`request`,
+  `job`, `visit`) stay the same and in English (ADR 0042 §4).
 
 ## Alternatives considered
 
@@ -880,8 +890,3 @@ needs on its way there.
 - **Checklist templates.** Should job types with checklist templates come
   with the plugin's first version, or with recurring jobs?
 - **Android.** When does Android's native map and My day follow?
-- **Languages.** Which languages ship first, after English, and does the
-  first customer need any?
-- **The customer's own words.** Which of request, job and visit does the
-  first customer use, and should labels be renamed per workspace (for
-  example "work order") from the start?
