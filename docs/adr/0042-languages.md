@@ -599,6 +599,8 @@ Each slice:
   a translator or plugin could abuse.
 - **Machine translation shipped directly.** Rejected: errors in prompts
   and confirmations are a safety problem, not a style one.
+  Suggestions that an administrator reads and accepts, for a workspace's
+  own labels only, are ADR 0043.
 
 ## Consequences
 

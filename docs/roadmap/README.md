@@ -300,6 +300,7 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 - Model-provider, retrieval, and vector-store adapters controlled by tenant AI policy.
 - AI assistants and agents with explicit tool grants, human approval gates, audit trails, and rate limits.
 - Data minimisation/redaction, prompt/tool/version audit, evaluation harnesses, residency policy, and cost attribution.
+- Suggested label translations ([ADR 0043](../adr/0043-suggested-label-translations.md), proposed, designed now and built in a later release): a Suggest action in the Object Manager and the translation workbench fills a workspace's missing label languages with suggestions an administrator reads, edits and accepts, never saved by themselves; a narrow kernel interface with pluggable providers (a language model on the device, a granted service plugin, or none, the default); only labels a workspace owns, never the platform's own text, security-critical messages or record data; accepted suggestions audited with their provider.
 
 ## Cross-roadmap non-goals until explicitly promoted
 
