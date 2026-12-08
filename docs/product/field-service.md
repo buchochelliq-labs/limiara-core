@@ -137,7 +137,7 @@ take them from a plugin:
   Scheduled when its first visit is made;
 - a visit's address filled from its job's site address;
 - checklist items that follow their visit's sharing;
-- the Service and Visits apps, Today cards, areas and the Office and
+- the Jobs app, Today cards, areas and the Office and
   Technician role templates;
 - Portuguese labels;
 - signature and photos, once the file field exists.
