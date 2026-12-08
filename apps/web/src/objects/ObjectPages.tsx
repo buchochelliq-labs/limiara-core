@@ -87,7 +87,7 @@ export function describeLookupRestore(lookups: LookupRestore | null): string {
 }
 
 /** Object home: the record list for one engine object. */
-export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope}) {
+export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope, requestedView}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope; requestedView?: ObjectView}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
   const [search, setSearch] = useState('');
   const [submitted, setSubmitted] = useState('');
@@ -105,8 +105,9 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   const boardField = object ? boardFieldOf(object) : undefined;
   const calendarFields = useMemo(() => object ? calendarFieldsOf(object) : [], [object]);
   const viewKey = preferenceKey('view', apiName, preferenceScope);
-  const [view, setView] = useState<ObjectView>(() => storedView(viewKey));
-  useEffect(() => setView(storedView(viewKey)), [viewKey]);
+  // An app item may ask for a view (ADR 0041 §6); it is shown without changing the remembered choice.
+  const [view, setView] = useState<ObjectView>(() => requestedView ?? storedView(viewKey));
+  useEffect(() => setView(requestedView ?? storedView(viewKey)), [viewKey, requestedView]);
   const showBoard = view === 'board' && boardField !== undefined && !bin;
   const showCalendar = view === 'calendar' && calendarFields.length > 0 && !bin;
   const showTable = !showBoard && !showCalendar;
@@ -204,7 +205,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   </div>;
 }
 
-type ObjectView = 'table' | 'board' | 'calendar';
+export type ObjectView = 'table' | 'board' | 'calendar';
 
 /** The view a member last chose for an object on this device; a convenience, so any storage failure means the table. */
 function storedView(key: string): ObjectView {

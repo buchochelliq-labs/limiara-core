@@ -1,0 +1,146 @@
+// @vitest-environment happy-dom
+import {act} from 'react';
+import {createRoot, type Root} from 'react-dom/client';
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {createFixtureObjectsClient} from '../objects/api';
+import {AppShell} from './AppShell';
+import {appPreferenceKey} from './apps';
+import {shellFixture} from './data';
+import type {AppContribution, ShellViewModel} from './types';
+
+(globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+let container: HTMLDivElement | undefined;
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  root = undefined;
+  container = undefined;
+  window.localStorage.clear();
+});
+
+const sales: AppContribution = {id: 'platform.sales:sales', label: 'Sales', description: 'Leads, opportunities and pipeline', icon: 'sales', items: [
+  {id: 'objects.platform.sales:lead', kind: 'object', label: 'Leads', route: '/o/platform.sales:lead', object: 'platform.sales:lead'},
+  {id: 'objects.platform.sales:opportunity.board', kind: 'object', label: 'Opportunities', route: '/o/platform.sales:opportunity?view=board', object: 'platform.sales:opportunity', view: 'board'},
+  {id: 'reports', kind: 'reports', label: 'Reports', route: '/reports'},
+]};
+const service: AppContribution = {id: 'example.service:service', label: 'Service', icon: 'service', items: [
+  {id: 'objects.example.service:job', kind: 'object', label: 'Jobs', route: '/o/example.service:job', object: 'example.service:job'},
+]};
+
+function model(apps: AppContribution[]): ShellViewModel {
+  const base = shellFixture('ready');
+  return {...base, apps, navigation: [
+    ...base.navigation,
+    {id: 'objects.platform.sales:lead', label: 'Leads', route: '/o/platform.sales:lead', icon: 'cube', order: 1000},
+    {id: 'objects.example.service:job', label: 'Jobs', route: '/o/example.service:job', icon: 'cube', order: 1001},
+  ]};
+}
+
+async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn()) {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const client = createFixtureObjectsClient();
+  await act(async () => {
+    root?.render(<AppShell model={shell} route={route} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} />);
+  });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  const rerender = async (next: string) => {
+    await act(async () => {
+      root?.render(<AppShell model={shell} route={next} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} />);
+    });
+  };
+  return {onNavigate, rerender};
+}
+
+// Labels inside messages are isolated (ADR 0042 §9); the marks are not part of the text compared.
+const text = (element: Element | null | undefined) => (element?.textContent ?? '').replace(/[\u2068\u2069]/g, '');
+const rail = () => Array.from(container?.querySelectorAll<HTMLAnchorElement>('.shell-rail .shell-nav__link') ?? []).map(text);
+const switcher = () => container?.querySelector<HTMLButtonElement>('.shell-topbar .app-switcher__button');
+const key = (target: Element, name: string) => act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', {key: name, bubbles: true})); });
+
+describe('apps in the shell (ADR 0041 §6)', () => {
+  it('keeps the shell as it was when no app is contributed', async () => {
+    await mount({...shellFixture('ready'), apps: []});
+    expect(switcher()).toBeNull();
+    expect(rail()).toEqual(['Features', 'Home', 'People', 'Organisations', 'Settings']);
+  });
+
+  it('shows only the current app in the rail, its name in the top bar and on its home', async () => {
+    await mount(model([sales, service]));
+    expect(switcher()?.textContent).toContain('Sales');
+    expect(switcher()?.getAttribute('aria-haspopup')).toBe('menu');
+    expect(rail()).toEqual(['Home', 'Leads', 'Opportunities board', 'Reports', 'Settings']);
+    expect(container?.querySelector('.page-header__breadcrumb')?.textContent).toBe('Sales');
+    expect(container?.querySelector('#home-apps-heading')?.textContent).toContain('Sales');
+    // Nothing from an app the member was not given.
+    expect(container?.textContent).not.toContain('Jobs');
+  });
+
+  it('opens on the device choice, then the member default', async () => {
+    window.localStorage.setItem(appPreferenceKey('default', {workspaceId: shellFixture('ready').activeWorkspaceId, memberId: 'local-user'}), service.id);
+    await mount(model([sales, service]));
+    expect(switcher()?.textContent).toContain('Service');
+    act(() => root?.unmount());
+    window.localStorage.setItem(appPreferenceKey('device', {workspaceId: shellFixture('ready').activeWorkspaceId, memberId: 'local-user'}), sales.id);
+    await mount(model([sales, service]));
+    expect(switcher()?.textContent).toContain('Sales');
+  });
+
+  it('switches app for a deep link to an object the current app lacks, without changing the default', async () => {
+    const {rerender} = await mount(model([sales, service]));
+    await rerender('/o/example.service:job/job-1');
+    expect(switcher()?.textContent).toContain('Service');
+    expect(rail()).toContain('Jobs');
+    // Back home, the visit stays in that app; nothing was stored.
+    await rerender('/');
+    expect(switcher()?.textContent).toContain('Service');
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it('is a keyboard menu marking the current app and the default, and keeps a default', async () => {
+    const {onNavigate} = await mount(model([sales, service]));
+    const button = switcher();
+    if (!button) throw new Error('no switcher');
+    await key(button, 'ArrowDown');
+    const menu = container?.querySelector('[role="menu"]');
+    expect(menu).not.toBeNull();
+    const entries = () => Array.from(container?.querySelectorAll<HTMLElement>('[role="menu"] [role^="menuitem"]') ?? []);
+    expect(document.activeElement?.textContent).toContain('Sales');
+    expect(document.activeElement?.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement?.textContent).toContain('Current');
+    expect(document.activeElement?.textContent).toContain('Your default');
+    await key(document.activeElement as Element, 'ArrowDown');
+    expect(document.activeElement?.textContent).toContain('Service');
+    expect(entries().map(text)).toContain('Make Service my default');
+    await key(document.activeElement as Element, 'End');
+    expect(document.activeElement?.textContent).toBe('or only on this device');
+    // The footer names the app last in focus, not the footer itself.
+    expect(entries().map(text)).toContain('Make Service my default');
+    await key(document.activeElement as Element, 'Home');
+    expect(document.activeElement?.textContent).toContain('Sales');
+    await key(document.activeElement as Element, 'ArrowUp');
+    expect(document.activeElement?.textContent).toBe('or only on this device');
+    await key(document.activeElement as Element, 'Escape');
+    expect(container?.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(button);
+
+    // Make Service the default from the menu.
+    await act(async () => { button.click(); });
+    await key(document.activeElement as Element, 'ArrowDown');
+    const make = entries().find(entry => text(entry) === 'Make Service my default');
+    expect(make).toBeDefined();
+    await act(async () => { make?.click(); });
+    const stored = appPreferenceKey('default', {workspaceId: shellFixture('ready').activeWorkspaceId, memberId: 'local-user'});
+    expect(window.localStorage.getItem(stored)).toBe(service.id);
+
+    // Choosing an app switches to its home.
+    const serviceEntry = entries().find(entry => entry.textContent?.includes('Service'));
+    await act(async () => { serviceEntry?.click(); });
+    expect(onNavigate).toHaveBeenCalledWith('/');
+    expect(switcher()?.textContent).toContain('Service');
+  });
+});

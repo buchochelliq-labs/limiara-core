@@ -26,6 +26,8 @@ import type {PeopleDirectoryState} from '../contacts/people-directory-metadata';
 import type {PersonDetailState} from '../contacts/person-detail-metadata';
 import brandMark from '../assets/limiara-mark.svg';
 import {AppLauncher} from './AppLauncher';
+import {AppSwitcher, DrawerApps, useAppText} from './AppSwitcher';
+import {activeAppItem, appForRoute, defaultApp, memberDefaultApp, readAppChoice, shellApps, writeAppChoice, type AppChoices, type ShellApp} from './apps';
 import {activeContributionFor, movedRoute} from './navigation';
 export {activeContributionFor} from './navigation';
 import {ObjectGlyph, ObjectTile} from './ObjectIcon';
@@ -128,13 +130,35 @@ function NavLink({label, route, active, icon, onNavigate}: {label: string; route
   </a>;
 }
 
-function ShellNavigation({model, route, onNavigate, mobile = false}: Pick<AppShellProps, 'model' | 'route' | 'onNavigate'> & {mobile?: boolean}) {
+/**
+ * The current app's items as navigation entries (ADR 0041 §6): an object's
+ * view is named after the object, and the reports page in the member's
+ * language. Labels are inert text from the host.
+ */
+function useAppNavigation(app: ShellApp | undefined, navigation: readonly NavigationContribution[]): NavigationContribution[] {
   const t = useT();
-  const active = activeContributionFor(model.navigation, route);
+  return useMemo(() => {
+    if (!app || app.allFeatures) return [...navigation];
+    return app.items.map(item => ({
+      id: item.id,
+      route: item.route,
+      label: item.kind === 'reports' ? t('shell.title.reports') : item.view ? t('shell.apps.item_view', {view: item.view, objects: item.label}) : item.label,
+      icon: item.kind === 'object' ? 'cube' : 'reports',
+    }));
+  }, [app, navigation, t]);
+}
+
+function ShellNavigation({model, route, search = '', app, onNavigate, mobile = false}: Pick<AppShellProps, 'model' | 'route' | 'search' | 'onNavigate'> & {app?: ShellApp; mobile?: boolean}) {
+  const t = useT();
+  const text = useAppText();
+  const items = useAppNavigation(app, model.navigation);
+  const inApp = app !== undefined && !app.allFeatures;
+  const activeId = inApp ? activeAppItem(app, route, search)?.id : activeContributionFor(model.navigation, route)?.id;
   return <nav className={mobile ? 'mobile-nav' : 'shell-nav'} aria-label={t('shell.nav.primary')}>
-    {!mobile && <AppLauncher apps={model.navigation} route={route} onNavigate={onNavigate} />}
+    {!mobile && !inApp && <AppLauncher apps={model.navigation} route={route} onNavigate={onNavigate} />}
+    {mobile && app && inApp && <p className="mobile-nav__app" id="mobile-nav-app">{text.label(app)}</p>}
     <NavLink label={t('shell.nav.home')} route="/" active={route === '/'} icon={<House aria-hidden="true" />} onNavigate={onNavigate} />
-    {model.navigation.map(item => <NavLink key={item.id} label={item.label} route={item.route} active={active?.id === item.id} icon={<ObjectGlyph icon={item.icon} />} onNavigate={onNavigate} />)}
+    {items.map(item => <NavLink key={item.id} label={item.label} route={item.route} active={activeId === item.id} icon={<ObjectGlyph icon={item.icon} />} onNavigate={onNavigate} />)}
     {mobile
       ? <NavLink label={t('shell.nav.settings')} route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} />
       : <div className="shell-nav__bottom"><NavLink label={t('shell.nav.settings')} route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} /></div>}
@@ -156,8 +180,10 @@ const shellMessageIds: Record<ShellMessage, MessageId> = {
 };
 
 /** The workspace home: the apps the workspace has enabled, each opening its own destination. */
-function WorkspaceHome({model, onNavigate, headingRef}: Pick<AppShellProps, 'model' | 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>}) {
+function WorkspaceHome({model, app, onNavigate, headingRef}: Pick<AppShellProps, 'model' | 'onNavigate'> & {app?: ShellApp; headingRef: React.RefObject<HTMLHeadingElement | null>}) {
   const t = useT();
+  const text = useAppText();
+  const appItems = useAppNavigation(app, model.navigation);
   const workspace = model.workspaces.find(item => item.id === model.activeWorkspaceId);
   const now = new Date();
   // A workspace with nothing in navigation yet (a new local workspace, say)
@@ -169,6 +195,29 @@ function WorkspaceHome({model, onNavigate, headingRef}: Pick<AppShellProps, 'mod
       : <EmptyState title={t('shell.home.no_features.title')} description={model.message ? t(shellMessageIds[model.message]) : t('shell.home.no_features.ask_admin')} />}
   </div>;
   const firstName = model.user.displayName.split(' ')[0] ?? '';
+  // An app's home (ADR 0041 §6): its name in the breadcrumb and its items. The Today cards come later (#358).
+  if (app) return <div className="content-canvas workspace-home">
+    <header className="page-header">
+      <div>
+        <p className="page-header__breadcrumb">{text.label(app)}</p>
+        <h1 ref={headingRef} tabIndex={-1}>{t.rich('shell.home.greeting', {part: partOfDay(now), name: quote(firstName)})}</h1>
+        <p>{t.intl.formatDate(now, {weekday: 'long', day: 'numeric', month: 'long'})}</p>
+      </div>
+    </header>
+    <section className="home-apps" aria-labelledby="home-apps-heading">
+      <h2 id="home-apps-heading">{t.rich('shell.apps.home_items', {app: quote(text.label(app))})}</h2>
+      <ul>
+        {appItems.map(item => <li key={item.id}>
+          <a href={item.route} className="home-app" onClick={event => { event.preventDefault(); onNavigate(item.route); }}>
+            <ObjectTile item={item} size="large" />
+            <span className="home-app__text"><strong>{item.label}</strong><span>{t.rich('shell.home.open_feature', {feature: quote(item.label)})}</span></span>
+            <ArrowRight aria-hidden="true" />
+          </a>
+        </li>)}
+      </ul>
+      <p className="home-apps__note">{t('shell.home.cards_note')}</p>
+    </section>
+  </div>;
   return <div className="content-canvas workspace-home">
     <header className="page-header">
       <div>
@@ -269,7 +318,7 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
   </div>;
 }
 
-function PageContent({route, search = '', model, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient'>) {
+function PageContent({route, search = '', model, homeApp, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient'> & {homeApp?: ShellApp}) {
   const t = useT();
   const callerPermissions = useMemo(() => new Set(model.permissions), [model.permissions]);
   // The client is recreated only when the workspace or a forced write state
@@ -330,7 +379,7 @@ function PageContent({route, search = '', model, onNavigate, contactsClient, use
   if (managedObject) return <ObjectManagerDetail key={managedObject} client={resolvedObjects} apiName={decodeRouteSegment(managedObject)} onNavigate={onNavigate} headingRef={headingRef} />;
   if (objectApiName && objectRecordId === 'new') return <NewRecordPage key={`${objectApiName}/${draftId ?? ''}`} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} draftId={draftId} />;
   if (objectApiName && objectRecordId) return <ObjectRecordPage key={`${objectApiName}/${objectRecordId}/${draftId ?? ''}`} client={resolvedObjects} apiName={objectApiName} recordId={objectRecordId} onNavigate={onNavigate} headingRef={headingRef} draftId={draftId} />;
-  if (objectApiName) return <ObjectHome key={objectApiName} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} preferenceScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id}} />;
+  if (objectApiName) return <ObjectHome key={objectApiName} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} preferenceScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id}} requestedView={requestedView(search)} />;
   if (userId) return <UserRecordPage key={userId} userId={decodeRouteSegment(userId)} client={resolvedUsers} headingRef={headingRef} onNavigate={onNavigate} onTitle={name => { document.title = t('shell.document_title', {page: name}); }} />;
   if (route === '/contacts/people/new' && contactsActive) return <PersonForm client={resolvedClient} onNavigate={onNavigate} permissions={callerPermissions} />;
   if (editPersonId && contactsActive) return <PersonForm key={editPersonId} client={resolvedClient} personId={editPersonId} onNavigate={onNavigate} permissions={callerPermissions} />;
@@ -343,7 +392,7 @@ function PageContent({route, search = '', model, onNavigate, contactsClient, use
   if (route === '/contacts/organisations' && contactsActive) return <OrganisationDirectory search={search} onNavigate={onNavigate} callerPermissions={callerPermissions} />;
   if (route === '/contacts' && contactsActive) return <PeopleDirectory route={route} search={search} client={resolvedClient} onNavigate={onNavigate} permissions={callerPermissions} forcedState={forcedPeopleState} />;
 
-  if (isHome) return <WorkspaceHome model={model} onNavigate={onNavigate} headingRef={headingRef} />;
+  if (isHome) return <WorkspaceHome model={model} app={homeApp} onNavigate={onNavigate} headingRef={headingRef} />;
   if (!activeContribution) return <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{title}</h1><p>{subtitle}</p></div></header><Alert variant="warning" title={t('shell.page.route_unavailable')}>{t('shell.page.feature_unavailable')}</Alert></div>;
 
   return <div className="content-canvas">
@@ -352,6 +401,12 @@ function PageContent({route, search = '', model, onNavigate, contactsClient, use
     </header>
     <section className="module-ready" aria-labelledby="module-ready-heading"><div className="module-ready__icon"><ObjectGlyph icon={activeContribution.icon} /></div><div><p className="app-eyebrow">{t('shell.feature.enabled')}</p><h2 id="module-ready-heading">{t.rich('shell.feature.ready', {feature: quote(activeContribution.label)})}</h2><p>{t('shell.feature.ready_detail')}</p></div></section>
   </div>;
+}
+
+/** The view an address asks an object's home for, as an app item opens it (`?view=board`). */
+function requestedView(search: string): 'table' | 'board' | 'calendar' | undefined {
+  const view = new URLSearchParams(search).get('view');
+  return view === 'board' || view === 'calendar' ? view : view === 'list' ? 'table' : undefined;
 }
 
 function decodeRouteSegment(segment: string): string {
@@ -412,6 +467,45 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     mainRef.current?.querySelector<HTMLHeadingElement>('h1')?.focus({preventScroll: true});
   }, [model.activeWorkspaceId, model.status]);
 
+  // Apps (ADR 0041 §6): which one is current, which opens on start, and the
+  // switches a deep link makes for this visit. Only the host's apps are
+  // offered; choices are kept on this device, per workspace and member.
+  const apps = useMemo(() => shellApps(model.apps, model.navigation), [model.apps, model.navigation]);
+  const memberId = model.user.id;
+  const workspaceId = model.activeWorkspaceId;
+  const [choices, setChoices] = useState<AppChoices>({});
+  useEffect(() => {
+    const scope = {workspaceId, memberId};
+    setChoices({device: readAppChoice('device', scope), member: readAppChoice('default', scope)});
+  }, [workspaceId, memberId]);
+  const [visit, setVisit] = useState<{workspace: string; app: string} | undefined>();
+  const [appAnnouncement, setAppAnnouncement] = useState('');
+  const visitApp = visit?.workspace === workspaceId ? apps.find(app => app.id === visit.app) : undefined;
+  const chosenApp = visitApp ?? defaultApp(apps, choices);
+  const currentApp = appForRoute(apps, chosenApp, route);
+  const offersApps = model.status === 'ready' && (apps.length > 1 || apps[0]?.allFeatures !== true);
+  const appText = useAppText();
+  useEffect(() => {
+    // A deep link to an object the chosen app lacks opens in the first app that has it, for this visit only.
+    if (!currentApp || !chosenApp || currentApp.id === chosenApp.id) return;
+    setVisit({workspace: workspaceId, app: currentApp.id});
+    setAppAnnouncement(t('shell.apps.switched', {app: appText.label(currentApp)}));
+  }, [currentApp, chosenApp, workspaceId, t, appText]);
+  const chooseApp = (app: ShellApp) => {
+    setVisit({workspace: workspaceId, app: app.id});
+    setAppAnnouncement(t('shell.apps.switched', {app: appText.label(app)}));
+    navigate('/');
+  };
+  const makeDefault = (app: ShellApp, kind: 'member' | 'device') => {
+    const kept = writeAppChoice(kind === 'member' ? 'default' : 'device', {workspaceId, memberId}, app.id);
+    if (!kept) { setAppAnnouncement(t('shell.apps.not_saved')); return; }
+    setChoices(previous => (kind === 'member' ? {...previous, member: app.id} : {...previous, device: app.id}));
+    setAppAnnouncement(t(kind === 'member' ? 'shell.apps.default_saved' : 'shell.apps.device_saved', {app: appText.label(app)}));
+  };
+  const switcherProps = currentApp ? {apps, current: currentApp, memberDefault: memberDefaultApp(apps, choices)?.id, deviceChoice: choices.device, onChoose: chooseApp, onMakeDefault: makeDefault} : undefined;
+  // The home of a workspace without apps stays as it was.
+  const homeApp = offersApps ? currentApp : undefined;
+
   const navigate = (nextRoute: string) => { setDrawerOpen(false); onNavigate(nextRoute); };
   const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
@@ -419,23 +513,27 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   return <DraftsContext.Provider value={drafts}><div className="shell" aria-label={shellLabel}>
     <a className="skip-link" href="#main-content">{t('shell.skip_to_main')}</a>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
+    <div className="sr-only" aria-live="polite" aria-atomic="true">{appAnnouncement}</div>
 
     <aside className="shell-rail">
       <a className="brand" href="/" aria-label={t('shell.brand_home')} onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a>
-      <ShellNavigation model={model} route={route} onNavigate={navigate} />
+      <ShellNavigation model={model} route={route} search={search} app={currentApp} onNavigate={navigate} />
     </aside>
 
     <header className="shell-topbar">
       <button ref={menuButtonRef} className="mobile-menu-button" aria-label={t('shell.nav.open')} aria-expanded={drawerOpen} aria-controls="mobile-navigation" onClick={() => setDrawerOpen(true)}><List aria-hidden="true" /></button>
-      <WorkspaceControl model={model} onWorkspaceChange={onWorkspaceChange} />
+      <div className="topbar-context">
+        <WorkspaceControl model={model} onWorkspaceChange={onWorkspaceChange} />
+        {offersApps && switcherProps && <AppSwitcher {...switcherProps} />}
+      </div>
       {model.status === 'ready' ? <GlobalSearch key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} /> : <label className="global-search"><MagnifyingGlass aria-hidden="true" /><span className="sr-only">{t('search.label')}</span><input type="search" placeholder={t('search.label')} disabled /><kbd>{t('search.shortcut')}</kbd></label>}
       <div className="topbar-actions">{model.status === 'ready' && <GlobalNew key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} />}<IconButton label={t('shell.help')} variant="quiet" icon={<Question aria-hidden="true" />} /><UserMenu model={model} onNavigate={navigate} onSignOut={onSignOut} /></div>
     </header>
 
-    {drawerOpen && <div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" aria-label={t('shell.nav.close')} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /><div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label={t('shell.nav.menu')}><div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a><IconButton label={t('shell.nav.close')} variant="quiet" icon={<X aria-hidden="true" />} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /></div><WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} /><ShellNavigation mobile model={model} route={route} onNavigate={navigate} /></div></div>}
+    {drawerOpen && <div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" aria-label={t('shell.nav.close')} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /><div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label={t('shell.nav.menu')}><div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a><IconButton label={t('shell.nav.close')} variant="quiet" icon={<X aria-hidden="true" />} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /></div><WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} />{offersApps && switcherProps && <DrawerApps {...switcherProps} onChoose={app => { setDrawerOpen(false); chooseApp(app); }} />}<ShellNavigation mobile model={model} route={route} search={search} app={currentApp} onNavigate={navigate} /></div></div>}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
   </div></DraftsContext.Provider>;
 }
