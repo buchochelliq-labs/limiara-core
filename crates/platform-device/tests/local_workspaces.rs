@@ -1623,9 +1623,14 @@ async fn navigation(controller: &Controller, workspace: Uuid) -> Vec<String> {
 }
 
 fn every_plugin() -> Vec<String> {
-    ["platform.sales", "platform.contacts", "platform.activities"]
-        .map(str::to_owned)
-        .to_vec()
+    [
+        "platform.sales",
+        "platform.fieldservice",
+        "platform.contacts",
+        "platform.activities",
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 #[tokio::test]
@@ -1640,6 +1645,9 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
     for object in [
         "objects.platform.sales:lead",
         "objects.platform.sales:opportunity",
+        "objects.platform.fieldservice:request",
+        "objects.platform.fieldservice:job",
+        "objects.platform.fieldservice:visit",
         "objects.platform.contacts:person",
         "objects.platform.contacts:organisation",
         "objects.platform.activities:task",
@@ -1675,6 +1683,47 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
     )
     .await;
     assert_eq!(status, 201, "{lead}");
+
+    // A job and its visit, on the phone with no server (ADR 0041).
+    let (status, job) = call(
+        &controller,
+        "POST",
+        &format!("{base}/objects/platform.fieldservice:job/records"),
+        Some(json!({
+            "name": "Boiler service",
+            "platform.fieldservice:site_address": {"line1": "Rua Augusta 100", "locality": "Lisboa", "country": "PT"},
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{job}");
+    assert_eq!(job["platform.fieldservice:status"], "unscheduled");
+    let (status, visit) = call(
+        &controller,
+        "POST",
+        &format!("{base}/objects/platform.fieldservice:visit/records"),
+        Some(json!({
+            "name": "First visit",
+            "platform.fieldservice:job": job["id"],
+            "platform.fieldservice:scheduled_start": "2026-12-09T09:00:00Z",
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{visit}");
+    let (status, visit) = call(
+        &controller,
+        "PATCH",
+        &format!(
+            "{base}/objects/platform.fieldservice:visit/records/{}",
+            visit["id"].as_str().expect("visit id")
+        ),
+        Some(json!({"expected_version": visit["version"], "platform.fieldservice:status": "in_progress"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{visit}");
+    assert!(
+        visit["platform.fieldservice:started_at"].is_string(),
+        "{visit}"
+    );
 
     // Activities, installed last, relates tasks to the others' objects.
     let (status, task) = call(

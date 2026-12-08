@@ -1780,7 +1780,10 @@ delete_behaviour = "restrict""#,
             automations("request"),
             [("converted_at_on_convert", "converted_at")]
         );
-        assert_eq!(automations("job"), [("completed_at_on_done", "completed_at")]);
+        assert_eq!(
+            automations("job"),
+            [("completed_at_on_done", "completed_at")]
+        );
         assert_eq!(
             automations("visit"),
             [
