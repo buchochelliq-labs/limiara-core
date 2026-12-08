@@ -55,7 +55,9 @@
     "drafts.settings.permission",
     "drafts.settings.permission.title",
     "errors.device.owner_check_declined",
+    "errors.device.owner_check_declined_other",
     "errors.device.owner_check_unavailable",
+    "errors.device.owner_check_unavailable_other",
     "shell.organisations.no_write",
     "shell.page.feature_unavailable",
     "shell.state.denied",
@@ -69,13 +71,13 @@
       "reviewer": "independent agent review",
       "contentHash": "sha256-a3ea14bef9613bd1dc2caa76d72fadbc8de6edbaf175942504802f206ff579bf",
       "criticalReviewer": "pending CODEOWNERS review with back-translation",
-      "criticalHash": "sha256-7217a50c076c58abdf5a02fd9344c7320a154c302dd4ce58362ae3c413e8ca16"
+      "criticalHash": "sha256-0b1b7e1f9f753bc35806c411558a040d87f5662e7a74f169584dfae40f246464"
     },
     "pt-PT": {
       "reviewer": "independent agent review",
       "contentHash": "sha256-44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
       "criticalReviewer": "pending CODEOWNERS review with back-translation",
-      "criticalHash": "sha256-0cd21bdad776c90b0877f049c79c181c49bb3956d2aa6b041eefe04c52b0d841"
+      "criticalHash": "sha256-4d87041dd7c126b1451dc213f52dd09a98e203ca59049a239361de105b319a33"
     }
   }
 }

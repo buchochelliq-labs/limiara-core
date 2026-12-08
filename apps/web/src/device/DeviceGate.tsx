@@ -6,6 +6,7 @@ import {autoBackupProblem, autoBackupSummary, LocalBackups, RestoreBackup, type 
 import {BatteryUse} from './BatteryReports';
 import {createEnergyClient, type EnergyClient} from './energy';
 import {formatLocale, quote, useT} from '../i18n';
+import type {MessageId} from '../i18n/messages';
 import './device.css';
 
 /** How long after returning to the foreground the local list is read again. */
@@ -124,7 +125,8 @@ export function DeviceSessionView(props: DeviceViewProps) {
               {status.syncHeldFor === 'power' ? t('device.syncing.held_power') : t('device.syncing.held_wifi')}
             </Alert>
           : <progress aria-label={t('device.syncing.progress')} />}
-        {status.syncError && <Alert variant="warning" title={t('device.syncing.unreachable_title')}>{t('device.syncing.unreachable', {error: status.syncError})}</Alert>}
+        {/* The device's sync error is its own English text, with no code yet: the member gets the catalogue's words, never that text (ADR 0042 §5). */}
+        {status.syncError && <Alert variant="warning" title={t('device.syncing.unreachable_title')}>{t('device.syncing.unreachable')}</Alert>}
       </>}
     </section>
   </main>;
@@ -312,11 +314,19 @@ function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), energy, o
   </div>;
 }
 
-/** What the member is told when a local workspace request is refused. */
-function localMessage(error: DeviceSessionError, t: Translate): string {
+/** What a local workspace request asked the device's owner check for: deleting the workspace, or anything else. */
+export type LocalAction = 'delete' | 'other';
+
+/**
+ * What the member is told when a local workspace request is refused. An
+ * owner check that did not pass is said by what was asked: deleting kept
+ * the workspace, anything else did nothing. Backups have their own words
+ * (`backupMessage` in LocalBackups.tsx).
+ */
+export function localMessage(error: DeviceSessionError, t: (id: MessageId) => string, action: LocalAction): string {
   switch (error.code) {
-    case 'device.owner_check_declined': return t('errors.device.owner_check_declined');
-    case 'device.owner_check_unavailable': return t('errors.device.owner_check_unavailable');
+    case 'device.owner_check_declined': return action === 'delete' ? t('errors.device.owner_check_declined') : t('errors.device.owner_check_declined_other');
+    case 'device.owner_check_unavailable': return action === 'delete' ? t('errors.device.owner_check_unavailable') : t('errors.device.owner_check_unavailable_other');
     case 'local.files_missing': return t('errors.local.files_missing');
     case 'local.busy': return t('errors.local.busy');
     case 'device.local_unavailable': return t('device.local.unavailable');
@@ -328,7 +338,6 @@ function localMessage(error: DeviceSessionError, t: Translate): string {
   }
 }
 
-type Translate = ReturnType<typeof useT>;
 
 const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null, keySharing: null};
 
@@ -474,14 +483,14 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
     }
   };
 
-  const runLocal = async (action: () => Promise<DeviceStatus>, after?: () => void) => {
+  const runLocal = async (asked: LocalAction, action: () => Promise<DeviceStatus>, after?: () => void) => {
     setBusy(true);
     setLocalError(undefined);
     try {
       setStatus(await action());
       after?.();
     } catch (reason) {
-      setLocalError(reason instanceof DeviceSessionError ? localMessage(reason, t) : t('device.error.generic'));
+      setLocalError(reason instanceof DeviceSessionError ? localMessage(reason, t, asked) : t('device.error.generic'));
     } finally {
       setBusy(false);
       setConfirmingDelete(undefined);
@@ -496,7 +505,7 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
       setPlugins(await client.setLocalPlugins({[id]: enabled}));
       window.dispatchEvent(new Event(FEATURES_CHANGED_EVENT));
     } catch (reason) {
-      setFeaturesError(reason instanceof DeviceSessionError ? localMessage(reason, t) : t('device.error.generic'));
+      setFeaturesError(reason instanceof DeviceSessionError ? localMessage(reason, t, 'other') : t('device.error.generic'));
     } finally {
       setBusy(false);
     }
@@ -527,15 +536,15 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
       if (!localOwner.trim()) { setLocalError(t('device.local.owner_missing')); return; }
       // Without the list, the app's own default: every plugin it carries.
       const chosen = plugins?.plugins.map(plugin => plugin.id).filter(id => !unchosen.includes(id));
-      void runLocal(() => client.createLocal(localName.trim(), localOwner.trim(), chosen), () => {
+      void runLocal('other', () => client.createLocal(localName.trim(), localOwner.trim(), chosen), () => {
         setCreatingLocal(false);
         setLocalName('');
         setUnchosen([]);
       });
     }}
-    onOpenLocal={id => void runLocal(() => client.openLocal(id))}
+    onOpenLocal={id => void runLocal('other', () => client.openLocal(id))}
     onAskDelete={id => { setLocalError(undefined); setConfirmingDelete(id); }}
-    onDeleteLocal={id => void runLocal(() => client.deleteLocal(id))}
+    onDeleteLocal={id => void runLocal('delete', () => client.deleteLocal(id))}
     plugins={plugins} showingFeatures={showingFeatures} featuresError={featuresError}
     chosenPlugins={plugins?.plugins.map(plugin => plugin.id).filter(id => !unchosen.includes(id))}
     onChoosePlugin={(id, chosen) => setUnchosen(current => chosen ? current.filter(item => item !== id) : [...current.filter(item => item !== id), id])}

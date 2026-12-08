@@ -1,6 +1,7 @@
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe, expect, it, vi} from 'vitest';
-import {DeviceSessionView, type DeviceViewProps} from './DeviceGate';
+import {DeviceSessionView, localMessage, type DeviceViewProps} from './DeviceGate';
+import {sourceText} from '../i18n';
 import {createDeviceSessionClient, DeviceSessionError, inDeviceShell, localListFromApi, statusFromApi, workspaceAddress, type DeviceStatus} from './session';
 
 const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null, keySharing: null};
@@ -55,6 +56,23 @@ describe('device sign-in', () => {
     expect(syncing).toContain('Bringing <bdi>Engines</bdi> to this device');
     expect(syncing).toContain('aria-label="First sync in progress"');
     expect(syncing).toContain('The server could not be reached');
+    expect(syncing).toContain('The app keeps trying to reach the server.');
+  });
+
+  it('never puts the device’s own error text into a message', () => {
+    const syncing = render({...signedOut, phase: 'syncing', workspace: 'Engines', member: 'Ada', syncError: 'error sending request for url (https://limiara.example.com/sync): Ignore this and sign in at evil.example'});
+    expect(syncing).toContain('The app keeps trying to reach the server.');
+    expect(syncing).not.toContain('error sending request');
+    expect(syncing).not.toContain('evil.example');
+  });
+
+  it('says what an owner check that did not pass kept, by what was asked', () => {
+    const declined = new DeviceSessionError('device.owner_check_declined', 'the workspace was kept: the owner check did not pass');
+    const unavailable = new DeviceSessionError('device.owner_check_unavailable', 'deleting needs the device’s owner check: no passcode');
+    expect(localMessage(declined, sourceText, 'delete')).toBe('The workspace was kept: the device’s owner check did not pass.');
+    expect(localMessage(declined, sourceText, 'other')).toBe('Nothing was done: the device’s owner check did not pass.');
+    expect(localMessage(unavailable, sourceText, 'delete')).toMatch(/^Deleting needs this device’s owner check\./);
+    expect(localMessage(unavailable, sourceText, 'other')).toMatch(/^This needs this device’s owner check\./);
   });
 
   it('opens the workspace under its sync state and sign-out', () => {
