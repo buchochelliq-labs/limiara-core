@@ -8,20 +8,28 @@
  *   along its fallback chain and precompiled to ICU syntax trees by the
  *   FormatJS command-line tool, so the bundle carries no message parser.
  *
- * Release builds offer only languages whose every catalogue was reviewed
- * at the content hash it has now, and never a pseudo-locale. Development
- * and test builds offer every catalogue, plus `en-XA` and `ar-XB`.
+ * Release builds, the default, offer only languages whose every catalogue
+ * was reviewed at the hashes it has now, and never a pseudo-locale; they
+ * record what they offer in `i18n-offered.json`, which
+ * `scripts/check-release-catalogues.mjs` checks after the build. Only a
+ * build that asks for development (the development server and the tests)
+ * offers every catalogue, plus `en-XA` and `ar-XB`. Every build runs the
+ * catalogue checks first: a failure stops a build, and the development
+ * server warns.
  */
 import type {Plugin} from 'vite';
 import {
   type Catalogue,
+  checkCatalogues,
   compileMessages,
   languageReviewed,
   LOCALES_DIR,
   mergedWithoutSource,
   PSEUDO_LOCALES,
+  type OfferedLanguages,
   type PseudoLocale,
   readCatalogues,
+  readCodeOwners,
   readManifest,
 } from './catalogues';
 
@@ -29,26 +37,51 @@ const INDEX_ID = 'virtual:limiara-locales';
 const LOCALE_PREFIX = 'virtual:limiara-locale/';
 const RESOLVED = '\0';
 
+/** Where the build records what it offers, next to the bundle. */
+export const OFFERED_FILE = 'i18n-offered.json';
+
 export type CataloguePluginOptions = {
-  /** Offers the pseudo-locales and unreviewed catalogues. Defaults to every mode but a production build. */
+  /**
+   * Offers the pseudo-locales and unreviewed catalogues. Off unless asked
+   * for: no mode or command turns it on by itself.
+   */
   development?: boolean;
+  /** The catalogues' folder; the tests point it elsewhere. */
+  dir?: string;
 };
 
 export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin {
-  let development = options.development ?? true;
+  const development = options.development === true;
+  const dir = options.dir ?? LOCALES_DIR;
+  let building = true;
   const offered = () => {
-    const manifest = readManifest();
-    const catalogues = readCatalogues(manifest);
-    const languages = Object.keys(manifest.catalogues).filter(tag => development || languageReviewed(tag, manifest, catalogues));
+    const manifest = readManifest(dir);
+    const catalogues = readCatalogues(manifest, dir);
+    const owners = readCodeOwners();
+    const languages = Object.keys(manifest.catalogues).filter(tag => development || languageReviewed(tag, manifest, catalogues, owners));
     const pseudo = development ? Object.keys(PSEUDO_LOCALES) as PseudoLocale[] : [];
-    return {manifest, catalogues, languages, pseudo};
+    const selectable = [...manifest.selectable.filter(tag => languages.includes(tag)), ...pseudo];
+    return {manifest, catalogues, owners, languages, pseudo, selectable};
   };
 
   return {
     name: 'limiara-catalogues',
     enforce: 'pre',
     configResolved(config) {
-      if (options.development === undefined) development = !(config.command === 'build' && config.mode === 'production');
+      building = config.command === 'build';
+    },
+    buildStart() {
+      const {manifest, catalogues, owners} = offered();
+      const problems = checkCatalogues(manifest, catalogues, owners);
+      if (!problems.length) return;
+      const message = `The message catalogues fail their checks:\n${problems.join('\n')}`;
+      if (building) this.error(message);
+      else this.warn(message);
+    },
+    generateBundle() {
+      const {languages, pseudo, selectable} = offered();
+      const record: OfferedLanguages = {development, languages, pseudoLocales: pseudo, selectable};
+      this.emitFile({type: 'asset', fileName: OFFERED_FILE, source: JSON.stringify(record)});
     },
     resolveId(id) {
       if (id === INDEX_ID || id.startsWith(LOCALE_PREFIX)) return `${RESOLVED}${id}`;
@@ -58,9 +91,9 @@ export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin 
       if (!id.startsWith(RESOLVED)) return null;
       const name = id.slice(RESOLVED.length);
       if (name !== INDEX_ID && !name.startsWith(LOCALE_PREFIX)) return null;
-      const {manifest, catalogues, languages, pseudo} = offered();
-      for (const tag of Object.keys(manifest.catalogues)) this.addWatchFile(`${LOCALES_DIR}${tag}.json`);
-      this.addWatchFile(`${LOCALES_DIR}catalogues.json`);
+      const {manifest, catalogues, languages, pseudo, selectable} = offered();
+      for (const tag of Object.keys(manifest.catalogues)) this.addWatchFile(`${dir}${tag}.json`);
+      this.addWatchFile(`${dir}catalogues.json`);
 
       if (name === INDEX_ID) {
         const loaders = [...languages.filter(tag => tag !== manifest.source), ...pseudo]
@@ -71,7 +104,7 @@ export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin 
           `export const sourceLanguage = ${JSON.stringify(manifest.source)};`,
           `export const languages = ${JSON.stringify(languages)};`,
           `export const pseudoLocales = ${JSON.stringify(pseudo)};`,
-          `export const selectable = ${JSON.stringify([...manifest.selectable.filter(tag => languages.includes(tag)), ...pseudo])};`,
+          `export const selectable = ${JSON.stringify(selectable)};`,
           `export const loaders = {`,
           ...loaders,
           `};`,
