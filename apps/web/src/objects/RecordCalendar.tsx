@@ -3,8 +3,8 @@ import {ArrowsOutCardinal, CaretLeft, CaretRight, Plus} from '@phosphor-icons/re
 import {Alert, Button, EmptyState, IconButton, Modal, Select, Skeleton, TextField} from '../components/ui';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
 import {canEditField, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectsClient} from './api';
-import {firstDayOfWeek, memberLocale, message, plural} from './calendarLocale';
-import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_PAGE, dayKey, entriesByDay, entryFromRow, inputValue, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfDay, startOfWeek, valueFromInput, VALUE_KEY, viewRange, type CalendarEntry, type CalendarStatus, type CalendarView, type DayKey} from './calendarRange';
+import {firstDayOfWeek, memberLocale, message, plural, usableLocale} from './calendarLocale';
+import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_MAX_PAGES, CALENDAR_PAGE, dayKey, entriesByDay, entryFromRow, inputValue, movedValue, parseDayKey, rangeQuery, sameValue, shiftAnchor, slotValue, startOfDay, startOfWeek, valueFromInput, VALUE_KEY, viewRange, type CalendarEntry, type CalendarStatus, type CalendarView, type DayKey} from './calendarRange';
 
 /** Values a new record starts with; the same shape the record form takes as presets. */
 type SlotPresets = Record<string, {value: string; label: string}>;
@@ -31,17 +31,36 @@ type RecordCalendarProps = {
   today?: Date;
   /** The locale names, formats and the first day of the week come from; the member's by default. */
   locale?: string;
+  /** Whose choices of field and range these are, so another workspace or member on this device keeps their own. */
+  preferenceScope?: PreferenceScope;
 };
+
+/** The workspace and member a device remembers view choices for. */
+export type PreferenceScope = {workspaceId: string; memberId?: string};
+
+/** The storage key of a remembered view choice: per workspace and member when the scope is known. */
+export function preferenceKey(kind: 'view' | 'calendar', apiName: string, scope?: PreferenceScope): string {
+  const owner = scope ? [scope.workspaceId, scope.memberId].filter((part): part is string => Boolean(part)).map(encodeURIComponent).join('.') : '';
+  return owner ? `limiara.objects.${kind}.${owner}.${apiName}` : `limiara.objects.${kind}.${apiName}`;
+}
 
 type Focus = {day: DayKey; hour?: number};
 
 /** Date and time formats of one locale; the hour cycle (12 or 24 hours) is the locale's. */
 function formatsFor(locale: string) {
-  const format = (options: Intl.DateTimeFormatOptions) => {
-    const formatter = new Intl.DateTimeFormat(locale, options);
-    return (date: Date) => formatter.format(date);
+  const formatter = (options: Intl.DateTimeFormatOptions) => {
+    try {
+      return new Intl.DateTimeFormat(locale, options);
+    } catch {
+      // A locale Intl refuses formats in the engine's default.
+      return new Intl.DateTimeFormat(undefined, options);
+    }
   };
-  const shortRange = new Intl.DateTimeFormat(locale, {day: 'numeric', month: 'short', year: 'numeric'});
+  const format = (options: Intl.DateTimeFormatOptions) => {
+    const made = formatter(options);
+    return (date: Date) => made.format(date);
+  };
+  const shortRange = formatter({day: 'numeric', month: 'short', year: 'numeric'});
   return {
     longDay: format({weekday: 'long', day: 'numeric', month: 'long'}),
     fullDay: format({weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'}),
@@ -51,7 +70,8 @@ function formatsFor(locale: string) {
     weekdayNarrow: format({weekday: 'narrow'}),
     dayNumber: format({day: 'numeric'}),
     time: format({hour: 'numeric', minute: '2-digit'}),
-    range: (start: Date, end: Date) => shortRange.formatRange(start, end),
+    // Engines without formatRange show both days in the range message.
+    range: (start: Date, end: Date) => typeof shortRange.formatRange === 'function' ? shortRange.formatRange(start, end) : message(locale, 'range', {start: shortRange.format(start), end: shortRange.format(end)}),
   };
 }
 
@@ -66,13 +86,14 @@ function formatsFor(locale: string) {
  * field-level security, sharing and audit apply, and a refused move puts
  * the entry back.
  */
-export function RecordCalendar({client, object, fields, search, status = 'active', onOpen, onNew, today: givenToday, locale: givenLocale}: RecordCalendarProps) {
-  const locale = useMemo(() => givenLocale ?? memberLocale(), [givenLocale]);
+export function RecordCalendar({client, object, fields, search, status = 'active', onOpen, onNew, today: givenToday, locale: givenLocale, preferenceScope}: RecordCalendarProps) {
+  const locale = useMemo(() => usableLocale(givenLocale ?? memberLocale()), [givenLocale]);
   const firstDay = useMemo(() => firstDayOfWeek(locale), [locale]);
   const formats = useMemo(() => formatsFor(locale), [locale]);
   const t = (key: Parameters<typeof message>[1], values?: Record<string, string | number>) => message(locale, key, values);
   const compact = useResponsiveFormFactor() === 'compact';
-  const stored = useMemo(() => storedCalendar(object.apiName), [object.apiName]);
+  const storageKey = preferenceKey('calendar', object.apiName, preferenceScope);
+  const stored = useMemo(() => storedCalendar(storageKey), [storageKey]);
   const [fieldName, setFieldName] = useState(() => fields.some(item => item.apiName === stored.field) ? stored.field : fields[0]?.apiName);
   const field = fields.find(item => item.apiName === fieldName) ?? fields[0];
   const [wideView, setWideView] = useState<WideView>(stored.view);
@@ -105,16 +126,19 @@ export function RecordCalendar({client, object, fields, search, status = 'active
       const entries: CalendarEntry[] = [];
       let cursor: string | undefined;
       let truncated = false;
+      // Pages are capped as well as entries, so rows left out never keep the loop going.
+      let pages = 0;
       do {
+        pages += 1;
         const page = await client.query(q, {cursor, pageSize: CALENDAR_PAGE, includeArchived: status !== 'active'}, controller.signal);
         for (const row of page.rows) {
           const entry = entryFromRow(field, row);
           if (entry) entries.push(entry);
         }
         cursor = page.nextCursor ?? undefined;
-        if (cursor && entries.length >= CALENDAR_MAX_ENTRIES) { truncated = true; break; }
+        if (cursor && (entries.length >= CALENDAR_MAX_ENTRIES || pages >= CALENDAR_MAX_PAGES)) { truncated = true; break; }
       } while (cursor);
-      if (!controller.signal.aborted) setLoad({status: 'ready', value: {entries, truncated}});
+      if (!controller.signal.aborted) setLoad({status: 'ready', value: {entries: entries.slice(0, CALENDAR_MAX_ENTRIES), truncated}});
     })().catch(reason => { if (!controller.signal.aborted) setLoad(failedLoad(reason)); });
     return () => controller.abort();
     // `range` is keyed by its first and last day.
@@ -154,15 +178,15 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const moment = (entry: CalendarEntry) => entry.allDay ? formats.longDay(entry.at) : t('dayAt', {day: formats.longDay(entry.at), time: formats.time(entry.at)});
   function formatHour(hour: number) { return formats.time(new Date(2000, 0, 1, hour)); }
 
-  const chooseField = (apiName: string) => { setFieldName(apiName); rememberCalendar(object.apiName, {field: apiName, view: wideView}); };
-  const chooseView = (next: WideView) => { setWideView(next); rememberCalendar(object.apiName, {field: field.apiName, view: next}); };
+  const chooseField = (apiName: string) => { setFieldName(apiName); rememberCalendar(storageKey, {field: apiName, view: wideView}); };
+  const chooseView = (next: WideView) => { setWideView(next); rememberCalendar(storageKey, {field: field.apiName, view: next}); };
   const go = (next: Date) => { setAnchor(startOfDay(next)); setFocus(current => ({...current, day: dayKey(next)})); };
 
   const replace = (id: string, next: CalendarEntry) => setLoad(current => current.status !== 'ready' ? current : {status: 'ready', value: {...current.value, entries: current.value.entries.map(item => item.id === id ? next : item)}});
 
   /** Saves a move; resolves to the problem, or an empty string when it saved. A drag shows the problem above the calendar; the dialog shows its own. */
   const move = async (entry: CalendarEntry, value: string, fromDialog = false): Promise<string> => {
-    if (moving || value === entry.value) return '';
+    if (moving || sameValue(field, value, entry.value)) return '';
     const optimistic = entryFromRow(field, {id: entry.id, name: entry.name, version: entry.version, [VALUE_KEY]: value});
     if (!optimistic) return t('invalidDate');
     setError('');
@@ -462,15 +486,14 @@ export function moveProblem(locale: string, reason: unknown, name: string, field
     if (reason.reason === 'invalid') return reason.issues.map(issue => issue.detail).filter(Boolean).join(' ') || message(locale, 'needsValues', {name, field: fieldLabel.toLowerCase()});
     if (reason.reason === 'denied') return message(locale, 'moveDenied', {name});
   }
-  return reason instanceof Error && reason.message ? message(locale, 'moveFailedDetail', {name, detail: reason.message}) : message(locale, 'moveFailed', {name});
+  // Any other error's text is the engine's or the network's, not words for the member.
+  return message(locale, 'moveFailed', {name});
 }
 
-const calendarKey = (apiName: string) => `limiara.objects.calendar.${apiName}`;
-
 /** The field and range a member last chose for an object's calendar on this device; a convenience, so a storage failure means the defaults. */
-function storedCalendar(apiName: string): {field?: string; view: WideView} {
+function storedCalendar(key: string): {field?: string; view: WideView} {
   try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(calendarKey(apiName)) ?? '{}');
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(key) ?? '{}');
     const record = typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : {};
     const view = record.view === 'week' || record.view === 'day' ? record.view : 'month';
     return {field: typeof record.field === 'string' ? record.field : undefined, view};
@@ -479,9 +502,9 @@ function storedCalendar(apiName: string): {field?: string; view: WideView} {
   }
 }
 
-function rememberCalendar(apiName: string, choice: {field: string; view: WideView}) {
+function rememberCalendar(key: string, choice: {field: string; view: WideView}) {
   try {
-    window.localStorage.setItem(calendarKey(apiName), JSON.stringify(choice));
+    window.localStorage.setItem(key, JSON.stringify(choice));
   } catch {
     // Not remembered: the choice still holds until the page changes.
   }

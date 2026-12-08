@@ -12,6 +12,19 @@ export function memberLocale(): string {
   return new Intl.DateTimeFormat().resolvedOptions().locale;
 }
 
+/** The locale if Intl accepts it; else the member's, else the engine's default. */
+export function usableLocale(locale: string): string {
+  for (const candidate of [() => locale, memberLocale]) {
+    try {
+      const [canonical] = Intl.getCanonicalLocales(candidate());
+      if (canonical) return canonical;
+    } catch {
+      // Refused: try the next.
+    }
+  }
+  return new Intl.DateTimeFormat().resolvedOptions().locale;
+}
+
 // Regions whose weeks start on Sunday or Saturday (CLDR's `firstDay`), for engines without Intl week info; elsewhere Monday.
 const sundayRegions = new Set(['AG', 'AS', 'BD', 'BR', 'BS', 'BT', 'BW', 'BZ', 'CA', 'CN', 'CO', 'DM', 'DO', 'ET', 'GT', 'GU', 'HK', 'HN', 'ID', 'IL', 'IN', 'JM', 'JP', 'KE', 'KH', 'KR', 'LA', 'MH', 'MM', 'MO', 'MT', 'MX', 'MZ', 'NI', 'NP', 'PA', 'PE', 'PH', 'PK', 'PR', 'PT', 'PY', 'SA', 'SG', 'SV', 'TH', 'TT', 'TW', 'UM', 'US', 'VE', 'VI', 'WS', 'YE', 'ZA', 'ZW']);
 const saturdayRegions = new Set(['AE', 'AF', 'BH', 'DJ', 'DZ', 'EG', 'IQ', 'IR', 'JO', 'KW', 'LY', 'OM', 'QA', 'SD', 'SY']);
@@ -95,7 +108,7 @@ const messages = {
   needsValues: '{name} needs other values before its {field} can change. Open it to edit them.',
   moveDenied: 'You do not have permission to move {name}.',
   moveFailed: '{name} could not be moved.',
-  moveFailedDetail: '{name} could not be moved. {detail}',
+  range: '{start} – {end}',
 } as const;
 
 type Plural = {one: string; other: string} & Partial<Record<Intl.LDMLPluralRule, string>>;

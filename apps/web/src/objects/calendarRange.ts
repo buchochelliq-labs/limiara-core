@@ -21,11 +21,26 @@ export type CalendarRange = {start: Date; end: Date; days: Date[]};
 export const CALENDAR_PAGE = 200;
 /** The most entries one view loads; past it the view says some are not shown. */
 export const CALENDAR_MAX_ENTRIES = 600;
+/** The most pages one view asks for, whatever the pages hold. */
+export const CALENDAR_MAX_PAGES = Math.ceil(CALENDAR_MAX_ENTRIES / CALENDAR_PAGE);
 
 const pad = (value: number, size = 2) => String(value).padStart(size, '0');
 
+// The calendar keeps to the years 1000 to 9999, which every day key, date input and query literal spells with four digits.
+const firstTime = new Date(1000, 0, 1).getTime();
+const pastLastTime = new Date(10000, 0, 1).getTime();
+
+/** A date within the years 1000 to 9999: one earlier is the first day, one later the last. */
+export function clampDate(date: Date): Date {
+  const time = date.getTime();
+  if (time < firstTime) return new Date(1000, 0, 1);
+  if (time >= pastLastTime) return new Date(9999, 11, 31);
+  return date;
+}
+
 export function dayKey(date: Date): DayKey {
-  return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const day = clampDate(date);
+  return `${pad(day.getFullYear(), 4)}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
 }
 
 /** A day key as its local midnight; an invalid key is undefined. */
@@ -38,7 +53,8 @@ export function parseDayKey(key: string): Date | undefined {
 }
 
 export function startOfDay(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = clampDate(date);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate());
 }
 
 /** `count` calendar days later, at the same local time, whatever daylight saving does in between. */
@@ -82,9 +98,9 @@ export function shiftAnchor(view: CalendarView, anchor: Date, step: number): Dat
   const day = startOfDay(anchor);
   if (view === 'month') {
     const last = new Date(day.getFullYear(), day.getMonth() + step + 1, 0).getDate();
-    return new Date(day.getFullYear(), day.getMonth() + step, Math.min(day.getDate(), last));
+    return clampDate(new Date(day.getFullYear(), day.getMonth() + step, Math.min(day.getDate(), last)));
   }
-  return addDays(day, view === 'day' ? step : step * 7);
+  return clampDate(addDays(day, view === 'day' ? step : step * 7));
 }
 
 /** The date and date-time fields a calendar can show: readable, and indexed, since the query filters on them. */
@@ -105,7 +121,7 @@ export function likeContaining(text: string): string {
 
 /** The query-language literal for the start of a day: the date itself for a date field, its local midnight in UTC for a date-time. */
 function boundary(field: ObjectField, day: Date): string {
-  return field.type === 'date' ? dayKey(day) : day.toISOString();
+  return field.type === 'date' ? dayKey(day) : clampDate(day).toISOString();
 }
 
 /** The alias the query gives the calendar's field, so rows read it the same way whatever its API name. */
@@ -127,6 +143,39 @@ export function rangeQuery(object: ObjectDescription, field: ObjectField, range:
   return `SELECT name, version, ${field.apiName} AS ${VALUE_KEY} FROM ${object.apiName} WHERE ${conditions.join(' AND ')} ORDER BY ${field.apiName} ASC`;
 }
 
+// An RFC 3339 date-time, as the server sends it: up to nine fractional digits, and `Z` or an offset.
+const instantPattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})$/i;
+
+/**
+ * A date-time read from its parts, never by the engine's date parser, which
+ * some engines refuse for six fractional digits. Undefined when it is not
+ * an RFC 3339 date-time or names a day or time that does not exist.
+ */
+export function parseInstant(value: string): Date | undefined {
+  const match = instantPattern.exec(value);
+  if (!match) return undefined;
+  const [year, month, day, hours, minutes, seconds] = [1, 2, 3, 4, 5, 6].map(index => Number(match[index] ?? 0)) as [number, number, number, number, number, number];
+  const milliseconds = Number((match[7] ?? '').padEnd(3, '0').slice(0, 3));
+  if (month < 1 || month > 12 || hours > 23 || minutes > 59 || seconds > 59) return undefined;
+  const at = new Date(0);
+  at.setUTCFullYear(year, month - 1, day);
+  at.setUTCHours(hours, minutes, seconds, milliseconds);
+  if (at.getUTCFullYear() !== year || at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day) return undefined;
+  const zone = (match[8] ?? 'Z').toUpperCase();
+  if (zone === 'Z') return at;
+  const [offsetHours, offsetMinutes] = [Number(zone.slice(1, 3)), Number(zone.slice(4, 6))];
+  if (offsetHours > 23 || offsetMinutes > 59) return undefined;
+  const sign = zone.startsWith('-') ? -1 : 1;
+  return new Date(at.getTime() - sign * (offsetHours * 60 + offsetMinutes) * 60_000);
+}
+
+/** Whether two values of the field name the same day or instant, however each is spelled. */
+export function sameValue(field: ObjectField, a: string, b: string): boolean {
+  if (field.type === 'date') return a.slice(0, 10) === b.slice(0, 10);
+  const [first, second] = [parseInstant(a), parseInstant(b)];
+  return first && second ? first.getTime() === second.getTime() : a === b;
+}
+
 /** One record on the calendar. `at` is the local moment for a date-time, the local midnight for a date. */
 export type CalendarEntry = {id: string; name: string; version: number; value: string; day: DayKey; at: Date; allDay: boolean};
 
@@ -141,8 +190,8 @@ export function entryFromRow(field: ObjectField, row: Record<string, unknown>): 
     const at = parseDayKey(value.slice(0, 10));
     return at ? {id, name, version, value, day: dayKey(at), at, allDay: true} : undefined;
   }
-  const at = new Date(value);
-  return Number.isNaN(at.getTime()) ? undefined : {id, name, version, value, day: dayKey(at), at, allDay: false};
+  const at = parseInstant(value);
+  return !at ? undefined : {id, name, version, value, day: dayKey(at), at, allDay: false};
 }
 
 /**

@@ -7,7 +7,7 @@ import {HistoryPanel} from './HistoryPanel';
 import {ActivityTimeline} from './ActivityTimeline';
 import {pathFieldOf, RecordPath} from './RecordPath';
 import {boardFieldOf, RecordBoard} from './RecordBoard';
-import {RecordCalendar} from './RecordCalendar';
+import {preferenceKey, RecordCalendar, type PreferenceScope} from './RecordCalendar';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
 import {calendarFieldsOf} from './calendarRange';
 import {BlockedDraft, CancelChoice, CreateDraftChooser, DraftMessages, DraftStatus, formatDraftTime, RestorePrompt} from '../drafts/components';
@@ -86,7 +86,7 @@ export function describeLookupRestore(lookups: LookupRestore | null): string {
 }
 
 /** Object home: the record list for one engine object. */
-export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>}) {
+export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
   const [search, setSearch] = useState('');
   const [submitted, setSubmitted] = useState('');
@@ -103,12 +103,13 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
   // Table, board (ADR 0037 §3) or calendar (#357), remembered per object on this device.
   const boardField = object ? boardFieldOf(object) : undefined;
   const calendarFields = useMemo(() => object ? calendarFieldsOf(object) : [], [object]);
-  const [view, setView] = useState<ObjectView>(() => storedView(apiName));
-  useEffect(() => setView(storedView(apiName)), [apiName]);
+  const viewKey = preferenceKey('view', apiName, preferenceScope);
+  const [view, setView] = useState<ObjectView>(() => storedView(viewKey));
+  useEffect(() => setView(storedView(viewKey)), [viewKey]);
   const showBoard = view === 'board' && boardField !== undefined && !bin;
   const showCalendar = view === 'calendar' && calendarFields.length > 0 && !bin;
   const showTable = !showBoard && !showCalendar;
-  const chooseView = (next: ObjectView) => { setView(next); rememberView(apiName, next); };
+  const chooseView = (next: ObjectView) => { setView(next); rememberView(viewKey, next); };
   // On a phone, search and filters fold into one row with the view switch, so records start near the top;
   // the folded row says when a search or filter is in use.
   const compact = useResponsiveFormFactor() === 'compact';
@@ -177,7 +178,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
       {!compact && viewSwitch}
     </form>
     {showBoard && boardField && <RecordBoard key={`${submitted}|${shown}|${attempt}`} client={client} object={object} field={boardField} search={submitted} status={shown} onOpen={record => onNavigate(recordRoute(object.apiName, record.id))} />}
-    {showCalendar && <RecordCalendar key={`${submitted}|${shown}|${attempt}`} client={client} object={object} fields={calendarFields} search={submitted} status={shown} onOpen={id => onNavigate(recordRoute(object.apiName, id))} onNew={presets => setCreating({presets})} />}
+    {showCalendar && <RecordCalendar key={`${submitted}|${shown}|${attempt}`} client={client} object={object} fields={calendarFields} search={submitted} status={shown} onOpen={id => onNavigate(recordRoute(object.apiName, id))} onNew={presets => setCreating({presets})} preferenceScope={preferenceScope} />}
     {showTable && <>
     {page.status !== 'ready' && <LoadState load={page} noun="record list" onRetry={() => setAttempt(value => value + 1)} />}
     {bin && <RecycleBinNotice />}
@@ -202,23 +203,21 @@ export function ObjectHome({client, apiName, onNavigate, headingRef}: {client: O
   </div>;
 }
 
-const viewKey = (apiName: string) => `limiara.objects.view.${apiName}`;
-
 type ObjectView = 'table' | 'board' | 'calendar';
 
 /** The view a member last chose for an object on this device; a convenience, so any storage failure means the table. */
-function storedView(apiName: string): ObjectView {
+function storedView(key: string): ObjectView {
   try {
-    const stored = window.localStorage.getItem(viewKey(apiName));
+    const stored = window.localStorage.getItem(key);
     return stored === 'board' || stored === 'calendar' ? stored : 'table';
   } catch {
     return 'table';
   }
 }
 
-function rememberView(apiName: string, view: ObjectView) {
+function rememberView(key: string, view: ObjectView) {
   try {
-    window.localStorage.setItem(viewKey(apiName), view);
+    window.localStorage.setItem(key, view);
   } catch {
     // Not remembered: the choice still holds until the page changes.
   }

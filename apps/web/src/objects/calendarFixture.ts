@@ -38,7 +38,9 @@ export function calendarFixtureObject(readOnly = false): ObjectDescription {
   };
 }
 
-const at = (today: Date, days: number, hours: number, minutes = 0) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + days, hours, minutes).toISOString();
+// Date-times as the server spells them, with six fractional digits.
+const serverInstant = (iso: string) => iso.replace(/\.(\d{3})Z$/, '.$1000Z');
+const at = (today: Date, days: number, hours: number, minutes = 0) => serverInstant(new Date(today.getFullYear(), today.getMonth(), today.getDate() + days, hours, minutes).toISOString());
 const on = (today: Date, days: number) => dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() + days));
 
 function seed(today: Date): ObjectRecord[] {
@@ -107,7 +109,7 @@ export function createCalendarFixtureClient(options: CalendarFixtureOptions): Ob
       if (found.version !== version) throw new ObjectsApiError('conflict', 'records.version_conflict');
       if (options.readOnly) throw new ObjectsApiError('denied', 'records.field_read_only');
       if (options.rejectUpdates) throw new ObjectsApiError('invalid', 'validation.failed', [{field: Object.keys(values)[0] ?? '', code: 'rules.failed', detail: options.rejectUpdates}]);
-      found.values = {...found.values, ...values};
+      found.values = {...found.values, ...Object.fromEntries(Object.entries(values).map(([key, value]) => [key, key === STARTS_AT && typeof value === 'string' ? serverInstant(value) : value]))};
       found.version += 1;
       return structuredClone(found);
     },

@@ -2,7 +2,7 @@ import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {ObjectDescription, ObjectField} from './api';
 import {calendarFixtureObject, DUE_ON, STARTS_AT} from './calendarFixture';
 import {firstDayOfWeek, message, plural} from './calendarLocale';
-import {addDays, calendarFieldsOf, CalendarQueryError, dayKey, entriesByDay, entryFromRow, inputValue, likeContaining, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfWeek, valueFromInput, VALUE_KEY, viewRange} from './calendarRange';
+import {addDays, calendarFieldsOf, parseInstant, sameValue, startOfDay, CalendarQueryError, dayKey, entriesByDay, entryFromRow, inputValue, likeContaining, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfWeek, valueFromInput, VALUE_KEY, viewRange} from './calendarRange';
 
 // Paris changes the clock on 29 March and 25 October 2026.
 beforeAll(() => { vi.stubEnv('TZ', 'Europe/Paris'); });
@@ -166,5 +166,36 @@ describe('messages', () => {
     expect(plural('en-GB', 'entries', 1200)).toBe('1,200 entries');
     expect(plural('ar', 'entries', 2)).toMatch(/entries$/);
     expect(message('en-US', 'moved', {name: 'Visit', when: 'Monday'})).toBe('Visit moved to Monday.');
+  });
+});
+
+describe('values from the server (#357 review)', () => {
+  it('reads date-times with six fractional digits, or an offset, by their parts', () => {
+    expect(parseInstant('2026-12-09T08:30:00.000000Z')?.toISOString()).toBe('2026-12-09T08:30:00.000Z');
+    expect(parseInstant('2026-12-09T08:30:00.123456Z')?.toISOString()).toBe('2026-12-09T08:30:00.123Z');
+    expect(parseInstant('2026-12-09T08:30:00+01:00')?.toISOString()).toBe('2026-12-09T07:30:00.000Z');
+    expect(parseInstant('2026-12-09T08:30:00.5-02:30')?.toISOString()).toBe('2026-12-09T11:00:00.500Z');
+    expect(parseInstant('2026-02-30T08:30:00Z')).toBeUndefined();
+    expect(parseInstant('2026-12-09T24:30:00Z')).toBeUndefined();
+    expect(parseInstant('9 December 2026')).toBeUndefined();
+    expect(entryFromRow(startsAt, {id: 'v1', name: 'Visit', version: 1, [VALUE_KEY]: '2026-12-09T08:30:00.000000Z'})).toMatchObject({day: '2026-12-09', allDay: false});
+  });
+
+  it('compares instants, not how they are spelled', () => {
+    expect(sameValue(startsAt, '2026-12-09T08:30:00.000000Z', '2026-12-09T08:30:00.000Z')).toBe(true);
+    expect(sameValue(startsAt, '2026-12-09T08:30:00.000000Z', '2026-12-09T08:31:00.000Z')).toBe(false);
+    expect(sameValue(dueOn, '2026-12-09', '2026-12-09')).toBe(true);
+    expect(sameValue(dueOn, '2026-12-09', '2026-12-10')).toBe(false);
+  });
+
+  it('keeps the calendar within the years 1000 to 9999', () => {
+    expect(dayKey(startOfDay(new Date(12000, 0, 5)))).toBe('9999-12-31');
+    expect(dayKey(startOfDay(new Date(-40, 0, 5)))).toBe('1000-01-01');
+    expect(dayKey(new Date(12000, 0, 5))).toBe('9999-12-31');
+    expect(dayKey(shiftAnchor('month', new Date(9999, 11, 15), 1))).toBe('9999-12-31');
+    const end = viewRange('month', new Date(9999, 11, 15), 1);
+    expect(rangeQuery(object, dueOn, end)).not.toContain('10000');
+    expect(rangeQuery(object, startsAt, end)).not.toMatch(/[+-]\d{6}-/);
+    expect(rangeQuery(object, startsAt, viewRange('month', new Date(1000, 0, 15), 1))).not.toMatch(/[+-]\d{6}-/);
   });
 });

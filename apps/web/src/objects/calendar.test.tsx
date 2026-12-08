@@ -2,11 +2,11 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {ObjectsClient} from './api';
+import type {ObjectsClient, QueryResult} from './api';
 import {calendarFixtureObject, createCalendarFixtureClient, DUE_ON, STARTS_AT, VISIT} from './calendarFixture';
-import {calendarFieldsOf, CALENDAR_PAGE} from './calendarRange';
+import {calendarFieldsOf, CALENDAR_MAX_ENTRIES, CALENDAR_PAGE} from './calendarRange';
 import {ObjectHome} from './ObjectPages';
-import {RecordCalendar} from './RecordCalendar';
+import {moveProblem, RecordCalendar} from './RecordCalendar';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,11 +37,11 @@ const names = () => [...container.querySelectorAll('.record-calendar__name')].ma
 const cell = (key: string) => container.querySelector(`[data-cell="${key}"]`) as HTMLElement;
 const title = () => container.querySelector('.record-calendar__title')?.textContent;
 
-async function calendar(client: ObjectsClient, options: {locale?: string; onOpen?: (id: string) => void; onNew?: (presets: Record<string, {value: string; label: string}>) => void; field?: string; dir?: 'rtl'} = {}) {
+async function calendar(client: ObjectsClient, options: {locale?: string; onOpen?: (id: string) => void; onNew?: (presets: Record<string, {value: string; label: string}>) => void; field?: string; dir?: 'rtl'; scope?: {workspaceId: string; memberId?: string}} = {}) {
   const object = await client.describe(VISIT);
   if (options.field) window.localStorage.setItem(`limiara.objects.calendar.${VISIT}`, JSON.stringify({field: options.field, view: 'month'}));
   if (options.dir) container.setAttribute('dir', options.dir);
-  await act(async () => { root.render(<RecordCalendar client={client} object={object} fields={calendarFieldsOf(object)} today={today} locale={options.locale ?? 'en-GB'} onOpen={options.onOpen ?? vi.fn()} onNew={options.onNew ?? vi.fn()} />); });
+  await act(async () => { root.render(<RecordCalendar client={client} object={object} fields={calendarFieldsOf(object)} today={today} locale={options.locale ?? 'en-GB'} onOpen={options.onOpen ?? vi.fn()} onNew={options.onNew ?? vi.fn()} preferenceScope={options.scope} />); });
   await settle();
   return object;
 }
@@ -281,5 +281,74 @@ describe('the calendar view (#357)', () => {
     expect((document.querySelector('.ui-modal input[type="datetime-local"]') as HTMLInputElement).value).toMatch(/T09:00$/);
     const noDates = {...calendarFixtureObject(), fields: calendarFixtureObject().fields.filter(item => item.type === 'text')};
     expect(calendarFieldsOf(noDates)).toEqual([]);
+  });
+
+  describe('security review fixes', () => {
+    it('stops paging at the entry cap even when rows are left out', async () => {
+      const client = createCalendarFixtureClient({today});
+      let calls = 0;
+      client.query = async (): Promise<QueryResult> => {
+        calls += 1;
+        if (calls > 50) throw new Error('runaway paging');
+        return {object: VISIT, columns: [], rows: Array.from({length: CALENDAR_PAGE}, () => ({name: 'No id'})), nextCursor: String(calls)};
+      };
+      await calendar(client);
+      expect(calls).toBe(Math.ceil(CALENDAR_MAX_ENTRIES / CALENDAR_PAGE));
+      expect(container.textContent).not.toContain('could not be loaded');
+      expect(container.textContent).toContain(`Only the first ${CALENDAR_MAX_ENTRIES} visits are shown.`);
+    });
+
+    it('sends nothing when an entry is dropped or moved to where it already is', async () => {
+      const client = createCalendarFixtureClient({today});
+      const update = vi.spyOn(client, 'updateRecord');
+      await calendar(client);
+      await drag('Annual inspection, Moulin school', '2026-12-10');
+      await click(button('Move Annual inspection, Moulin school to…'));
+      await act(async () => { (document.querySelector('.ui-modal form') as HTMLFormElement).requestSubmit(); });
+      await settle();
+      expect(update).not.toHaveBeenCalled();
+      expect(document.querySelector('.ui-modal')).toBeNull();
+    });
+
+    it('remembers choices per workspace and member', async () => {
+      const client = createCalendarFixtureClient({today});
+      await calendar(client, {scope: {workspaceId: 'ws-a', memberId: 'm-1'}});
+      await click(button('Week'));
+      expect(window.localStorage.getItem(`limiara.objects.calendar.ws-a.m-1.${VISIT}`)).toContain('"week"');
+      expect(window.localStorage.getItem(`limiara.objects.calendar.${VISIT}`)).toBeNull();
+      act(() => root.unmount());
+      root = createRoot(container);
+      await calendar(client, {scope: {workspaceId: 'ws-b', memberId: 'm-1'}});
+      expect(title()).toBe('December 2026');
+
+      act(() => root.unmount());
+      root = createRoot(container);
+      await act(async () => { root.render(<ObjectHome client={client} apiName={VISIT} onNavigate={vi.fn()} preferenceScope={{workspaceId: 'ws-a', memberId: 'm-1'}} />); });
+      await settle();
+      await click(button('Calendar'));
+      expect(window.localStorage.getItem(`limiara.objects.view.ws-a.m-1.${VISIT}`)).toBe('calendar');
+      expect(window.localStorage.getItem(`limiara.objects.view.${VISIT}`)).toBeNull();
+    });
+
+    it('falls back to the member locale for a locale Intl refuses, and without formatRange', async () => {
+      await calendar(createCalendarFixtureClient({today}), {locale: 'not a locale!!'});
+      expect(title()).toBe('December 2026');
+
+      act(() => root.unmount());
+      root = createRoot(container);
+      phone = true;
+      const formatRange = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'formatRange');
+      Reflect.deleteProperty(Intl.DateTimeFormat.prototype, 'formatRange');
+      try {
+        await calendar(createCalendarFixtureClient({today}));
+        expect(title()).toBe('7 Dec 2026 – 13 Dec 2026');
+      } finally {
+        if (formatRange) Object.defineProperty(Intl.DateTimeFormat.prototype, 'formatRange', formatRange);
+      }
+    });
+
+    it('shows only the generic message for an error that is not the API\'s', () => {
+      expect(moveProblem('en-GB', new Error('TypeError: fetch failed at bridge.ts:41'), 'Visit A', 'Starts at')).toBe('Visit A could not be moved.');
+    });
   });
 });
