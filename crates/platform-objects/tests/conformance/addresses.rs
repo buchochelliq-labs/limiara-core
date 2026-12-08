@@ -330,6 +330,45 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("select");
     assert_eq!(selected.rows[0][HOME], louvre.values[HOME]);
 
+    // --- An address of street lines or coordinates alone is an address -----
+    // None of its parts is indexed, yet it is not null; and no part filter
+    // finds it.
+    for (name, value) in [
+        ("Pier", json!({"line1": "Pier Head"})),
+        ("Buoy", json!({"latitude": 10.5, "longitude": -20.25})),
+    ] {
+        let record = admin
+            .create_record(SITE, &body(json!({"name": name, HOME: value})), context())
+            .await
+            .expect("an address without an indexed part");
+        assert_eq!(
+            names(&admin, "custom:home = null").await,
+            ["Nowhere"],
+            "{name}"
+        );
+        assert_eq!(
+            names(&admin, "custom:home != null").await,
+            ["Louvre", "Lyon", "Tower", name]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{name}"
+        );
+        for part in ["locality", "region", "postcode", "country"] {
+            let found = names(&admin, &format!("custom:home.{part} != null")).await;
+            assert!(!found.contains(&name.to_owned()), "{part}: {found:?}");
+            let found = names(&admin, &format!("custom:home.{part} LIKE '%'")).await;
+            assert!(!found.contains(&name.to_owned()), "{part} LIKE: {found:?}");
+            let found = names(&admin, &format!("custom:home.{part} = null")).await;
+            assert!(found.contains(&name.to_owned()), "{part} = null: {found:?}");
+        }
+        admin
+            .delete_record(SITE, &record.public_id, record.version, context())
+            .await
+            .expect("deleted");
+    }
+
     // --- Search reads its text, never its coordinates ----------------------
     let hits = |q: &'static str| {
         let admin = &admin;

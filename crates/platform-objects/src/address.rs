@@ -18,7 +18,9 @@
 //!
 //! The record index holds one text row per indexed part, prefixed with the
 //! part's name (`locality:london`), so the query language filters on a part
-//! through the same index the other fields use, on both stores.
+//! through the same index the other fields use, on both stores, plus one
+//! row, [`PRESENT_KEY`], for any address, so a null test on the whole
+//! address holds when no indexed part has a value.
 
 use serde_json::{Map, Number, Value};
 use unicode_normalization::UnicodeNormalization;
@@ -288,13 +290,23 @@ pub fn part(value: &Value, part: AddressPart) -> Option<&str> {
         .filter(|text| !text.is_empty())
 }
 
+/// The record index row every stored address has, whatever its parts, so
+/// `field = null` and `field != null` hold for an address of street lines or
+/// coordinates alone. It has no `part:` prefix, so no part filter (each of
+/// which compares with or matches `<part>:…`) can find it.
+pub const PRESENT_KEY: &str = "*";
+
 /// The record index rows a stored address contributes: one per indexed
-/// part that holds a value.
+/// part that holds a value, then [`PRESENT_KEY`].
 pub fn index_keys(value: &Value) -> Vec<String> {
-    AddressPart::INDEXED
+    let mut keys: Vec<String> = AddressPart::INDEXED
         .into_iter()
         .filter_map(|indexed| part(value, indexed).map(|text| indexed.index_key(text)))
-        .collect()
+        .collect();
+    if value.as_object().is_some_and(|parts| !parts.is_empty()) {
+        keys.push(PRESENT_KEY.to_owned());
+    }
+    keys
 }
 
 /// The address as lines: the street lines, then the locality, region and
@@ -374,8 +386,25 @@ mod tests {
         assert_eq!(text(&stored), "1 Rue de Rivoli, Paris 75001, FR");
         assert_eq!(
             index_keys(&stored),
-            ["locality:paris", "postcode:75001", "country:fr"]
+            [
+                "locality:paris",
+                "postcode:75001",
+                "country:fr",
+                PRESENT_KEY
+            ]
         );
+        // Street lines or coordinates alone still mark the address present.
+        for alone in [
+            json!({"line1": "Pier Head"}),
+            json!({"latitude": 1.0, "longitude": 2.0}),
+        ] {
+            let stored = normalise(&alone).expect("valid").expect("stored");
+            assert_eq!(index_keys(&stored), [PRESENT_KEY]);
+        }
+        // No part's key can equal or match it.
+        assert!(AddressPart::ALL
+            .iter()
+            .all(|part| !part.index_key("").starts_with(PRESENT_KEY)));
     }
 
     #[test]
