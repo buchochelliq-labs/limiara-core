@@ -35,7 +35,34 @@ describe('workspace activation navigation', () => {
         {id: 'later', label: 'Later', route: '/later', order: 200},
       ],
       drafts: null,
+      apps: [],
     });
+  });
+
+  it('reads apps as inert data and drops malformed ones (ADR 0041 §6)', async () => {
+    const respond = (apps: unknown) => vi.fn().mockResolvedValue({ok: true, status: 200, json: async () => ({revision: 'r', permissions: [], navigation: [], apps})});
+    const lead = {id: 'objects.platform.sales:lead', kind: 'object', label: 'Leads', route: '/o/platform.sales:lead', object: 'platform.sales:lead'};
+    vi.stubGlobal('fetch', respond([
+      {id: 'platform.sales:sales', label: 'Sales', description: 'Leads and pipeline', icon: 'sales', items: [
+        lead,
+        {id: 'board', kind: 'object', label: 'Opportunities', route: '/o/platform.sales:opportunity?view=board', object: 'platform.sales:opportunity', view: 'board'},
+        {id: 'evil', kind: 'object', label: 'Evil', route: 'javascript:alert(1)'},
+        {id: 'away', kind: 'object', label: 'Away', route: '//example.org/o/x'},
+        {id: 'odd', kind: 'script', label: 'Odd', route: '/odd'},
+      ]},
+      {id: 'empty', label: 'Empty', icon: 'tasks', items: [{id: 'evil', kind: 'object', label: 'Evil', route: 'https://example.org'}]},
+      {id: 'platform.sales:sales', label: 'Twice', icon: 'sales', items: [lead]},
+      'not an app',
+    ]));
+    const {apps} = await loadWorkspaceNavigation('workspace-a');
+    expect(apps).toEqual([{id: 'platform.sales:sales', label: 'Sales', description: 'Leads and pipeline', icon: 'sales', items: [
+      lead,
+      {id: 'board', kind: 'object', label: 'Opportunities', route: '/o/platform.sales:opportunity?view=board', object: 'platform.sales:opportunity', view: 'board'},
+    ]}]);
+    for (const bad of [null, {}, 'apps', [null]]) {
+      vi.stubGlobal('fetch', respond(bad));
+      await expect(loadWorkspaceNavigation('workspace-a')).resolves.toMatchObject({apps: []});
+    }
   });
 
   it('reads the drafts block and refuses a malformed one (ADR 0036 §3)', async () => {

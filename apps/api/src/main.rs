@@ -510,6 +510,12 @@ async fn ui(
     // is left out and the shell keeps no drafts.
     let drafts =
         drafts::contribution(platform_objects_http::draft_expiry_days(&state, &caller).await);
+    // The apps the workspace's plugins declare (ADR 0041 §6), resolved for
+    // this member by the engine: only items they can read, and no app
+    // without one. The server serves reports, so report items stay.
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    let apps = platform_objects_http::app_contributions(&state, &caller, &manifests, true).await;
     if caller
         .permissions
         .contains(users::MEMBERS_MANAGE_PERMISSION)
@@ -526,13 +532,17 @@ async fn ui(
     }
     // Object metadata changes navigation without changing plugin
     // activation, so it is part of the revision the shell revalidates.
-    let mut revision = if objects.is_empty() && object_permissions.is_empty() && drafts.is_none() {
+    let mut revision = if objects.is_empty()
+        && object_permissions.is_empty()
+        && drafts.is_none()
+        && apps.is_empty()
+    {
         principal.activation.revision().to_owned()
     } else {
         format!(
             "{}.{:016x}",
             principal.activation.revision(),
-            stable_hash(&json!([objects, object_permissions, drafts]).to_string())
+            stable_hash(&json!([objects, object_permissions, drafts, apps]).to_string())
         )
     };
     // So do the pages People and Organisations open.
@@ -551,6 +561,7 @@ async fn ui(
             "permissions": permissions,
             "revision": revision,
             "drafts": drafts,
+            "apps": apps,
         })),
     )
 }

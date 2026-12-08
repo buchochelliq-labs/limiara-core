@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
+pub mod apps;
 pub mod objects;
 pub mod reports;
 pub mod ui;
 
+pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
@@ -326,6 +328,10 @@ pub struct Manifest {
     /// workspace when it enables the plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reports: Vec<ReportDecl>,
+    /// Apps the plugin declares (ADR 0041 §6): named, ordered navigation
+    /// that grants nothing, resolved for each member by the kernel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppDecl>,
     #[serde(default)]
     pub storage: StorageDecl,
     #[serde(default)]
@@ -380,6 +386,8 @@ pub enum ManifestError {
         report: String,
         reason: &'static str,
     },
+    #[error("invalid app {app}: {reason}")]
+    InvalidApp { app: String, reason: &'static str },
     #[error("invalid object field {object}/{field}: {reason}")]
     InvalidObjectField {
         object: String,
@@ -431,6 +439,24 @@ impl Manifest {
         self.validate_objects()?;
         reports::validate_reports(&self.reports).map_err(|issue| ManifestError::InvalidReport {
             report: issue.report,
+            reason: issue.reason,
+        })?;
+        apps::validate_apps(
+            &self.apps,
+            &apps::AppScope {
+                plugin_id: &self.id,
+                objects: &self.objects,
+                reports: &self.reports,
+                dependencies: self
+                    .dependencies
+                    .keys()
+                    .chain(self.optional_dependencies.keys())
+                    .map(String::as_str)
+                    .collect(),
+            },
+        )
+        .map_err(|issue| ManifestError::InvalidApp {
+            app: issue.app,
             reason: issue.reason,
         })?;
         self.validate_field_zones()?;
@@ -1620,6 +1646,38 @@ delete_behaviour = "restrict""#,
                 "leads_by_source"
             ]
         );
+        // Its app (ADR 0041 §6): leads, opportunities, the board and reports.
+        assert_eq!(manifest.apps.len(), 1);
+        let app = &manifest.apps[0];
+        assert_eq!(
+            (app.name.as_str(), app.label.as_str(), app.icon.as_str()),
+            ("sales", "Sales", "sales")
+        );
+        assert_eq!(
+            app.items
+                .iter()
+                .filter_map(|item| item.resolve(&manifest.id))
+                .collect::<Vec<_>>(),
+            [
+                crate::AppItem::Object {
+                    api_name: "platform.sales:lead".into(),
+                    view: None
+                },
+                crate::AppItem::Object {
+                    api_name: "platform.sales:opportunity".into(),
+                    view: None
+                },
+                crate::AppItem::Object {
+                    api_name: "platform.sales:opportunity".into(),
+                    view: Some(crate::AppViewDecl::Board)
+                },
+                crate::AppItem::Report {
+                    plugin: "platform.sales".into(),
+                    name: "open_pipeline_by_stage".into()
+                },
+                crate::AppItem::ReportsPage,
+            ]
+        );
         // Probability follows the stage through a starting automation.
         assert!(lead.automations.is_empty());
         let [probability] = opportunity.automations.as_slice() else {
@@ -2011,6 +2069,131 @@ value_column = "tasks""#;
             twice,
             Err(ManifestError::InvalidReport { reason, .. }) if reason.contains("duplicate")
         ));
+    }
+
+    #[test]
+    fn apps_are_validated_when_the_manifest_is_read() {
+        const WORK: &str = r#"
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+options = [{ value = "open", label = "Open", default = true }]
+
+[[objects.fields]]
+name = "due"
+label = "Due"
+field_type = "date"
+indexed = true
+
+[[reports]]
+name = "open_tasks"
+label = "Open tasks"
+query = "SELECT COUNT() tasks FROM example.work:task"
+chart = "metric"
+value_column = "tasks"
+"#;
+        let manifest = |app: &str| {
+            objects_manifest(
+                "example.work",
+                &format!(
+                    "{TASK}{WORK}\n[dependencies.\"example.crm\"]\nversion = \">=0.1.0\"\n\n[[apps]]\n{app}\n"
+                ),
+            )
+        };
+        let valid = r#"name = "work"
+label = "Work"
+description = "Tasks and their reports"
+icon = "tasks"
+items = [
+  { object = "task" },
+  { object = "task", view = "board" },
+  { object = "task", view = "calendar" },
+  { object = "example.crm:account" },
+  { report = "open_tasks" },
+  { page = "reports" },
+]"#;
+        let parsed = manifest(valid).expect("a valid app");
+        assert_eq!(parsed.apps[0].items.len(), 6);
+        assert_eq!(
+            parsed.apps[0].items[3].resolve("example.work"),
+            Some(crate::AppItem::Object {
+                api_name: "example.crm:account".into(),
+                view: None
+            })
+        );
+        let refused = |change: &str| match manifest(change) {
+            Err(ManifestError::InvalidApp { reason, .. }) => reason,
+            other => panic!("expected an app error, got {other:?}"),
+        };
+        let swap = |from: &str, to: &str| valid.replace(from, to);
+        assert!(refused(&swap("\"work\"", "\"Work\"")).contains("name"));
+        assert!(refused(&swap("label = \"Work\"", "label = \" \"")).contains("label"));
+        let long = format!("label = \"{}\"", "w".repeat(81));
+        assert!(refused(&swap("label = \"Work\"", &long)).contains("label"));
+        assert!(refused(&swap("\"tasks\"", "\"<svg>\"")).contains("icon"));
+        // Only the plugin's own objects and reports, or a dependency's.
+        assert!(refused(&swap("\"task\" }", "\"project\" }")).contains("does not declare"));
+        assert!(
+            refused(&swap("example.crm:account", "example.other:account")).contains("dependencies")
+        );
+        assert!(refused(&swap("\"open_tasks\"", "\"closed_tasks\"")).contains("report"));
+        // Exactly one target, and a view only with an object.
+        let reports_page = "{ page = \"reports\" }";
+        for wrong in [
+            "{ page = \"reports\", view = \"board\" }",
+            "{ object = \"task\", report = \"open_tasks\" }",
+            "{ }",
+        ] {
+            assert!(refused(&swap(reports_page, wrong)).contains("exactly one"));
+        }
+        assert!(manifest(&swap(reports_page, "{ page = \"settings\" }")).is_err());
+        assert!(manifest(&swap("view = \"board\"", "view = \"map\"")).is_err());
+        assert!(manifest(&format!("{valid}\nfoo = 1")).is_err());
+        // Duplicates, and limits.
+        assert!(refused(&swap(reports_page, "{ object = \"task\" }")).contains("duplicate"));
+        let twice = objects_manifest(
+            "example.work",
+            &format!("{TASK}{WORK}\n[[apps]]\n{valid}\n\n[[apps]]\n{valid}\n")
+                .replace("example.crm:account", "task\", view = \"list"),
+        );
+        assert!(matches!(
+            twice,
+            Err(ManifestError::InvalidApp { reason, .. }) if reason.contains("duplicate")
+        ));
+        let items = vec![reports_page; 31].join(", ");
+        let header = "name = \"work\"\nlabel = \"Work\"\nicon = \"tasks\"\n";
+        assert!(refused(&format!("{header}items = [{items}]")).contains("30"));
+        assert!(refused(&format!("{header}items = []")).contains("30"));
+        let apps = (0..5)
+            .map(|index| {
+                format!("[[apps]]\nname = \"work_{index}\"\nlabel = \"Work\"\nicon = \"tasks\"\nitems = [{{ object = \"task\" }}]\n")
+            })
+            .collect::<String>();
+        assert!(matches!(
+            objects_manifest("example.work", &format!("{TASK}{WORK}\n{apps}")),
+            Err(ManifestError::InvalidApp { reason, .. }) if reason.contains("at most 4")
+        ));
+        // A view must suit the plugin's own object.
+        let viewing = |view: &str| {
+            objects_manifest(
+                "example.work",
+                &format!("{TASK}\n[[apps]]\n{header}items = [{{ object = \"task\", view = \"{view}\" }}]\n"),
+            )
+        };
+        assert!(
+            matches!(viewing("board"), Err(ManifestError::InvalidApp { reason, .. }) if reason.contains("picklist"))
+        );
+        assert!(
+            matches!(viewing("calendar"), Err(ManifestError::InvalidApp { reason, .. }) if reason.contains("date"))
+        );
+        assert!(viewing("list").is_ok());
+        // Left out of the stored manifest when there are none.
+        let none = objects_manifest("example.work", TASK).expect("no apps");
+        assert!(serde_json::to_value(&none)
+            .expect("json")
+            .get("apps")
+            .is_none());
     }
 
     #[test]

@@ -1394,3 +1394,84 @@ async fn lookups_restored_on_the_server_reach_the_replica() {
     assert_eq!(read["custom:account"], json!(acme.public_id), "{read}");
     world.finish().await;
 }
+
+/// The ids of the apps the device's contributions offer, with their items'.
+async fn offered_apps(world: &World) -> Vec<(String, Vec<String>)> {
+    let (status, ui) = world
+        .call("GET", &world.path("/ui/contributions"), None)
+        .await;
+    assert_eq!(status, 200, "{ui}");
+    ui["apps"]
+        .as_array()
+        .expect("apps")
+        .iter()
+        .map(|app| {
+            (
+                app["id"].as_str().unwrap_or_default().to_owned(),
+                app["items"]
+                    .as_array()
+                    .expect("items")
+                    .iter()
+                    .filter_map(|item| item["id"].as_str().map(str::to_owned))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn apps_reach_the_replica_filtered_for_the_member() {
+    let world = World::new().await;
+    let sales =
+        plugin_contract::Manifest::parse_toml(include_str!("../../../plugins/sales/plugin.toml"))
+            .expect("the Sales manifest");
+    let installer = ObjectService::new(
+        world.server_store.clone(),
+        ObjectCaller::plugin_installer(world.workspace, Uuid::now_v7(), "platform.sales"),
+    );
+    installer
+        .install_plugin_objects(&sales, context())
+        .await
+        .expect("install");
+    installer
+        .resume_plugin_objects("platform.sales", context())
+        .await
+        .expect("resume");
+    world.client.sync_once(context()).await.expect("sync");
+
+    // The member reads neither leads nor opportunities: no Sales app, not
+    // even its name.
+    assert!(offered_apps(&world).await.is_empty());
+    let (_, ui) = world
+        .call("GET", &world.path("/ui/contributions"), None)
+        .await;
+    assert!(!ui.to_string().contains("platform.sales:sales"), "{ui}");
+
+    // Leads only: the app, with leads and the reports page, and without
+    // opportunities, their board or the report on them.
+    world
+        .admin
+        .set_object_permission(
+            "platform.sales:lead",
+            world.role,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("grant");
+    world.client.sync_once(context()).await.expect("sync");
+    assert_eq!(
+        offered_apps(&world).await,
+        [(
+            "platform.sales:sales".to_owned(),
+            vec![
+                "objects.platform.sales:lead".to_owned(),
+                "reports".to_owned()
+            ]
+        )]
+    );
+    world.finish().await;
+}

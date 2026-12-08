@@ -1661,6 +1661,35 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
     let plugins = controller.local_plugins().await.expect("plugins");
     assert!(plugins.iter().all(|plugin| plugin.enabled), "{plugins:?}");
 
+    // Sales' app (ADR 0041 §6), without reports, which a local workspace
+    // does not serve.
+    let (status, ui) = call(
+        &controller,
+        "GET",
+        &format!("/api/v1/workspaces/{}/ui/contributions", created.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{ui}");
+    assert_eq!(ui["apps"][0]["id"], "platform.sales:sales", "{ui}");
+    assert_eq!(ui["apps"][0]["label"], "Sales", "{ui}");
+    let items: Vec<&str> = ui["apps"][0]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["route"].as_str())
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "/o/platform.sales:lead",
+            "/o/platform.sales:opportunity",
+            "/o/platform.sales:opportunity?view=board",
+        ],
+        "{ui}"
+    );
+    assert_eq!(ui["apps"].as_array().map(Vec::len), Some(1), "{ui}");
+
     // Their records go through the bridge's engine routes, as the owner.
     let base = format!("/api/v1/workspaces/{}", created.id);
     let (status, person) = call(

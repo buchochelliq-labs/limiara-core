@@ -155,4 +155,30 @@ describe('the object home view switch', () => {
     await settle();
     expect(container.querySelector('.record-board')).not.toBeNull();
   });
+
+  it('keeps an address that asks for a view in step with the view chosen (ADR 0041 §6)', async () => {
+    const client = createFixtureObjectsClient();
+    const onNavigate = vi.fn();
+    await act(async () => { root.render(<ObjectHome client={client} apiName="custom:project" onNavigate={onNavigate} requestedView="board" />); });
+    await settle();
+    expect(container.querySelector('.record-board')).not.toBeNull();
+    await act(async () => { button('Table')?.click(); });
+    // The address follows, so the app's Board item opens the board again and a reload keeps the table.
+    expect(onNavigate).toHaveBeenLastCalledWith('/o/custom%3Aproject?view=list');
+    await act(async () => { root.render(<ObjectHome client={client} apiName="custom:project" onNavigate={onNavigate} requestedView="table" />); });
+    await settle();
+    expect(container.querySelector('table')).not.toBeNull();
+    await act(async () => { root.render(<ObjectHome client={client} apiName="custom:project" onNavigate={onNavigate} requestedView="board" />); });
+    await settle();
+    expect(container.querySelector('.record-board')).not.toBeNull();
+  });
+
+  it('leaves an address without a view alone when the view changes', async () => {
+    const client = createFixtureObjectsClient();
+    const onNavigate = vi.fn();
+    await act(async () => { root.render(<ObjectHome client={client} apiName="custom:project" onNavigate={onNavigate} />); });
+    await settle();
+    await act(async () => { button('Board')?.click(); });
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
 });
