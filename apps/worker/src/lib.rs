@@ -2,6 +2,7 @@
 
 pub mod automation_jobs;
 pub mod bulk_jobs;
+pub mod device_energy;
 pub mod device_notifications;
 pub mod draft_keys;
 pub mod extension_retention;

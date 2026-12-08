@@ -11,8 +11,10 @@ use ui_metadata::{
 };
 use uuid::Uuid;
 
+mod device_energy;
 mod devices;
 mod draft_keys;
+pub use device_energy::*;
 pub use devices::*;
 pub use draft_keys::*;
 
