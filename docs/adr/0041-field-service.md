@@ -58,6 +58,11 @@ Decided by the product owner (2026-12-07):
   Portugal, so European Portuguese ships with English. An agent translates
   first and a second agent reviews; anything can be relabelled, while the
   names underneath stay the same and in English (§20, ADR 0042).
+- **Apps in the first version** (2026-12-08): the sole trader needs the
+  Sales, Service and Visits apps from the start, so apps part one moves
+  into the first version, after Today and before the Field Service
+  plugin, which declares Service and Visits as it lands. The app builder
+  and workspace layer (part two) stay later (§19).
 
 Security review (2026-12-07), folded into this proposal:
 
@@ -774,10 +779,17 @@ Each records the minimum iOS version it needs.
 12. **Later items** (§18), each with its own design note or ADR.
 
 **First version** (one person, offline, on the phone), in this order:
-address field (1); calendar (2); Today (3); the Field Service plugin (6);
-My day (7); the native map with "Use my current location" (9); the
-arrival prompt (§13); setup wizard and sample data for a standalone
-workspace (10); then apps (4, 5), the web map (8) and iOS later (11).
+address field (1); calendar (2); Today (3); apps, part one (4), with
+Sales declaring its app; the Field Service plugin (6), declaring Service
+and Visits; My day (7); the native map with "Use my current location"
+(9); the arrival prompt (§13); setup wizard and sample data for a
+standalone workspace (10); then the app builder and workspace layer (5),
+the web map (8) and iOS later (11).
+
+In a standalone workspace there is one member and no server, so apps part
+one uses the device's choice and the member's own default, kept in the
+workspace's local preferences; role defaults apply once a workspace has
+several members, and are built in the same slice for the server.
 
 Each slice:
 
