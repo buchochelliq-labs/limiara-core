@@ -57,12 +57,12 @@
   ],
   "reviews": {
     "pt": {
-      "reviewer": "pending agent review",
-      "contentHash": "sha256-012eb514402594380b2b1c2076bcaf6e444654ff367114210ae1781effb736c0",
+      "reviewer": "independent agent review",
+      "contentHash": "sha256-a3ea14bef9613bd1dc2caa76d72fadbc8de6edbaf175942504802f206ff579bf",
       "criticalReviewer": "pending CODEOWNERS review with back-translation"
     },
     "pt-PT": {
-      "reviewer": "pending agent review",
+      "reviewer": "independent agent review",
       "contentHash": "sha256-44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
       "criticalReviewer": "pending CODEOWNERS review with back-translation"
     }
