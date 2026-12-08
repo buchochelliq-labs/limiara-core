@@ -92,7 +92,8 @@ export default {
             { text: "UI foundations", link: "/product/ui-foundations" },
             { text: "Contacts UX benchmark", link: "/product/contacts-ux-benchmark" },
             { text: "Using Activities", link: "/product/activities" },
-            { text: "Using Sales", link: "/product/sales" }
+            { text: "Using Sales", link: "/product/sales" },
+            { text: "Table, board and calendar views", link: "/product/record-views" }
           ]
         }
       ],

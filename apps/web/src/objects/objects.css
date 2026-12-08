@@ -5,6 +5,9 @@
 
 .object-toolbar { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; }
 .object-toolbar .ui-field { flex: 1 1 18rem; max-width: 28rem; }
+.object-toolbar[hidden] { display: none; }
+.object-toolbar--compact { align-items: center; justify-content: space-between; }
+.object-toolbar--compact .object-view-switch { margin-inline-start: 0; }
 
 .object-table-wrap { overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
 .object-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
@@ -122,7 +125,7 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 }
 
 /* Table or board on an object home (ADR 0037 §3). */
-.object-view-switch { display: inline-flex; gap: var(--space-1); margin-left: auto; }
+.object-view-switch { display: inline-flex; gap: var(--space-1); margin-inline-start: auto; }
 
 /* The board view: columns side by side on wide screens; on a phone a strip
    that swipes one column at a time. */
@@ -147,7 +150,7 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .record-board__empty, .record-board__failed p { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
 
 @media (max-width: 48rem) {
-  .object-view-switch { margin-left: 0; }
+  .object-view-switch { margin-inline-start: 0; }
   .record-board__columns { grid-auto-columns: 86%; }
 }
 
@@ -167,3 +170,81 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .object-address__line { overflow-wrap: anywhere; }
 .object-address__maps { display: inline-flex; align-items: center; gap: var(--space-1); }
 .object-address--masked { letter-spacing: 0.1em; }
+
+/* The calendar view (#357): a month grid of days, a week or day grid of
+   hours for date-time fields, and on a phone an agenda under a day strip. */
+.record-calendar { display: grid; gap: var(--space-3); margin-top: var(--space-4); }
+.record-calendar__toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.record-calendar__nav, .record-calendar__options { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.record-calendar__options { align-items: flex-end; }
+.record-calendar__options .object-view-switch { margin-inline-start: 0; }
+.record-calendar__options .ui-field { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.record-calendar__options .ui-field__control { width: auto; min-width: 9rem; }
+.record-calendar__title { margin: 0; margin-inline-start: var(--space-2); font-size: var(--text-lg); overflow-wrap: anywhere; }
+.record-calendar__empty { color: var(--text-secondary); }
+.record-calendar__empty p { margin: 0; }
+/* Previous and next point the way the page reads. */
+.record-calendar__step:dir(rtl) svg { transform: scaleX(-1); }
+[dir="rtl"] .record-calendar__step svg { transform: scaleX(-1); }
+.record-calendar__grid { width: 100%; table-layout: fixed; border-collapse: collapse; background: var(--surface-raised); }
+.record-calendar__grid th { padding: var(--space-2); overflow-wrap: anywhere; color: var(--text-secondary); font-size: var(--text-sm); font-weight: 600; text-align: start; border: var(--border-width) solid var(--border-subtle); background: var(--surface-subtle); }
+.record-calendar__grid abbr { text-decoration: none; }
+.record-calendar__grid th[aria-current="date"] { color: var(--text-primary); box-shadow: inset 0 -3px 0 var(--action-primary); }
+.record-calendar__cell { position: relative; vertical-align: top; padding: var(--space-1); border: var(--border-width) solid var(--border-subtle); }
+.record-calendar__grid--month .record-calendar__cell { height: 7.5rem; }
+.record-calendar__cell[data-outside] { background: var(--surface-subtle); }
+.record-calendar__cell[data-outside] .record-calendar__day-number { color: var(--text-muted); }
+.record-calendar__cell:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: -3px; }
+.record-calendar__cell[data-drop="true"] { background: var(--surface-selected); outline: 2px dashed var(--border-selected); outline-offset: -3px; }
+.record-calendar__cell-head { display: flex; align-items: center; justify-content: space-between; min-height: 1.75rem; }
+.record-calendar__day-number { padding: 0 var(--space-1); font-size: var(--text-sm); font-weight: 600; }
+.record-calendar__cell[aria-current="date"] .record-calendar__day-number { border-radius: 999px; color: var(--text-on-accent); background: var(--action-primary); }
+.record-calendar__entries { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.record-calendar__entry { display: flex; align-items: center; min-width: 0; border-radius: var(--radius-sm); background: var(--surface-selected); border-inline-start: 3px solid var(--object-calendar); }
+.record-calendar__entry[draggable="true"] { cursor: grab; }
+.record-calendar__entry[aria-busy="true"] { opacity: .6; }
+.record-calendar__entry[data-dragging] { opacity: .45; outline: 2px dashed var(--border-selected); }
+.record-calendar__open { display: flex; flex: 1; gap: var(--space-1); min-width: 0; min-height: 1.75rem; padding: 2px var(--space-1); border: 0; color: var(--text-primary); background: none; font: inherit; font-size: var(--text-sm); text-align: start; cursor: pointer; }
+.record-calendar__open:hover .record-calendar__name { text-decoration: underline; }
+.record-calendar__open:focus-visible, .record-calendar__more:focus-visible, .record-calendar__strip-day:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 1px; }
+.record-calendar__time { flex: none; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.record-calendar__name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.record-calendar .ui-icon-button.record-calendar__move, .record-calendar .ui-icon-button.record-calendar__new { flex: none; width: 1.75rem; height: 1.75rem; min-width: 0; min-height: 0; padding: 0; }
+.record-calendar__more { padding: 2px var(--space-1); border: 0; color: var(--text-link); background: none; font: inherit; font-size: var(--text-sm); font-weight: 600; text-decoration: underline; cursor: pointer; }
+@media (hover: hover) {
+  .record-calendar__grid--month .record-calendar__new, .record-calendar__slot .record-calendar__new, .record-calendar__grid--month .record-calendar__move { opacity: 0; }
+  .record-calendar__cell:hover .record-calendar__new, .record-calendar__cell:focus-within .record-calendar__new,
+  .record-calendar__entry:hover .record-calendar__move, .record-calendar__entry:focus-within .record-calendar__move { opacity: 1; }
+}
+.record-calendar__scroll { max-height: 38rem; overflow-y: auto; border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); }
+.record-calendar__scroll:not([data-timed]) { max-height: none; }
+.record-calendar__scroll thead th { position: sticky; top: 0; z-index: 1; }
+.record-calendar__corner, .record-calendar__hour { width: 5rem; }
+.record-calendar__hour { vertical-align: top; font-variant-numeric: tabular-nums; }
+.record-calendar__slot { height: 3rem; }
+.record-calendar__scroll:not([data-timed]) .record-calendar__slot { height: 10rem; }
+.record-calendar__slot .record-calendar__new { position: absolute; inset-inline-end: 2px; inset-block-end: 2px; }
+.record-calendar__column-date { font-weight: 700; }
+.record-calendar__strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--space-1); }
+.record-calendar__strip-day { position: relative; display: grid; justify-items: center; gap: 2px; min-width: 0; overflow-wrap: anywhere; min-height: var(--target-min); padding: var(--space-1) 0 var(--space-2); border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); color: var(--text-primary); background: var(--surface-raised); font: inherit; cursor: pointer; }
+.record-calendar__strip-day .record-calendar__weekday { color: var(--text-secondary); font-size: var(--text-xs); }
+.record-calendar__strip-day[aria-current="date"] { border-color: var(--action-primary); }
+.record-calendar__strip-day[aria-pressed="true"] { color: var(--text-on-accent); background: var(--action-primary); border-color: var(--action-primary); }
+.record-calendar__strip-day[aria-pressed="true"] .record-calendar__weekday { color: inherit; }
+.record-calendar__dot { position: absolute; inset-block-end: 4px; width: 5px; height: 5px; border-radius: 999px; background: currentColor; }
+.record-calendar__agenda { display: grid; gap: var(--space-3); }
+.record-calendar__agenda-day { display: grid; gap: var(--space-2); padding: var(--space-3); border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
+.record-calendar__agenda-day[data-selected] { border-color: var(--border-selected); }
+.record-calendar__agenda-day h3 { margin: 0; font-size: var(--text-sm); }
+.record-calendar__today-tag { margin-inline-start: var(--space-2); color: var(--text-secondary); font-weight: 600; }
+.record-calendar__agenda .record-calendar__entries { gap: var(--space-2); }
+.record-calendar__agenda .record-calendar__open { min-height: var(--target-min); padding: var(--space-2); font-size: inherit; }
+.record-calendar__agenda .record-calendar__name { white-space: normal; overflow-wrap: anywhere; }
+.record-calendar__agenda .ui-icon-button.record-calendar__move { width: var(--target-min); height: var(--target-min); }
+.record-calendar__nothing { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+
+@media (max-width: 48rem) {
+  .record-calendar { gap: var(--space-2); margin-top: var(--space-2); }
+  .record-calendar__title { font-size: var(--text-md); }
+  .record-calendar > .object-page__hint { font-size: var(--text-sm); }
+}

@@ -1,4 +1,9 @@
 \set ON_ERROR_STOP on
+-- Settings a migration could give the database (ALTER DATABASE ... SET)
+-- must not decide this superuser session: not which function it runs
+-- (search_path), nor the role it acts as (role).
+SET ROLE NONE;
+SET search_path = pg_catalog;
 
 -- The image-created platform_bootstrap user is restricted to local database
 -- initialization. Services use one of the three least-privilege roles below.
@@ -47,6 +52,8 @@ GRANT CONNECT ON DATABASE platform TO platform_app;
 GRANT CONNECT ON DATABASE platform TO platform_worker;
 
 \connect platform
+SET ROLE NONE;
+SET search_path = pg_catalog;
 
 ALTER SCHEMA public OWNER TO platform_migrator;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;

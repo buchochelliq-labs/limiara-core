@@ -1,0 +1,241 @@
+// The calendar view's date arithmetic (#357): which days a view shows, the
+// record query that fetches only them, and the value a move saves. Days are
+// counted in the member's time zone, the browser's, as every date-time the
+// web shows is (`formatValue`, `datetime-local` inputs); the API stores UTC.
+// Days are built from their year, month and day, never by adding hours, so
+// a daylight-saving change never shifts a day.
+
+import {canReadField, type ObjectDescription, type ObjectField} from './api';
+import type {Weekday} from './calendarLocale';
+
+/** Month, week and day on wider screens; the agenda on phones. */
+export type CalendarView = 'month' | 'week' | 'day' | 'agenda';
+
+/** A day in the member's time zone, as `YYYY-MM-DD`. */
+export type DayKey = string;
+
+/** The days a view shows: from `start`, inclusive, to `end`, exclusive, both local midnights. */
+export type CalendarRange = {start: Date; end: Date; days: Date[]};
+
+/** Records one page of the query asks for, the most the query language serves. */
+export const CALENDAR_PAGE = 200;
+/** The most entries one view loads; past it the view says some are not shown. */
+export const CALENDAR_MAX_ENTRIES = 600;
+/** The most pages one view asks for, whatever the pages hold. */
+export const CALENDAR_MAX_PAGES = Math.ceil(CALENDAR_MAX_ENTRIES / CALENDAR_PAGE);
+
+const pad = (value: number, size = 2) => String(value).padStart(size, '0');
+
+// The calendar keeps to the years 1000 to 9999, which every day key, date input and query literal spells with four digits.
+const firstTime = new Date(1000, 0, 1).getTime();
+const pastLastTime = new Date(10000, 0, 1).getTime();
+
+/** A date within the years 1000 to 9999: one earlier is the first day, one later the last. */
+export function clampDate(date: Date): Date {
+  const time = date.getTime();
+  if (time < firstTime) return new Date(1000, 0, 1);
+  if (time >= pastLastTime) return new Date(9999, 11, 31);
+  return date;
+}
+
+export function dayKey(date: Date): DayKey {
+  const day = clampDate(date);
+  return `${pad(day.getFullYear(), 4)}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+}
+
+/** A day key as its local midnight; an invalid key is undefined. */
+export function parseDayKey(key: string): Date | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+  if (!match) return undefined;
+  const [year, month, day] = [Number(match[1]), Number(match[2]) - 1, Number(match[3])];
+  const date = new Date(year, month, day);
+  return date.getFullYear() === year && date.getMonth() === month && date.getDate() === day ? date : undefined;
+}
+
+export function startOfDay(date: Date): Date {
+  const day = clampDate(date);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate());
+}
+
+/** `count` calendar days later, at the same local time, whatever daylight saving does in between. */
+export function addDays(date: Date, count: number): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + count, date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds());
+}
+
+/** The first day of the week `date` is in, for a locale whose weeks start on `firstDay` (`firstDayOfWeek`). */
+export function startOfWeek(date: Date, firstDay: Weekday): Date {
+  const day = startOfDay(date);
+  return addDays(day, -((day.getDay() - firstDay + 7) % 7));
+}
+
+function daysBetween(start: Date, end: Date): Date[] {
+  const days: Date[] = [];
+  for (let day = start; day < end; day = addDays(day, 1)) days.push(day);
+  return days;
+}
+
+/** The days a view shows around `anchor`. A month is whole weeks of the member's locale around its first and last day. */
+export function viewRange(view: CalendarView, anchor: Date, firstDay: Weekday): CalendarRange {
+  const day = startOfDay(anchor);
+  let start: Date;
+  let end: Date;
+  if (view === 'month') {
+    start = startOfWeek(new Date(day.getFullYear(), day.getMonth(), 1), firstDay);
+    end = addDays(startOfWeek(new Date(day.getFullYear(), day.getMonth() + 1, 0), firstDay), 7);
+  } else if (view === 'day') {
+    start = day;
+    end = addDays(day, 1);
+  } else {
+    // A week; the agenda lists a week too, one day strip at a time.
+    start = startOfWeek(day, firstDay);
+    end = addDays(start, 7);
+  }
+  return {start, end, days: daysBetween(start, end)};
+}
+
+/** The anchor one period earlier or later. A month keeps the day where it can, else the month's last day. */
+export function shiftAnchor(view: CalendarView, anchor: Date, step: number): Date {
+  const day = startOfDay(anchor);
+  if (view === 'month') {
+    const last = new Date(day.getFullYear(), day.getMonth() + step + 1, 0).getDate();
+    return clampDate(new Date(day.getFullYear(), day.getMonth() + step, Math.min(day.getDate(), last)));
+  }
+  return clampDate(addDays(day, view === 'day' ? step : step * 7));
+}
+
+/** The date and date-time fields a calendar can show: readable, and indexed, since the query filters on them. */
+export function calendarFieldsOf(object: ObjectDescription): ObjectField[] {
+  return object.fields.filter(field => (field.type === 'date' || field.type === 'date_time') && field.indexed && canReadField(field));
+}
+
+// API names are checked before they go into query text, though they come from the server.
+const apiNamePattern = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*(:[A-Za-z_][A-Za-z0-9_]*)?$/;
+
+export class CalendarQueryError extends Error {}
+
+/** Text as a query-language string literal for LIKE: quotes, escapes and wildcards escaped, wrapped in `%…%`. */
+export function likeContaining(text: string): string {
+  const escaped = text.replace(/[\\'%_\n\r\t]/g, character => ({'\\': '\\\\', '\'': '\\\'', '%': '\\%', '_': '\\_', '\n': '\\n', '\r': '\\r', '\t': '\\t'})[character] ?? character);
+  return `'%${escaped}%'`;
+}
+
+/** The query-language literal for the start of a day: the date itself for a date field, its local midnight in UTC for a date-time. */
+function boundary(field: ObjectField, day: Date): string {
+  return field.type === 'date' ? dayKey(day) : clampDate(day).toISOString();
+}
+
+/** The alias the query gives the calendar's field, so rows read it the same way whatever its API name. */
+export const VALUE_KEY = 'calendar_value';
+
+export type CalendarStatus = 'active' | 'archived' | 'all';
+
+/**
+ * The record query for the records whose field falls in the range, in the
+ * order the calendar lists them. Every name is an API name the server sent
+ * and checked here; the only member text, the search, is an escaped literal.
+ */
+export function rangeQuery(object: ObjectDescription, field: ObjectField, range: Pick<CalendarRange, 'start' | 'end'>, options: {search?: string; status?: CalendarStatus} = {}): string {
+  if (!apiNamePattern.test(object.apiName) || !apiNamePattern.test(field.apiName)) throw new CalendarQueryError('The calendar cannot query this object.');
+  const conditions = [`${field.apiName} >= ${boundary(field, range.start)}`, `${field.apiName} < ${boundary(field, range.end)}`];
+  const search = options.search?.trim();
+  if (search) conditions.push(`name LIKE ${likeContaining(search)}`);
+  if (options.status === 'archived') conditions.push('archived_at != null');
+  return `SELECT name, version, ${field.apiName} AS ${VALUE_KEY} FROM ${object.apiName} WHERE ${conditions.join(' AND ')} ORDER BY ${field.apiName} ASC`;
+}
+
+// An RFC 3339 date-time, as the server sends it: up to nine fractional digits, and `Z` or an offset.
+const instantPattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})$/i;
+
+/**
+ * A date-time read from its parts, never by the engine's date parser, which
+ * some engines refuse for six fractional digits. Undefined when it is not
+ * an RFC 3339 date-time or names a day or time that does not exist.
+ */
+export function parseInstant(value: string): Date | undefined {
+  const match = instantPattern.exec(value);
+  if (!match) return undefined;
+  const [year, month, day, hours, minutes, seconds] = [1, 2, 3, 4, 5, 6].map(index => Number(match[index] ?? 0)) as [number, number, number, number, number, number];
+  const milliseconds = Number((match[7] ?? '').padEnd(3, '0').slice(0, 3));
+  if (month < 1 || month > 12 || hours > 23 || minutes > 59 || seconds > 59) return undefined;
+  const at = new Date(0);
+  at.setUTCFullYear(year, month - 1, day);
+  at.setUTCHours(hours, minutes, seconds, milliseconds);
+  if (at.getUTCFullYear() !== year || at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day) return undefined;
+  const zone = (match[8] ?? 'Z').toUpperCase();
+  if (zone === 'Z') return at;
+  const [offsetHours, offsetMinutes] = [Number(zone.slice(1, 3)), Number(zone.slice(4, 6))];
+  if (offsetHours > 23 || offsetMinutes > 59) return undefined;
+  const sign = zone.startsWith('-') ? -1 : 1;
+  return new Date(at.getTime() - sign * (offsetHours * 60 + offsetMinutes) * 60_000);
+}
+
+/** Whether two values of the field name the same day or instant, however each is spelled. */
+export function sameValue(field: ObjectField, a: string, b: string): boolean {
+  if (field.type === 'date') return a.slice(0, 10) === b.slice(0, 10);
+  const [first, second] = [parseInstant(a), parseInstant(b)];
+  return first && second ? first.getTime() === second.getTime() : a === b;
+}
+
+/** One record on the calendar. `at` is the local moment for a date-time, the local midnight for a date. */
+export type CalendarEntry = {id: string; name: string; version: number; value: string; day: DayKey; at: Date; allDay: boolean};
+
+/** A query row as an entry; a row without an id or a usable value is left out. Names are data, shown as text. */
+export function entryFromRow(field: ObjectField, row: Record<string, unknown>): CalendarEntry | undefined {
+  const id = row.id;
+  const value = row[VALUE_KEY];
+  if (typeof id !== 'string' || !id || typeof value !== 'string') return undefined;
+  const name = typeof row.name === 'string' && row.name ? row.name : id;
+  const version = typeof row.version === 'number' ? row.version : 0;
+  if (field.type === 'date') {
+    const at = parseDayKey(value.slice(0, 10));
+    return at ? {id, name, version, value, day: dayKey(at), at, allDay: true} : undefined;
+  }
+  const at = parseInstant(value);
+  return !at ? undefined : {id, name, version, value, day: dayKey(at), at, allDay: false};
+}
+
+/**
+ * The value a move to `day` saves. A date is the day; a date-time keeps its
+ * local time of day unless a slot gives an hour, when it keeps its minutes.
+ */
+export function movedValue(field: ObjectField, entry: Pick<CalendarEntry, 'at'>, day: Date, hour?: number): string {
+  if (field.type === 'date') return dayKey(day);
+  const moved = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour ?? entry.at.getHours(), entry.at.getMinutes(), hour === undefined ? entry.at.getSeconds() : 0);
+  return moved.toISOString();
+}
+
+/** The value a new record starts with from a slot: the day, or its local hour (09:00 when the slot has none). */
+export function slotValue(field: ObjectField, day: Date, hour?: number): string {
+  if (field.type === 'date') return dayKey(day);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour ?? 9).toISOString();
+}
+
+/** What the Move dialog's input holds: `YYYY-MM-DD` or a local `YYYY-MM-DDTHH:mm`. */
+export function inputValue(field: ObjectField, entry: Pick<CalendarEntry, 'at'>): string {
+  if (field.type === 'date') return dayKey(entry.at);
+  return `${dayKey(entry.at)}T${pad(entry.at.getHours())}:${pad(entry.at.getMinutes())}`;
+}
+
+/**
+ * A Move dialog input as the value to save; undefined when it is empty or
+ * not a date. The input shows minutes only, so when its time of day is the
+ * entry's, the entry's seconds and fraction are kept.
+ */
+export function valueFromInput(field: ObjectField, text: string, keep?: Pick<CalendarEntry, 'at'>): string | undefined {
+  if (field.type === 'date') return parseDayKey(text) ? text : undefined;
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})$/.exec(text);
+  const day = match ? parseDayKey(match[1] ?? '') : undefined;
+  if (!match || !day) return undefined;
+  const [hours, minutes] = [Number(match[2]), Number(match[3])];
+  if (hours > 23 || minutes > 59) return undefined;
+  const sameTime = keep !== undefined && keep.at.getHours() === hours && keep.at.getMinutes() === minutes;
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes, sameTime ? keep.at.getSeconds() : 0, sameTime ? keep.at.getMilliseconds() : 0).toISOString();
+}
+
+/** Entries by day, each day in the order the calendar lists them: all-day first, then by time, then by name. */
+export function entriesByDay(entries: readonly CalendarEntry[]): Map<DayKey, CalendarEntry[]> {
+  const byDay = new Map<DayKey, CalendarEntry[]>();
+  for (const entry of entries) byDay.set(entry.day, [...(byDay.get(entry.day) ?? []), entry]);
+  for (const list of byDay.values()) list.sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.at.getTime() - b.at.getTime() || a.name.localeCompare(b.name));
+  return byDay;
+}

@@ -14,6 +14,7 @@ use uuid::Uuid;
 mod device_energy;
 mod devices;
 mod draft_keys;
+pub mod preflight;
 pub use device_energy::*;
 pub use devices::*;
 pub use draft_keys::*;
