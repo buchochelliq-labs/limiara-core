@@ -504,7 +504,13 @@ async fn plugins_are_chosen_at_creation_and_changed_while_open() {
     assert_eq!(carried.status(), 200);
     let carried = json_body(&carried);
     assert_eq!(carried["open"], false);
-    assert_eq!(carried["plugins"].as_array().map(Vec::len), Some(3));
+    assert_eq!(carried["plugins"].as_array().map(Vec::len), Some(4));
+    assert!(
+        carried["plugins"].as_array().is_some_and(|plugins| plugins
+            .iter()
+            .any(|plugin| plugin["id"] == "platform.fieldservice")),
+        "{carried}"
+    );
     assert!(carried["plugins"][0]["name"].is_string());
     let closed = send(
         &shell,
