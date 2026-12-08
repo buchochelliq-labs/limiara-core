@@ -284,3 +284,20 @@ query = "SELECT platform.sales:source, COUNT() leads FROM platform.sales:lead GR
 chart = "pie"
 label_column = "platform.sales:source"
 value_column = "leads"
+
+# --- App (ADR 0041 §6) ------------------------------------------------------
+# Navigation only: it grants nothing. Each member sees the items they can
+# read, and a member who can read none of them is not offered the app.
+
+[[apps]]
+name = "sales"
+label = "Sales"
+description = "Leads, opportunities and pipeline"
+icon = "sales"
+items = [
+  { object = "lead" },
+  { object = "opportunity" },
+  { object = "opportunity", view = "board" },
+  { report = "open_pipeline_by_stage" },
+  { page = "reports" },
+]
