@@ -10,6 +10,37 @@ export type NavigationContribution = {
   order?: number;
 };
 
+/** What an app item opens (ADR 0041 §6): an object (or one of its views), a saved report, or the reports page. */
+export type AppItemKind = 'object' | 'report' | 'reports';
+
+/** A view of an object an app item opens. */
+export type AppItemView = 'list' | 'board' | 'calendar';
+
+/** One item of an app, already resolved and filtered for the member by the host. */
+export type AppItemContribution = {
+  id: string;
+  kind: AppItemKind;
+  /** The object's plural label or the report's name, as the workspace has them now. */
+  label: string;
+  route: string;
+  /** The object an object item opens, by API name. */
+  object?: string;
+  view?: AppItemView;
+};
+
+/**
+ * An app (ADR 0041 §6): named, ordered navigation with its own home. It grants
+ * nothing; the host leaves out items the member cannot read, and apps with none.
+ */
+export type AppContribution = {
+  id: string;
+  label: string;
+  description?: string;
+  /** A token the shell maps to its own glyph; unknown tokens get the generic tile. */
+  icon: string;
+  items: AppItemContribution[];
+};
+
 export type SessionUser = {
   id: string;
   displayName: string;
@@ -35,6 +66,8 @@ export type ShellViewModel = {
   message?: ShellMessage;
   /** Where this host keeps record drafts (ADR 0036 §3); absent when it keeps none. */
   drafts?: DraftsContribution | null;
+  /** The apps the member can use (ADR 0041 §6); empty or absent when the workspace's plugins declare none. */
+  apps?: AppContribution[];
   /** Whether the host takes route messages (ADR 0034 §9). */
   routeContext?: boolean;
 };

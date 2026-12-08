@@ -105,6 +105,8 @@
 .object-tile--tasks { background: var(--object-tasks); }
 .object-tile--cases { background: var(--object-cases); }
 .object-tile--calendar { background: var(--object-calendar); }
+.object-tile--sales { background: var(--object-activity); }
+.object-tile--service { background: var(--object-people); }
 
 .app-launcher { position: relative; margin-bottom: var(--space-2); }
 .app-launcher__button[aria-expanded="true"] { color: #fff; background: rgb(255 255 255 / 14%); }
@@ -147,6 +149,39 @@
   border-bottom: 1px solid var(--border-subtle);
   background: rgb(253 252 249 / 96%);
 }
+
+/* Apps (ADR 0041 §6): the switcher beside the workspace name. */
+.topbar-context { min-width: 0; display: flex; align-items: center; gap: var(--space-4); }
+.topbar-context > .workspace-control { flex: 0 1 auto; }
+.app-switcher { position: relative; flex: none; padding-inline-start: var(--space-4); border-inline-start: 1px solid var(--border-subtle); }
+.app-switcher__button { min-height: var(--target-min); display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); font-weight: 700; cursor: pointer; }
+.app-switcher__button:hover { border-color: var(--color-forest-700); }
+.app-switcher__button:focus-visible { outline: 0; box-shadow: var(--focus-shadow); }
+.app-switcher__button > svg { width: .9rem; height: .9rem; }
+.app-switcher__current { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-switcher__menu { position: absolute; z-index: 60; top: calc(100% + var(--space-2)); inset-inline-start: 0; width: min(26rem, calc(100vw - 2rem)); display: grid; gap: var(--space-1); padding: var(--space-3); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-md); }
+.app-switcher__heading, .drawer-apps__heading { margin: 0 0 var(--space-1); padding-inline: var(--space-2); color: var(--text-muted); font-size: var(--text-xs); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.app-switcher__app { width: 100%; min-height: var(--target-min); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-2); color: inherit; border: 0; border-radius: var(--radius-md); background: transparent; text-align: start; font: inherit; cursor: pointer; }
+.app-switcher__app:hover, .app-switcher__app:focus-visible { outline: 0; background: var(--surface-subtle); }
+.app-switcher__app[aria-checked="true"], .app-switcher__app[aria-current="true"] { background: var(--surface-selected); }
+.app-switcher__app-text { min-width: 0; display: grid; gap: .1rem; }
+.app-switcher__app-text strong { overflow-wrap: anywhere; }
+.app-switcher__app-text span { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.app-switcher__tags { max-width: 12rem; display: flex; flex-wrap: wrap; justify-content: end; gap: var(--space-1); }
+.app-switcher__tags:empty { display: none; }
+/* In the drawer the tags go under the app's name, so the name keeps its width. */
+.drawer-apps .app-switcher__app { grid-template-columns: auto minmax(0, 1fr); }
+.drawer-apps .app-switcher__tags { grid-column: 2; max-width: none; justify-content: start; }
+.app-switcher__tag { padding: .1rem var(--space-2); color: var(--text-secondary); border: 1px solid var(--border-subtle); border-radius: 999px; font-size: var(--text-xs); white-space: nowrap; }
+.app-switcher__defaults { display: grid; justify-items: start; gap: var(--space-1); margin-top: var(--space-2); padding: var(--space-3) var(--space-2) var(--space-1); border-top: 1px solid var(--border-subtle); }
+.app-switcher__defaults button { min-height: 2rem; padding: 0; color: var(--text-link); border: 0; background: transparent; font: inherit; text-align: start; cursor: pointer; }
+.app-switcher__make-default { font-weight: 700; }
+.app-switcher__defaults .app-switcher__device-default { font-size: var(--text-sm); color: var(--text-secondary); }
+.app-switcher__defaults button:hover { text-decoration: underline; }
+.app-switcher__defaults button:focus-visible { outline: 0; border-radius: var(--radius-sm); box-shadow: var(--focus-shadow); }
+.drawer-apps { margin-top: var(--space-5); }
+.drawer-apps__list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.mobile-nav__app { margin: 0; padding-inline: var(--space-2); color: #b8c4c9; font-size: var(--text-xs); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 
 .workspace-control {
   position: relative;
@@ -275,6 +310,17 @@
   .mobile-nav .shell-nav__label { position: static; padding: 0; background: transparent; opacity: 1; pointer-events: auto; font-weight: 500; }
   .mobile-nav .shell-nav__icon { width: 1.75rem; height: 1.75rem; }
   .mobile-nav .shell-nav__caption { display: none; }
+  .shell-topbar .app-switcher { display: none; }
+  .topbar-context { justify-content: center; }
+  .drawer-apps__heading { color: #b8c4c9; }
+  .drawer-apps .app-switcher__app { color: #eef2f3; }
+  .drawer-apps .app-switcher__app:hover, .drawer-apps .app-switcher__app:focus-visible { background: rgb(255 255 255 / 8%); }
+  .drawer-apps .app-switcher__app[aria-current="true"] { background: rgb(255 255 255 / 14%); }
+  .drawer-apps .app-switcher__app-text span { color: #c9d3d6; }
+  .drawer-apps .app-switcher__tag { color: #eef2f3; border-color: rgb(255 255 255 / 30%); }
+  .drawer-apps .app-switcher__defaults { border-top-color: rgb(255 255 255 / 20%); }
+  .drawer-apps .app-switcher__defaults button { color: var(--color-sage-200); }
+  .drawer-apps .app-switcher__defaults .app-switcher__device-default { color: #c9d3d6; }
 }
 
 @media (max-width: 36rem) {

@@ -24,6 +24,7 @@
 
 pub mod access;
 pub mod address;
+pub mod apps;
 pub mod assistant_policy;
 pub mod automation;
 pub mod bulk;
@@ -59,6 +60,7 @@ pub mod timeline;
 pub mod values;
 
 pub use access::{ObjectAccess, ObjectCaller};
+pub use apps::{AppItemKind, PluginAppIssue, ResolvedApp, ResolvedAppItem};
 pub use assistant_policy::{
     AssistantMarker, AssistantPolicy, AssistantSettings, MarkedQuickAction, StoredAssistantPolicy,
     UpdateAssistantPolicy, UpdateAssistantSettings, WorkspaceAssistantPolicy,

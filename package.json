@@ -12,7 +12,8 @@
     "lint": "pnpm -r lint",
     "docs:check": "pnpm --filter docs quality",
     "validate-ui-metadata": "node scripts/validate-ui-metadata.mjs",
-    "test:contacts-visual": "node scripts/run-contacts-visual.mjs"
+    "test:contacts-visual": "node scripts/run-contacts-visual.mjs",
+    "test:apps-journey": "node scripts/run-apps-journey.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.56.1",

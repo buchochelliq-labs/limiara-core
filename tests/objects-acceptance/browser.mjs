@@ -89,6 +89,12 @@ try {
 
   step('the rail shows Projects from the UI contribution endpoint');
   await page.goto(`${origin}/`);
+  // The first app opens by default and a switch lasts for the visit (ADR 0041 §6); objects in no app are reached through All features.
+  const allFeatures = async () => {
+    await page.getByRole('button', {name: /switch app/}).click();
+    await page.getByRole('menuitemradio', {name: /^All features/}).click();
+  };
+  await allFeatures();
   const nav = page.getByRole('navigation', {name: 'Primary navigation'});
   await nav.getByRole('link', {name: 'Projects'}).click();
   await page.getByRole('heading', {level: 1, name: 'Projects'}).waitFor();
@@ -457,6 +463,7 @@ try {
 
   step('the new object joins navigation on revalidation');
   await page.reload();
+  await allFeatures();
   await nav.getByRole('link', {name: 'Milestones'}).waitFor();
 
   step('related-to fields: a milestone points at a client or a project, chosen in the form (ADR 0033)');

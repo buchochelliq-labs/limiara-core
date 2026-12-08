@@ -1,5 +1,5 @@
 import {draftsContributionFromApi, type DraftsContribution} from '../drafts/types';
-import type {NavigationContribution, SessionUser, ShellViewModel, Workspace} from './types';
+import type {AppContribution, AppItemContribution, AppItemKind, AppItemView, NavigationContribution, SessionUser, ShellViewModel, Workspace} from './types';
 
 type ApiProblem = {detail?: string; status?: number};
 
@@ -59,9 +59,50 @@ export async function loadShellContext(signal?: AbortSignal): Promise<{workspace
  * when the host takes the shell's route messages (ADR 0034 §9); the
  * server's contributions never say so, so it is left out there.
  */
-export type WorkspaceActivation = {navigation: NavigationContribution[]; permissions: string[]; revision: string; routeContext?: true; drafts: DraftsContribution | null};
+export type WorkspaceActivation = {navigation: NavigationContribution[]; permissions: string[]; revision: string; routeContext?: true; drafts: DraftsContribution | null; apps: AppContribution[]};
 
-type ContributionResponse = {navigation: NavigationContribution[]; permissions: string[]; revision: string; route_context?: unknown; drafts?: unknown};
+type ContributionResponse = {navigation: NavigationContribution[]; permissions: string[]; revision: string; route_context?: unknown; drafts?: unknown; apps?: unknown};
+
+const itemKinds: readonly AppItemKind[] = ['object', 'report', 'reports'];
+const itemViews: readonly AppItemView[] = ['list', 'board', 'calendar'];
+const isText = (value: unknown, max = 400): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
+/** An in-app route: one path on this origin, never another origin or a script URL. */
+const isLocalRoute = (value: unknown): value is string => isText(value, 2000) && value.startsWith('/') && !value.startsWith('//') && !value.includes('\\');
+
+function appItemFromApi(value: unknown): AppItemContribution | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const item = value as Record<string, unknown>;
+  const kind = itemKinds.find(known => known === item.kind);
+  if (!kind || !isText(item.id) || !isText(item.label) || !isLocalRoute(item.route)) return undefined;
+  const view = itemViews.find(known => known === item.view);
+  return {
+    id: item.id,
+    kind,
+    label: item.label,
+    route: item.route,
+    ...(isText(item.object) ? {object: item.object} : {}),
+    ...(view ? {view} : {}),
+  };
+}
+
+/**
+ * The apps a contribution response carries (ADR 0041 §6), as inert data: an
+ * app or item of an unexpected shape is dropped, and an app left with no item
+ * is not offered.
+ */
+export function appsFromApi(value: unknown): AppContribution[] {
+  if (!Array.isArray(value)) return [];
+  const apps: AppContribution[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const app = entry as Record<string, unknown>;
+    if (!isText(app.id) || !isText(app.label) || !isText(app.icon, 40) || !Array.isArray(app.items)) continue;
+    const items = app.items.map(appItemFromApi).filter((item): item is AppItemContribution => item !== undefined);
+    if (items.length === 0 || apps.some(known => known.id === app.id)) continue;
+    apps.push({id: app.id, label: app.label, icon: app.icon, items, ...(isText(app.description) ? {description: app.description} : {})});
+  }
+  return apps;
+}
 
 export async function loadWorkspaceNavigation(workspaceId: string, signal?: AbortSignal): Promise<WorkspaceActivation> {
   const result = await api<ContributionResponse>(`/workspaces/${workspaceId}/ui/contributions`, signal);
@@ -70,6 +111,7 @@ export async function loadWorkspaceNavigation(workspaceId: string, signal?: Abor
     permissions: [...result.permissions].sort(),
     revision: result.revision,
     drafts: draftsContributionFromApi(result.drafts),
+    apps: appsFromApi(result.apps),
     ...(result.route_context === true ? {routeContext: true as const} : {}),
   };
 }

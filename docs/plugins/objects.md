@@ -370,6 +370,63 @@ What the engine does with them:
 - **Hidden while disabled.** Disabling the plugin hides its reports, and
   enabling it brings them back unchanged.
 
+## Apps
+
+A plugin may declare apps (ADR 0041 §6) at the top level of its manifest,
+beside `[[reports]]`: a named, ordered set of navigation items with its own
+home, which the member switches between from the app switcher next to the
+workspace name. An app is presentational only and never grants access.
+
+```toml
+[[apps]]
+name = "sales"                     # unique per plugin; the app's id is "<plugin id>:<name>"
+label = "Sales"
+description = "Leads, opportunities and pipeline"
+icon = "sales"
+items = [
+  { object = "lead" },                        # the object's list
+  { object = "opportunity", view = "board" }, # list, board or calendar
+  { report = "open_pipeline_by_stage" },      # one of the plugin's reports
+  { page = "reports" },                       # the Reports page
+]
+```
+
+| Setting | Rule |
+| --- | --- |
+| `name` | A lowercase letter, then lowercase letters, digits or single underscores, up to 63; unique per plugin. |
+| `label` | 1 to 80 characters. |
+| `description` | Optional, at most 200 characters. |
+| `icon` | One of `sales`, `service`, `visits`, `jobs`, `people`, `organisations`, `activity`, `tasks`, `cases`, `calendar`, `reports` or `map`. |
+| `items` | 1 to 30, each naming exactly one of `object` (with an optional `view`), `report` or `page`, and no item twice. |
+
+An `object` or `report` names one of the plugin's own, or one of a
+dependency's or optional dependency's as `<plugin id>:<name>`. A `board`
+view needs an object with a picklist field, a `calendar` view one with an
+indexed date or date-time field. A plugin declares at most 4 apps. Unknown
+keys are refused, and a broken rule refuses the manifest when it is read
+(`ManifestError::InvalidApp`).
+
+What the engine does with them:
+
+- **Resolved per member.** The UI contributions (`GET /api/v1/workspaces/{id}/ui/contributions`,
+  and the device bridge's) carry `apps`, resolved as the caller: an object
+  item needs read access to an object in service that the named plugin
+  owns; a report item needs the report to be visible to the member and its
+  query's object readable; the Reports page is listed only where reports
+  exist (not on a standalone device). Items the member cannot read are
+  left out, and an app with no readable object or report is not sent at
+  all. Apps are part of the contributions' revision.
+- **Unresolved items logged, not fatal.** Enabling a plugin whose app names
+  a dependency's object or report the workspace lacks goes ahead; the item
+  is logged (`apps.plugin_app_item_unresolved`) and stays hidden.
+- **All features.** When no plugin declares an app, or while some
+  navigation entry belongs to no app, the shell offers an "All features"
+  app with every entry, as before apps.
+- **Defaults in the browser.** The shell opens this device's choice, else
+  the member's default, else the first app; both are kept in browser
+  storage per workspace and member. A link into another app's page
+  switches app for that visit only.
+
 ## Enabling, upgrading and disabling
 
 | Plugin change | What happens to its objects in the workspace |

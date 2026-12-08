@@ -2550,6 +2550,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "platform-objects",
+ "plugin-contract",
  "serde",
  "serde_json",
  "tokio",

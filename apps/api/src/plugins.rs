@@ -840,6 +840,11 @@ async fn settle_plugin_objects(
             let resumed = engine.resume_plugin_objects(plugin_id, context).await;
             // The plugin's reports (ADR 0037 §5) read its objects, so they
             // are added once those are in service.
+            // Items of its apps naming a dependency's object or report the
+            // workspace lacks are never shown (ADR 0041 §6); say which.
+            if let (Ok(_), Some(manifest)) = (&resumed, manifest) {
+                report_unresolved_app_items(&engine, manifest).await;
+            }
             match (resumed, manifest) {
                 (Ok(_), Some(manifest)) if !manifest.reports.is_empty() => engine
                     .put_plugin_reports(manifest, context)
@@ -873,6 +878,22 @@ async fn settle_plugin_objects(
                 "the plugin's state changed but its objects did not follow; repeat the request",
             )
             .into_response())
+        }
+    }
+}
+
+/// Logs the app items of `manifest` that name a dependency's object or
+/// report the workspace does not have. They are left out of every
+/// member's navigation, so enabling goes ahead.
+async fn report_unresolved_app_items(engine: &ObjectService, manifest: &plugin_contract::Manifest) {
+    match engine.check_plugin_apps(manifest).await {
+        Ok(issues) => {
+            for issue in issues {
+                tracing::warn!(plugin_id = %manifest.id, app = %issue.app, item = %issue.item, code = issue.code, "plugin app item unresolved");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(error_type = %std::any::type_name_of_val(&error), "plugin apps could not be checked");
         }
     }
 }

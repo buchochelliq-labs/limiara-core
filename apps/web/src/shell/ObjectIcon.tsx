@@ -1,5 +1,5 @@
 import React from 'react';
-import {Briefcase, Buildings, CalendarBlank, ChartBar, CheckSquare, Cube, Pulse, SquaresFour, User, UsersThree} from '@phosphor-icons/react';
+import {Briefcase, Buildings, CalendarBlank, ChartBar, CheckSquare, Cube, CurrencyDollar, MapPin, MapTrifold, Pulse, SquaresFour, Toolbox, User, UsersThree, Wrench} from '@phosphor-icons/react';
 import type {NavigationContribution} from './types';
 
 type IconComponent = React.ComponentType<{weight?: 'regular' | 'fill'; 'aria-hidden'?: boolean}>;
@@ -23,6 +23,13 @@ const objectIcons: Record<string, {icon: IconComponent; tone: string}> = {
   cube: {icon: Cube, tone: 'app'},
   // Saved reports (ADR 0027).
   reports: {icon: ChartBar, tone: 'app'},
+  // Apps (ADR 0041 §6): the tokens a manifest's [[apps]] may name.
+  sales: {icon: CurrencyDollar, tone: 'sales'},
+  service: {icon: Wrench, tone: 'service'},
+  jobs: {icon: Toolbox, tone: 'service'},
+  visits: {icon: MapPin, tone: 'service'},
+  map: {icon: MapTrifold, tone: 'calendar'},
+  apps: {icon: SquaresFour, tone: 'app'},
 };
 
 export function objectTone(icon?: string): string {
