@@ -77,19 +77,38 @@ export function findBareStrings(fileName: string, code: string): BareString[] {
   return found;
 }
 
-/** The converted folders and files the check covers; the rest are listed in docs/roadmap/README.md. */
-export const CHECKED_PATHS = [
-  'src/shell',
-  'src/components/ui',
-  'src/i18n',
-  'src/main.tsx',
-  'src/device/DeviceGate.tsx',
-  'src/devices/DevicesPage.tsx',
-  'src/drafts/DraftSettingsPage.tsx',
-  'src/objects/MembersPage.tsx',
-  'src/objects/GlobalSearch.tsx',
-  'src/objects/GlobalNew.tsx',
-];
+/** The check covers every source file under `src`. */
+export const CHECKED_PATHS = ['src'];
+
+/**
+ * Files not yet moved onto the catalogues, each with the number of bare
+ * strings it may still hold (`bare-strings-baseline.json`). The number
+ * only goes down: a file with more fails, a file with fewer fails until
+ * its number is lowered, and a file that reaches none is removed. Every
+ * other file, new files included, may hold none.
+ */
+export const BASELINE_PATH = 'i18n/bare-strings-baseline.json';
+
+export type Baseline = Record<string, number>;
+
+/** What the baseline allows that the code no longer needs, and what the code holds beyond it. */
+export function ratchetProblems(found: readonly BareString[], baseline: Baseline): string[] {
+  const counts = new Map<string, BareString[]>();
+  for (const item of found) counts.set(item.file, [...(counts.get(item.file) ?? []), item]);
+  const problems: string[] = [];
+  for (const [file, items] of [...counts].sort(([a], [b]) => a.localeCompare(b))) {
+    const allowed = baseline[file] ?? 0;
+    if (items.length > allowed) {
+      const shown = items.slice(0, 5).map(item => `${item.line} ${JSON.stringify(item.text)}`).join('; ');
+      problems.push(`${file} has ${items.length} bare strings, ${allowed ? `more than its ${allowed}` : 'where none are allowed'}: ${shown}${items.length > 5 ? '; …' : ''}`);
+    }
+  }
+  for (const [file, allowed] of Object.entries(baseline).sort(([a], [b]) => a.localeCompare(b))) {
+    const now = counts.get(file)?.length ?? 0;
+    if (now < allowed) problems.push(`${file} has ${now} bare strings, fewer than its ${allowed}: lower it in ${BASELINE_PATH}${now === 0 ? ', removing the file' : ''}`);
+  }
+  return problems;
+}
 
 function sourceFiles(path: string): string[] {
   if (statSync(path).isFile()) return [path];
