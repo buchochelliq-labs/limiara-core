@@ -181,11 +181,23 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 - Encrypted backup of standalone workspaces to the member's own cloud: weekly snapshots plus a journal of record, metadata and file changes, streamed as they happen, to the CloudKit private database on Apple devices and to OneDrive, Google Drive or Dropbox elsewhere. Files are uploaded once by content hash. It has a recovery key and replays the journal on restore ([ADR 0024](../adr/0024-limiara-on-device.md), "Backup to the member's own cloud"). The same journal can later sync one person's own devices without a server.
 - Litestream backups for self-hosted SQLite servers to S3-compatible storage (R2, B2, SeaweedFS, Garage), with a restore drill in the operations guide ([ADR 0013](../adr/0013-swappable-storage-backends.md)).
 
+## Next — Field service, the first application
+
+**Outcome:** a field service business runs its requests, jobs, schedule and technicians' days on Limiara, on the web and on the phone, offline included. Field service is the first full application on the engine, because there is a real customer for it: where its slices and the Sales slices of [ADR 0037](../adr/0037-sales-pipeline.md) compete, field service goes first ([ADR 0041](../adr/0041-field-service.md), proposed).
+
+- Domain-neutral engine pieces that Sales uses too: an `address` field type with structured parts and optional coordinates, with Open in Maps and Directions handed to the member's chosen maps app; a calendar view for any object with a date or date-time field, with an agenda on phones and rescheduling under field-level security; and a Today home built from cards plugins declare in the `dashboard-card` slot ([ADR 0011](../adr/0011-platform-ux-direction.md)).
+- Apps: switchable, presentational sets of navigation with their own home, declared by plugins (Sales; Service and Visits), customised through a workspace layer that survives upgrades or built from scratch in an app builder, with a default per role, per member and per device; apps never grant access (#365).
+- The manifest-only Field Service plugin: requests, jobs, visits and checklist items, with lookups to Contacts' people and organisations once ADR 0035's migration lands; signature and photos once the file field (#198) exists.
+- My day on the phone: today's visits in order, the next visit with Navigate, On my way (the phone's own Messages app, prefilled; no SMS provider) and Start, kept on the device and queued offline.
+- Maps: a web map view through a provider the workspace administrator configures, rendered by bundled first-party code with tiles proxied by the server by default, and no map when none is configured; a native MapKit map on iOS through a plugin with the `device.map` local capability.
+- A first-run setup wizard (kind of business, features, CSV import with preview #210, invitations, a first job) and a sample-data workspace.
+- Later: a Live Activity, a next-visit widget and App Intents through the assistant bridge on iOS; a dispatch board, route optimisation and geofenced time tracking, with live location only on each member's explicit opt-in. Invoices and payments need their own ADR. A customer-facing portal is out of scope for the open core.
+
 ## Later — CRM application
 
 **Outcome:** assemble a coherent CRM from plugins after the secure Contacts slice is proven.
 
-- Leads, opportunities, pipelines and stages, as designed in [ADR 0037](../adr/0037-sales-pipeline.md): a path and a board view for every engine object, then the manifest-only Sales plugin, plugin-declared reports, Contacts on the engine (ADR 0035) and record conversions, in that order. iOS and desktop come first; Android follows. Notes, reminders, and further cross-plugin timeline contributions follow.
+- Leads, opportunities, pipelines and stages, as designed in [ADR 0037](../adr/0037-sales-pipeline.md): a path and a board view for every engine object, then the manifest-only Sales plugin, plugin-declared reports, Contacts on the engine (ADR 0035) and record conversions, in that order. iOS and desktop come first; Android follows. Notes, reminders, and further cross-plugin timeline contributions follow. Field service ([ADR 0041](../adr/0041-field-service.md)) takes priority where the two compete.
 - Import/export jobs with preview, validation, duplicate-detection hooks, progress, cancellation, and audit history.
 - Reporting read models for pipeline, activity, conversion, and owner performance without raw cross-plugin table access.
 - Signed webhooks with replay protection and delivery logs, plus hardened cursor/filter conventions and typed API clients.
@@ -260,7 +272,7 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 
 **Outcome:** extend the platform beyond CRM while preserving plugin ownership and tenant isolation.
 
-- Jobs, visits, scheduling, dispatch, engineers, skills, territories, and availability.
+- Beyond [ADR 0041](../adr/0041-field-service.md)'s field service application: dispatch, engineers, skills, territories, and availability.
 - Assets, inspections, planned maintenance, service history, customer sites, inventory, purchasing, and job parts.
 - Quote-to-job and contract/invoice integration points.
 - An offline-capable field PWA with tenant-scoped sync cursors, selective projection, and conflict handling.
