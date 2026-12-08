@@ -317,6 +317,28 @@ impl Formula {
     }
 }
 
+impl Formula {
+    /// Whether the formula reads a field of `kind`, on the record or on a
+    /// record its lookups lead to, directly or through a formula field it
+    /// uses (formula fields are inlined into `node`).
+    pub fn reads_field_type(&self, kind: FieldType) -> bool {
+        fn walk(node: &Node, kind: FieldType) -> bool {
+            match node {
+                Node::Const(_) => false,
+                Node::Field(field) | Node::Prior(field) | Node::Changed(field) => matches!(
+                    &field.leaf,
+                    Leaf::Field { field_type, .. } if *field_type == kind
+                ),
+                Node::Unary(_, operand) => walk(operand, kind),
+                Node::Binary(_, left, right) => walk(left, kind) || walk(right, kind),
+                Node::Call(_, arguments) => arguments.iter().any(|argument| walk(argument, kind)),
+                Node::Matches(subject, _) => walk(subject, kind),
+            }
+        }
+        walk(&self.node, kind)
+    }
+}
+
 /// Parses and checks a formula, requiring its result to be `expected`
 /// when given.
 pub fn compile(

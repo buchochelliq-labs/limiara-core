@@ -180,8 +180,40 @@ async fn sqlite_store_keeps_addresses() {
         directory.path(),
         SQLITE_MIGRATIONS,
     ));
-    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
-    conformance::addresses::run(store, uuid::Uuid::now_v7()).await;
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+    let tenant = uuid::Uuid::now_v7();
+    conformance::addresses::run(store, tenant).await;
+
+    // Events, audit and the change log name the address field, never its
+    // parts or coordinates, nor what a formula over it reads (ADR 0041;
+    // ADR 0015 §5; ADR 0038). History and the search index may hold them.
+    let pool = databases.pool(tenant).await.expect("pool");
+    let named: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox \
+         WHERE event_type = 'platform.objects.record-updated.v1' \
+         AND EXISTS (SELECT 1 FROM json_each(envelope, '$.payload.changed_fields') \
+                     WHERE value = 'custom:home')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("events");
+    assert!(named >= 2, "updates name the field");
+    for query in [
+        "SELECT envelope FROM outbox",
+        "SELECT action || ' ' || target || ' ' || metadata FROM audit_log",
+        "SELECT kind || ' ' || fields FROM record_changes",
+    ] {
+        let rows: Vec<String> = sqlx::query_scalar(query)
+            .fetch_all(&pool)
+            .await
+            .expect("rows");
+        assert!(!rows.is_empty(), "{query}");
+        for row in &rows {
+            for text in conformance::addresses::PART_TEXTS {
+                assert!(!row.contains(text), "{text} in {row}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

@@ -373,6 +373,72 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         assert_eq!(read.values["custom:line"], json!(text), "{}", read.name);
     }
 
+    // --- No published event reads an address --------------------------------
+    // Events and the outbox carry ids and field names only (ADR 0038): a
+    // published value that reads the address, directly or through a formula
+    // field, is refused when the automation is saved.
+    for formula in [
+        HOME.to_owned(),
+        format!("UPPER({HOME})"),
+        format!("IF(ISBLANK({HOME}), 'none', 'some')"),
+        "custom:line".to_owned(),
+        "custom:in_paris".to_owned(),
+        "IF(custom:in_paris, 'paris', 'elsewhere')".to_owned(),
+    ] {
+        let input: CreateAutomation = serde_json::from_value(json!({
+            "name": "leak", "trigger": "create_or_update", "timing": "after_save",
+            "actions": [{"type": "publish_event", "event": "site_saved",
+                         "values": [{"field": "where", "formula": formula}]}]}))
+        .expect("automation");
+        let found = issues(
+            admin
+                .create_automation(SITE, input, context())
+                .await
+                .expect_err("an address is not publishable"),
+        );
+        assert_eq!(
+            found,
+            [(
+                "actions[0].values[0].formula".to_owned(),
+                "automations.field_not_publishable"
+            )],
+            "{formula}"
+        );
+    }
+    // A published value that reads no address is accepted, and fires.
+    let saved: CreateAutomation = serde_json::from_value(json!({
+        "name": "saved", "trigger": "create_or_update", "timing": "after_save",
+        "actions": [{"type": "publish_event", "event": "site_saved",
+                     "values": [{"field": "saved", "formula": "TRUE"}]}]}))
+    .expect("automation");
+    admin
+        .create_automation(SITE, saved, context())
+        .await
+        .expect("an event without an address");
+    // A write after the formula fields exist, so the outbox and change log
+    // the backends check hold a record whose formulas read the address.
+    let louvre = admin
+        .update_record(
+            SITE,
+            &louvre.public_id,
+            louvre.version,
+            &body(json!({HOME: {
+                "line1": "99 Rue de Rivoli", "locality": "Paris", "postcode": "75001",
+                "country": "FR", "latitude": 48.8606, "longitude": 2.3376,
+            }})),
+            context(),
+        )
+        .await
+        .expect("updated");
+    let read = admin
+        .get_record(SITE, &louvre.public_id, false)
+        .await
+        .expect("record");
+    assert_eq!(
+        read.values["custom:line"],
+        json!("99 Rue de Rivoli, Paris 75001, FR")
+    );
+
     // --- History keeps the old and new value -------------------------------
     let (history, _) = admin
         .record_history(SITE, &tower.public_id, None, None)

@@ -459,6 +459,16 @@ pub(crate) fn compile_automation(
                 }
             };
             match compile_value(formula, base, objects, ty) {
+                // Events and the outbox carry ids and field names, never an
+                // address (ADR 0038, ADR 0041): a published value may not
+                // read one, directly or through a formula field. Checked
+                // again at each run, against the metadata of the day.
+                Ok(formula) if event && formula.reads_field_type(FieldType::Address) => issues
+                    .push(issue(
+                        format!("{at}.formula"),
+                        "automations.field_not_publishable",
+                        "an event cannot carry an address; publish the record's id instead",
+                    )),
                 Ok(formula) => compiled.push(CompiledAssignment {
                     field: field.clone(),
                     scale,

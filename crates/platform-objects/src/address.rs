@@ -9,8 +9,10 @@
 //!  "latitude": 51.5034, "longitude": -0.1276}
 //! ```
 //!
-//! Every text part is trimmed, holds no control characters and has a
-//! length limit; the country is an ISO 3166-1 alpha-2 code, kept in
+//! Every text part is trimmed, put in Unicode normalisation form C, holds
+//! no control, format (bidirectional overrides, zero-width characters),
+//! private-use, unassigned or line and paragraph separator characters, and
+//! has a length limit; the country is an ISO 3166-1 alpha-2 code, kept in
 //! capitals; the coordinates come together or not at all. An object with
 //! no part clears the field.
 //!
@@ -19,6 +21,8 @@
 //! through the same index the other fields use, on both stores.
 
 use serde_json::{Map, Number, Value};
+use unicode_normalization::UnicodeNormalization;
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 /// A part of an address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,10 +81,12 @@ impl AddressPart {
     }
 
     /// The record index text a part's value is kept under, or a filter
-    /// compares with: the part's name, a colon, then the value without
-    /// case.
+    /// compares with: the part's name, a colon, then the value in
+    /// normalisation form C and without case, so a precomposed and a
+    /// decomposed spelling find each other.
     pub fn index_key(self, value: &str) -> String {
-        format!("{}:{}", self.as_str(), crate::values::name_key(value))
+        let composed: String = value.nfc().collect();
+        format!("{}:{}", self.as_str(), crate::values::name_key(&composed))
     }
 }
 
@@ -101,7 +107,8 @@ pub enum AddressError {
     Shape(String),
     /// A key that is not an address part.
     UnknownPart(String),
-    /// A part that is too long or holds a control character.
+    /// A part that is too long or holds a character it may not: see
+    /// [`is_refused_char`].
     Part(AddressPart),
     /// A country that is not an ISO 3166-1 alpha-2 code.
     Country,
@@ -180,6 +187,25 @@ fn coordinate(value: Option<&Value>, limit: f64) -> Result<Option<f64>, AddressE
     }
 }
 
+/// Whether a part may not hold `c`: a control character, a format
+/// character (among them the bidirectional embeddings, overrides and
+/// isolates, U+061C, the zero-width characters and U+FEFF), a private-use
+/// or unassigned code point, or a line or paragraph separator. Any of them
+/// would let an address show differently from what it holds, or reorder
+/// the text around it where it is displayed.
+pub fn is_refused_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c.general_category(),
+            GeneralCategory::Format
+                | GeneralCategory::PrivateUse
+                | GeneralCategory::Unassigned
+                | GeneralCategory::Surrogate
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+        )
+}
+
 /// Validates and normalises an address. `None` means the field is cleared.
 pub fn normalise(value: &Value) -> Result<Option<Value>, AddressError> {
     let shape = || AddressError::Shape("enter an address as an object of its parts".to_owned());
@@ -197,7 +223,7 @@ pub fn normalise(value: &Value) -> Result<Option<Value>, AddressError> {
     unknown.sort();
     if let Some(key) = unknown.first() {
         // A key is echoed back only when it is short and printable.
-        let shown = if key.chars().count() <= 40 && !key.chars().any(char::is_control) {
+        let shown = if key.chars().count() <= 40 && !key.chars().any(is_refused_char) {
             (*key).clone()
         } else {
             "a key".to_owned()
@@ -214,11 +240,17 @@ pub fn normalise(value: &Value) -> Result<Option<Value>, AddressError> {
             continue;
         }
         // A country is checked against the codes alone.
-        if part != AddressPart::Country
-            && (text.chars().count() > part.max_chars() || text.chars().any(char::is_control))
-        {
-            return Err(AddressError::Part(part));
-        }
+        let composed: String;
+        let text = if part == AddressPart::Country {
+            text
+        } else {
+            composed = text.nfc().collect();
+            if composed.chars().count() > part.max_chars() || composed.chars().any(is_refused_char)
+            {
+                return Err(AddressError::Part(part));
+            }
+            composed.as_str()
+        };
         let text = if part == AddressPart::Country {
             let code = text.to_ascii_uppercase();
             if !is_country(&code) {
@@ -291,8 +323,12 @@ pub fn lines(value: &Value) -> Vec<String> {
     lines
 }
 
-/// The address on one line, its lines joined by commas: what search
-/// indexes, formulas read with `ADDRESS_TEXT` and exports write.
+/// The address on one line, its lines joined by commas, coordinates left
+/// out. Search indexes this text, and a formula that reads an address field
+/// reads it, so `CONTAINS`, `BEGINS` and `ISBLANK` take an address; no
+/// formula may put it in a published event (`automations.field_not_publishable`).
+/// The API and queries return the stored object, not this text; the device
+/// assistant shows this text when it names an address.
 pub fn text(value: &Value) -> String {
     lines(value).join(", ")
 }
@@ -396,6 +432,100 @@ mod tests {
             code(json!({"latitude": "1", "longitude": "2"})),
             Err("records.address_coordinates_invalid")
         );
+    }
+
+    #[test]
+    fn bidi_controls_and_invisible_characters_are_refused_in_every_part() {
+        let code = |value: Value| normalise(&value).map(|_| ()).map_err(|error| error.code());
+        // A right-to-left override would show "Main St" reversed.
+        assert_eq!(
+            code(json!({"line1": "1 \u{202E}tS niaM"})),
+            Err("records.address_part_invalid")
+        );
+        let refused = [
+            '\u{061C}',
+            '\u{200B}',
+            '\u{200C}',
+            '\u{200D}',
+            '\u{200E}',
+            '\u{200F}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{202A}',
+            '\u{202B}',
+            '\u{202C}',
+            '\u{202D}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2061}',
+            '\u{2062}',
+            '\u{2063}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2067}',
+            '\u{2068}',
+            '\u{2069}',
+            '\u{FEFF}',
+            '\u{00AD}',
+            '\u{E000}',
+            '\u{F0000}',
+            '\u{E0041}',
+            '\u{0378}',
+        ];
+        for c in refused {
+            assert!(is_refused_char(c), "U+{:04X}", u32::from(c));
+            for part in [
+                AddressPart::Line1,
+                AddressPart::Line2,
+                AddressPart::Locality,
+                AddressPart::Region,
+                AddressPart::Postcode,
+            ] {
+                let mut value = Map::new();
+                value.insert(part.as_str().to_owned(), json!(format!("a{c}b")));
+                assert_eq!(
+                    normalise(&Value::Object(value)),
+                    Err(AddressError::Part(part)),
+                    "U+{:04X} in {}",
+                    u32::from(c),
+                    part.as_str()
+                );
+            }
+        }
+        // A character in the middle of a word that is not one of those
+        // passes, in any script.
+        for allowed in [
+            "Straße 5",
+            "東京都",
+            "Rhône",
+            "شارع ١٢",
+            "1 Rue de l'Église",
+        ] {
+            assert!(normalise(&json!({"line1": allowed})).is_ok(), "{allowed}");
+        }
+        assert_eq!(
+            code(json!({"country": "F\u{200B}R"})),
+            Err("records.address_country_invalid")
+        );
+    }
+
+    #[test]
+    fn parts_and_index_keys_are_in_normalisation_form_c() {
+        // "Rhône" with a combining circumflex, and precomposed.
+        let decomposed = "Rho\u{0302}ne";
+        let precomposed = "Rh\u{00F4}ne";
+        let stored = normalise(&json!({"region": decomposed, "line1": "Re\u{0301}sidence"}))
+            .expect("valid")
+            .expect("stored");
+        assert_eq!(part(&stored, AddressPart::Region), Some(precomposed));
+        assert_eq!(part(&stored, AddressPart::Line1), Some("R\u{00E9}sidence"));
+        assert_eq!(
+            AddressPart::Region.index_key(decomposed),
+            AddressPart::Region.index_key(precomposed)
+        );
+        // The length limit counts the composed characters.
+        let long = "e\u{0301}".repeat(LOCALITY_MAX);
+        assert!(normalise(&json!({"locality": long})).is_ok());
     }
 
     #[test]

@@ -26,6 +26,9 @@ serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+# Already in Cargo.lock through sqlx's stringprep; no new crate.
+unicode-normalization = "0.1.25"
+unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 uuid.workspace = true
 
 [dev-dependencies]

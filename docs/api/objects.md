@@ -106,10 +106,13 @@ whose keys are its parts: `line1` and `line2` (up to 200 characters each),
 `locality` and `region` (up to 100), `postcode` (up to 20), `country` (an
 ISO 3166-1 alpha-2 code such as `FR`, or `XK`) and optional `latitude`
 (-90 to 90) and `longitude` (-180 to 180), which come together or not at
-all. Only parts with a value are stored: each is trimmed, an empty part is
-dropped, the country is kept in capitals, and an object with no part
-clears the field. A part that is too long or holds a control character
-answers `records.address_part_invalid`, an unknown key
+all. Only parts with a value are stored: each is trimmed and put in
+Unicode normalisation form C, an empty part is dropped, the country is
+kept in capitals, and an object with no part clears the field. A part
+that is too long, or holds a control character, a format character
+(bidirectional embeddings, overrides and isolates, U+061C, zero-width
+characters, U+FEFF), a private-use or unassigned code point, or a line or
+paragraph separator answers `records.address_part_invalid`, an unknown key
 `records.address_part_unknown`, a country that is not a code
 `records.address_country_invalid`, coordinates out of range or without
 their pair `records.address_coordinates_invalid`, and anything but an
@@ -1405,7 +1408,9 @@ change or remove one with `expected_version`.
   publishes a `platform.objects.workspace-event.v1` event through the
   outbox, carrying the event name, object, record, automation and fields.
   It is not allowed before saving. Problems include
-  `automations.event_invalid`.
+  `automations.event_invalid`, and `automations.field_not_publishable`
+  for a value whose formula reads an address field, directly or through a
+  formula field: events carry ids and field names, never an address.
 - `GET …/automations/{name}/jobs?limit=` lists the automation's jobs,
   newest first: `status` (`pending`, `running`, `succeeded`, `failed` or
   `cancelled`), `due_at`, `attempts` and `last_error`.
