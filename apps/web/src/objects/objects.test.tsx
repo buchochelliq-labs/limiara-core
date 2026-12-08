@@ -474,7 +474,7 @@ describe('global search', () => {
     expect(searchable('ab')).toBe(true);
     const options = searchOptions([{object: 'custom:project', label: 'Project', pluralLabel: 'Projects', records: [{id: '000abc', name: 'Apollo', fields: {}}], hasMore: false}], ' apo ', 'id', q => sourceText('search.see_all', {q}));
     expect(options.map(option => option.route)).toEqual(['/o/custom%3Aproject/000abc', searchResultsRoute('apo')]);
-    expect(options[1]?.label).toBe('See all results for “apo”');
+    expect(options[1]?.label).toBe('See all results for “\u2068apo\u2069”');
     expect(searchResultsRoute('a b', 'custom:x')).toBe('/search?q=a+b&object=custom%3Ax');
   });
 

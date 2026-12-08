@@ -2,7 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {availableLanguages, LanguageProvider, prepareLanguage, selectableLanguages, useLanguage, useT} from './LanguageProvider';
+import {availableLanguages, LanguageProvider, prepareLanguage, selectableLanguages, sourceText, useLanguage, useT} from './LanguageProvider';
 import {formatLocale} from './format';
 import {LANGUAGE_CHOICE_KEY} from './storage';
 import {LanguageSettingsPage} from '../shell/LanguageSettings';
@@ -115,5 +115,26 @@ describe('Settings → Language (ADR 0042 §2)', () => {
     expect(labels()[0]).toBe('Idioma do sistema (atualmente English)');
     expect(container.querySelector<HTMLInputElement>('input[value="pt-PT"]')?.checked).toBe(true);
     expect(document.documentElement.lang).toBe('pt-PT');
+  });
+});
+
+describe('arguments inside messages (ADR 0042 §9)', () => {
+  it('isolates string arguments, so their direction cannot reorder the sentence', () => {
+    expect(sourceText('devices.revoke.denied', {name: 'Ada\u202Eenohp'})).toBe('You cannot revoke \u2068Ada\u202Eenohp\u2069.');
+    expect(sourceText('shell.announce.workspace_loaded', {workspace: 'Engines', count: 2})).toBe('\u2068Engines\u2069 loaded. 2 features available.');
+  });
+
+  it('leaves numbers and closed select values alone', () => {
+    expect(sourceText('shell.home.greeting', {part: 'morning', name: 'Ada'})).toBe('Good morning, \u2068Ada\u2069');
+    expect(sourceText('search.showing_first', {count: 1000})).toBe('Showing the first 1,000. Add words to narrow the search.');
+  });
+
+  it('isolates string arguments of rich messages too', async () => {
+    function Rich() {
+      const t = useT();
+      return <p id="rich">{t.rich('devices.revoke.denied', {name: 'Ada\u202Eenohp'})}</p>;
+    }
+    await act(async () => root.render(<LanguageProvider preferred={['en']}><Rich /></LanguageProvider>));
+    expect(container.querySelector('#rich')?.textContent).toBe('You cannot revoke \u2068Ada\u202Eenohp\u2069.');
   });
 });

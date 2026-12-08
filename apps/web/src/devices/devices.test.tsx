@@ -75,9 +75,16 @@ describe('signed-in devices', () => {
     expect(html).toContain('by <bdi>Grace Hopper</bdi>');
     expect(html).toContain('Signed out');
     expect(html).toContain('Former member');
-    expect(html).toContain('aria-label="Revoke Ada&#x27;s &lt;b&gt;phone&lt;/b&gt;"');
+    expect(html).toContain('aria-label="Revoke \u2068Ada&#x27;s &lt;b&gt;phone&lt;/b&gt;\u2069"');
     // Only the signed-in device can be revoked.
     expect(html.match(/>Revoke</g)).toHaveLength(1);
+  });
+
+  it('isolates a device name, so a right-to-left override in it cannot reorder the label', () => {
+    const spoofed: DeviceRecord = {...signedIn, name: 'Ada\u202Eenohp'};
+    const html = render({status: 'ready', devices: [spoofed]});
+    expect(html).toContain('aria-label="Revoke \u2068Ada\u202Eenohp\u2069"');
+    expect(html).not.toMatch(/Revoke Ada\u202E/);
   });
 
   it('asks before revoking and shows progress', () => {

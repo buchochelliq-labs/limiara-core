@@ -4,6 +4,7 @@
  * document's `lang` and `dir`.
  */
 import React, {useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {TYPE, type MessageFormatElement} from '@formatjs/icu-messageformat-parser';
 import {createIntl, createIntlCache, RawIntlProvider, type IntlShape} from 'react-intl';
 import {languages, loaders, pseudoLocales, selectable, sourceLanguage, sourceMessages, type CompiledMessages} from 'virtual:limiara-locales';
 import {directionOf, formatLocaleFor, resolveLanguage} from './languages';
@@ -159,14 +160,67 @@ export type RichValues = Record<string, React.ReactNode | ((chunks: React.ReactN
 
 type FormatMessage = (descriptor: {id: string}, values?: Record<string, unknown>) => string | React.ReactNode | Array<string | React.ReactNode>;
 
-/** Formats a message as plain text. */
+/** First strong isolate and pop directional isolate (Unicode Bidirectional Algorithm, UAX #9). */
+const FSI = '\u2068';
+const PDI = '\u2069';
+
+const plainArgumentsOf = new WeakMap<MessageFormatElement[], ReadonlySet<string>>();
+
+/**
+ * The arguments a message shows as they are: `{name}`, but not a number,
+ * date, plural or select argument, whose value the message formats or
+ * matches against its closed set of cases.
+ */
+function plainArguments(message: MessageFormatElement[]): ReadonlySet<string> {
+  const known = plainArgumentsOf.get(message);
+  if (known) return known;
+  const plain = new Set<string>();
+  const formatted = new Set<string>();
+  const walk = (elements: MessageFormatElement[]) => {
+    for (const element of elements) {
+      if (element.type === TYPE.argument) plain.add(element.value);
+      else if (element.type === TYPE.number || element.type === TYPE.date || element.type === TYPE.time) formatted.add(element.value);
+      else if (element.type === TYPE.plural || element.type === TYPE.select) {
+        formatted.add(element.value);
+        for (const option of Object.values(element.options)) walk(option.value);
+      } else if (element.type === TYPE.tag) walk(element.children);
+    }
+  };
+  walk(message);
+  for (const name of formatted) plain.delete(name);
+  plainArgumentsOf.set(message, plain);
+  return plain;
+}
+
+/**
+ * Wraps each string argument a message shows as it is in a first strong
+ * isolate, so a name, a search or any text from outside the catalogue
+ * keeps its own direction and cannot reorder the sentence around it, even
+ * with a right-to-left override in it (§9). Elements and functions (rich
+ * values), numbers, dates and select values pass unchanged.
+ */
+function isolated<Values extends Record<string, unknown>>(intl: IntlShape, id: MessageId, values: Values | undefined): Values | undefined {
+  if (!values) return values;
+  const message = (intl.messages as Record<string, unknown>)[id];
+  if (!Array.isArray(message)) return values;
+  const plain = plainArguments(message as MessageFormatElement[]);
+  let result: Record<string, unknown> | undefined;
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value !== 'string' || !plain.has(name)) continue;
+    result ??= {...values};
+    result[name] = `${FSI}${value}${PDI}`;
+  }
+  return (result ?? values) as Values;
+}
+
+/** Formats a message as plain text, with its string arguments isolated. */
 export function formatText(intl: IntlShape, id: MessageId, values?: MessageValues): string {
-  return String((intl.formatMessage as FormatMessage)({id}, values));
+  return String((intl.formatMessage as FormatMessage)({id}, isolated(intl, id, values)));
 }
 
 /** Formats a message with React values or tag placeholders the shell maps to its own components (§9). */
 export function formatRich(intl: IntlShape, id: MessageId, values: RichValues): React.ReactNode {
-  const result = (intl.formatMessage as FormatMessage)({id}, values);
+  const result = (intl.formatMessage as FormatMessage)({id}, isolated(intl, id, values));
   return Array.isArray(result) ? React.createElement(React.Fragment, null, ...result) : result;
 }
 
