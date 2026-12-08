@@ -25,9 +25,13 @@ export function useAppText() {
   };
 }
 
-/** The app whose default the footer offers: the one in focus, else the current app unless it is already the default, else the first other. */
+/**
+ * The app whose default the footer offers: the one in focus, or the current
+ * one, unless that is already the default; then the first other app.
+ */
 function defaultTarget(apps: readonly ShellApp[], current: ShellApp, memberDefault: string | undefined, focused: string | undefined): ShellApp | undefined {
-  return apps.find(app => app.id === focused) ?? (current.id !== memberDefault ? current : apps.find(app => app.id !== current.id));
+  const candidate = apps.find(app => app.id === focused) ?? current;
+  return candidate.id !== memberDefault ? candidate : apps.find(app => app.id !== memberDefault);
 }
 
 function AppRow({app, current, memberDefault, deviceChoice, role, onChoose, onFocus, tabIndex}: {app: ShellApp; current: boolean; memberDefault?: string; deviceChoice?: string; role?: 'menuitemradio'; onChoose: () => void; onFocus?: () => void; tabIndex?: number}) {

@@ -163,7 +163,11 @@
 .app-switcher__app-text { min-width: 0; display: grid; gap: .1rem; }
 .app-switcher__app-text strong { overflow-wrap: anywhere; }
 .app-switcher__app-text span { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
-.app-switcher__tags { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--space-1); }
+.app-switcher__tags { max-width: 12rem; display: flex; flex-wrap: wrap; justify-content: end; gap: var(--space-1); }
+.app-switcher__tags:empty { display: none; }
+/* In the drawer the tags go under the app's name, so the name keeps its width. */
+.drawer-apps .app-switcher__app { grid-template-columns: auto minmax(0, 1fr); }
+.drawer-apps .app-switcher__tags { grid-column: 2; max-width: none; justify-content: start; }
 .app-switcher__tag { padding: .1rem var(--space-2); color: var(--text-secondary); border: 1px solid var(--border-subtle); border-radius: 999px; font-size: var(--text-xs); white-space: nowrap; }
 .app-switcher__defaults { display: grid; justify-items: start; gap: var(--space-1); margin-top: var(--space-2); padding: var(--space-3) var(--space-2) var(--space-1); border-top: 1px solid var(--border-subtle); }
 .app-switcher__defaults button { min-height: 2rem; padding: 0; color: var(--text-link); border: 0; background: transparent; font: inherit; text-align: start; cursor: pointer; }
