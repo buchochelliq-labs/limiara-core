@@ -1018,7 +1018,12 @@ mod tests {
     #[test]
     fn migration_ids_are_compared_by_number() {
         assert_eq!(migration_number("0001_core.sql"), Some(1));
-        assert_eq!(migration_number(CORE_MIGRATION_SENTINEL), Some(59));
+        assert_eq!(
+            migration_number("0059_plugin_capability_grants.sql"),
+            Some(59)
+        );
+        // The newest core migration moves with every release; it must parse.
+        assert!(migration_number(CORE_MIGRATION_SENTINEL).is_some());
         assert_eq!(migration_number("10000_more.sql"), None);
         assert_eq!(migration_number("0001_Core.sql"), None);
         // 0100 is newer than 0059 by number, whatever the collation.
