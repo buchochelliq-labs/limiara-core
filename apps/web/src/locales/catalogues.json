@@ -29,6 +29,8 @@
     "device.browser.title",
     "device.delete.confirm",
     "device.delete.confirm_label",
+    "device.delete.confirm_label_unnamed",
+    "device.delete.confirm_unnamed",
     "device.local.delete_ellipsis",
     "device.local.delete_named",
     "device.sign_in.address",
@@ -40,18 +42,25 @@
     "device.signing_out.deleting",
     "device.signing_out.deleting_named",
     "device.signing_out.title",
+    "devices.denied",
+    "devices.denied.title",
     "devices.intro",
     "devices.revoke",
     "devices.revoke.confirm",
     "devices.revoke.confirm_label",
+    "devices.revoke.denied",
     "devices.revoke.done",
     "devices.revoke.named",
+    "drafts.settings.denied",
     "drafts.settings.permission",
+    "drafts.settings.permission.title",
     "errors.device.owner_check_declined",
     "errors.device.owner_check_unavailable",
     "shell.organisations.no_write",
     "shell.page.feature_unavailable",
     "shell.state.denied",
+    "shell.state.denied_help",
+    "shell.state.denied_title",
     "shell.user_menu.sign_out",
     "shell.user_menu.signing_out"
   ],
@@ -59,12 +68,14 @@
     "pt": {
       "reviewer": "independent agent review",
       "contentHash": "sha256-a3ea14bef9613bd1dc2caa76d72fadbc8de6edbaf175942504802f206ff579bf",
-      "criticalReviewer": "pending CODEOWNERS review with back-translation"
+      "criticalReviewer": "pending CODEOWNERS review with back-translation",
+      "criticalHash": "sha256-7217a50c076c58abdf5a02fd9344c7320a154c302dd4ce58362ae3c413e8ca16"
     },
     "pt-PT": {
       "reviewer": "independent agent review",
       "contentHash": "sha256-44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-      "criticalReviewer": "pending CODEOWNERS review with back-translation"
+      "criticalReviewer": "pending CODEOWNERS review with back-translation",
+      "criticalHash": "sha256-0cd21bdad776c90b0877f049c79c181c49bb3956d2aa6b041eefe04c52b0d841"
     }
   }
 }

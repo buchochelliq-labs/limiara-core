@@ -237,10 +237,11 @@ function DeviceBar(props: DeviceViewProps) {
 }
 
 /** Asks before a delete, which the device then confirms with its owner check. */
-function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string; busy?: boolean; onDelete: () => void; onKeep: () => void}) {
+function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string | null; busy?: boolean; onDelete: () => void; onKeep: () => void}) {
   const t = useT();
-  return <div className="device-bar__confirm" role="group" aria-label={t('device.delete.confirm_label', {name})}>
-    <span>{t.rich('device.delete.confirm', {name: quote(name)})}</span>
+  // A workspace without a name has its own sentence: a critical message never takes a translated fragment (ADR 0042 §8).
+  return <div className="device-bar__confirm" role="group" aria-label={name === null ? t('device.delete.confirm_label_unnamed') : t('device.delete.confirm_label', {name})}>
+    <span>{name === null ? t('device.delete.confirm_unnamed') : t.rich('device.delete.confirm', {name: quote(name)})}</span>
     <Button size="small" variant="danger" loading={busy} onClick={onDelete}>{t('common.delete')}</Button>
     <Button size="small" variant="secondary" onClick={onKeep}>{t('common.keep')}</Button>
   </div>;
@@ -263,7 +264,7 @@ function LocalBar(props: DeviceViewProps) {
     </Alert>}
     {localError && <p className="device-gate__error" role="alert">{localError}</p>}
     {id && confirmingDelete === id
-      ? <DeleteConfirmation name={status.workspace ?? t('device.delete.this_workspace')} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
+      ? <DeleteConfirmation name={status.workspace} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
       : <>
           <Button size="small" variant="secondary" onClick={onSignOut} disabled={waiting}>{t('common.close')}</Button>
           <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={waiting}>{t('device.features.title')}</Button>

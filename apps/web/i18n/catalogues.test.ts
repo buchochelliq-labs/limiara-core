@@ -1,3 +1,6 @@
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {
   type Catalogue,
@@ -5,17 +8,24 @@ import {
   checkCatalogues,
   compileMessages,
   contentHash,
+  criticalHash,
+  duplicateKeys,
   languageReviewed,
   merged,
+  readCatalogue,
   readCatalogues,
+  readCodeOwners,
   readManifest,
+  releaseProblems,
   reviewCovers,
 } from './catalogues';
 
 const manifest = readManifest();
 const catalogues = readCatalogues(manifest);
 
-/** A small manifest and catalogues to break on purpose. */
+const OWNERS = ['@n1ckyb'];
+
+/** A small manifest and catalogues to break on purpose, with pending reviews at the current hashes. */
 function fixture(pt: Catalogue, overrides: Catalogue = {}): {manifest: CatalogueManifest; catalogues: Record<string, Catalogue>} {
   const en: Catalogue = {
     'test.greeting': 'Hello, {name}',
@@ -23,17 +33,28 @@ function fixture(pt: Catalogue, overrides: Catalogue = {}): {manifest: Catalogue
     'test.part': '{part, select, morning {Good morning} other {Good evening}}',
     'test.link': 'Read <link>the guide</link>',
   };
-  const review = {reviewer: 'pending agent review', contentHash: contentHash(pt), criticalReviewer: 'pending'};
-  return {
-    manifest: {
-      source: 'en',
-      catalogues: {en: {parent: null}, pt: {parent: 'en'}, 'pt-PT': {parent: 'pt', overridesOnly: true}},
-      selectable: ['en', 'pt-PT'],
-      critical: ['test.greeting'],
-      reviews: {pt: review, 'pt-PT': {...review, contentHash: contentHash(overrides)}},
-    },
-    catalogues: {en, pt, 'pt-PT': overrides},
+  const manifest: CatalogueManifest = {
+    source: 'en',
+    catalogues: {en: {parent: null}, pt: {parent: 'en'}, 'pt-PT': {parent: 'pt', overridesOnly: true}},
+    selectable: ['en', 'pt-PT'],
+    critical: ['test.greeting', 'test.part'],
+    reviews: {},
   };
+  const catalogues = {en, pt, 'pt-PT': overrides};
+  for (const tag of ['pt', 'pt-PT']) {
+    manifest.reviews[tag] = {
+      reviewer: 'pending agent review', contentHash: contentHash(tag, manifest, catalogues),
+      criticalReviewer: 'pending CODEOWNERS review', criticalHash: criticalHash(tag, manifest, catalogues),
+    };
+  }
+  return {manifest, catalogues};
+}
+
+/** The fixture with both reviews done at the current hashes. */
+function reviewedFixture(pt: Catalogue, overrides: Catalogue = {}) {
+  const {manifest, catalogues} = fixture(pt, overrides);
+  for (const review of Object.values(manifest.reviews)) Object.assign(review, {reviewer: 'independent agent review', criticalReviewer: '@n1ckyb'});
+  return {manifest, catalogues};
 }
 
 const goodPortuguese: Catalogue = {
@@ -53,6 +74,12 @@ describe('the shipped catalogues (ADR 0042 §3, §8)', () => {
     expect(Object.keys(portugal).sort()).toEqual(Object.keys(catalogues.en ?? {}).sort());
   });
 
+  it('tag the permission-denied and confirmation messages critical', () => {
+    for (const id of ['drafts.settings.denied', 'devices.denied', 'devices.denied.title', 'devices.revoke.denied', 'shell.state.denied_title', 'shell.state.denied_help', 'drafts.settings.permission.title', 'device.delete.confirm', 'device.delete.confirm_unnamed']) {
+      expect(manifest.critical).toContain(id);
+    }
+  });
+
   it('list every critical message in English', () => {
     expect(manifest.critical.length).toBeGreaterThan(0);
     for (const id of manifest.critical) expect(catalogues.en).toHaveProperty([id]);
@@ -62,6 +89,7 @@ describe('the shipped catalogues (ADR 0042 §3, §8)', () => {
     for (const tag of ['pt', 'pt-PT']) {
       expect(manifest.reviews[tag]?.reviewer).toBeTruthy();
       expect(manifest.reviews[tag]?.contentHash).toMatch(/^sha256-[0-9a-f]{64}$/);
+      expect(manifest.reviews[tag]?.criticalHash).toMatch(/^sha256-[0-9a-f]{64}$/);
     }
   });
 });
@@ -69,23 +97,23 @@ describe('the shipped catalogues (ADR 0042 §3, §8)', () => {
 describe('the catalogue checks', () => {
   it('accept a complete, matching catalogue', () => {
     const {manifest: m, catalogues: c} = fixture(goodPortuguese);
-    expect(checkCatalogues(m, c)).toEqual([]);
+    expect(checkCatalogues(m, c, OWNERS)).toEqual([]);
   });
 
   it('fail on a missing id', () => {
     const {'test.link': _missing, ...rest} = goodPortuguese;
     const {manifest: m, catalogues: c} = fixture(rest);
-    expect(checkCatalogues(m, c)).toEqual(['pt: test.link is missing']);
+    expect(checkCatalogues(m, c, OWNERS)).toEqual(['pt: test.link is missing']);
   });
 
   it('fail on an id the source lacks, in full and override catalogues', () => {
     const {manifest: m, catalogues: c} = fixture({...goodPortuguese, 'test.extra': 'A mais'}, {'test.other': 'Outro'});
-    expect(checkCatalogues(m, c)).toEqual(['pt: test.extra is not in the source catalogue', 'pt-PT: test.other is not in the source catalogue']);
+    expect(checkCatalogues(m, c, OWNERS)).toEqual(['pt: test.extra is not in the source catalogue', 'pt-PT: test.other is not in the source catalogue']);
   });
 
   it('fail on a placeholder mismatch', () => {
     const {manifest: m, catalogues: c} = fixture({...goodPortuguese, 'test.greeting': 'Olá, {nome}'});
-    expect(checkCatalogues(m, c)).toEqual(['pt: test.greeting takes [{nome}] but the source takes [{name}]']);
+    expect(checkCatalogues(m, c, OWNERS)).toEqual(['pt: test.greeting takes [{nome}] but the source takes [{name}]']);
   });
 
   it('fail on a changed argument kind, select values or tag', () => {
@@ -95,7 +123,7 @@ describe('the catalogue checks', () => {
       'test.part': '{part, select, morning {Bom dia} evening {Boa noite} other {Olá}}',
       'test.link': 'Leia <a>o guia</a>',
     });
-    const problems = checkCatalogues(m, c);
+    const problems = checkCatalogues(m, c, OWNERS);
     expect(problems).toHaveLength(3);
     expect(problems.join('\n')).toMatch(/test\.count takes \[\{count\}\]/);
     expect(problems.join('\n')).toMatch(/test\.part takes/);
@@ -104,12 +132,12 @@ describe('the catalogue checks', () => {
 
   it('fail on a message that does not parse', () => {
     const {manifest: m, catalogues: c} = fixture({...goodPortuguese, 'test.greeting': 'Olá, {name'});
-    expect(checkCatalogues(m, c)[0]).toMatch(/^pt: test\.greeting does not parse as ICU MessageFormat/);
+    expect(checkCatalogues(m, c, OWNERS)[0]).toMatch(/^pt: test\.greeting does not parse as ICU MessageFormat/);
   });
 
   it('fail on a select or plural without other', () => {
     const {manifest: m, catalogues: c} = fixture({...goodPortuguese, 'test.part': '{part, select, morning {Bom dia}}'});
-    expect(checkCatalogues(m, c)[0]).toMatch(/test\.part does not parse/);
+    expect(checkCatalogues(m, c, OWNERS)[0]).toMatch(/test\.part does not parse/);
   });
 
   it('fail on text that is not NFC, or carries control, format, private-use or unassigned characters', () => {
@@ -124,31 +152,157 @@ describe('the catalogue checks', () => {
       [' Olá, {name}', /leading or trailing whitespace/],
     ] as const) {
       const {manifest: m, catalogues: c} = fixture({...goodPortuguese, 'test.greeting': text});
-      expect(checkCatalogues(m, c).join('\n')).toMatch(pattern);
+      expect(checkCatalogues(m, c, OWNERS).join('\n')).toMatch(pattern);
     }
+  });
+
+  it('fail on a message much longer than its source, more tightly when critical', () => {
+    const long = 'Olá, {name}' + ' e mais'.repeat(10);
+    const {manifest: m, catalogues: c} = fixture({...goodPortuguese, 'test.greeting': long, 'test.link': 'Leia <link>o guia</link>' + ' sim'.repeat(20)});
+    const problems = checkCatalogues(m, c, OWNERS);
+    expect(problems).toEqual([
+      `pt: test.greeting is ${long.length} characters, more than 2 times its source plus 10 (36)`,
+      expect.stringMatching(/^pt: test\.link is \d+ characters, more than 2\.5 times its source plus 10 \(77\)$/),
+    ]);
+  });
+
+  it('fail on a character outside the language\'s script', () => {
+    for (const [text, code] of [['Olá, {name} ✓', '2713'], ['Оlá, {name}', '041E'], ['Olá, {name} 😀', '1F600']] as const) {
+      const {manifest: m, catalogues: c} = fixture({...goodPortuguese, 'test.greeting': text});
+      expect(checkCatalogues(m, c, OWNERS)).toEqual([`pt: test.greeting uses U+${code}, outside the language's script allowlist`]);
+    }
+    const {manifest: m, catalogues: c} = fixture(goodPortuguese);
+    expect(checkCatalogues({...m, catalogues: {...m.catalogues, ja: {parent: 'en', overridesOnly: true}}, reviews: {...m.reviews, ja: m.reviews.pt!}}, {...c, ja: {}}, OWNERS))
+      .toEqual(['ja: no script allowlist for this language']);
+  });
+
+  it('fail on a critical id listed twice', () => {
+    const {manifest: m, catalogues: c} = fixture(goodPortuguese);
+    expect(checkCatalogues({...m, critical: ['test.greeting', 'test.greeting']}, c, OWNERS)).toEqual(['critical: an id is listed twice']);
   });
 
   it('fail on a critical id the source lacks', () => {
     const {manifest: m, catalogues: c} = fixture(goodPortuguese);
-    expect(checkCatalogues({...m, critical: ['test.gone']}, c)).toEqual(['critical: test.gone is not in the source catalogue']);
+    expect(checkCatalogues({...m, critical: ['test.gone']}, c, OWNERS)).toEqual(['critical: test.gone is not in the source catalogue']);
   });
 });
 
 describe('reviews (ADR 0042 §8)', () => {
-  it('cover a catalogue only when reviewed at its current hash', () => {
+  it('cover a catalogue only when both reviewers reviewed it at its current hashes', () => {
     const {manifest: m, catalogues: c} = fixture(goodPortuguese);
-    expect(reviewCovers('pt', m, c)).toBe(false);
-    const reviewed = {...m, reviews: {...m.reviews, pt: {...m.reviews.pt!, reviewer: 'independent review agent'}, 'pt-PT': {...m.reviews['pt-PT']!, reviewer: 'independent review agent'}}};
-    expect(reviewCovers('pt', reviewed, c)).toBe(true);
-    expect(languageReviewed('pt-PT', reviewed, c)).toBe(true);
-    const changed = {...c, pt: {...goodPortuguese, 'test.greeting': 'Olá outra vez, {name}'}};
-    expect(reviewCovers('pt', reviewed, changed)).toBe(false);
-    expect(languageReviewed('pt-PT', reviewed, changed)).toBe(false);
+    expect(reviewCovers('pt', m, c, OWNERS)).toBe(false);
+    const reviewed = reviewedFixture(goodPortuguese);
+    expect(reviewCovers('pt', reviewed.manifest, reviewed.catalogues, OWNERS)).toBe(true);
+    expect(languageReviewed('pt-PT', reviewed.manifest, reviewed.catalogues, OWNERS)).toBe(true);
+    const changed = {...reviewed.catalogues, pt: {...goodPortuguese, 'test.link': 'Leia <link>o manual</link>'}};
+    expect(reviewCovers('pt', reviewed.manifest, changed, OWNERS)).toBe(false);
+    expect(languageReviewed('pt-PT', reviewed.manifest, changed, OWNERS)).toBe(false);
+  });
+
+  it('need a CODEOWNERS reviewer of the critical messages', () => {
+    const {manifest: m, catalogues: c} = reviewedFixture(goodPortuguese);
+    m.reviews.pt!.criticalReviewer = 'pending CODEOWNERS review';
+    expect(reviewCovers('pt', m, c, OWNERS)).toBe(false);
+    m.reviews.pt!.criticalReviewer = 'independent agent review';
+    expect(reviewCovers('pt', m, c, OWNERS)).toBe(false);
+    m.reviews.pt!.criticalReviewer = '@n1ckyb';
+    expect(reviewCovers('pt', m, c, OWNERS)).toBe(true);
+    expect(reviewCovers('pt', m, c, [])).toBe(false);
+  });
+
+  it('bind the critical review to the critical messages and the critical list', () => {
+    const {manifest: m, catalogues: c} = reviewedFixture(goodPortuguese);
+    const recorded = m.reviews.pt!.criticalHash;
+    expect(criticalHash('pt', {...m, critical: ['test.greeting']}, c)).not.toBe(recorded);
+    expect(reviewCovers('pt', {...m, critical: ['test.greeting']}, c, OWNERS)).toBe(false);
+    const content = m.reviews.pt!.contentHash;
+    // Reviewing the content again does not review the critical messages again.
+    const edited = {...c, pt: {...goodPortuguese, 'test.greeting': 'Olá de novo, {name}'}};
+    const rereviewed = {...m, reviews: {...m.reviews, pt: {...m.reviews.pt!, contentHash: contentHash('pt', m, edited)}}};
+    expect(rereviewed.reviews.pt.contentHash).not.toBe(content);
+    expect(reviewCovers('pt', rereviewed, edited, OWNERS)).toBe(false);
+  });
+
+  it('hash the English source with each translation', () => {
+    const {manifest: m, catalogues: c} = reviewedFixture(goodPortuguese);
+    const sourceChanged = {...c, en: {...c.en, 'test.link': 'Open <link>the guide</link>'}};
+    expect(contentHash('pt', m, sourceChanged)).not.toBe(m.reviews.pt!.contentHash);
+    expect(reviewCovers('pt', m, sourceChanged, OWNERS)).toBe(false);
+    const criticalSourceChanged = {...c, en: {...c.en, 'test.greeting': 'Hi, {name}'}};
+    expect(criticalHash('pt', m, criticalSourceChanged)).not.toBe(m.reviews.pt!.criticalHash);
+  });
+
+  it('hash a regional catalogue as it merges along its chain', () => {
+    const {manifest: m, catalogues: c} = reviewedFixture(goodPortuguese);
+    // pt-PT holds no overrides, but what it shows changes with pt.
+    const ptChanged = {...c, pt: {...goodPortuguese, 'test.link': 'Leia <link>o manual</link>'}};
+    expect(contentHash('pt-PT', m, ptChanged)).not.toBe(m.reviews['pt-PT']!.contentHash);
+    expect(reviewCovers('pt-PT', m, ptChanged, OWNERS)).toBe(false);
   });
 
   it('hash content, not key order', () => {
-    expect(contentHash({b: '2', a: '1'})).toBe(contentHash({a: '1', b: '2'}));
-    expect(contentHash({a: '1'})).not.toBe(contentHash({a: '2'}));
+    const {manifest: m, catalogues: c} = fixture(goodPortuguese);
+    const reordered = {...c, pt: Object.fromEntries(Object.entries(goodPortuguese).reverse())};
+    expect(contentHash('pt', m, reordered)).toBe(contentHash('pt', m, c));
+  });
+
+  it('accept only the independent agent review, a CODEOWNERS handle or a pending review', () => {
+    for (const reviewer of ['', 'TBD', 'none', 'someone', '@somebody-else']) {
+      const {manifest: m, catalogues: c} = fixture(goodPortuguese);
+      m.reviews.pt!.reviewer = reviewer;
+      expect(checkCatalogues(m, c, OWNERS).join('\n')).toMatch(/pt: the reviewer .* is not "independent agent review"/);
+      expect(reviewCovers('pt', m, c, OWNERS)).toBe(false);
+    }
+    for (const reviewer of ['independent agent review', '@n1ckyb', 'pending agent review']) {
+      const {manifest: m, catalogues: c} = fixture(goodPortuguese);
+      m.reviews.pt!.reviewer = reviewer;
+      expect(checkCatalogues(m, c, OWNERS)).toEqual([]);
+    }
+    for (const reviewer of ['', 'TBD', 'none', 'independent agent review']) {
+      const {manifest: m, catalogues: c} = fixture(goodPortuguese);
+      m.reviews.pt!.criticalReviewer = reviewer;
+      expect(checkCatalogues(m, c, OWNERS).join('\n')).toMatch(/pt: the critical reviewer .* is not a CODEOWNERS handle/);
+    }
+  });
+
+  it('read the catalogue owners from CODEOWNERS', () => {
+    expect(readCodeOwners()).toContain('@n1ckyb');
+    const dir = mkdtempSync(join(tmpdir(), 'codeowners-'));
+    try {
+      writeFileSync(join(dir, 'CODEOWNERS'), '# owners\n* @everyone\n/apps/web/src/locales/ @a @b # catalogues\n');
+      expect(readCodeOwners(join(dir, 'CODEOWNERS'))).toEqual(['@a', '@b']);
+      expect(readCodeOwners(join(dir, 'missing'))).toEqual([]);
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
+  it('let a release build offer only reviewed languages, and no pseudo-locale', () => {
+    const pending = fixture(goodPortuguese);
+    const offered = {development: false, languages: ['en', 'pt', 'pt-PT'], pseudoLocales: [], selectable: ['en', 'pt-PT']};
+    expect(releaseProblems(offered, pending.manifest, pending.catalogues, OWNERS)).toEqual([
+      'the build offers pt, which is not reviewed as built',
+      'the build offers pt-PT, which is not reviewed as built',
+    ]);
+    const reviewed = reviewedFixture(goodPortuguese);
+    expect(releaseProblems(offered, reviewed.manifest, reviewed.catalogues, OWNERS)).toEqual([]);
+    expect(releaseProblems({...offered, development: true, pseudoLocales: ['en-XA']}, reviewed.manifest, reviewed.catalogues, OWNERS))
+      .toEqual(['the catalogues were built for development', 'the build offers the pseudo-locale en-XA']);
+  });
+});
+
+describe('catalogue files', () => {
+  it('refuse repeated keys', () => {
+    expect(duplicateKeys('{"a": "1", "b": {"a": "2"}, "c": ["a", "a"]}')).toEqual([]);
+    expect(duplicateKeys('{"a": "1", "b": "2", "a": "3"}')).toEqual(['a']);
+    expect(duplicateKeys('{"x": {"k": "1", "k\\u0022": "2", "k": "3"}}')).toEqual(['k']);
+    const dir = mkdtempSync(join(tmpdir(), 'catalogue-'));
+    try {
+      writeFileSync(join(dir, 'pt.json'), '{\n  "test.greeting": "Olá, {name}",\n  "test.greeting": "Adeus, {name}"\n}\n');
+      expect(() => readCatalogue('pt', dir)).toThrow(/repeats "test\.greeting"/);
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
   });
 });
 

@@ -26,12 +26,18 @@ export type CatalogueEntry = {
 };
 
 export type ReviewRecord = {
-  /** Who reviewed the catalogue, an agent or a person. */
+  /**
+   * Who reviewed the catalogue: `independent agent review`, or a handle
+   * that `.github/CODEOWNERS` names for the catalogues. A value starting
+   * with `pending` records a review still to come.
+   */
   reviewer: string;
-  /** The hash of the catalogue file the reviewer reviewed (`contentHash`). */
+  /** The hash of what the reviewer reviewed (`contentHash`): every message with its English source. */
   contentHash: string;
-  /** The second reviewer of critical messages, from CODEOWNERS (§8). */
+  /** The second reviewer of the critical messages (§8): a CODEOWNERS handle, or `pending …`. */
   criticalReviewer: string;
+  /** The hash of what the critical reviewer reviewed (`criticalHash`): the critical list, and each critical message with its source. */
+  criticalHash: string;
 };
 
 export type CatalogueManifest = {
@@ -51,12 +57,50 @@ export type PseudoLocale = keyof typeof PSEUDO_LOCALES;
 /** A review that has not happened yet; such a catalogue is not offered in release builds. */
 export const PENDING_REVIEW = /^pending\b/i;
 
+/**
+ * The keys an object in a JSON text repeats. `JSON.parse` keeps the last
+ * of them silently, so a second copy of a message could hide the reviewed
+ * one; the catalogues refuse them instead.
+ */
+export function duplicateKeys(text: string): string[] {
+  const found: string[] = [];
+  const objects: (Set<string> | null)[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (character === '"') {
+      let end = index + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      let next = end + 1;
+      while (/\s/.test(text[next] ?? '')) next += 1;
+      const object = objects[objects.length - 1];
+      if (text[next] === ':' && object) {
+        const key = JSON.parse(text.slice(index, end + 1)) as string;
+        if (object.has(key)) found.push(key);
+        object.add(key);
+      }
+      index = end;
+    } else if (character === '{') objects.push(new Set());
+    else if (character === '[') objects.push(null);
+    else if (character === '}' || character === ']') objects.pop();
+  }
+  return found;
+}
+
+/** Reads a JSON file, refusing repeated keys. */
+export function readJson(path: string): unknown {
+  const text = readFileSync(path, 'utf8');
+  const value: unknown = JSON.parse(text);
+  const repeated = duplicateKeys(text);
+  if (repeated.length) throw new Error(`${path} repeats ${repeated.map(key => JSON.stringify(key)).join(', ')}`);
+  return value;
+}
+
 export function readManifest(dir = LOCALES_DIR): CatalogueManifest {
-  return JSON.parse(readFileSync(join(dir, 'catalogues.json'), 'utf8')) as CatalogueManifest;
+  return readJson(join(dir, 'catalogues.json')) as CatalogueManifest;
 }
 
 export function readCatalogue(tag: string, dir = LOCALES_DIR): Catalogue {
-  const value: unknown = JSON.parse(readFileSync(join(dir, `${tag}.json`), 'utf8'));
+  const value: unknown = readJson(join(dir, `${tag}.json`));
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${tag}.json is not an object of messages`);
   for (const [id, message] of Object.entries(value)) {
     if (typeof message !== 'string') throw new Error(`${tag}.json: ${id} is not a string`);
@@ -96,30 +140,108 @@ export function merged(tag: string, manifest: CatalogueManifest, catalogues: Rec
   return {...catalogues[manifest.source], ...mergedWithoutSource(tag, manifest, catalogues)};
 }
 
-function canonical(catalogue: Catalogue): string {
-  return JSON.stringify(Object.fromEntries(Object.keys(catalogue).sort().map(id => [id, catalogue[id]])));
+// ---------------------------------------------------------------------------
+// Reviews (ADR 0042 §8).
+
+/** Accepted as a catalogue's reviewer besides a CODEOWNERS handle: the independent agent reviewer of §8. */
+export const INDEPENDENT_AGENT_REVIEW = 'independent agent review';
+
+/** Where the repository's CODEOWNERS file is, and the path in it that owns the catalogues. */
+export const CODEOWNERS_PATH = fileURLToPath(new URL('../../../.github/CODEOWNERS', import.meta.url));
+const CATALOGUES_PATH = 'apps/web/src/locales/';
+
+/** The handles CODEOWNERS names for the catalogues; none when the file or the line is missing. */
+export function readCodeOwners(path = CODEOWNERS_PATH): string[] {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return [];
+  }
+  const owners: string[] = [];
+  for (const line of text.split('\n')) {
+    const [pattern, ...handles] = line.replace(/#.*/, '').trim().split(/\s+/);
+    if (pattern && pattern.replace(/^\//, '') === CATALOGUES_PATH) owners.push(...handles.filter(handle => /^@[\w.-]+(\/[\w.-]+)?$/.test(handle)));
+  }
+  return owners;
 }
 
-/** The content hash a review is bound to: SHA-256 over the catalogue's ids and messages, ids sorted. */
-export function contentHash(catalogue: Catalogue): string {
-  return `sha256-${createHash('sha256').update(canonical(catalogue), 'utf8').digest('hex')}`;
+/** Whether a review record names an accepted reviewer: the independent agent review, or a catalogue owner. */
+export function reviewerAccepted(reviewer: string, owners: readonly string[]): boolean {
+  return reviewer === INDEPENDENT_AGENT_REVIEW || owners.includes(reviewer);
+}
+
+/** The critical reviewer must be a catalogue owner from CODEOWNERS (§8). */
+export function criticalReviewerAccepted(reviewer: string, owners: readonly string[]): boolean {
+  return owners.includes(reviewer);
 }
 
 /**
- * Whether a catalogue's review covers its content as built: reviewed by
- * someone (not pending), and the recorded hash matches. A language is
- * offered in release builds only when every catalogue on its chain is.
+ * Each message a language shows, with its English source: `[id, source,
+ * shown]` for every source id, ids sorted. A regional catalogue shows its
+ * merged result (`pt-PT` over `pt` over `en`), so a change to the source
+ * or to any catalogue on the chain changes what was reviewed.
  */
-export function reviewCovers(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>): boolean {
-  if (tag === manifest.source) return true;
-  const review = manifest.reviews[tag];
-  const catalogue = catalogues[tag];
-  if (!review || !catalogue) return false;
-  return !PENDING_REVIEW.test(review.reviewer) && review.contentHash === contentHash(catalogue);
+export function reviewedPairs(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, ids?: readonly string[]): [string, string, string][] {
+  const source = catalogues[manifest.source] ?? {};
+  const shown = merged(tag, manifest, catalogues);
+  const wanted = ids ? new Set(ids) : null;
+  return Object.keys(source).filter(id => !wanted || wanted.has(id)).sort().map(id => [id, source[id] ?? '', shown[id] ?? '']);
 }
 
-export function languageReviewed(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>): boolean {
-  return chainOf(tag, manifest).every(item => reviewCovers(item, manifest, catalogues));
+function hashOf(value: unknown): string {
+  return `sha256-${createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex')}`;
+}
+
+/** The content hash a review is bound to: SHA-256 over `reviewedPairs`, as JSON. */
+export function contentHash(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>): string {
+  return hashOf({language: tag, messages: reviewedPairs(tag, manifest, catalogues)});
+}
+
+/**
+ * The hash a critical review is bound to: the critical list itself, so
+ * removing an id from it is a change, and each critical message with its
+ * source.
+ */
+export function criticalHash(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>): string {
+  const critical = [...new Set(manifest.critical)].sort();
+  return hashOf({language: tag, critical, messages: reviewedPairs(tag, manifest, catalogues, critical)});
+}
+
+/**
+ * Whether a catalogue's review covers it as built: an accepted reviewer at
+ * the current content hash, and a CODEOWNERS reviewer of its critical
+ * messages at the current critical hash. A language is offered in release
+ * builds only when every catalogue on its chain is covered.
+ */
+export function reviewCovers(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): boolean {
+  if (tag === manifest.source) return true;
+  const review = manifest.reviews[tag];
+  if (!review || !catalogues[tag]) return false;
+  return reviewerAccepted(review.reviewer, owners)
+    && review.contentHash === contentHash(tag, manifest, catalogues)
+    && criticalReviewerAccepted(review.criticalReviewer, owners)
+    && review.criticalHash === criticalHash(tag, manifest, catalogues);
+}
+
+export function languageReviewed(tag: string, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): boolean {
+  return chainOf(tag, manifest).every(item => reviewCovers(item, manifest, catalogues, owners));
+}
+
+/** What a build offers, as the catalogue plugin records it in `i18n-offered.json`. */
+export type OfferedLanguages = {development: boolean; languages: string[]; pseudoLocales: string[]; selectable: string[]};
+
+/** Why a release build may not ship with what it offers: a development build, a pseudo-locale, or a language not reviewed as built. */
+export function releaseProblems(offered: OfferedLanguages, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): string[] {
+  const problems: string[] = [];
+  if (offered.development) problems.push('the catalogues were built for development');
+  for (const tag of offered.pseudoLocales) problems.push(`the build offers the pseudo-locale ${tag}`);
+  for (const tag of new Set([...offered.languages, ...offered.selectable])) {
+    if (tag in PSEUDO_LOCALES) problems.push(`the build offers the pseudo-locale ${tag}`);
+    else if (!manifest.catalogues[tag]) problems.push(`the build offers ${tag}, which is not a catalogue`);
+    else if (!languageReviewed(tag, manifest, catalogues, owners)) problems.push(`the build offers ${tag}, which is not reviewed as built`);
+  }
+  return problems;
 }
 
 // ---------------------------------------------------------------------------
@@ -176,6 +298,38 @@ export function parseMessage(message: string): MessageFormatElement[] {
   return parse(message, {requiresOtherClause: true});
 }
 
+const SHA256 = /^sha256-[0-9a-f]{64}$/;
+
+/**
+ * The characters a language's messages may use (§4 "Text"): its script,
+ * digits, spaces and common punctuation, including ICU's syntax. Anything
+ * else, such as a look-alike letter from another script, fails the check.
+ * Pseudo-locales are made at build time and are not checked.
+ */
+const LATIN = /^[\p{Script=Latin}0-9 \u00A0\u202F.,;:!?…'’‘"“”«»()[\]{}<>/\\\-–—·•#%&*+=@_|~^$€£→←⌘]*$/u;
+export const SCRIPT_ALLOWLIST: Record<string, RegExp> = {en: LATIN, pt: LATIN};
+
+function scriptOf(tag: string): RegExp | undefined {
+  const language = tag.split('-')[0] ?? tag;
+  return Object.prototype.hasOwnProperty.call(SCRIPT_ALLOWLIST, language) ? SCRIPT_ALLOWLIST[language] : undefined;
+}
+
+function scriptProblems(tag: string, id: string, message: string, script: RegExp): string[] {
+  if (script.test(message)) return [];
+  const outside = [...message].find(character => !script.test(character)) ?? '';
+  return [`${tag}: ${id} uses U+${outside.codePointAt(0)?.toString(16).toUpperCase().padStart(4, '0')}, outside the language's script allowlist`];
+}
+
+/** How much longer than its source a message may be: generous, and tighter for critical messages. */
+export const LENGTH_CAP = {ratio: 2.5, slack: 10, criticalRatio: 2, criticalSlack: 10} as const;
+
+function lengthProblems(tag: string, id: string, message: string, source: string, critical: boolean): string[] {
+  const ratio = critical ? LENGTH_CAP.criticalRatio : LENGTH_CAP.ratio;
+  const slack = critical ? LENGTH_CAP.criticalSlack : LENGTH_CAP.slack;
+  const limit = Math.floor(source.length * ratio + slack);
+  return message.length > limit ? [`${tag}: ${id} is ${message.length} characters, more than ${ratio} times its source plus ${slack} (${limit})`] : [];
+}
+
 /**
  * Every check CI runs on the catalogues:
  * - each full catalogue has exactly the source's ids, and an overrides-only
@@ -183,17 +337,24 @@ export function parseMessage(message: string): MessageFormatElement[] {
  * - every message parses as ICU MessageFormat, with the same arguments,
  *   tags and select values as the source;
  * - every message is NFC text without Cc, Cf, Co or Cn characters;
- * - every critical id exists, and every non-source catalogue has a review
- *   record with a well-formed hash.
+ * - every message keeps to its language's script allowlist, and is at most
+ *   `LENGTH_CAP` longer than its source;
+ * - every critical id exists once, and every non-source catalogue has a
+ *   review record with accepted (or pending) reviewers and well-formed
+ *   hashes.
  */
-export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<string, Catalogue>): string[] {
+export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): string[] {
   const problems: string[] = [];
   const source = catalogues[manifest.source];
   if (!source) return [`the source catalogue ${manifest.source} is missing`];
+  const critical = new Set(manifest.critical);
+  const sourceScript = scriptOf(manifest.source);
+  if (!sourceScript) problems.push(`${manifest.source}: no script allowlist for this language`);
   const sourceSignatures = new Map<string, string>();
   for (const [id, message] of Object.entries(source)) {
     if (!/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/.test(id)) problems.push(`${manifest.source}: ${id} is not a stable, namespaced id (lower-case words joined by dots)`);
     problems.push(...textProblems(manifest.source, id, message));
+    if (sourceScript) problems.push(...scriptProblems(manifest.source, id, message, sourceScript));
     try {
       sourceSignatures.set(id, signature(parseMessage(message)).join(' '));
     } catch (error) {
@@ -206,8 +367,13 @@ export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<
     if (!catalogue) { problems.push(`${tag}: the catalogue file is missing`); continue; }
     for (const id of Object.keys(catalogue)) if (!(id in source)) problems.push(`${tag}: ${id} is not in the source catalogue`);
     if (!entry.overridesOnly) for (const id of Object.keys(source)) if (!(id in catalogue)) problems.push(`${tag}: ${id} is missing`);
+    const script = scriptOf(tag);
+    if (!script) problems.push(`${tag}: no script allowlist for this language`);
     for (const [id, message] of Object.entries(catalogue)) {
       problems.push(...textProblems(tag, id, message));
+      if (script) problems.push(...scriptProblems(tag, id, message, script));
+      const original = source[id];
+      if (original !== undefined) problems.push(...lengthProblems(tag, id, message, original, critical.has(id)));
       let translated: string;
       try {
         translated = signature(parseMessage(message)).join(' ');
@@ -221,11 +387,18 @@ export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<
     const review = manifest.reviews[tag];
     if (!review) problems.push(`${tag}: no review record`);
     else {
-      if (!review.reviewer.trim()) problems.push(`${tag}: the review record names no reviewer`);
-      if (!/^sha256-[0-9a-f]{64}$/.test(review.contentHash)) problems.push(`${tag}: the review record's content hash is not a SHA-256 hash`);
+      if (typeof review.reviewer !== 'string' || !(PENDING_REVIEW.test(review.reviewer) || reviewerAccepted(review.reviewer, owners))) {
+        problems.push(`${tag}: the reviewer ${JSON.stringify(review.reviewer)} is not "${INDEPENDENT_AGENT_REVIEW}", a CODEOWNERS handle for the catalogues, or pending`);
+      }
+      if (typeof review.criticalReviewer !== 'string' || !(PENDING_REVIEW.test(review.criticalReviewer) || criticalReviewerAccepted(review.criticalReviewer, owners))) {
+        problems.push(`${tag}: the critical reviewer ${JSON.stringify(review.criticalReviewer)} is not a CODEOWNERS handle for the catalogues, or pending`);
+      }
+      if (!SHA256.test(review.contentHash)) problems.push(`${tag}: the review record's content hash is not a SHA-256 hash`);
+      if (!SHA256.test(review.criticalHash)) problems.push(`${tag}: the review record's critical hash is not a SHA-256 hash`);
     }
   }
   for (const id of manifest.critical) if (!(id in source)) problems.push(`critical: ${id} is not in the source catalogue`);
+  if (new Set(manifest.critical).size !== manifest.critical.length) problems.push('critical: an id is listed twice');
   for (const tag of manifest.selectable) if (!manifest.catalogues[tag]) problems.push(`selectable: ${tag} is not a catalogue`);
   return problems;
 }

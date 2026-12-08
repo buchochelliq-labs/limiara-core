@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run --passWithNoTests",
     "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
-    "i18n:hashes": "node scripts/catalogue-hashes.mjs"
+    "i18n:hashes": "node --disable-warning=ExperimentalWarning scripts/catalogue-hashes.mjs"
   },
   "dependencies": {
     "@phosphor-icons/react": "2.1.10",

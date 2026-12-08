@@ -127,6 +127,10 @@ describe('device sign-in', () => {
     expect(confirming).toContain('Delete “<bdi>Notebook</bdi>” and everything in it');
     expect(confirming).toContain('cannot be undone, and there is no backup');
     expect(confirming).toContain('Face ID, Touch ID or its passcode');
+    const unnamed = render({...localOpen, workspace: null}, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}, confirmingDelete: 'l1'});
+    expect(unnamed).toContain('aria-label="Confirm deleting this workspace"');
+    expect(unnamed).toContain('Delete this workspace and everything in it from this device?');
+    expect(unnamed).not.toContain('“');
     const noCheck = render(localOpen, {locals: {workspaces: [notebook], canDelete: false, canExport: false, unavailable: null}});
     expect(noCheck).not.toContain('Delete this workspace…');
     expect(noCheck).toContain('Deleting needs this device');

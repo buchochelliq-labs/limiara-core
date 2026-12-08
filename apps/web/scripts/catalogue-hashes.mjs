@@ -1,16 +1,19 @@
-// Prints each catalogue's content hash, the value a review records
-// (ADR 0042 §8). A reviewer copies the hash of the content they reviewed
-// into catalogues.json; CI compares it with the catalogue as built.
-import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';
+// Prints each catalogue's content hash and critical hash, the values a
+// review records (ADR 0042 §8), from the canonical form in
+// i18n/catalogues.ts: every message with its English source, merged along
+// the catalogue's fallback chain. A reviewer copies the hashes of what
+// they reviewed into catalogues.json; the build compares them with the
+// catalogues as built.
+import {contentHash, criticalHash, readCatalogues, readManifest} from '../i18n/catalogues.ts';
 
-const dir = fileURLToPath(new URL('../src/locales/', import.meta.url));
-const manifest = JSON.parse(readFileSync(`${dir}catalogues.json`, 'utf8'));
+const manifest = readManifest();
+const catalogues = readCatalogues(manifest);
+const compare = (hash, recorded) => recorded === undefined ? '' : recorded === hash ? ' (matches the review record)' : ' (differs from the review record)';
 for (const tag of Object.keys(manifest.catalogues)) {
-  const catalogue = JSON.parse(readFileSync(`${dir}${tag}.json`, 'utf8'));
-  const canonical = JSON.stringify(Object.fromEntries(Object.keys(catalogue).sort().map(id => [id, catalogue[id]])));
-  const hash = `sha256-${createHash('sha256').update(canonical, 'utf8').digest('hex')}`;
-  const recorded = manifest.reviews[tag]?.contentHash;
-  console.log(`${tag}\t${hash}${recorded === undefined ? '' : recorded === hash ? '\t(matches the review record)' : '\t(differs from the review record)'}`);
+  if (tag === manifest.source) continue;
+  const review = manifest.reviews[tag];
+  const content = contentHash(tag, manifest, catalogues);
+  const critical = criticalHash(tag, manifest, catalogues);
+  console.log(`${tag}\tcontentHash\t${content}${compare(content, review?.contentHash)}`);
+  console.log(`${tag}\tcriticalHash\t${critical}${compare(critical, review?.criticalHash)}`);
 }
