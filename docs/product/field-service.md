@@ -1,0 +1,143 @@
+# Using Field Service
+
+**Status:** experimental. Design: [ADR 0041](../adr/0041-field-service.md), slice 6.
+Plugin: `platform.fieldservice`, in `plugins/field-service`.
+
+Field Service runs the work a business does at its clients' sites: what
+clients ask for, the jobs agreed with them, the visits made to do the work
+and the steps to tick off on each visit. The plugin ships four objects:
+**Requests**, **Jobs**, **Visits** and **Checklist items**. Requests, jobs
+and visits each have a path: the record page shows their status as steps,
+and the list can be shown as a board with one column per step. Visits can
+also be shown on the calendar, by their scheduled start.
+
+## Turning it on
+
+A workspace administrator enables the plugin
+(`POST /api/v1/workspaces/{workspace}/plugins/platform.fieldservice/enable`).
+Requests, Jobs and Visits then appear in navigation for anyone who may read
+them; checklist items are reached from their visit. Like any new object, no
+role has access until an administrator grants it in the object's
+permissions. In a local workspace on a phone, turn on **Field Service** in
+the workspace's features.
+
+Disabling the plugin hides its records and reports everywhere. Nothing is
+deleted. Enabling it again brings everything back unchanged.
+
+## Requests
+
+A request is what a client asks for, before it becomes a job. Everyone who
+may read requests sees them all.
+
+| Field | What it holds |
+| --- | --- |
+| Title | What is asked for. Required. |
+| Status | The request's path: New (the default), Assessing, then Converted or Declined, which close it. |
+| Client name, Client phone | Who asked, and how to reach them. |
+| Description | The details, as long text. |
+| Address | Where the work is asked for. |
+| Preferred dates | When the client would like the work done, as text. |
+| Source | Phone, Email, Web form, Referral or Other. |
+| Converted at | When the request was marked Converted. |
+| Converted job | The job the request became. |
+
+## Jobs
+
+A job is the work agreed with a client, done over one or more visits.
+Everyone who may read jobs sees them all.
+
+| Field | What it holds |
+| --- | --- |
+| Title | What the work is. Required. |
+| Status | The job's path: Unscheduled (the default), Scheduled, In progress, then Done or Cancelled. |
+| Client name, Client phone | Who the work is for. |
+| Site address | Where the work is done. |
+| Description | The work, as long text. |
+| Instructions | What the technician needs to know on a visit. |
+| Completed at | When the job was marked Done. |
+
+A job that has visits cannot be deleted until its visits are.
+
+## Visits
+
+A visit is one trip to the client for a job. Its **owner is the member
+assigned to it**: visits are private, so a technician sees the visits they
+own, and those are the visits that reach their phone. Assigning a visit to
+someone else is an owner change, recorded and audited. A role that may view
+all visits, such as the office's, sees every one.
+
+| Field | What it holds |
+| --- | --- |
+| Title | What the visit is for. Required. |
+| Job | The job the visit is for. Required. |
+| Scheduled start | When the visit starts. Required; the calendar places visits by it. |
+| Scheduled end | When the visit should end. |
+| Status | The visit's path: Scheduled (the default), On the way, In progress, then Done or Cancelled. |
+| Address | Where the visit takes place. |
+| Started at, Finished at | When the work began and ended. |
+| Completion notes | What was done, as long text. |
+
+## Checklist items
+
+A checklist item is a step to do on a visit: its label, the visit, a
+position to order the steps, whether it is done and a note. Checklist
+items are private like visits: a technician sees the items they own.
+
+## Times noted for you
+
+The plugin adds four automations when it creates its objects. Each sets a
+time to now the first time a record reaches a status, unless the record
+already has one, so a time a member gives stands:
+
+| Automation | Sets |
+| --- | --- |
+| `converted_at_on_convert` | A request's Converted at, when it is marked Converted. |
+| `completed_at_on_done` | A job's Completed at, when it is marked Done. |
+| `started_at_on_start` | A visit's Started at, when it is marked In progress. |
+| `finished_at_on_done` | A visit's Finished at, when it is marked Done. |
+
+They are ordinary automations: administrators find them in each object's
+automations and may change, turn off or delete them. Upgrading the plugin
+never adds them back or changes them.
+
+## Personal data
+
+Client names, phone numbers and every address are classified as personal
+data, each with its purpose ([ADR 0038](../adr/0038-personal-data-protection.md)).
+
+## Reports
+
+Enabling Field Service adds four reports to the workspace's **Reports**,
+marked **Plugin** and shared with everyone:
+
+| Report | Shows |
+| --- | --- |
+| Visits by status this week | How many visits scheduled to start this week are in each status, as a bar chart. |
+| Jobs done this month | How many jobs were completed this month. |
+| Requests by source | How many requests came from each source, as a pie chart. |
+| Unscheduled jobs | Jobs with no visit scheduled yet, oldest first. |
+
+Each report runs as whoever opens it, so it counts only the records they
+may see: a technician's Visits by status counts their own visits.
+
+## Not yet
+
+These parts of ADR 0041 §7 follow in later slices, as the engine learns to
+take them from a plugin:
+
+- links to Contacts' people and organisations, once Contacts moves onto the
+  object engine; until then requests and jobs keep the client's name and
+  phone;
+- converting a request into a job in one step;
+- the On my way, Start and Done quick actions on visits;
+- checks that a visit ends after it starts, and that Done needs every
+  required checklist item done (administrators can add the first as a
+  validation rule themselves);
+- counts of a job's visits and its next visit's start, and setting a job to
+  Scheduled when its first visit is made;
+- a visit's address filled from its job's site address;
+- checklist items that follow their visit's sharing;
+- the Service and Visits apps, Today cards, areas and the Office and
+  Technician role templates;
+- Portuguese labels;
+- signature and photos, once the file field exists.

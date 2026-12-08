@@ -6,7 +6,8 @@
 # The journey covers object and field definition, naming, key prefixes,
 # picklists, uniqueness, lookups, related-to fields, plugin-declared objects,
 # the Activities plugin and its Log a call action, the Activity timeline,
-# the Sales plugin's leads and opportunities on their paths,
+# the Sales plugin's leads and opportunities on their paths, the Field
+# Service plugin's jobs and visits,
 # record create/read/update with optimistic
 # versions, filters and search, the recycle bin, object permissions per role,
 # forced RLS on the engine tables, and evidence that names changes without
