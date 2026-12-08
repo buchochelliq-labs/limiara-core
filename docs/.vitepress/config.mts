@@ -165,7 +165,8 @@ export default {
             { text: "Object areas and administration", link: "/adr/0039-object-areas-and-administration" },
             { text: "Plugin capability grants", link: "/adr/0040-plugin-capability-grants" },
             { text: "Field service", link: "/adr/0041-field-service" },
-            { text: "Languages", link: "/adr/0042-languages" }
+            { text: "Languages", link: "/adr/0042-languages" },
+            { text: "Suggested label translations", link: "/adr/0043-suggested-label-translations" }
           ]
         }
       ],
