@@ -1,0 +1,69 @@
+import {describe, expect, it} from 'vitest';
+import {bestMatch, canonicalTag, directionOf, fallbackChain, formatLocaleFor, ownName, resolveLanguage} from './languages';
+
+const shipped = ['en', 'pt', 'pt-PT'];
+
+describe('which language (ADR 0042 §1)', () => {
+  it('takes the member’s choice first', () => {
+    expect(resolveLanguage({choice: 'pt-PT', preferred: ['en-GB'], workspaceDefault: 'en'}, shipped)).toBe('pt-PT');
+  });
+
+  it('then the browser’s languages, in order', () => {
+    expect(resolveLanguage({preferred: ['fr-FR', 'pt-PT', 'en'], workspaceDefault: 'en'}, shipped)).toBe('pt-PT');
+    expect(resolveLanguage({preferred: ['en-GB', 'pt-PT']}, shipped)).toBe('en');
+  });
+
+  it('then the workspace’s default, then English', () => {
+    expect(resolveLanguage({preferred: ['fr', 'de'], workspaceDefault: 'pt-PT'}, shipped)).toBe('pt-PT');
+    expect(resolveLanguage({preferred: ['fr', 'de']}, shipped)).toBe('en');
+    expect(resolveLanguage({}, shipped)).toBe('en');
+  });
+
+  it('falls back along CLDR’s parents: pt-PT, then pt, then the next candidate', () => {
+    expect(resolveLanguage({preferred: ['pt-PT']}, ['en', 'pt'])).toBe('pt');
+    expect(resolveLanguage({preferred: ['pt-PT']}, ['en'])).toBe('en');
+    expect(fallbackChain('pt-AO')).toEqual(['pt-AO', 'pt-PT', 'pt']);
+    expect(fallbackChain('en-GB')).toEqual(['en-GB', 'en-001', 'en']);
+    expect(bestMatch('pt-MZ', shipped)).toBe('pt-PT');
+    expect(bestMatch('pt-BR', shipped)).toBe('pt');
+  });
+
+  it('gives the first candidate that matches, never mixing', () => {
+    expect(resolveLanguage({preferred: ['fr', 'pt-BR', 'en']}, ['en', 'pt', 'pt-BR'])).toBe('pt-BR');
+    expect(resolveLanguage({preferred: ['fr', 'pt-BR', 'en']}, shipped)).toBe('pt');
+  });
+
+  it('ignores a choice that is not shipped, and malformed or oversized tags', () => {
+    expect(resolveLanguage({choice: 'fr', preferred: ['pt-PT']}, shipped)).toBe('pt-PT');
+    expect(resolveLanguage({choice: 'not a tag', preferred: ['x'.repeat(100), 'pt-PT']}, shipped)).toBe('pt-PT');
+    expect(canonicalTag('pt-pt-u-nu-arab-x-private')).toBe('pt-PT');
+    expect(canonicalTag('')).toBeNull();
+  });
+
+  it('reads at most ten preferred languages', () => {
+    expect(resolveLanguage({preferred: [...Array(10).fill('fr'), 'pt-PT']}, shipped)).toBe('en');
+  });
+});
+
+describe('formats and direction (ADR 0042 §7)', () => {
+  it('joins the language with the device’s region', () => {
+    expect(formatLocaleFor('en', ['en-PT'])).toBe('en-PT');
+    expect(formatLocaleFor('en', ['pt-PT', 'en'])).toBe('en-PT');
+    expect(formatLocaleFor('pt-PT', ['en'])).toBe('pt-PT');
+    expect(formatLocaleFor('pt', ['pt-BR'])).toBe('pt-BR');
+    expect(formatLocaleFor('en', [])).toBe('en');
+    expect(formatLocaleFor('en-XA', ['en-GB'], ['en-XA', 'ar-XB'])).toBe('en-GB');
+    expect(formatLocaleFor('ar-XB', ['en-GB'], ['en-XA', 'ar-XB'])).toBe('en-GB');
+  });
+
+  it('is right to left for right-to-left languages only', () => {
+    expect(directionOf('ar-XB')).toBe('rtl');
+    expect(directionOf('he')).toBe('rtl');
+    expect(directionOf('pt-PT')).toBe('ltr');
+  });
+
+  it('names each language in its own language', () => {
+    expect(ownName('en')).toBe('English');
+    expect(ownName('pt-PT')).toBe('Português (Portugal)');
+  });
+});

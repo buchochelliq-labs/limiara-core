@@ -16,6 +16,7 @@ import {
   type FieldZone,
 } from '../plugin-ui/extension-fields/model';
 import {formatRecordTimestamp, userReference, type UserReference} from '../plugin-ui/standard-fields/model';
+import {formatLocale} from '../i18n/format';
 
 export type PersonRecord = {
   id: string;
@@ -226,7 +227,7 @@ export function describeUpdated(updatedAt: string, now = Date.now()): string {
   if (days < 7) return `${days} days ago`;
   if (days < 14) return '1 week ago';
   if (days < 30) return `${Math.floor(days / 7)} weeks ago`;
-  return new Date(timestamp).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
+  return new Date(timestamp).toLocaleDateString(formatLocale(), {day: 'numeric', month: 'short', year: 'numeric'});
 }
 
 function text(value: unknown): string {

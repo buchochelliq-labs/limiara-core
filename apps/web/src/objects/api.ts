@@ -1,3 +1,4 @@
+import {formatLocale} from '../i18n/format';
 // Workspace objects (ADR 0015): objects and fields administrators define at
 // runtime and the records members keep in them. Served by the kernel object
 // engine, never by a feature plugin. Every value from the API is data and is
@@ -1270,15 +1271,15 @@ export function formatValue(field: ObjectField, value: unknown, related: Record<
   if (field.type === 'multi_picklist' && Array.isArray(value)) return value.map(item => field.options.find(option => option.value === item)?.label ?? String(item)).join(', ');
   if (field.type === 'text_list' && Array.isArray(value)) return value.map(String).join(', ');
   if (field.type === 'address') return addressText(value);
-  if (field.type === 'currency' && typeof value === 'number') return value.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  if (field.type === 'currency' && typeof value === 'number') return value.toLocaleString(formatLocale(), {minimumFractionDigits: 2, maximumFractionDigits: 2});
   if (field.type === 'percent' && typeof value === 'number') return `${value}%`;
   if (field.type === 'date' && typeof value === 'string') {
     const date = new Date(`${value}T00:00:00`);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'});
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(formatLocale(), {day: 'numeric', month: 'short', year: 'numeric'});
   }
   if (field.type === 'date_time' && typeof value === 'string') {
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(formatLocale(), {dateStyle: 'medium', timeStyle: 'short'});
   }
   return String(value);
 }

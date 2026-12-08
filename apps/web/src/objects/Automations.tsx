@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Alert, Badge, Button, Select, Skeleton, TextField} from '../components/ui';
 import {automationTriggers, isReference, type Assignment, type Automation, type AutomationJob, type AutomationRun, type AutomationAction, type AutomationTiming, type AutomationTrigger, type ObjectDescription, type ObjectsClient, type ObjectSummary, type ValidationIssue} from './api';
 import {Issues, issuesText} from './issues';
+import {formatLocale} from '../i18n/format';
 
 type Client = Pick<ObjectsClient, 'automations' | 'createAutomation' | 'updateAutomation' | 'deleteAutomation' | 'automationRuns' | 'automationJobs' | 'changeAutomationJob' | 'describe' | 'listObjects'>;
 type AutomationLoad = {status: 'loading'} | {status: 'ready'; automations: Automation[]} | {status: 'failed'};
@@ -149,7 +150,7 @@ export function AutomationRuns({client, object, name}: {client: Pick<ObjectsClie
       <caption className="sr-only">Runs of {name}</caption>
       <thead><tr><th scope="col">When</th><th scope="col">Record</th><th scope="col">On</th><th scope="col">Outcome</th><th scope="col">Records saved</th></tr></thead>
       <tbody>{load.runs.map(run => <tr key={run.id}>
-        <td><time dateTime={run.ranAt}>{new Date(run.ranAt).toLocaleString()}</time>{run.ranBy && <><br />{run.ranBy.name ?? 'A member'}</>}</td>
+        <td><time dateTime={run.ranAt}>{new Date(run.ranAt).toLocaleString(formatLocale())}</time>{run.ranBy && <><br />{run.ranBy.name ?? 'A member'}</>}</td>
         <td><code>{run.record}</code></td>
         <td>{runEvents[run.event]}</td>
         <td>{run.outcome === 'succeeded' ? <Badge>Succeeded</Badge> : <><Badge>Failed</Badge>{run.detail && <><br />{run.detail}</>}</>}</td>
@@ -196,7 +197,7 @@ export function AutomationJobs({client, object, name, onNotice}: {client: Pick<O
       <thead><tr><th scope="col">Record</th><th scope="col">Due</th><th scope="col">Status</th><th scope="col">Attempts</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
       <tbody>{load.jobs.map(job => <tr key={job.id}>
         <td><code>{job.record}</code></td>
-        <td><time dateTime={job.dueAt}>{new Date(job.dueAt).toLocaleString()}</time></td>
+        <td><time dateTime={job.dueAt}>{new Date(job.dueAt).toLocaleString(formatLocale())}</time></td>
         <td><Badge>{jobStatuses[job.status]}</Badge>{job.lastError && <><br />{job.lastError}</>}</td>
         <td>{job.attempts}</td>
         <td className="object-page__actions">

@@ -1,6 +1,7 @@
 import React, {useEffect, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Skeleton} from '../components/ui';
 import {DevicesApiError, type DeviceRecord, type DevicesClient} from './api';
+import {formatLocale, quote, useT, type MessageId} from '../i18n';
 import '../objects/objects.css';
 import '../device/device.css';
 
@@ -12,21 +13,22 @@ export type DevicesLoad =
   | {status: 'denied'}
   | {status: 'unavailable'};
 
-const platformNames: Record<string, string> = {ios: 'iPhone or iPad', android: 'Android', macos: 'Mac', windows: 'Windows', linux: 'Linux'};
+const platformNames: Record<string, MessageId> = {ios: 'devices.platform.ios', android: 'devices.platform.android', macos: 'devices.platform.macos', windows: 'devices.platform.windows', linux: 'devices.platform.linux'};
 
-function platformName(platform: string): string {
-  return platformNames[platform] ?? platform;
+function platformName(platform: string, t: ReturnType<typeof useT>): string {
+  const id = Object.prototype.hasOwnProperty.call(platformNames, platform) ? platformNames[platform] : undefined;
+  return id ? t(id) : platform;
 }
 
 function when(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(formatLocale(), {dateStyle: 'medium', timeStyle: 'short'});
 }
 
-function status(device: DeviceRecord): {label: string; variant: 'success' | 'neutral' | 'danger'} {
-  if (!device.revokedAt) return {label: 'Signed in', variant: 'success'};
-  if (device.revokedReason === 'signed_out') return {label: 'Signed out', variant: 'neutral'};
-  return {label: 'Revoked', variant: 'danger'};
+function status(device: DeviceRecord): {label: MessageId; variant: 'success' | 'neutral' | 'danger'} {
+  if (!device.revokedAt) return {label: 'devices.status.signed_in', variant: 'success'};
+  if (device.revokedReason === 'signed_out') return {label: 'devices.status.signed_out', variant: 'neutral'};
+  return {label: 'devices.status.revoked', variant: 'danger'};
 }
 
 /**
@@ -47,39 +49,40 @@ export function DevicesView({load, confirming, revoking, notice, address, headin
   onCancel: () => void;
   onRevoke: (device: DeviceRecord) => void;
 }) {
+  const t = useT();
   return <div className="content-canvas object-page">
     <header className="page-header"><div>
-      <p className="page-header__breadcrumb"><a href="/settings" onClick={event => { event.preventDefault(); onNavigate('/settings'); }}>Settings</a></p>
-      <h1 ref={headingRef} tabIndex={-1}>Devices</h1>
-      <p>Phones and computers signed in to this workspace with the Limiara app. Revoking one signs it out and erases its copy of the workspace the next time it connects.</p>
+      <p className="page-header__breadcrumb"><a href="/settings" onClick={event => { event.preventDefault(); onNavigate('/settings'); }}>{t('settings.title')}</a></p>
+      <h1 ref={headingRef} tabIndex={-1}>{t('settings.devices.title')}</h1>
+      <p>{t('devices.intro')}</p>
     </div></header>
     {address && <section className="devices-address" aria-labelledby="devices-address-title">
-      <h2 id="devices-address-title">Sign in on a phone or computer</h2>
-      <label htmlFor="devices-address">Enter this workspace address in the Limiara app</label>
+      <h2 id="devices-address-title">{t('devices.address.title')}</h2>
+      <label htmlFor="devices-address">{t('devices.address.label')}</label>
       <input id="devices-address" readOnly value={address} onFocus={event => event.currentTarget.select()} />
     </section>}
     <div className="sr-only" aria-live="polite">{notice}</div>
     {notice && <Alert variant="info" title={notice} />}
-    {load.status === 'loading' && <Skeleton label="Loading devices" lines={4} />}
-    {load.status === 'denied' && <Alert variant="warning" title="You cannot view these devices">Ask an administrator with Manage devices to review signed-in devices.</Alert>}
-    {load.status === 'unavailable' && <div className="object-page__state"><Alert variant="danger" title="Devices could not be loaded">Try again in a moment.</Alert><Button variant="secondary" onClick={onRetry}>Try again</Button></div>}
-    {load.status === 'ready' && load.devices.length === 0 && <EmptyState title="No devices yet" description="Devices appear here once someone signs in with the Limiara app." />}
+    {load.status === 'loading' && <Skeleton label={t('devices.loading')} lines={4} />}
+    {load.status === 'denied' && <Alert variant="warning" title={t('devices.denied.title')}>{t('devices.denied')}</Alert>}
+    {load.status === 'unavailable' && <div className="object-page__state"><Alert variant="danger" title={t('devices.unavailable.title')}>{t('common.try_again_soon')}</Alert><Button variant="secondary" onClick={onRetry}>{t('common.try_again')}</Button></div>}
+    {load.status === 'ready' && load.devices.length === 0 && <EmptyState title={t('devices.empty.title')} description={t('devices.empty')} />}
     {load.status === 'ready' && load.devices.length > 0 && <div className="object-table-wrap"><table className="object-table">
-      <caption className="sr-only">Devices signed in to this workspace</caption>
-      <thead><tr><th scope="col">Device</th><th scope="col">Member</th><th scope="col">Last seen</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+      <caption className="sr-only">{t('devices.table.caption')}</caption>
+      <thead><tr><th scope="col">{t('devices.table.device')}</th><th scope="col">{t('devices.table.member')}</th><th scope="col">{t('devices.table.last_seen')}</th><th scope="col">{t('devices.table.status')}</th><th scope="col"><span className="sr-only">{t('common.actions')}</span></th></tr></thead>
       <tbody>{load.devices.map(device => {
         const state = status(device);
         return <tr key={device.id}>
-          <th scope="row">{device.name}<br /><small>{platformName(device.platform)}{device.current ? ' · this device' : ''}</small></th>
-          <td>{device.member.name ?? 'Former member'}</td>
+          <th scope="row">{device.name}<br /><small>{device.current ? t('devices.platform_current', {platform: platformName(device.platform, t)}) : platformName(device.platform, t)}</small></th>
+          <td>{device.member.name ?? t('devices.former_member')}</td>
           <td>{when(device.lastSeenAt)}</td>
-          <td><Badge variant={state.variant}>{state.label}</Badge>{device.revokedAt && <><br /><small>{when(device.revokedAt)}{device.revokedBy?.name ? ` by ${device.revokedBy.name}` : ''}</small></>}</td>
+          <td><Badge variant={state.variant}>{t(state.label)}</Badge>{device.revokedAt && <><br /><small>{device.revokedBy?.name ? t.rich('devices.revoked_by', {when: when(device.revokedAt), name: quote(device.revokedBy.name)}) : when(device.revokedAt)}</small></>}</td>
           <td>{!device.revokedAt && (confirming === device.id
-            ? <div role="group" aria-label={`Revoke ${device.name}?`}>
-              <Button variant="danger" size="small" loading={revoking === device.id} onClick={() => onRevoke(device)}>Revoke and erase</Button>{' '}
-              <Button variant="secondary" size="small" disabled={revoking === device.id} onClick={onCancel}>Cancel</Button>
+            ? <div role="group" aria-label={t.accessibleName('devices.revoke.confirm_label', {name: device.name})}>
+              <Button variant="danger" size="small" loading={revoking === device.id} onClick={() => onRevoke(device)}>{t('devices.revoke.confirm')}</Button>{' '}
+              <Button variant="secondary" size="small" disabled={revoking === device.id} onClick={onCancel}>{t('common.cancel')}</Button>
             </div>
-            : <Button variant="secondary" size="small" aria-label={`Revoke ${device.name}`} onClick={() => onAsk(device)}>Revoke</Button>)}</td>
+            : <Button variant="secondary" size="small" aria-label={t.accessibleName('devices.revoke.named', {name: device.name})} onClick={() => onAsk(device)}>{t('devices.revoke')}</Button>)}</td>
         </tr>;
       })}</tbody>
     </table></div>}
@@ -93,6 +96,7 @@ export function DevicesPage({client, address, onNavigate, headingRef}: {client: 
   const [confirming, setConfirming] = useState<string>();
   const [revoking, setRevoking] = useState<string>();
   const [notice, setNotice] = useState('');
+  const t = useT();
   useEffect(() => {
     const controller = new AbortController();
     setLoad({status: 'loading'});
@@ -104,18 +108,18 @@ export function DevicesPage({client, address, onNavigate, headingRef}: {client: 
       });
     return () => controller.abort();
   }, [client, attempt]);
-  useEffect(() => { document.title = 'Devices - Limiara'; }, []);
+  useEffect(() => { document.title = t('shell.document_title', {page: t('settings.devices.title')}); }, [t]);
 
   const revoke = async (device: DeviceRecord) => {
     setRevoking(device.id);
     try {
       const revoked = await client.revoke(device.id);
       setLoad(current => current.status === 'ready' ? {status: 'ready', devices: current.devices.map(item => item.id === revoked.id ? revoked : item)} : current);
-      setNotice(`${device.name} is revoked. It erases its copy of the workspace the next time it connects.`);
+      setNotice(t('devices.revoke.done', {name: device.name}));
     } catch (error) {
       setNotice(error instanceof DevicesApiError && error.reason === 'denied'
-        ? `You cannot revoke ${device.name}.`
-        : `${device.name} could not be revoked. Try again in a moment.`);
+        ? t('devices.revoke.denied', {name: device.name})
+        : t('devices.revoke.failed', {name: device.name}));
     } finally {
       setRevoking(undefined);
       setConfirming(undefined);
