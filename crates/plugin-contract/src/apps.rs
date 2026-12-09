@@ -23,6 +23,7 @@
 //! dependency declares what an item names is checked when a workspace
 //! enables the plugin, where the dependency's objects are known.
 
+use crate::cards::{CardRef, DashboardCardDecl};
 use crate::objects::{valid_object_name, ObjectDecl, ObjectFieldDecl, ObjectFieldType};
 use crate::ReportDecl;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,8 @@ pub const MAX_APP_ITEMS: usize = 30;
 pub const MAX_APP_LABEL: usize = 80;
 /// Characters in an app's description.
 pub const MAX_APP_DESCRIPTION: usize = 200;
+/// Cards on an app's home.
+pub const MAX_APP_CARDS: usize = 8;
 
 /// The icons an app may name: tokens the shell maps to its own glyphs.
 /// Plugin-provided markup is never drawn.
@@ -69,6 +72,11 @@ pub struct AppDecl {
     pub icon: String,
     /// The app's navigation, in order.
     pub items: Vec<AppItemDecl>,
+    /// The cards of the app's Today home, in order (ADR 0041 §5): `name`
+    /// for one of the plugin's `[[dashboard_cards]]`, or
+    /// `<dependency id>:<name>` for a dependency's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<String>,
 }
 
 /// One navigation item of an app: exactly one of `object`, `report` and
@@ -178,6 +186,8 @@ pub struct AppScope<'a> {
     pub plugin_id: &'a str,
     pub objects: &'a [ObjectDecl],
     pub reports: &'a [ReportDecl],
+    /// The plugin's own dashboard cards.
+    pub cards: &'a [DashboardCardDecl],
     /// The plugin's dependencies and optional dependencies, by id.
     pub dependencies: Vec<&'a str>,
 }
@@ -231,11 +241,39 @@ pub fn validate_apps(apps: &[AppDecl], scope: &AppScope<'_>) -> Result<(), AppDe
                 return Err(issue("duplicate app item"));
             }
         }
+        if app.cards.len() > MAX_APP_CARDS {
+            return Err(issue("an app's home has at most 8 cards"));
+        }
+        let mut cards = std::collections::BTreeSet::new();
+        for card in &app.cards {
+            let card = CardRef::resolve(card, scope.plugin_id);
+            if !valid_object_name(&card.name) {
+                return Err(issue("an app's card names a card by a valid name"));
+            }
+            if card.plugin == scope.plugin_id {
+                if !scope
+                    .cards
+                    .iter()
+                    .any(|declared| declared.name == card.name)
+                {
+                    return Err(issue(
+                        "an app's card names a card the plugin does not declare",
+                    ));
+                }
+            } else if !scope.dependencies.contains(&card.plugin.as_str()) {
+                return Err(issue(
+                    "an app's cards may be only the plugin's own or its dependencies'",
+                ));
+            }
+            if !cards.insert(card) {
+                return Err(issue("duplicate app card"));
+            }
+        }
     }
     Ok(())
 }
 
-fn check_item(item: &AppItem, scope: &AppScope<'_>) -> Result<(), &'static str> {
+pub(crate) fn check_item(item: &AppItem, scope: &AppScope<'_>) -> Result<(), &'static str> {
     let (plugin, name) = match item {
         AppItem::ReportsPage => return Ok(()),
         AppItem::Object { api_name, .. } => api_name.split_once(':').unwrap_or(("", "")),

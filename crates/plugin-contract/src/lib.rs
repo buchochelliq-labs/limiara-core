@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 pub mod apps;
+pub mod cards;
 pub mod objects;
 pub mod reports;
 pub mod ui;
 
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
+pub use cards::{CardPresentation, CardRef, CardTargetDecl, DashboardCardDecl};
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
@@ -332,6 +334,10 @@ pub struct Manifest {
     /// that grants nothing, resolved for each member by the kernel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<AppDecl>,
+    /// Dashboard cards the plugin declares (ADR 0041 §5), for the Today
+    /// homes of apps, answered for each member by the kernel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dashboard_cards: Vec<DashboardCardDecl>,
     #[serde(default)]
     pub storage: StorageDecl,
     #[serde(default)]
@@ -388,6 +394,8 @@ pub enum ManifestError {
     },
     #[error("invalid app {app}: {reason}")]
     InvalidApp { app: String, reason: &'static str },
+    #[error("invalid dashboard card {card}: {reason}")]
+    InvalidDashboardCard { card: String, reason: &'static str },
     #[error("invalid object field {object}/{field}: {reason}")]
     InvalidObjectField {
         object: String,
@@ -441,21 +449,25 @@ impl Manifest {
             report: issue.report,
             reason: issue.reason,
         })?;
-        apps::validate_apps(
-            &self.apps,
-            &apps::AppScope {
-                plugin_id: &self.id,
-                objects: &self.objects,
-                reports: &self.reports,
-                dependencies: self
-                    .dependencies
-                    .keys()
-                    .chain(self.optional_dependencies.keys())
-                    .map(String::as_str)
-                    .collect(),
-            },
-        )
-        .map_err(|issue| ManifestError::InvalidApp {
+        let scope = apps::AppScope {
+            plugin_id: &self.id,
+            objects: &self.objects,
+            reports: &self.reports,
+            cards: &self.dashboard_cards,
+            dependencies: self
+                .dependencies
+                .keys()
+                .chain(self.optional_dependencies.keys())
+                .map(String::as_str)
+                .collect(),
+        };
+        cards::validate_cards(&self.dashboard_cards, &scope).map_err(|issue| {
+            ManifestError::InvalidDashboardCard {
+                card: issue.card,
+                reason: issue.reason,
+            }
+        })?;
+        apps::validate_apps(&self.apps, &scope).map_err(|issue| ManifestError::InvalidApp {
             app: issue.app,
             reason: issue.reason,
         })?;
@@ -2193,6 +2205,210 @@ items = [
         assert!(serde_json::to_value(&none)
             .expect("json")
             .get("apps")
+            .is_none());
+    }
+
+    #[test]
+    fn dashboard_cards_are_validated_when_the_manifest_is_read() {
+        const WORK: &str = r#"
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+options = [{ value = "open", label = "Open", default = true }]
+
+[[objects.fields]]
+name = "due"
+label = "Due"
+field_type = "date"
+indexed = true
+
+[[reports]]
+name = "open_tasks"
+label = "Open tasks"
+query = "SELECT COUNT() tasks FROM example.work:task"
+chart = "metric"
+value_column = "tasks"
+"#;
+        const CARDS: &str = r#"
+[[dashboard_cards]]
+name = "my_tasks"
+label = "My tasks"
+description = "Open tasks you own"
+presentation = "list"
+query = "SELECT name, example.work:status, example.work:due FROM example.work:task WHERE owner = $me AND example.work:status = 'open' ORDER BY example.work:due"
+fields = ["example.work:due", "example.work:status"]
+target = { object = "task", view = "calendar" }
+
+[[dashboard_cards]]
+name = "next_task"
+label = "Next task"
+presentation = "next"
+query = "SELECT name, owner FROM example.work:task WHERE owner = $me ORDER BY example.work:due LIMIT 1"
+fields = ["owner"]
+
+[[dashboard_cards]]
+name = "open_count"
+label = "Open"
+presentation = "count"
+query = "select count() open FROM example.work:task WHERE example.work:status = 'open'"
+
+[[dashboard_cards]]
+name = "open_report"
+label = "Open tasks"
+presentation = "report"
+report = "open_tasks"
+target = { report = "open_tasks" }
+
+[[dashboard_cards]]
+name = "accounts"
+label = "Accounts"
+presentation = "count"
+query = "SELECT COUNT() FROM example.crm:account"
+"#;
+        let manifest = |cards: &str, app_cards: &str| {
+            objects_manifest(
+                "example.work",
+                &format!(
+                    "{TASK}{WORK}\n[dependencies.\"example.crm\"]\nversion = \">=0.1.0\"\n{cards}\n[[apps]]\nname = \"work\"\nlabel = \"Work\"\nicon = \"tasks\"\nitems = [{{ object = \"task\" }}]\ncards = [{app_cards}]\n"
+                ),
+            )
+        };
+        let valid_cards = "\"next_task\", \"my_tasks\", \"example.crm:pipeline\"";
+        let parsed = manifest(CARDS, valid_cards).expect("valid cards");
+        assert_eq!(parsed.dashboard_cards.len(), 5);
+        assert_eq!(
+            parsed.dashboard_cards[0].presentation,
+            crate::CardPresentation::List
+        );
+        assert_eq!(parsed.apps[0].cards.len(), 3);
+        let refused = |cards: &str| match manifest(cards, "") {
+            Err(ManifestError::InvalidDashboardCard { reason, .. }) => reason,
+            other => panic!("expected a card error, got {other:?}"),
+        };
+        let swap = |from: &str, to: &str| {
+            assert!(CARDS.contains(from), "{from}");
+            CARDS.replacen(from, to, 1)
+        };
+        assert!(refused(&swap("\"my_tasks\"", "\"My tasks\"")).contains("name"));
+        assert!(refused(&swap("\"open_count\"", "\"my_tasks\"")).contains("duplicate"));
+        assert!(refused(&swap("label = \"Open\"", "label = \"\"")).contains("label"));
+        let long = format!("description = \"{}\"", "d".repeat(201));
+        assert!(
+            refused(&swap("description = \"Open tasks you own\"", &long)).contains("description")
+        );
+        // Unknown keys and presentations are refused.
+        assert!(manifest(
+            &swap("presentation = \"next\"", "presentation = \"map\""),
+            ""
+        )
+        .is_err());
+        assert!(manifest(&format!("{CARDS}colour = \"red\"\n"), "").is_err());
+        // The query: present, shaped for the presentation, over own or
+        // dependency objects.
+        assert!(refused(&swap(
+            "query = \"select count() open FROM example.work:task WHERE example.work:status = 'open'\"\n",
+            ""
+        ))
+        .contains("has a query"));
+        assert!(refused(&swap(
+            "FROM example.work:task WHERE owner = $me ORDER",
+            "FROM example.work:project WHERE owner = $me ORDER"
+        ))
+        .contains("does not declare"));
+        assert!(
+            refused(&swap("example.crm:account", "example.other:account")).contains("dependency")
+        );
+        assert!(refused(&swap("select count() open", "select name")).contains("COUNT()"));
+        assert!(refused(&swap(
+            "WHERE example.work:status = 'open'\"",
+            "GROUP BY example.work:status\""
+        ))
+        .contains("COUNT()"));
+        assert!(refused(&swap("SELECT name, owner", "SELECT COUNT()")).contains("aggregates"));
+        assert!(refused(&swap(
+            "query = \"SELECT name, owner",
+            "query = \"name, owner"
+        ))
+        .contains("SELECT"));
+        // Fields: selected as written, the object's own, at most three.
+        assert!(
+            refused(&swap("fields = [\"owner\"]", "fields = [\"created_at\"]")).contains("selects")
+        );
+        assert!(refused(&swap(
+            "fields = [\"example.work:due\", \"example.work:status\"]",
+            "fields = [\"example.work:due\", \"example.work:due\"]"
+        ))
+        .contains("duplicate"));
+        assert!(refused(
+            &swap(
+                "SELECT name, example.work:status, example.work:due",
+                "SELECT name, example.work:status, example.work:due, example.work:missing"
+            )
+            .replace(
+                "fields = [\"example.work:due\"",
+                "fields = [\"example.work:missing\""
+            )
+        )
+        .contains("declares"));
+        assert!(refused(&swap(
+            "fields = [\"example.work:due\", \"example.work:status\"]",
+            "fields = [\"example.work:due\", \"example.work:status\", \"name\", \"owner\"]"
+        ))
+        .contains("at most 3"));
+        // Report cards name one of the plugin's reports, and nothing else.
+        assert!(refused(&swap(
+            "report = \"open_tasks\"\ntarget",
+            "report = \"closed\"\ntarget"
+        ))
+        .contains("reports"));
+        assert!(refused(&swap(
+            "presentation = \"report\"",
+            "presentation = \"report\"\nquery = \"SELECT COUNT() FROM example.work:task\""
+        ))
+        .contains("no query"));
+        assert!(refused(&swap(
+            "presentation = \"count\"\nquery = \"SELECT COUNT() FROM example.crm",
+            "presentation = \"count\"\nreport = \"open_tasks\"\nquery = \"SELECT COUNT() FROM example.crm"
+        ))
+        .contains("only a report card"));
+        // Targets name what app items may.
+        assert!(refused(&swap(
+            "target = { report = \"open_tasks\" }",
+            "target = { object = \"task\", report = \"open_tasks\" }"
+        ))
+        .contains("exactly one"));
+        assert!(refused(&swap(
+            "target = { report = \"open_tasks\" }",
+            "target = { object = \"project\" }"
+        ))
+        .contains("target"));
+        // At most twelve.
+        let many = (0..13)
+            .map(|index| format!("[[dashboard_cards]]\nname = \"c{index}\"\nlabel = \"C\"\npresentation = \"count\"\nquery = \"SELECT COUNT() FROM example.work:task\"\n"))
+            .collect::<String>();
+        assert!(refused(&many).contains("at most 12"));
+
+        // An app's cards: own or a dependency's, no duplicates, at most 8.
+        let app_refused = |app_cards: &str| match manifest(CARDS, app_cards) {
+            Err(ManifestError::InvalidApp { reason, .. }) => reason,
+            other => panic!("expected an app error, got {other:?}"),
+        };
+        assert!(app_refused("\"missing\"").contains("does not declare"));
+        assert!(app_refused("\"example.other:card\"").contains("dependencies"));
+        assert!(app_refused("\"next_task\", \"example.work:next_task\"").contains("duplicate"));
+        assert!(app_refused("\"Next\"").contains("valid name"));
+        let nine = vec!["\"example.crm:a\""; 1]
+            .into_iter()
+            .chain((0..8).map(|_| "\"x\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(app_refused(&nine).contains("at most 8"));
+        // Left out of the stored manifest when there are none.
+        let none = objects_manifest("example.work", TASK).expect("no cards");
+        assert!(serde_json::to_value(&none)
+            .expect("json")
+            .get("dashboard_cards")
             .is_none());
     }
 
