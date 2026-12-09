@@ -3,8 +3,9 @@
 //! reads is readable to them; each presentation is answered through the
 //! normal query path, so sharing applies to lists and counts alike; `$me`
 //! is the member asking, never whoever installed the plugin; a list shows
-//! at most ten records; a card the member cannot use, or one of a
-//! suspended plugin, is missing.
+//! at most ten records; a count card's comparison is answered the same
+//! way, and a card whose comparison the member cannot plan is not offered;
+//! a card the member cannot use, or one of a suspended plugin, is missing.
 
 use super::{body, caller, context, service, ADMIN_PERMISSIONS};
 use platform_objects::*;
@@ -138,6 +139,21 @@ label = "Open visits"
 description = "Visits still to do"
 presentation = "count"
 query = "SELECT COUNT() visits FROM example.today:visit WHERE example.today:status = 'open'"
+compare = { query = "SELECT COUNT() visits FROM example.today:visit WHERE example.today:status = 'done'", label = "done" }
+
+[[dashboard_cards]]
+name = "secret_compare"
+label = "Open against secret"
+presentation = "count"
+query = "SELECT COUNT() FROM example.today:visit WHERE example.today:status = 'open'"
+compare = { query = "SELECT COUNT() FROM example.today:visit WHERE example.today:secret = 'x'", label = "secret" }
+
+[[dashboard_cards]]
+name = "earlier_than_today"
+label = "Today"
+presentation = "count"
+query = "SELECT COUNT() FROM example.today:visit WHERE example.today:start = TODAY"
+compare = { query = "SELECT COUNT() FROM example.today:visit WHERE example.today:start = YESTERDAY", label = "yesterday" }
 
 [[dashboard_cards]]
 name = "every_note"
@@ -182,6 +198,13 @@ label = "Today"
 icon = "calendar"
 items = [{ object = "visit" }, { object = "note" }]
 cards = ["next_visit", "my_visits", "all_visits", "open_visits", "by_status", "secret_visits", "secrets", "notes"]
+
+[[apps]]
+name = "compare"
+label = "Compare"
+icon = "calendar"
+items = [{ object = "visit" }]
+cards = ["secret_compare", "open_visits", "earlier_than_today"]
 "#,
     )
     .expect("the test manifest parses")
@@ -212,7 +235,17 @@ fn records(answer: &CardAnswer) -> Vec<String> {
 
 fn count(answer: &CardAnswer) -> i64 {
     match &answer.body {
-        CardBody::Count { count } => *count,
+        CardBody::Count { count, .. } => *count,
+        other => panic!("expected a count, got {other:?}"),
+    }
+}
+
+/// A count card's comparison: its label and count.
+fn compared(answer: &CardAnswer) -> Option<(String, i64)> {
+    match &answer.body {
+        CardBody::Count { compare, .. } => compare
+            .as_ref()
+            .map(|compare| (compare.label.clone(), compare.count)),
         other => panic!("expected a count, got {other:?}"),
     }
 }
@@ -379,23 +412,28 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         "by_status",
         "notes",
     ]);
+    let comparing = ids(&["open_visits", "earlier_than_today"]);
     assert_eq!(
         offered(ana.resolve_apps(&plugins, true).await.expect("ana")),
-        [usual],
-        "a field hidden from her leaves out the cards that filter on it"
+        [usual, comparing.clone()],
+        "a field hidden from her leaves out the cards that filter on it, \
+         in their comparison too"
     );
     assert_eq!(
         offered(carol.resolve_apps(&plugins, true).await.expect("carol")),
-        [ids(&[
-            "next_visit",
-            "my_visits",
-            "all_visits",
-            "open_visits",
-            "by_status",
-            "secret_visits",
-            "secrets",
-            "notes",
-        ])],
+        [
+            ids(&[
+                "next_visit",
+                "my_visits",
+                "all_visits",
+                "open_visits",
+                "by_status",
+                "secret_visits",
+                "secrets",
+                "notes",
+            ]),
+            ids(&["secret_compare", "open_visits", "earlier_than_today"])
+        ],
         "with the field's permission, they are offered"
     );
     assert_eq!(
@@ -405,13 +443,16 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     );
     assert_eq!(
         offered(ana.resolve_apps(&plugins, false).await.expect("no reports")),
-        [ids(&[
-            "next_visit",
-            "my_visits",
-            "all_visits",
-            "open_visits",
-            "notes"
-        ])],
+        [
+            ids(&[
+                "next_visit",
+                "my_visits",
+                "all_visits",
+                "open_visits",
+                "notes"
+            ]),
+            comparing
+        ],
         "a host without reports offers no report card"
     );
     let apps = ana.resolve_apps(&plugins, true).await.expect("apps");
@@ -502,6 +543,32 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(count(&answer(&ana, &plugins, "open_visits").await), 2);
     assert_eq!(count(&answer(&bob, &plugins, "open_visits").await), 12);
     assert_eq!(count(&answer(&admin, &plugins, "open_visits").await), 14);
+
+    // --- A comparison is counted the same way, as the member -------------
+    let open = answer(&ana, &plugins, "open_visits").await;
+    assert_eq!(compared(&open), Some(("done".to_owned(), 1)));
+    let value = serde_json::to_value(&open).expect("json");
+    assert_eq!(value["count"], json!(2));
+    assert_eq!(value["compare"], json!({"label": "done", "count": 1}));
+    assert_eq!(
+        compared(&answer(&bob, &plugins, "open_visits").await),
+        Some(("done".to_owned(), 0)),
+        "Ana's done visit is private to her"
+    );
+    assert_eq!(
+        compared(&answer(&admin, &plugins, "open_visits").await),
+        Some(("done".to_owned(), 1))
+    );
+    // A card without a comparison answers none.
+    assert_eq!(compared(&answer(&dan, &plugins, "notes").await), None);
+    let value = serde_json::to_value(answer(&dan, &plugins, "notes").await).expect("json");
+    assert!(value.get("compare").is_none());
+    // A comparison over a field hidden from the member: the card is missing,
+    // never answered without its comparison.
+    missing(&ana, &plugins, "example.today:secret_compare").await;
+    let secret = answer(&carol, &plugins, "secret_compare").await;
+    assert_eq!(count(&secret), 0);
+    assert_eq!(compared(&secret), Some(("secret".to_owned(), 0)));
     // --- And at most ten, whatever the query's LIMIT ----------------------
     let all = answer(&bob, &plugins, "all_visits").await;
     assert_eq!(records(&all).len(), 10);
@@ -608,4 +675,16 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .await
         .expect("resume");
     assert_eq!(count(&answer(&ana, &plugins, "open_visits").await), 2);
+
+    // --- A comparison period: date literals against the clock, in UTC -----
+    let now = chrono::Utc::now();
+    let day_before = now - chrono::Duration::days(1);
+    let stamp = |at: chrono::DateTime<chrono::Utc>| at.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    visit(&carol, "Carol now", &stamp(now), "open", Value::Null).await;
+    for name in ["Carol before", "Carol before again"] {
+        visit(&carol, name, &stamp(day_before), "done", Value::Null).await;
+    }
+    let periods = answer(&carol, &plugins, "earlier_than_today").await;
+    assert_eq!(count(&periods), 1);
+    assert_eq!(compared(&periods), Some(("yesterday".to_owned(), 2)));
 }

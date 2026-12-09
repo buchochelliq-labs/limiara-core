@@ -48,7 +48,7 @@ answered as them; the Next visit card always comes first:
 | Card | Shows |
 | --- | --- |
 | Next visit | Your first visit today that is not done or cancelled, with its start, status and address, for Open in Maps and Directions. |
-| Done today | How many of your visits today are Done. |
+| Done today | How many of your visits today are Done, with yesterday's number under it. |
 | Today's visits | Up to ten of your visits today, in order. |
 | Requests to assess | How many requests are New or Assessing. |
 | Unscheduled jobs | Up to ten jobs with no visit scheduled yet, oldest first; its heading opens the Unscheduled jobs report. |
@@ -63,6 +63,17 @@ card that fails to load says so, with **Try again**; a card with nothing
 to show says that too. On the Next visit card, **Directions** and **Open
 in Maps** open Apple Maps in a new tab on the web; on a phone the cards
 stack in one column with those actions as full-width buttons.
+
+Under Done today's number you see yesterday's, with an arrow and how many
+more or fewer, for example "+3, 2 yesterday"; a screen reader hears "3
+more than yesterday (2)". It counts the same way: only your own visits.
+
+**Customise**, above the cards, lets you move cards up or down and hide or
+show them; **Reset to the app's order** puts them back. Next visit always
+stays first, though you may hide it. Your arrangement is yours alone and
+kept in this browser on this device, for this workspace and app; a card
+you can no longer use disappears from it, and a new card the app gains
+appears at the end.
 
 ## Requests
 

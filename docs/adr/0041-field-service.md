@@ -303,7 +303,41 @@ ADR 0011.
   does, until the member's choice of maps app (§3) is built. Cards stack
   in one column on narrow screens, where the `next` card's actions are
   full-width buttons.
-- **Workspace cards, as built** (2026-12-09, #358). Members who manage
+- **Part three (a), as built** (2026-12-09, #358). *Comparison periods.*
+  A `count` card may declare `compare = { query = "…", label = "…" }`: a
+  second `SELECT COUNT() … FROM …` over the card's own `FROM` object,
+  without `GROUP BY`, under the same parameters (`$me` and date literals
+  only), and a declared label of 1 to 40 characters ("yesterday", "last
+  week"), never computed. Only `count` cards compare; the manifest refuses
+  anything else (`ManifestError::InvalidDashboardCard`). We chose a whole
+  second query over a period applied to the card's own query (say,
+  `compare = "YESTERDAY"` rewriting `TODAY`) because it states exactly
+  what is counted, needs no rewriting of a query by the engine, and fits
+  periods that are not one literal shifted (this week so far against all
+  of last week). The card is offered only when both queries plan for the
+  member, so a comparison that filters on a field the member cannot read
+  hides the whole card, and both are answered through the normal query
+  path, so the comparison counts only records the member can open. The
+  answer adds `"compare": {"label": …, "count": …}`; a comparison that
+  fails when answered makes the card `404 resource.unavailable`, like its
+  own query. Jobs' Done today compares with yesterday and Sales' New
+  leads this week with last week. On the web the comparison sits under
+  the number ("2 yesterday") with an arrow and a signed change, and is
+  said as one sentence ("3 more than yesterday (2)"), so neither colour
+  nor the arrow alone carries it.
+  *Personal order and hiding.* On the web, **Customise** on Today lets the
+  member move each card up or down (buttons, keyboard accessible; focus
+  stays on the moved card) and show or hide it, with **Reset to the app's
+  order**. The arrangement is the member's own (ADR 0011's personal
+  layer): kept in this browser's storage per workspace, member and app,
+  read back as untrusted data (an object of two lists of at most 32 ids
+  each), and any failure or malformed value means no preference. It never
+  adds a card: ids of cards no longer offered are ignored, and a card the
+  app newly offers appears at the end, shown. A `next` card stays pinned
+  first, as on the phone (above), and cannot be moved, but may be hidden.
+  Syncing the arrangement across devices, workspace cards from reports
+  (part three (b)) and quick actions on `next` follow (roadmap).
+- **Part three (b), as built: workspace cards** (2026-12-09, #358). Members who manage
   reports (`reports.manage`, the permission that already shares a report
   with the whole workspace) add saved reports to an app's Today, after the
   plugin's cards, at most ten per app. The placement is kept per workspace

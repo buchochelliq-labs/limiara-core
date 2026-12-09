@@ -220,7 +220,7 @@ function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShel
         <p>{t.intl.formatDate(now, {weekday: 'long', day: 'numeric', month: 'long'})}</p>
       </div>
     </header>
-    {app.cards && app.cards.length > 0 && <TodayCards cards={app.cards} client={today.cards} describe={today.describe} userName={today.userName} onNavigate={onNavigate} />}
+    {app.cards && app.cards.length > 0 && <TodayCards cards={app.cards} client={today.cards} describe={today.describe} userName={today.userName} onNavigate={onNavigate} layoutScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id, appId: app.id}} />}
     <section className={app.cards && app.cards.length > 0 ? 'home-apps today-items' : 'home-apps'} aria-labelledby="home-apps-heading">
       <h2 id="home-apps-heading">{t.rich('shell.apps.home_items', {app: quote(text.label(app))})}</h2>
       <ul>

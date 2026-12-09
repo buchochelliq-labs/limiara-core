@@ -13,7 +13,9 @@
 //! - `list`: up to ten records of a record query, each with its name and
 //!   up to three of the fields the query selects (`fields`);
 //! - `count`: the number of records a `SELECT COUNT() … FROM …` query
-//!   counts, without `GROUP BY`;
+//!   counts, without `GROUP BY`, optionally beside a comparison period
+//!   (`compare`): a second count over the same object, under the same
+//!   rules, with a short label such as "yesterday";
 //! - `next`: the first record of a record query, with up to three fields
 //!   and its address, for "what to do now";
 //! - `report`: one of the plugin's `[[reports]]`.
@@ -42,6 +44,8 @@ pub const MAX_CARD_QUERY: usize = 10_000;
 pub const MAX_CARD_FIELDS: usize = 3;
 /// Records a `list` card shows, whatever its query asks for.
 pub const MAX_CARD_RECORDS: u16 = 10;
+/// Characters in a count card's comparison label.
+pub const MAX_COMPARE_LABEL: usize = 40;
 
 /// Standard fields (ADR 0014) a card may show beside the record's name.
 /// `id` and `name` are always part of a card's record.
@@ -82,6 +86,25 @@ pub struct DashboardCardDecl {
     /// `FROM` object, or the card's report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<CardTargetDecl>,
+    /// For `count` only: a comparison period shown under the number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<CardCompareDecl>,
+}
+
+/// A count card's comparison period: a second `SELECT COUNT() … FROM …`
+/// over the card's own `FROM` object, usually the same conditions over an
+/// earlier date literal (`YESTERDAY`, `LAST_WEEK`, …), and a short label
+/// the host shows beside its count ("2 yesterday"). The label is declared,
+/// never computed, and shown as written, like the card's own label.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CardCompareDecl {
+    /// The comparison count: `SELECT COUNT() … FROM <same object>`, without
+    /// `GROUP BY`.
+    pub query: String,
+    /// What the comparison count is, in a few words: "yesterday", "last
+    /// week".
+    pub label: String,
 }
 
 /// How a card shows its answer: a host component, never plugin markup.
@@ -321,6 +344,9 @@ pub fn validate_cards(
         }
         match card.presentation {
             CardPresentation::Report => {
+                if card.compare.is_some() {
+                    return Err(issue("only a count card has a comparison"));
+                }
                 if card.query.is_some() || !card.fields.is_empty() {
                     return Err(issue(
                         "a report card names a report, and no query or fields",
@@ -351,15 +377,18 @@ pub fn validate_cards(
                     if !card.fields.is_empty() {
                         return Err(issue("a count card shows no fields"));
                     }
-                    if outline.select.len() != 1
-                        || !is_count_item(&outline.select[0])
-                        || outline.grouped
-                    {
+                    if !counts_only(&outline) {
                         return Err(issue(
                             "a count card's query selects only COUNT(), without GROUP BY",
                         ));
                     }
+                    if let Some(compare) = &card.compare {
+                        check_compare(compare, &outline).map_err(issue)?;
+                    }
                 } else {
+                    if card.compare.is_some() {
+                        return Err(issue("only a count card has a comparison"));
+                    }
                     if outline.grouped || outline.select.iter().any(|item| item.contains('(')) {
                         return Err(issue(
                             "a list or next card's query selects records, not aggregates",
@@ -369,6 +398,37 @@ pub fn validate_cards(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Whether an outline selects only `COUNT()`, without `GROUP BY`.
+fn counts_only(outline: &QueryOutline) -> bool {
+    outline.select.len() == 1 && is_count_item(&outline.select[0]) && !outline.grouped
+}
+
+/// A count card's comparison: a short label and a count over the card's
+/// own `FROM` object, under the card's own rules.
+fn check_compare(compare: &CardCompareDecl, card: &QueryOutline) -> Result<(), &'static str> {
+    let label = compare.label.trim();
+    if label.is_empty()
+        || label.chars().count() > MAX_COMPARE_LABEL
+        || label.chars().any(char::is_control)
+    {
+        return Err("a comparison's label must have 1 to 40 characters");
+    }
+    let query = compare.query.trim();
+    if query.is_empty() || query.chars().count() > MAX_CARD_QUERY {
+        return Err("a comparison's query must have 1 to 10000 characters");
+    }
+    let Some(outline) = query_outline(query) else {
+        return Err("a comparison's query must start SELECT … FROM <object>");
+    };
+    if outline.from != card.from {
+        return Err("a comparison's query reads the card's own object");
+    }
+    if !counts_only(&outline) {
+        return Err("a comparison's query selects only COUNT(), without GROUP BY");
     }
     Ok(())
 }

@@ -1,14 +1,15 @@
-import React, {useCallback, useEffect, useId, useMemo, useState} from 'react';
-import {MapPin, NavigationArrow} from '@phosphor-icons/react';
+import React, {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
+import {ArrowDown, ArrowUp, CaretDown, CaretUp, Equals, MapPin, NavigationArrow, PushPin, SlidersHorizontal} from '@phosphor-icons/react';
 import {Button, Skeleton} from '../components/ui';
-import {useT} from '../i18n';
+import {quote, useT} from '../i18n';
 import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objects/address';
 import type {ObjectDescription} from '../objects/api';
 import {formatCell} from '../objects/QueryConsole';
 import {ReportChartView} from '../objects/Reports';
 import type {AppCardContribution} from '../shell/types';
-import {DashboardCardsError, type DashboardCardsClient} from './api';
-import {orderCards, prepareCard, type CardLookups, type ShownCard, type ShownRecord} from './format';
+import {DashboardCardsError, type CardCompare, type DashboardCardsClient} from './api';
+import {countTrend, prepareCard, type CardLookups, type ShownCard, type ShownRecord} from './format';
+import {arrangeCards, layoutOf, moveCard, readCardLayout, setCardHidden, writeCardLayout, type ArrangedCard, type CardLayout, type CardLayoutScope} from './layout';
 import './today.css';
 
 type Navigate = (route: string) => void;
@@ -22,6 +23,12 @@ export type TodayCardsProps = {
   /** A member's name from the users directory, when the shell can resolve it. */
   userName: (id: string) => Promise<string | undefined>;
   onNavigate: Navigate;
+  /**
+   * Where this device keeps the member's own order and hidden cards for
+   * this app. Without it, the cards keep the app's order and cannot be
+   * customised.
+   */
+  layoutScope?: CardLayoutScope;
 };
 
 /** A link inside the shell: navigates in place, with a real address for a new tab. */
@@ -35,11 +42,23 @@ function ShellLink({route, onNavigate, children, className}: {route: string; onN
 
 /**
  * The cards of an app's Today home (ADR 0041 §5): a `next` card first,
- * then the others in the app's order. Each loads on its own; a card the
- * member may not use, or that no longer exists, is left out.
+ * then the others in the app's order, or in the member's own order with the
+ * cards they hid left out. Each loads on its own; a card the member may not
+ * use, or that no longer exists, is left out.
  */
-export function TodayCards({cards, client, describe, userName, onNavigate}: TodayCardsProps) {
-  const ordered = useMemo(() => orderCards(cards), [cards]);
+export function TodayCards({cards, client, describe, userName, onNavigate, layoutScope}: TodayCardsProps) {
+  const t = useT();
+  const scopeKey = layoutScope ? JSON.stringify([layoutScope.workspaceId, layoutScope.memberId, layoutScope.appId]) : '';
+  const [layout, setLayout] = useState<CardLayout | undefined>(() => (layoutScope ? readCardLayout(layoutScope) : undefined));
+  const [customising, setCustomising] = useState(false);
+  const customiseRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  useEffect(() => {
+    setLayout(layoutScope ? readCardLayout(layoutScope) : undefined);
+    setCustomising(false);
+    // The scope is compared by value: a new object for the same scope changes nothing.
+  }, [scopeKey]);
+  const arranged = useMemo(() => arrangeCards(cards, layout), [cards, layout]);
   // One describe and one name lookup per object and member for the whole page.
   const lookups = useMemo<CardLookups>(() => {
     const describes = new Map<string, Promise<ObjectDescription | null>>();
@@ -57,10 +76,90 @@ export function TodayCards({cards, client, describe, userName, onNavigate}: Toda
       },
     };
   }, [describe, userName]);
-  if (ordered.length === 0) return null;
-  return <div className="today-cards">
-    {ordered.map(card => <TodayCard key={card.id} card={card} client={client} lookups={lookups} onNavigate={onNavigate} />)}
-  </div>;
+  if (arranged.length === 0) return null;
+  const shown = arranged.filter(item => !item.hidden);
+  const finish = () => { setCustomising(false); customiseRef.current?.focus(); };
+  return <>
+    {layoutScope && <div className="today-toolbar">
+      <Button ref={customiseRef} size="small" variant="secondary" aria-expanded={customising} aria-controls={customising ? panelId : undefined} onClick={() => (customising ? finish() : setCustomising(true))}>
+        <SlidersHorizontal aria-hidden="true" />{t('today.customise.open')}
+      </Button>
+    </div>}
+    {layoutScope && customising && <CustomisePanel id={panelId} scope={layoutScope} arranged={arranged} onLayout={setLayout} onDone={finish} />}
+    {shown.length === 0
+      ? <p className="today-cards__all-hidden">{t('today.customise.all_hidden')}</p>
+      : <div className="today-cards">
+        {shown.map(({card}) => <TodayCard key={card.id} card={card} client={client} lookups={lookups} onNavigate={onNavigate} />)}
+      </div>}
+  </>;
+}
+
+/**
+ * Customising Today: move each card up or down, show or hide it, or go back
+ * to the app's order. Every change is kept on this device at once; when it
+ * cannot be, it still applies until the page is left, and the member is told.
+ */
+function CustomisePanel({id, scope, arranged, onLayout, onDone}: {id: string; scope: CardLayoutScope; arranged: ArrangedCard<AppCardContribution>[]; onLayout: (layout: CardLayout | undefined) => void; onDone: () => void}) {
+  const t = useT();
+  const headingId = useId();
+  const descriptionId = useId();
+  const listRef = useRef<HTMLOListElement>(null);
+  const [announcement, setAnnouncement] = useState('');
+  const [focus, setFocus] = useState<{id: string; step: -1 | 1} | undefined>();
+  useEffect(() => {
+    if (!focus) return;
+    // Keep focus on the moved card: on the same button, or on the other one once it reaches an end.
+    const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>('button[data-card]') ?? [];
+    const candidates = Array.from(buttons).filter(button => button.dataset.card === focus.id && !button.disabled);
+    (candidates.find(button => button.dataset.step === String(focus.step)) ?? candidates[0])?.focus();
+    setFocus(undefined);
+  }, [focus]);
+  const keep = (next: ArrangedCard<AppCardContribution>[] | undefined, message: string) => {
+    const layout = next ? layoutOf(next) : undefined;
+    onLayout(layout);
+    const kept = writeCardLayout(scope, layout);
+    setAnnouncement(kept ? message : `${message} ${t('today.customise.not_saved')}`);
+  };
+  const movable = arranged.filter(item => !item.pinned);
+  return <section id={id} className="today-customise" aria-labelledby={headingId} aria-describedby={descriptionId}>
+    <h2 id={headingId} className="today-customise__title">{t('today.customise.title')}</h2>
+    <p id={descriptionId} className="today-customise__description">{t('today.customise.description')}</p>
+    <ol ref={listRef} className="today-customise__list">
+      {arranged.map(item => {
+        const label = item.card.label;
+        const position = movable.findIndex(candidate => candidate.card.id === item.card.id);
+        return <li key={item.card.id} className={item.hidden ? 'today-customise__item today-customise__item--hidden' : 'today-customise__item'}>
+          <span className="today-customise__label">
+            <span className="today-customise__name">{label}</span>
+            {item.pinned && <span className="today-customise__pinned"><PushPin aria-hidden="true" />{t('today.customise.pinned')}</span>}
+          </span>
+          <label className="today-customise__show">
+            <input type="checkbox" checked={!item.hidden} aria-label={t.accessibleName('today.customise.show', {card: label})} onChange={event => {
+              const hidden = !event.target.checked;
+              keep(setCardHidden(arranged, item.card.id, hidden), t(hidden ? 'today.customise.hidden' : 'today.customise.shown', {card: label}));
+            }} />
+            <span aria-hidden="true">{t('today.customise.show_short')}</span>
+          </label>
+          {!item.pinned && <span className="today-customise__moves">
+            {([-1, 1] as const).map(step => <button key={step} type="button" className="ui-icon-button ui-icon-button--secondary today-customise__move" data-card={item.card.id} data-step={step}
+              disabled={step === -1 ? position <= 0 : position >= movable.length - 1}
+              aria-label={t.accessibleName(step === -1 ? 'today.customise.move_up' : 'today.customise.move_down', {card: label})}
+              onClick={() => {
+                keep(moveCard(arranged, item.card.id, step), t(step === -1 ? 'today.customise.moved_up' : 'today.customise.moved_down', {card: label, position: position + step + 1, total: movable.length}));
+                setFocus({id: item.card.id, step});
+              }}>
+              {step === -1 ? <CaretUp aria-hidden="true" /> : <CaretDown aria-hidden="true" />}
+            </button>)}
+          </span>}
+        </li>;
+      })}
+    </ol>
+    <div className="today-customise__actions">
+      <Button size="small" variant="secondary" onClick={() => keep(undefined, t('today.customise.reset_done'))}>{t('today.customise.reset')}</Button>
+      <Button size="small" onClick={onDone}>{t('common.done')}</Button>
+    </div>
+    <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
+  </section>;
 }
 
 type CardState = {status: 'loading'} | {status: 'missing'} | {status: 'error'} | {status: 'ready'; shown: ShownCard};
@@ -104,7 +203,10 @@ function CardBodyView({card, shown, onNavigate}: {card: AppCardContribution; sho
   const t = useT();
   switch (shown.presentation) {
     case 'count':
-      return <p className="today-count"><span className="today-count__value">{t.intl.formatNumber(shown.count)}</span></p>;
+      return <div className="today-count">
+        <p className="today-count__value">{t.intl.formatNumber(shown.count)}</p>
+        {shown.compare && <CountCompare count={shown.count} compare={shown.compare} />}
+      </div>;
     case 'next':
       return shown.record ? <NextRecord record={shown.record} onNavigate={onNavigate} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>;
     case 'list':
@@ -117,6 +219,24 @@ function CardBodyView({card, shown, onNavigate}: {card: AppCardContribution; sho
     case 'report':
       return <ReportCard card={card} shown={shown} />;
   }
+}
+
+/**
+ * A count's comparison period under the number: "2 yesterday", with the
+ * change drawn as an arrow and a signed number, and said as a sentence, so
+ * neither colour nor the arrow alone carries it.
+ */
+function CountCompare({count, compare}: {count: number; compare: CardCompare}) {
+  const t = useT();
+  const {direction, difference} = countTrend(count, compare);
+  const amount = t.intl.formatNumber(compare.count);
+  const change = t.intl.formatNumber(difference);
+  const Icon = direction === 'up' ? ArrowUp : direction === 'down' ? ArrowDown : Equals;
+  return <p className={`today-compare today-compare--${direction}`}>
+    <span className="today-compare__trend" aria-hidden="true"><Icon weight="bold" />{direction === 'up' ? `+${change}` : direction === 'down' ? `\u2212${change}` : ''}</span>
+    <span className="today-compare__period" aria-hidden="true">{t.rich('today.card.compare', {count: amount, label: quote(compare.label)})}</span>
+    <span className="sr-only">{t.rich('today.card.compare_sentence', {direction, difference: change, count: amount, label: quote(compare.label)})}</span>
+  </p>;
 }
 
 function RecordName({record, onNavigate}: {record: ShownRecord; onNavigate: Navigate}) {

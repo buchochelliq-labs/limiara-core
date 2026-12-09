@@ -69,7 +69,8 @@ pub use assistant_policy::{
     UpdateAssistantPolicy, UpdateAssistantSettings, WorkspaceAssistantPolicy,
 };
 pub use dashboard_cards::{
-    CardAnswer, CardBody, CardField, CardRecord, CardReport, ResolvedCard, MAX_REPORT_CARD_ROWS,
+    CardAnswer, CardBody, CardCompare, CardField, CardRecord, CardReport, ResolvedCard,
+    MAX_REPORT_CARD_ROWS,
 };
 pub use drafts::{
     DraftSettings, UpdateDraftSettings, DRAFT_EXPIRY_DAYS_DEFAULT, DRAFT_EXPIRY_DAYS_MAX,

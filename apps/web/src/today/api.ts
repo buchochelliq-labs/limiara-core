@@ -31,13 +31,19 @@ export type CardRecord = {
   address?: unknown;
 };
 
+/** A `count` card's comparison period: its declared label, such as "yesterday", and its count. */
+export type CardCompare = {label: string; count: number};
+
+/** The longest comparison label shown; the manifest allows 40 characters. */
+export const MAX_COMPARE_LABEL = 40;
+
 /** The saved report a `report` card shows. */
 export type CardReport = {id: string; name: string; chart: ReportChart; labelColumn: string | null; valueColumn: string | null};
 
 /** What a card shows, by presentation. */
 export type CardBody =
   | {presentation: 'list'; records: CardRecord[]}
-  | {presentation: 'count'; count: number}
+  | {presentation: 'count'; count: number; compare?: CardCompare}
   | {presentation: 'next'; record: CardRecord | null}
   | {presentation: 'report'; report: CardReport; columns: QueryColumn[]; rows: Record<string, unknown>[]};
 
@@ -87,6 +93,14 @@ function recordFromApi(value: unknown): CardRecord | undefined {
   };
 }
 
+/** A count card's comparison, or `undefined` when there is none or it is not of the documented shape: the count is still shown. */
+function compareFromApi(value: unknown): CardCompare | undefined {
+  if (!isRecord(value) || typeof value.label !== 'string' || typeof value.count !== 'number' || !Number.isFinite(value.count)) return undefined;
+  const label = value.label.trim();
+  if (!label || [...label].length > MAX_COMPARE_LABEL || /\p{Cc}/u.test(label)) return undefined;
+  return {label, count: value.count};
+}
+
 function reportFromApi(value: unknown): CardReport | undefined {
   if (!isRecord(value) || !isKey(value.id) || typeof value.name !== 'string') return undefined;
   const chart = reportCharts.find(known => known.value === value.chart)?.value ?? 'table';
@@ -117,7 +131,8 @@ export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation
     }
     case 'count': {
       if (typeof body.count !== 'number' || !Number.isFinite(body.count)) throw invalid();
-      return {presentation, count: body.count};
+      const compare = compareFromApi(body.compare);
+      return compare ? {presentation, count: body.count, compare} : {presentation, count: body.count};
     }
     case 'next': {
       if (body.record === null) return {presentation, record: null};
