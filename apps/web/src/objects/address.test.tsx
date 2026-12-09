@@ -4,7 +4,7 @@ import {createFixtureObjectsClient, fieldTypes, formatValue, type ObjectDescript
 import {AddressDisplay, AddressInput} from './AddressField';
 import {
   addressApiValue, addressDraft, addressFormat, addressFormats, addressLines, COUNTRY_CODES, countryName,
-  countryOptions, linkSafe, mapsWebUrl, readAddress, withDraftPart,
+  countryOptions, linkSafe, mapsDirectionsUrl, mapsWebUrl, readAddress, withDraftPart,
 } from './address';
 import {RecordForm} from './ObjectPages';
 import {toApiValue, toDraftValue} from './formValues';
@@ -118,6 +118,18 @@ describe('address fields (ADR 0041)', () => {
     expect(mapsWebUrl(masked)).toBeNull();
     expect(readAddress(masked)).toBeNull();
     expect(formatValue(home, masked)).toBe('••••');
+  });
+
+  it('builds Directions the same way, to the coordinates when stored (ADR 0041 §3)', () => {
+    const hostile = {line1: '1 Main St&q=evil.example#frag', locality: 'Spring\nfield', postcode: '‮x', country: 'US'};
+    const parsed = new URL(mapsDirectionsUrl(hostile) ?? '');
+    expect(parsed.origin).toBe('https://maps.apple.com');
+    expect(parsed.hash).toBe('');
+    expect([...parsed.searchParams.keys()]).toEqual(['daddr']);
+    expect(parsed.searchParams.get('daddr')).toBe('1 Main St&q=evil.example#frag, Spring field, x, US');
+    expect(mapsDirectionsUrl({...hostile, latitude: 38.71, longitude: -9.14})).toBe('https://maps.apple.com/?daddr=38.71,-9.14');
+    expect(mapsDirectionsUrl({masked: '••••'})).toBeNull();
+    expect(mapsDirectionsUrl({})).toBeNull();
   });
 
   it('keeps every part inside its own query value', () => {

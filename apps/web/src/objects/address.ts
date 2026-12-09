@@ -266,6 +266,24 @@ export function mapsWebUrl(value: unknown): string | null {
 }
 
 /**
+ * A web link to directions to the address in Maps, from wherever the
+ * member is (ADR 0041 §3: the maps app works out the start, not Limiara),
+ * or `null` when there is nothing to look up. Built exactly as
+ * {@link mapsWebUrl}: each part cleaned and encoded on its own, the
+ * coordinates only when the API stored numbers.
+ */
+export function mapsDirectionsUrl(value: unknown): string | null {
+  const address = readAddress(value);
+  if (!address) return null;
+  if (address.latitude !== undefined && address.longitude !== undefined) return `${MAPS_WEB_ORIGIN}?daddr=${address.latitude},${address.longitude}`;
+  const parts = (['line1', 'line2', 'locality', 'region', 'postcode', 'country'] as const)
+    .map(part => linkSafe(address[part] ?? ''))
+    .filter(part => part !== '');
+  if (parts.length === 0) return null;
+  return `${MAPS_WEB_ORIGIN}?daddr=${parts.map(encodeURIComponent).join(',%20')}`;
+}
+
+/**
  * What an address form holds while it is edited: each part's text in a
  * fixed order, so a draft stays a list of strings (ADR 0036).
  */
