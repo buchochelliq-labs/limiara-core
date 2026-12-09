@@ -1,0 +1,165 @@
+// Dashboard cards (ADR 0041 §5): what one card of an app's Today home
+// shows, answered by the engine as the member through
+// `GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`, on the server
+// and through the phone's device bridge. Every value in an answer is data
+// from a plugin's declaration and the member's records: it is checked here
+// and rendered as text, never as markup.
+
+import {isLocalRoute} from '../shell/data';
+import type {AppCardPresentation} from '../shell/types';
+import {reportCharts, type QueryColumn, type ReportChart} from '../objects/api';
+
+/** The most records a `list` card shows. */
+export const MAX_CARD_RECORDS = 10;
+/** The most rows a `report` card shows. */
+export const MAX_REPORT_CARD_ROWS = 50;
+/** The most fields shown beside a record's name. */
+export const MAX_CARD_FIELDS = 3;
+
+/** One field beside a record's name: its API name, its label as it is now, and its value as the engine answers it. */
+export type CardField = {key: string; label: string; value: unknown};
+
+/** A record a `list` or `next` card shows. */
+export type CardRecord = {
+  id: string;
+  /** The record's name as text; empty when it has none. */
+  name: string;
+  /** The record's page, or `null` when the answer named no path on this origin. */
+  route: string | null;
+  fields: CardField[];
+  /** For `next`: the record's first address the member can read, as the engine answers it. */
+  address?: unknown;
+};
+
+/** The saved report a `report` card shows. */
+export type CardReport = {id: string; name: string; chart: ReportChart; labelColumn: string | null; valueColumn: string | null};
+
+/** What a card shows, by presentation. */
+export type CardBody =
+  | {presentation: 'list'; records: CardRecord[]}
+  | {presentation: 'count'; count: number}
+  | {presentation: 'next'; record: CardRecord | null}
+  | {presentation: 'report'; report: CardReport; columns: QueryColumn[]; rows: Record<string, unknown>[]};
+
+/**
+ * Why a card could not be shown: `missing` is a card that does not exist or
+ * that the member may not use (`404 resource.unavailable`), which the home
+ * leaves out without a trace; `invalid` is an answer of an unexpected shape;
+ * `unavailable` is any other failure.
+ */
+export type CardLoadError = 'missing' | 'invalid' | 'unavailable';
+
+export class DashboardCardsError extends Error {
+  constructor(readonly reason: CardLoadError) {
+    super(reason === 'missing' ? 'This card is not available.' : reason === 'invalid' ? 'The card answered something unexpected.' : 'The card could not be loaded.');
+  }
+}
+
+export type DashboardCardsClient = {
+  /** Answers one card as the member; `presentation` is what the app offered it as. */
+  card(id: string, presentation: AppCardPresentation, signal?: AbortSignal): Promise<CardBody>;
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isKey = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200;
+
+/** A record's name as text: the engine answers a JSON value, which may be a number or null. */
+function nameText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+function fieldFromApi(value: unknown): CardField | undefined {
+  if (!isRecord(value) || !isKey(value.key) || typeof value.label !== 'string') return undefined;
+  return {key: value.key, label: value.label, value: value.value ?? null};
+}
+
+function recordFromApi(value: unknown): CardRecord | undefined {
+  if (!isRecord(value) || !isKey(value.id)) return undefined;
+  const fields = Array.isArray(value.fields) ? value.fields.map(fieldFromApi).filter((field): field is CardField => field !== undefined).slice(0, MAX_CARD_FIELDS) : [];
+  return {
+    id: value.id,
+    name: nameText(value.name),
+    route: isLocalRoute(value.route) ? value.route : null,
+    fields,
+    ...(value.address !== undefined && value.address !== null ? {address: value.address} : {}),
+  };
+}
+
+function reportFromApi(value: unknown): CardReport | undefined {
+  if (!isRecord(value) || !isKey(value.id) || typeof value.name !== 'string') return undefined;
+  const chart = reportCharts.find(known => known.value === value.chart)?.value ?? 'table';
+  return {
+    id: value.id,
+    name: value.name,
+    chart,
+    labelColumn: isKey(value.label_column) ? value.label_column : null,
+    valueColumn: isKey(value.value_column) ? value.value_column : null,
+  };
+}
+
+/**
+ * A card's answer, checked against the presentation the app offered it as.
+ * Anything of another shape is {@link DashboardCardsError} `invalid`; extra
+ * records, fields and rows beyond the documented limits are cut.
+ */
+export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation): CardBody {
+  const invalid = () => new DashboardCardsError('invalid');
+  if (!isRecord(body)) throw invalid();
+  if (body.presentation !== undefined && body.presentation !== presentation) throw invalid();
+  switch (presentation) {
+    case 'list': {
+      if (!Array.isArray(body.records)) throw invalid();
+      const records = body.records.map(recordFromApi);
+      if (records.some(record => record === undefined)) throw invalid();
+      return {presentation, records: (records as CardRecord[]).slice(0, MAX_CARD_RECORDS)};
+    }
+    case 'count': {
+      if (typeof body.count !== 'number' || !Number.isFinite(body.count)) throw invalid();
+      return {presentation, count: body.count};
+    }
+    case 'next': {
+      if (body.record === null) return {presentation, record: null};
+      const record = recordFromApi(body.record);
+      if (!record) throw invalid();
+      return {presentation, record};
+    }
+    case 'report': {
+      const report = reportFromApi(body.report);
+      if (!report || !Array.isArray(body.columns) || !Array.isArray(body.rows)) throw invalid();
+      const columns = body.columns.filter((column): column is QueryColumn => isRecord(column) && isKey(column.key) && typeof column.type === 'string').map(column => ({key: column.key, type: column.type}));
+      const rows = body.rows.filter(isRecord).slice(0, MAX_REPORT_CARD_ROWS);
+      return {presentation, report, columns, rows};
+    }
+  }
+}
+
+/** The card endpoint over HTTP: the server's, or the device bridge's, which answers the same paths. */
+export function createDashboardCardsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): DashboardCardsClient {
+  const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/dashboard-cards`;
+  return {
+    async card(id, presentation, signal) {
+      let response: Response;
+      try {
+        response = await fetcher(`${base}/${encodeURIComponent(id)}`, {headers: {accept: 'application/json'}, credentials: 'same-origin', cache: 'no-store', signal});
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        throw new DashboardCardsError('unavailable');
+      }
+      if (response.status === 404) throw new DashboardCardsError('missing');
+      if (!response.ok) throw new DashboardCardsError('unavailable');
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        throw new DashboardCardsError('invalid');
+      }
+      return cardBodyFromApi(body, presentation);
+    },
+  };
+}
+
+export function resolveDashboardCardsClient(workspaceId: string): DashboardCardsClient {
+  return createDashboardCardsApiClient(workspaceId);
+}

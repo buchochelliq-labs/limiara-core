@@ -28,6 +28,25 @@ export type AppItemContribution = {
   view?: AppItemView;
 };
 
+/** How the shell draws a dashboard card (ADR 0041 §5): host components only. */
+export type AppCardPresentation = 'list' | 'count' | 'next' | 'report';
+
+/**
+ * One card of an app's Today home (ADR 0041 §5), as the host offers it to the
+ * member: only cards the member may use, in the app's order. Every value is
+ * inert text from the host.
+ */
+export type AppCardContribution = {
+  /** `<plugin>:<name>`, what the card endpoint answers. */
+  id: string;
+  plugin: string;
+  label: string;
+  description?: string;
+  presentation: AppCardPresentation;
+  /** Where the card's heading links; `null` when the member cannot open its target. */
+  route: string | null;
+};
+
 /**
  * An app (ADR 0041 §6): named, ordered navigation with its own home. It grants
  * nothing; the host leaves out items the member cannot read, and apps with none.
@@ -39,6 +58,8 @@ export type AppContribution = {
   /** A token the shell maps to its own glyph; unknown tokens get the generic tile. */
   icon: string;
   items: AppItemContribution[];
+  /** The cards of its Today home, in the app's order (ADR 0041 §5); absent or empty when it has none. */
+  cards?: AppCardContribution[];
 };
 
 export type SessionUser = {
