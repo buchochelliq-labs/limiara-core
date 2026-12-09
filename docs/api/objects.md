@@ -827,6 +827,14 @@ LIMIT 500
   (weeks start on Monday), `THIS_MONTH`, `LAST_MONTH`, `NEXT_MONTH`,
   `THIS_YEAR`, `LAST_N_DAYS:n` and `NEXT_N_DAYS:n`, in UTC. A date means
   the whole day or period.
+- `$me` is the member running the query, as a user ID, wherever a user ID
+  compares: `owner = $me`, `created_by IN ($me, '…')`. It is the only
+  parameter, and the engine supplies it from the signed-in member, never
+  from the request: a saved report or a dashboard card with `$me` shows
+  each member their own records, whoever wrote or installed it. A caller
+  that is no member (the platform, a plugin installer) owns nothing, so
+  `owner = $me` matches no record for it. Elsewhere `$me` is
+  `query.value_invalid`; any other `$name` is `query.syntax`.
 - `WHERE`, `ORDER BY` and `GROUP BY` take standard fields, lookups and
   indexed fields only (`query.field_not_indexed` otherwise); any field can
   be selected.

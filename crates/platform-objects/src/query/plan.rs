@@ -402,6 +402,10 @@ pub struct Catalog<'a> {
     /// Lookup targets the caller may read, with their visibility.
     pub targets: &'a BTreeMap<Uuid, (ObjectDefinition, Option<Visibility>)>,
     pub now: DateTime<Utc>,
+    /// What `$me` stands for: the member running the query. A caller that
+    /// is no member (the platform, a plugin installer) has the nil ID,
+    /// which owns nothing.
+    pub me: Uuid,
     pub include_deleted: bool,
     /// Include archived records (ADR 0035 G1).
     pub include_archived: bool,
@@ -745,6 +749,7 @@ impl<'a> Catalog<'a> {
             (Category::User, Literal::Text { value, .. }) => {
                 Param::Uuid(Uuid::parse_str(value.trim()).map_err(|_| mismatch())?)
             }
+            (Category::User, Literal::Me) => Param::Uuid(self.me),
             (Category::Time, Literal::DateTime(time)) => Param::Time(*time),
             (Category::Time, Literal::Date(date)) => {
                 let start = start_of(*date);
@@ -1654,6 +1659,7 @@ mod tests {
             base_visibility: None,
             targets: &fixture.targets,
             now: now(),
+            me: Uuid::from_u128(7),
             include_deleted: false,
             include_archived: false,
             stored_formulas: &BTreeSet::new(),
@@ -1744,6 +1750,59 @@ mod tests {
                 Op::Lt,
                 time("2026-10-02T00:00:00Z")
             )
+        );
+    }
+
+    #[test]
+    fn me_is_the_member_running_the_query() {
+        let fixture = fixture();
+        let resolved = run(
+            &fixture,
+            "SELECT name FROM custom:deal WHERE owner = $me OR created_by IN ($ME, '00000000-0000-0000-0000-000000000001')",
+        )
+        .expect("resolves");
+        let Predicate::Or(terms) = predicate(resolved) else {
+            panic!("or")
+        };
+        assert_eq!(
+            terms[0],
+            Predicate::Test {
+                hops: Vec::new(),
+                test: Test::Compare(
+                    Source::Column(Column::Owner),
+                    Op::Eq,
+                    Param::Uuid(Uuid::from_u128(7))
+                ),
+            }
+        );
+        let Predicate::Test {
+            test: Test::In(_, values),
+            ..
+        } = &terms[1]
+        else {
+            panic!("in")
+        };
+        assert_eq!(
+            values,
+            &[
+                Param::Uuid(Uuid::from_u128(7)),
+                Param::Uuid(Uuid::from_u128(1))
+            ]
+        );
+        // Only where a user ID compares.
+        assert_eq!(
+            code(run(
+                &fixture,
+                "SELECT name FROM custom:deal WHERE name = $me"
+            )),
+            "query.value_invalid"
+        );
+        assert_eq!(
+            code(run(
+                &fixture,
+                "SELECT name FROM custom:deal WHERE custom:amount > $me"
+            )),
+            "query.value_invalid"
         );
     }
 

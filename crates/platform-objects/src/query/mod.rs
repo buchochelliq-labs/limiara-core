@@ -405,6 +405,18 @@ pub(crate) fn is_condition(condition: &str) -> bool {
 }
 
 impl ObjectService {
+    /// What `$me` stands for in the caller's queries: the member, or the
+    /// nil ID for a caller that is no member (the platform itself, or a
+    /// plugin installer checking a declared query), so `$me` never names
+    /// whoever installed a plugin.
+    pub(crate) fn me(&self) -> Uuid {
+        let caller = self.caller();
+        match caller.actor() {
+            Some(member) if caller.installer().is_none() && !caller.is_migrator() => member,
+            _ => Uuid::nil(),
+        }
+    }
+
     /// Runs a query as the caller (ADR 0019).
     pub async fn query(&self, request: QueryRequest) -> Result<QueryResult, ObjectError> {
         let mut tx = self.begin().await?;
@@ -524,6 +536,7 @@ impl ObjectService {
             base_visibility,
             targets: &targets,
             now: Utc::now(),
+            me: self.me(),
             include_deleted: request.include_deleted,
             include_archived: request.include_archived,
             stored_formulas: &stored_formulas,
