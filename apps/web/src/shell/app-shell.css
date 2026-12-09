@@ -10,7 +10,7 @@
 .skip-link {
   position: fixed;
   z-index: 100;
-  top: var(--space-3);
+  top: calc(var(--space-3) + var(--safe-top));
   inset-inline-start: var(--space-3);
   padding: var(--space-3) var(--space-4);
   color: var(--text-on-accent);
@@ -285,7 +285,7 @@
   .shell-topbar .workspace-control select { padding: var(--space-2); text-align: center; font-size: var(--text-sm); }
   .global-search-box, .global-search, .topbar-actions > .ui-icon-button, .user-menu__identity, .user-menu__trigger > svg { display: none; }
   .user-menu__trigger { min-height: var(--target-min); padding: var(--space-1); }
-  .user-menu__popover { position: fixed; top: 4.5rem; inset-inline-end: var(--space-3); }
+  .user-menu__popover { position: fixed; top: calc(4.5rem + var(--safe-top)); inset-inline-end: var(--space-3); }
   .content-canvas { width: 100%; padding: var(--space-6) var(--space-4) max(var(--space-10), env(safe-area-inset-bottom)); }
   .page-header { align-items: end; gap: var(--space-4); padding-bottom: var(--space-6); }
   .page-header > div { min-width: 0; }
