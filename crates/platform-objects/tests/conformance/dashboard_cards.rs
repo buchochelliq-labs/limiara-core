@@ -96,6 +96,14 @@ query = "SELECT name FROM example.today:note ORDER BY name"
 chart = "table"
 
 [[reports]]
+name = "notes_by_name"
+label = "Notes by name"
+query = "SELECT name, COUNT() notes FROM example.today:note GROUP BY name"
+chart = "bar"
+label_column = "name"
+value_column = "notes"
+
+[[reports]]
 name = "secrets"
 label = "Secrets"
 query = "SELECT COUNT() visits FROM example.today:visit WHERE example.today:secret = 'x'"
@@ -136,6 +144,12 @@ name = "every_note"
 label = "Every note"
 presentation = "report"
 report = "every_note"
+
+[[dashboard_cards]]
+name = "notes_by_name"
+label = "Notes by name"
+presentation = "report"
+report = "notes_by_name"
 
 [[dashboard_cards]]
 name = "by_status"
@@ -556,6 +570,12 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let notes = answer(&admin, &plugins, "every_note").await;
     let CardBody::Report { rows, .. } = &notes.body else {
         panic!("a report: {notes:?}")
+    };
+    assert_eq!(rows.len(), usize::from(MAX_REPORT_CARD_ROWS));
+    // A grouped report is capped too: 55 names are 55 groups.
+    let groups = answer(&admin, &plugins, "notes_by_name").await;
+    let CardBody::Report { rows, .. } = &groups.body else {
+        panic!("a report: {groups:?}")
     };
     assert_eq!(rows.len(), usize::from(MAX_REPORT_CARD_ROWS));
 

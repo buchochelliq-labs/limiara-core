@@ -528,6 +528,10 @@ impl ObjectService {
                         return Err(ObjectError::NotFound);
                     }
                 };
+                // The page size bounds a record report; a grouped report
+                // returns all its groups, so the answer is cut here too.
+                let mut rows = result.rows;
+                rows.truncate(usize::from(MAX_REPORT_CARD_ROWS));
                 return Ok(CardAnswer {
                     card,
                     body: CardBody::Report {
@@ -539,7 +543,7 @@ impl ObjectService {
                             value_column: report.value_column,
                         },
                         columns: result.columns,
-                        rows: result.rows,
+                        rows,
                     },
                 });
             }

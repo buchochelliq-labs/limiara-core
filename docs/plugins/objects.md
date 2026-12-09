@@ -468,7 +468,7 @@ report = "open_pipeline_by_stage"
 | `name` | A lowercase letter, then lowercase letters, digits or single underscores, up to 63; unique per plugin. |
 | `label` | 1 to 80 characters. |
 | `description` | Optional, 1 to 200 characters. |
-| `presentation` | `list` (up to ten records, each with its name and up to three fields), `count` (a number), `next` (the first record, with its fields and its address) or `report` (a saved report). |
+| `presentation` | `list` (up to ten records, each with its name and up to three fields), `count` (a number), `next` (the first record, with its fields and its address) or `report` (a saved report, its first 50 rows, grouped or not). |
 | `query` | For `list`, `count` and `next`, and only for them: a record query (ADR 0019) whose `FROM` names one of the plugin's own objects or a dependency's or optional dependency's. A `count` card's query selects only `COUNT()` (optionally aliased), without `GROUP BY`; a `list` or `next` card's query selects records, not aggregates. |
 | `fields` | For `list` and `next`, and only for them: up to 3 fields to show beside the record's name, each selected by the query exactly as written, and each a field of the `FROM` object itself (its API name, or a standard field such as `owner` or `created_at`), with no alias or relationship path. |
 | `report` | For `report`, and only for it: the name of one of the plugin's `[[reports]]`. |
