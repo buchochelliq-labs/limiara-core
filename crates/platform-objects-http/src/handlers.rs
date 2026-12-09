@@ -273,6 +273,36 @@ pub async fn app_contributions<H: ObjectsHost>(
     }
 }
 
+/// `GET .../dashboard-cards/{card_id}`: one dashboard card the
+/// workspace's plugins declare (ADR 0041 §5), answered by the engine as
+/// the caller. `plugins` are the manifests of the plugins the workspace
+/// has; `reports` says whether the host serves reports. A card that does
+/// not exist and one the caller may not use are both `404
+/// resource.unavailable`, so the answer never says which.
+pub async fn dashboard_card<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    plugins: &[&plugin_contract::Manifest],
+    card_id: &str,
+    reports: bool,
+) -> Response {
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .answer_dashboard_card(plugins, card_id, reports)
+        .await
+    {
+        Ok(answer) => (
+            [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+            Json(answer),
+        )
+            .into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 /// Engine objects follow feature navigation.
 const OBJECT_NAVIGATION_ORDER: i32 = 1000;
 /// Reports follow the objects they report on.

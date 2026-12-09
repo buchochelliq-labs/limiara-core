@@ -1473,5 +1473,51 @@ async fn apps_reach_the_replica_filtered_for_the_member() {
             ]
         )]
     );
+
+    // Its Today cards (ADR 0041 §5): only the one over leads, answered by
+    // the replica as on the server.
+    let (_, ui) = world
+        .call("GET", &world.path("/ui/contributions"), None)
+        .await;
+    let cards: Vec<&str> = ui["apps"][0]["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .filter_map(|card| card["id"].as_str())
+        .collect();
+    assert_eq!(cards, ["platform.sales:new_leads_this_week"], "{ui}");
+    assert_eq!(ui["apps"][0]["cards"][0]["presentation"], "count", "{ui}");
+    assert_eq!(
+        ui["apps"][0]["cards"][0]["route"], "/o/platform.sales:lead",
+        "{ui}"
+    );
+    let (status, card) = world
+        .call(
+            "GET",
+            &world.path("/dashboard-cards/platform.sales:new_leads_this_week"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{card}");
+    assert_eq!(card["presentation"], "count", "{card}");
+    assert_eq!(card["count"], 0, "{card}");
+    // Cards over opportunities, which the member cannot read, and cards
+    // that do not exist, are missing alike.
+    for missing in [
+        "platform.sales:my_open_opportunities",
+        "platform.sales:open_pipeline",
+        "platform.sales:nothing",
+        "nothing",
+    ] {
+        let (status, problem) = world
+            .call(
+                "GET",
+                &world.path(&format!("/dashboard-cards/{missing}")),
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{missing}: {problem}");
+        assert_eq!(problem["code"], "resource.unavailable", "{problem}");
+    }
     world.finish().await;
 }

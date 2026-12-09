@@ -423,6 +423,11 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/ui/contributions",
         true,
     ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/dashboard-cards/:card_id",
+        true,
+    ),
     ("POST", "/api/v1/workspaces/:workspace_id/ui/route", false),
     ("GET", "/api/v1/workspaces/:workspace_id/users", true),
     ("GET", "/api/v1/workspaces/:workspace_id/roles", true),

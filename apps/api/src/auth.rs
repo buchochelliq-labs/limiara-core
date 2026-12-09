@@ -1165,6 +1165,7 @@ mod tests {
             "users/x/manager",
             "plugins/p/enable",
             "ui/contributions",
+            "dashboard-cards/platform.sales:open_pipeline",
             "contacts/people",
             "objectsx",
             "bulkhead",

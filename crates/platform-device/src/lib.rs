@@ -9,7 +9,9 @@
 //! bridge adds the three routes the shell needs before it reaches them, over
 //! the device's own state: the signed-in member (`/api/v1/me`), the synced
 //! workspace (`/api/v1/workspaces`) and its navigation
-//! (`/api/v1/workspaces/{id}/ui/contributions`). Its `users` and `roles`
+//! (`/api/v1/workspaces/{id}/ui/contributions`), with the dashboard cards
+//! of its apps' Today homes answered by the engine
+//! (`/api/v1/workspaces/{id}/dashboard-cards/{card}`). Its `users` and `roles`
 //! routes, and the names in record responses, come from the offline
 //! directory each sync takes (ADR 0024, "Offline directory").
 //!
@@ -53,7 +55,7 @@ pub mod route;
 
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -472,7 +474,12 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         *method == Method::DELETE,
     );
     match segments.as_slice() {
-        ["ui", "contributions"] | ["users"] | ["roles"] | ["search"] | ["query"] => get,
+        ["ui", "contributions"]
+        | ["dashboard-cards", _]
+        | ["users"]
+        | ["roles"]
+        | ["search"]
+        | ["query"] => get,
         ["objects"] => get || post,
         ["objects", name] if object(name) => get || patch || delete,
         ["objects", name, "fields"] if object(name) => post,
@@ -658,6 +665,26 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     Json(contributions)
 }
 
+/// `GET .../dashboard-cards/{card_id}`: one card of the carried plugins
+/// (ADR 0041 §5), answered by the engine over the replica as on the
+/// server. A local workspace serves no reports, so it answers no report
+/// card.
+async fn dashboard_card(
+    State(host): State<DeviceHost>,
+    Path((_workspace, card_id)): Path<(Uuid, String)>,
+) -> Response {
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    platform_objects_http::dashboard_card(
+        &host,
+        host.caller(),
+        &manifests,
+        &card_id,
+        host.0.mode == Mode::Replica,
+    )
+    .await
+}
+
 /// Objects a plugin keeps out of navigation because, on a server, its own
 /// pages serve them (Contacts, until ADR 0035 slice 6 moves those pages to
 /// the engine's). A local workspace has no plugin pages, so the engine's
@@ -794,6 +821,10 @@ impl Bridge {
             .route("/api/v1/me", get(me))
             .route("/api/v1/workspaces", get(workspaces))
             .route("/api/v1/workspaces/:workspace_id/ui/contributions", get(ui))
+            .route(
+                "/api/v1/workspaces/:workspace_id/dashboard-cards/:card_id",
+                get(dashboard_card),
+            )
             .route(
                 "/api/v1/workspaces/:workspace_id/ui/route",
                 post(route_message),
