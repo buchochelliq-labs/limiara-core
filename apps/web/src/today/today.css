@@ -40,6 +40,16 @@
 .today-customise__moves { display: inline-flex; gap: var(--space-2); }
 .today-customise__move { width: 2.75rem; height: 2.75rem; }
 .today-customise__move:disabled { opacity: .4; cursor: not-allowed; }
+.today-customise__workspace { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-muted); font-size: var(--text-sm); }
+.today-customise__workspace > svg { width: .9rem; height: .9rem; }
+.today-customise__remove { width: 2.75rem; height: 2.75rem; }
+.today-customise__remove:disabled { opacity: .4; cursor: not-allowed; }
+.today-customise__error { margin: 0; color: var(--text-danger); font-size: var(--text-sm); }
+.today-workspace-cards { display: grid; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--border-subtle); }
+.today-workspace-cards__title { margin: 0; font-size: var(--text-md); }
+.today-workspace-cards__note { margin: 0; font-size: var(--text-sm); }
+.today-workspace-cards__add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); }
+.today-workspace-cards__add .ui-field { flex: 1 1 14rem; min-width: 0; }
 .today-customise__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); }
 
 .today-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
@@ -79,4 +89,5 @@
   .today-customise { padding: var(--space-4); }
   .today-customise__item { gap: var(--space-2); }
   .today-customise__label { flex-basis: 6rem; }
+  .today-customise__moves { gap: var(--space-1); }
 }

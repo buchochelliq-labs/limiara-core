@@ -349,7 +349,14 @@ ADR 0011.
   them, with its rows run as them. Such a card's id is
   `@report:<report id>`, which no plugin's card id can be. Devices neither
   show nor change them, as they serve no reports
-  ([objects API](../api/objects.md#workspace-cards)).
+  ([objects API](../api/objects.md#workspace-cards)). On the web,
+  **Customise** gains **Reports for everyone** for members holding
+  `reports.manage` (never in the device app): it offers the reports they
+  see that are shared with the workspace and not yet on the app, adds one
+  with **Add for everyone**, and takes one off from its row, marked **For
+  everyone**; the shell then reads the UI contributions again, as the
+  revision covers the app's cards. Each member still orders and hides
+  them like any other card.
 
 ### 6. Apps
 

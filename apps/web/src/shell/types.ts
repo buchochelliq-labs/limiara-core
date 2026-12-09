@@ -45,6 +45,11 @@ export type AppCardContribution = {
   presentation: AppCardPresentation;
   /** Where the card's heading links; `null` when the member cannot open its target. */
   route: string | null;
+  /**
+   * Set on a saved report the workspace added to the app (ADR 0041 §5), as
+   * `@report:<report id>`, rather than a card the app's plugin declares.
+   */
+  workspace?: true;
 };
 
 /**

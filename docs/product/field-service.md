@@ -75,6 +75,13 @@ kept in this browser on this device, for this workspace and app; a card
 you can no longer use disappears from it, and a new card the app gains
 appears at the end.
 
+If you manage reports, **Customise** also has **Reports for everyone**:
+pick a report shared with the workspace and choose **Add for everyone** to
+put it on this app's Today, after the app's own cards, for every member who
+can run it, up to ten per app. Each one is marked **For everyone** in the
+list, with a button that takes it off for everyone; the report itself is
+kept. This is not offered in the phone app, which has no reports to add.
+
 ## Requests
 
 A request is what a client asks for, before it becomes a job. Everyone who

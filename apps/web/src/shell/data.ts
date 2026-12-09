@@ -96,6 +96,16 @@ function appItemFromApi(value: unknown): AppItemContribution | undefined {
   };
 }
 
+/** What a card id of a report the workspace added to an app starts with. */
+export const WORKSPACE_CARD_PREFIX = '@report:';
+
+/** The report a workspace card shows, from its id, or `undefined` for any other card. */
+export function workspaceCardReport(id: string): string | undefined {
+  if (!id.startsWith(WORKSPACE_CARD_PREFIX)) return undefined;
+  const report = id.slice(WORKSPACE_CARD_PREFIX.length);
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(report) ? report : undefined;
+}
+
 /**
  * The cards of an app's Today home (ADR 0041 §5), in the host's order, as
  * inert data: a card of an unexpected shape, or one listed twice, is
@@ -117,6 +127,7 @@ export function appCardsFromApi(value: unknown): AppCardContribution[] {
       presentation,
       route: isLocalRoute(card.route) ? card.route : null,
       ...(isText(card.description) ? {description: card.description} : {}),
+      ...(card.workspace === true && workspaceCardReport(card.id) ? {workspace: true as const} : {}),
     });
     if (cards.length === MAX_APP_CARDS) break;
   }

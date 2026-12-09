@@ -3,13 +3,17 @@ import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createFixtureObjectsClient} from '../objects/api';
-import {DashboardCardsError, type DashboardCardsClient} from '../today/api';
+import {DashboardCardsError, type DashboardCardsClient, type WorkspaceCardsClient} from '../today/api';
 import {AppShell} from './AppShell';
 import {appPreferenceKey} from './apps';
 import {shellFixture} from './data';
 import type {AppContribution, ShellViewModel} from './types';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Whether the page is the device app's web view; the server's otherwise.
+const device = vi.hoisted(() => ({inShell: false}));
+vi.mock('../device/session', async importOriginal => ({...await importOriginal<typeof import('../device/session')>(), inDeviceShell: () => device.inShell}));
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
@@ -20,6 +24,7 @@ afterEach(() => {
   root = undefined;
   container = undefined;
   window.localStorage.clear();
+  device.inShell = false;
 });
 
 const sales: AppContribution = {id: 'platform.sales:sales', label: 'Sales', description: 'Leads, opportunities and pipeline', icon: 'sales', items: [
@@ -40,18 +45,18 @@ function model(apps: AppContribution[]): ShellViewModel {
   ]};
 }
 
-async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn(), dashboardCardsClient?: DashboardCardsClient) {
+async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn(), dashboardCardsClient?: DashboardCardsClient, workspaceCardsClient?: WorkspaceCardsClient) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   const client = createFixtureObjectsClient();
   await act(async () => {
-    root?.render(<AppShell model={shell} route={route} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} dashboardCardsClient={dashboardCardsClient} />);
+    root?.render(<AppShell model={shell} route={route} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} />);
   });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   const rerender = async (next: string) => {
     await act(async () => {
-      root?.render(<AppShell model={shell} route={next} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} dashboardCardsClient={dashboardCardsClient} />);
+      root?.render(<AppShell model={shell} route={next} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} />);
     });
   };
   return {onNavigate, rerender};
@@ -105,6 +110,32 @@ describe('apps in the shell (ADR 0041 §6)', () => {
     const items = container?.querySelector('#home-apps-heading');
     expect(text(items)).toBe('In Sales');
     expect(container?.querySelector('.today-cards')?.compareDocumentPosition(items as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it('offers adding reports for everyone only to members who manage reports, and never in the device app', async () => {
+    const workspaceCards: WorkspaceCardsClient = {add: vi.fn(async () => undefined), remove: vi.fn(async () => undefined)};
+    const managing = (shell: ShellViewModel): ShellViewModel => ({...shell, permissions: [...shell.permissions, 'reports.manage']});
+    const customise = () => container?.querySelector<HTMLButtonElement>('.today-toolbar button');
+    const openCustomise = async () => {
+      await act(async () => { customise()?.click(); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    };
+    // Sales declares no cards: a member who manages reports can still add the first.
+    await mount(managing(model([sales])), '/', vi.fn(), undefined, workspaceCards);
+    await openCustomise();
+    expect(text(container?.querySelector('.today-workspace-cards h3'))).toBe('Reports for everyone');
+    act(() => root?.unmount());
+    container?.remove();
+    // Without reports.manage, nothing to customise and nothing to add.
+    await mount(model([sales]), '/', vi.fn(), undefined, workspaceCards);
+    expect(customise()).toBeNull();
+    act(() => root?.unmount());
+    container?.remove();
+    // The device app has no reports to add and refuses the routes.
+    device.inShell = true;
+    await mount(managing(model([sales])), '/', vi.fn(), undefined, workspaceCards);
+    expect(customise()).toBeNull();
+    expect(container?.querySelector('.today-workspace-cards')).toBeNull();
   });
 
   it('opens on the device choice, then the member default', async () => {
