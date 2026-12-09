@@ -95,7 +95,7 @@ pub struct DashboardCardDecl {
 /// over the card's own `FROM` object, usually the same conditions over an
 /// earlier date literal (`YESTERDAY`, `LAST_WEEK`, …), and a short label
 /// the host shows beside its count ("2 yesterday"). The label is declared,
-/// never computed, and translated like every other manifest label.
+/// never computed, and shown as written, like the card's own label.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CardCompareDecl {

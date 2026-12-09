@@ -118,7 +118,7 @@ answered as them:
 | Card | Shows |
 | --- | --- |
 | My open opportunities | Up to ten of your opportunities still in play, by close date, with their stage, amount and close date. Its heading opens the opportunity board. |
-| New leads this week | How many leads were created this week that you may see. |
+| New leads this week | How many leads were created this week that you may see, with last week's number under it. |
 | Open pipeline | The Open pipeline by stage report, where reports are served. |
 
 A member who may not read opportunities sees only the leads card. The
@@ -127,6 +127,11 @@ order, then the app's items under **In Sales**. Each card loads on its
 own; one you may not use is not shown, and one that fails offers **Try
 again**. The cards are offered through the UI contributions and answered
 by `GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`.
+
+Last week's number on New leads this week is counted the same way, so it
+holds only leads you may see. **Customise** above the cards lets you
+reorder and hide them for yourself on this device, and **Reset to the
+app's order** undoes it.
 
 ## Activities
 

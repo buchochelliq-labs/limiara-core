@@ -457,6 +457,13 @@ presentation = "count"
 query = "SELECT COUNT() requests FROM platform.fieldservice:request WHERE platform.fieldservice:status IN ('new', 'assessing')"
 
 [[dashboard_cards]]
+name = "done_today"
+label = "Done today"
+presentation = "count"
+query = "SELECT COUNT() visits FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status = 'done'"
+compare = { query = "SELECT COUNT() visits FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = YESTERDAY AND platform.fieldservice:status = 'done'", label = "yesterday" }
+
+[[dashboard_cards]]
 name = "open_pipeline"
 label = "Open pipeline"
 presentation = "report"
@@ -472,6 +479,7 @@ report = "open_pipeline_by_stage"
 | `query` | For `list`, `count` and `next`, and only for them: a record query (ADR 0019) whose `FROM` names one of the plugin's own objects or a dependency's or optional dependency's. A `count` card's query selects only `COUNT()` (optionally aliased), without `GROUP BY`; a `list` or `next` card's query selects records, not aggregates. |
 | `fields` | For `list` and `next`, and only for them: up to 3 fields to show beside the record's name, each selected by the query exactly as written, and each a field of the `FROM` object itself (its API name, or a standard field such as `owner` or `created_at`), with no alias or relationship path. |
 | `report` | For `report`, and only for it: the name of one of the plugin's `[[reports]]`. |
+| `compare` | For `count`, and only for it: an optional comparison period, `{ query = "…", label = "…" }`. The `query` is another `SELECT COUNT() … FROM …` without `GROUP BY` over the card's own `FROM` object, under the same parameters; usually the card's conditions over an earlier date literal (`YESTERDAY`, `LAST_WEEK`, `LAST_MONTH`). The `label` (1 to 40 characters) says what it counts, as the shell shows it under the number: "2 yesterday". Both keys are required, and no other. |
 | `target` | Optional: where the card's heading links, `{ object = "…" }` (with an optional `view`) or `{ report = "…" }`, named as app items name them. By default, the list of the query's `FROM` object, or the card's report. |
 
 A plugin declares at most 12 cards. Unknown keys are refused, and a broken
@@ -506,6 +514,12 @@ What the engine does with them:
   address field the member can read, so the shell can offer Open in Maps
   and Directions. A card that does not exist and one the member may not
   use are both `404 resource.unavailable`.
+- **Compared as the member.** A `count` card with `compare` is offered
+  only when both its queries plan for the member, so a comparison over a
+  field the member cannot read hides the card, never shows it without
+  the comparison. The comparison is counted through the same query path,
+  so it too counts only records the member can open; one that fails when
+  answered makes the card `404 resource.unavailable`.
 - **With their plugin.** A suspended plugin's cards are neither offered
   nor answered.
 
@@ -521,6 +535,9 @@ The answers, by presentation:
 
 { "id": "platform.fieldservice:requests_to_assess", "presentation": "count", "count": 3, "…": "…" }
 
+{ "id": "platform.fieldservice:done_today", "presentation": "count", "count": 5,
+  "compare": { "label": "yesterday", "count": 2 }, "…": "…" }
+
 { "id": "platform.fieldservice:next_visit", "presentation": "next", "…": "…",
   "record": { "id": "vis…", "name": "Boiler service", "route": "…", "fields": [],
               "address": { "line1": "Rua Augusta 100", "locality": "Lisboa", "country": "PT" } } }
@@ -532,8 +549,16 @@ The answers, by presentation:
   "rows": [{ "platform.sales:stage": "proposal", "amount": 12000, "opportunities": 2 }] }
 ```
 
-A `next` card with no record answers `"record": null`. User fields such as
-`owner` are user IDs.
+A `next` card with no record answers `"record": null`; a `count` card
+without `compare` answers no `compare`. User fields such as `owner` are
+user IDs.
+
+The app gives its cards and their order. On the web, a member may reorder
+an app's cards and hide or show them (**Customise** on Today); a `next`
+card stays first but may be hidden. That arrangement is kept in the
+browser on this device, per workspace, member and app, and never adds a
+card: one the app no longer offers is ignored, and a newly offered one
+appears at the end. Syncing it across devices is on the roadmap.
 
 ## Enabling, upgrading and disabling
 
