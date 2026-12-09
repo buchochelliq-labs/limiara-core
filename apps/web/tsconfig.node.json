@@ -1,1 +1,1 @@
-{"compilerOptions":{"strict":true,"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","resolveJsonModule":true,"allowImportingTsExtensions":true,"skipLibCheck":true,"noEmit":true,"types":["node"]},"include":["i18n","vite.config.ts"]}
+{"compilerOptions":{"strict":true,"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","resolveJsonModule":true,"allowImportingTsExtensions":true,"skipLibCheck":true,"noEmit":true,"types":["node"]},"include":["i18n","checks","vite.config.ts"]}
