@@ -160,7 +160,7 @@ impl ObjectService {
         self.caller().has(REPORTS_MANAGE_PERMISSION)
     }
 
-    fn sees(&self, report: &Report) -> bool {
+    pub(crate) fn sees(&self, report: &Report) -> bool {
         // A disabled plugin's reports are hidden from everyone.
         !report.suspended
             && (report.visibility == ReportVisibility::Workspace

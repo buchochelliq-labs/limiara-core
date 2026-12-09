@@ -404,6 +404,14 @@ pub(crate) fn is_condition(condition: &str) -> bool {
     })
 }
 
+/// A query resolved for the caller, ready to run.
+pub(crate) struct PreparedQuery {
+    /// The base object as the caller sees it, without hidden fields.
+    pub(crate) base: ObjectDefinition,
+    targets: BTreeMap<Uuid, (ObjectDefinition, Option<crate::Visibility>)>,
+    resolved: Resolved,
+}
+
 impl ObjectService {
     /// What `$me` stands for in the caller's queries: the member, or the
     /// nil ID for a caller that is no member (the platform itself, or a
@@ -452,6 +460,22 @@ impl ObjectService {
         }
         let query = parse::parse(&request.q)
             .map_err(|problem| error("query.syntax", problem.position, problem.message))?;
+        let prepared = self.prepare_query(tx, access, request, &query).await?;
+        self.run_prepared(tx, access, request, page_size, prepared)
+            .await
+    }
+
+    /// Resolves a parsed query for the caller into a plan, without running
+    /// it: every object it reads must be readable and in service, every
+    /// field it names readable, and every rule of the language kept. A
+    /// dashboard card is offered only when its query prepares (ADR 0041 §5).
+    pub(crate) async fn prepare_query(
+        &self,
+        tx: &mut dyn ObjectTx,
+        access: &ObjectAccess,
+        request: &QueryRequest,
+        query: &parse::Query,
+    ) -> Result<PreparedQuery, ObjectError> {
         let unknown_object = || {
             error(
                 "query.object_unknown",
@@ -473,7 +497,7 @@ impl ObjectService {
         }
         // Load every object a relationship path passes through.
         let mut targets = BTreeMap::new();
-        for path in paths(&query) {
+        for path in paths(query) {
             let mut object = base.clone();
             for segment in &path.segments[..path.segments.len().saturating_sub(1)] {
                 let Some(target_id) = object
@@ -541,7 +565,28 @@ impl ObjectService {
             include_archived: request.include_archived,
             stored_formulas: &stored_formulas,
         };
-        let resolved = plan::resolve(&query, &catalog)?;
+        let resolved = plan::resolve(query, &catalog)?;
+        Ok(PreparedQuery {
+            base,
+            targets,
+            resolved,
+        })
+    }
+
+    /// Runs a query [`Self::prepare_query`] resolved.
+    pub(crate) async fn run_prepared(
+        &self,
+        tx: &mut dyn ObjectTx,
+        access: &ObjectAccess,
+        request: &QueryRequest,
+        page_size: u16,
+        prepared: PreparedQuery,
+    ) -> Result<QueryResult, ObjectError> {
+        let PreparedQuery {
+            base,
+            targets,
+            resolved,
+        } = prepared;
         let result = match resolved {
             Resolved::Records {
                 selections,

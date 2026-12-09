@@ -23,10 +23,11 @@
 //! that name a dependency's object or report the workspace does not have.
 //! Such an item is never shown; enabling goes ahead.
 
+use crate::dashboard_cards::ResolvedCard;
 use crate::model::ObjectDefinition;
 use crate::service::ObjectService;
 use crate::ObjectError;
-use plugin_contract::{AppItem, AppViewDecl, Manifest};
+use plugin_contract::{AppItem, AppViewDecl, CardRef, Manifest};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -47,6 +48,9 @@ pub struct ResolvedApp {
     /// A token from `plugin_contract::apps::APP_ICONS`.
     pub icon: String,
     pub items: Vec<ResolvedAppItem>,
+    /// The cards of the app's Today home, in order: only those the member
+    /// may use (ADR 0041 §5, `crate::dashboard_cards`).
+    pub cards: Vec<ResolvedCard>,
 }
 
 /// What an item opens.
@@ -118,6 +122,9 @@ impl ObjectService {
             Vec::new()
         };
         let mut apps = Vec::new();
+        // Cards are resolved in one transaction, each once.
+        let mut cards_tx = None;
+        let mut card_cache = BTreeMap::new();
         for manifest in plugins {
             let serving = manifest.objects.is_empty()
                 || in_service
@@ -203,6 +210,25 @@ impl ObjectService {
                 if !usable {
                     continue;
                 }
+                let cards = if app.cards.is_empty() {
+                    Vec::new()
+                } else {
+                    let tx = match &mut cards_tx {
+                        Some(tx) => tx,
+                        None => {
+                            let mut tx = self.begin().await?;
+                            let context = self.card_context(tx.as_mut(), reports).await?;
+                            cards_tx.insert((tx, context))
+                        }
+                    };
+                    let refs: Vec<CardRef> = app
+                        .cards
+                        .iter()
+                        .map(|card| CardRef::resolve(card, &manifest.id))
+                        .collect();
+                    self.resolve_cards(tx.0.as_mut(), &tx.1, plugins, &refs, &mut card_cache)
+                        .await?
+                };
                 apps.push(ResolvedApp {
                     id: format!("{}:{}", manifest.id, app.name),
                     plugin: manifest.id.clone(),
@@ -210,8 +236,12 @@ impl ObjectService {
                     description: app.description.clone(),
                     icon: app.icon.clone(),
                     items,
+                    cards,
                 });
             }
+        }
+        if let Some((tx, _)) = cards_tx {
+            tx.commit().await?;
         }
         Ok(apps)
     }
