@@ -31,18 +31,19 @@ import {activeAppItem, appForRoute, defaultApp, memberDefaultApp, readAppChoice,
 import {activeContributionFor, movedRoute} from './navigation';
 export {activeContributionFor} from './navigation';
 import {ObjectGlyph, ObjectTile} from './ObjectIcon';
-import type {NavigationContribution, ShellMessage, ShellViewModel} from './types';
+import type {AppCardContribution, NavigationContribution, ShellMessage, ShellViewModel} from './types';
 import {quote, useT, type MessageId} from '../i18n';
 import {LanguageSettingsPage, languageSettingsRoute} from './LanguageSettings';
 import './app-shell.css';
 import {resolveUsersClient, type UsersClient} from '../users/api';
 import {resolveDevicesClient, type DevicesClient} from '../devices/api';
 import {DevicesPage, devicesRoute} from '../devices/DevicesPage';
-import {resolveDashboardCardsClient, type DashboardCardsClient} from '../today/api';
-import {TodayCards} from '../today/TodayCards';
+import {createWorkspaceCardsApiClient, resolveDashboardCardsClient, type DashboardCardsClient, type WorkspaceCardsClient} from '../today/api';
+import {TodayCards, type WorkspaceCardsManagement} from '../today/TodayCards';
+import {FEATURES_CHANGED_EVENT} from '../device/DeviceGate';
 import {DeviceEnergyPage, deviceEnergyRoute} from '../devices/DeviceEnergyPage';
 import {energyReadPermission, resolveSharedEnergyClient, type SharedEnergyClient} from '../devices/energy';
-import {currentWorkspaceAddress} from '../device/session';
+import {currentWorkspaceAddress, inDeviceShell} from '../device/session';
 import {UserRecordPage} from '../users/UserRecordPage';
 import {resolveObjectsClient, type ObjectsClient} from '../objects/api';
 import {NewRecordPage, ObjectHome, ObjectRecordPage} from '../objects/ObjectPages';
@@ -77,6 +78,8 @@ type AppShellProps = {
   objectsClient?: ObjectsClient;
   /** The cards of an app's Today home (ADR 0041 §5); resolved from the workspace when omitted. */
   dashboardCardsClient?: DashboardCardsClient;
+  /** Adds and removes the workspace's report cards on an app's Today; resolved from the workspace when omitted, and never offered in the device app. */
+  workspaceCardsClient?: WorkspaceCardsClient;
   /** Signs out; without it the menu item is shown disabled. */
   onSignOut?: () => void;
   /** A ready draft runtime, for tests; otherwise built from the model's `drafts` block. */
@@ -192,7 +195,18 @@ const shellMessageIds: Record<ShellMessage, MessageId> = {
 };
 
 /** What an app's Today home reads its cards with. */
-type TodaySources = {cards: DashboardCardsClient; describe: ObjectsClient['describe']; userName: (id: string) => Promise<string | undefined>};
+type TodaySources = {
+  cards: DashboardCardsClient;
+  describe: ObjectsClient['describe'];
+  userName: (id: string) => Promise<string | undefined>;
+  /** For members who manage reports on the server: adding the workspace's report cards to an app. */
+  manage?: Omit<WorkspaceCardsManagement, 'appId'>;
+};
+
+const noCards: readonly AppCardContribution[] = [];
+
+/** Asks the shell to read the workspace's navigation, and so its apps' cards, again. */
+const readCardsAgain = () => window.dispatchEvent(new Event(FEATURES_CHANGED_EVENT));
 
 /** The workspace home: an app's Today, or the features the workspace has enabled, each opening its own destination. */
 function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShellProps, 'model' | 'onNavigate'> & {app?: ShellApp; headingRef: React.RefObject<HTMLHeadingElement | null>; today: TodaySources}) {
@@ -220,7 +234,7 @@ function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShel
         <p>{t.intl.formatDate(now, {weekday: 'long', day: 'numeric', month: 'long'})}</p>
       </div>
     </header>
-    {app.cards && app.cards.length > 0 && <TodayCards cards={app.cards} client={today.cards} describe={today.describe} userName={today.userName} onNavigate={onNavigate} layoutScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id, appId: app.id}} />}
+    {((app.cards && app.cards.length > 0) || today.manage) && <TodayCards cards={app.cards ?? noCards} client={today.cards} describe={today.describe} userName={today.userName} onNavigate={onNavigate} layoutScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id, appId: app.id}} manage={today.manage && {...today.manage, appId: app.id}} />}
     <section className={app.cards && app.cards.length > 0 ? 'home-apps today-items' : 'home-apps'} aria-labelledby="home-apps-heading">
       <h2 id="home-apps-heading">{t.rich('shell.apps.home_items', {app: quote(text.label(app))})}</h2>
       <ul>
@@ -333,7 +347,7 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
   </div>;
 }
 
-function PageContent({route, search = '', model, homeApp, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient' | 'dashboardCardsClient'> & {homeApp?: ShellApp}) {
+function PageContent({route, search = '', model, homeApp, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient' | 'dashboardCardsClient' | 'workspaceCardsClient'> & {homeApp?: ShellApp}) {
   const t = useT();
   const callerPermissions = useMemo(() => new Set(model.permissions), [model.permissions]);
   // The client is recreated only when the workspace or a forced write state
@@ -345,11 +359,16 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   const resolvedEnergy = useMemo(() => deviceEnergyClient ?? resolveSharedEnergyClient(model.activeWorkspaceId), [deviceEnergyClient, model.activeWorkspaceId]);
   const resolvedObjects = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
   const resolvedCards = useMemo(() => dashboardCardsClient ?? resolveDashboardCardsClient(model.activeWorkspaceId), [dashboardCardsClient, model.activeWorkspaceId]);
+  // Only the server adds cards for the workspace: a device has no reports
+  // to add and refuses the routes, so the device app never offers it.
+  const managesCards = callerPermissions.has('reports.manage') && !inDeviceShell();
+  const resolvedWorkspaceCards = useMemo(() => workspaceCardsClient ?? createWorkspaceCardsApiClient(model.activeWorkspaceId), [workspaceCardsClient, model.activeWorkspaceId]);
   const today = useMemo<TodaySources>(() => ({
     cards: resolvedCards,
     describe: (apiName, signal) => resolvedObjects.describe(apiName, signal),
     userName: async id => (await resolvedUsers.getUser(id)).name,
-  }), [resolvedCards, resolvedObjects, resolvedUsers]);
+    ...(managesCards ? {manage: {client: resolvedWorkspaceCards, reports: async signal => (await resolvedObjects.listReports(signal)).reports, onChanged: readCardsAgain}} : {}),
+  }), [resolvedCards, resolvedObjects, resolvedUsers, managesCards, resolvedWorkspaceCards]);
   const forcedPeopleState = readForcedState(search, 'people-state', peopleStates);
   const forcedDetailState = readForcedState(search, 'detail-state', detailStates);
   const activeContribution = activeContributionFor(model.navigation, route);
@@ -438,7 +457,7 @@ function decodeRouteSegment(segment: string): string {
   }
 }
 
-export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, onSignOut, draftRuntime}: AppShellProps) {
+export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, onSignOut, draftRuntime}: AppShellProps) {
   const t = useT();
   // A workspace with no navigation yet still opens its pages, and their
   // forms keep drafts as in a ready one.
@@ -554,7 +573,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     {drawerOpen && <div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" aria-label={t('shell.nav.close')} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /><div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label={t('shell.nav.menu')}><div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a><IconButton label={t('shell.nav.close')} variant="quiet" icon={<X aria-hidden="true" />} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /></div><WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} />{offersApps && switcherProps && <DrawerApps {...switcherProps} onChoose={app => { setDrawerOpen(false); chooseApp(app); }} />}<ShellNavigation mobile model={model} route={route} search={search} app={currentApp} onNavigate={navigate} /></div></div>}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
   </div></DraftsContext.Provider>;
 }

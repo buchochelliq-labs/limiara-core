@@ -178,3 +178,55 @@ export function createDashboardCardsApiClient(workspaceId: string, fetcher: type
 export function resolveDashboardCardsClient(workspaceId: string): DashboardCardsClient {
   return createDashboardCardsApiClient(workspaceId);
 }
+
+/**
+ * Why adding or removing a workspace card failed: `exists` is a report
+ * already on the app, `limit` an app holding the most it may, `private` a
+ * report not shared with the workspace, `missing` an app or report that is
+ * not there or that the member does not see, `denied` a member without
+ * `reports.manage`, and `unavailable` anything else.
+ */
+export type WorkspaceCardFailure = 'exists' | 'limit' | 'private' | 'missing' | 'denied' | 'unavailable';
+
+export class WorkspaceCardError extends Error {
+  constructor(readonly reason: WorkspaceCardFailure) {
+    super(`The workspace card could not be changed (${reason}).`);
+  }
+}
+
+/** Adds and removes the saved reports the workspace shows on an app's Today (ADR 0041 §5). */
+export type WorkspaceCardsClient = {
+  add(appId: string, reportId: string): Promise<void>;
+  remove(appId: string, reportId: string): Promise<void>;
+};
+
+async function workspaceCardFailure(response: Response): Promise<WorkspaceCardError> {
+  let body: unknown;
+  try { body = await response.json(); } catch { /* no problem body */ }
+  const code = isRecord(body) && typeof body.code === 'string' ? body.code : '';
+  const issues = isRecord(body) && Array.isArray(body.errors) ? body.errors : [];
+  if (response.status === 404) return new WorkspaceCardError('missing');
+  if (response.status === 403) return new WorkspaceCardError('denied');
+  if (response.status === 409 && code === 'apps.card_exists') return new WorkspaceCardError('exists');
+  if (response.status === 409 && code === 'apps.cards_limit_reached') return new WorkspaceCardError('limit');
+  if (response.status === 400 && issues.some(issue => isRecord(issue) && issue.code === 'apps.card_report_private')) return new WorkspaceCardError('private');
+  return new WorkspaceCardError('unavailable');
+}
+
+/** The server's workspace card routes; a device serves none, so the shell offers this only on the server. */
+export function createWorkspaceCardsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): WorkspaceCardsClient {
+  const cards = (appId: string) => `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}/cards`;
+  async function send(url: string, init: RequestInit): Promise<void> {
+    let response: Response;
+    try {
+      response = await fetcher(url, {...init, credentials: 'same-origin', cache: 'no-store'});
+    } catch {
+      throw new WorkspaceCardError('unavailable');
+    }
+    if (!response.ok) throw await workspaceCardFailure(response);
+  }
+  return {
+    add: (appId, reportId) => send(cards(appId), {method: 'POST', headers: {accept: 'application/json', 'content-type': 'application/json'}, body: JSON.stringify({report_id: reportId})}),
+    remove: (appId, reportId) => send(`${cards(appId)}/${encodeURIComponent(reportId)}`, {method: 'DELETE', headers: {accept: 'application/json'}}),
+  };
+}

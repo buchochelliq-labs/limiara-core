@@ -2,12 +2,12 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {ObjectsApiError, type ObjectDescription, type ObjectField} from '../objects/api';
+import {ObjectsApiError, type ObjectDescription, type ObjectField, type Report} from '../objects/api';
 import type {AppCardContribution} from '../shell/types';
-import {DashboardCardsError, type CardBody, type DashboardCardsClient} from './api';
+import {DashboardCardsError, WorkspaceCardError, type CardBody, type DashboardCardsClient, type WorkspaceCardsClient} from './api';
 import {countTrend, formatCardValue, orderCards} from './format';
 import {cardLayoutKey, readCardLayout, type CardLayoutScope} from './layout';
-import {TodayCards} from './TodayCards';
+import {TodayCards, type WorkspaceCardsManagement} from './TodayCards';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -349,3 +349,144 @@ describe('customising Today (ADR 0011\'s personal layer)', () => {
   });
 });
 
+
+describe('reports added for everyone (ADR 0041 §5)', () => {
+  const scope: CardLayoutScope = {workspaceId: 'ws1', memberId: 'usr-ana', appId: 'platform.fieldservice:jobs'};
+  const appId = 'platform.fieldservice:jobs';
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const report = (n: number, name: string, visibility: Report['visibility'] = 'workspace'): Report => ({id: uuid(n), name, description: null, query: 'SELECT name FROM x', chart: 'table', labelColumn: null, valueColumn: null, visibility, owner: null, version: 1, updatedAt: '2026-12-01T10:00:00Z', canEdit: true, ownerPlugin: null});
+  const added = (n: number, name: string): AppCardContribution => ({id: `@report:${uuid(n)}`, plugin: 'platform.reports', label: name, presentation: 'report', route: `/reports/${uuid(n)}`, workspace: true});
+  const plugin = () => [card('next_visit', 'next', {label: 'Next visit'}), card('done_today', 'count', {label: 'Done today'})];
+  const rowsAnswer: CardBody = {presentation: 'report', report: {id: uuid(1), name: 'Overdue', chart: 'table', labelColumn: null, valueColumn: null}, columns: [], rows: []};
+  const panel = () => container?.querySelector<HTMLElement>('.today-customise');
+  const section = () => panel()?.querySelector<HTMLElement>('.today-workspace-cards');
+  const plain = (value: string | null | undefined) => (value ?? '').replace(/[\u2068\u2069]/g, '');
+  const named = (label: string) => Array.from(panel()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(element => plain(element.getAttribute('aria-label')) === label);
+  const addButton = () => Array.from(section()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(element => element.textContent === 'Add for everyone');
+  const select = () => section()?.querySelector('select');
+  const announced = () => plain(panel()?.querySelector('p.sr-only[role="status"]')?.textContent);
+  const alert = () => plain(panel()?.querySelector('[role="alert"]')?.textContent);
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+
+  function management(reports: Report[] | Error = [report(1, 'Overdue'), report(2, 'Mine only', 'private'), report(3, 'Quotes sent')], cards: Partial<WorkspaceCardsClient> = {}) {
+    const client = {add: vi.fn(async () => undefined), remove: vi.fn(async () => undefined), ...cards};
+    const manage: WorkspaceCardsManagement = {appId, client, reports: vi.fn(async () => { if (reports instanceof Error) throw reports; return reports; }), onChanged: vi.fn()};
+    return {manage, client};
+  }
+
+  async function mountWith(cards: AppCardContribution[], manage?: WorkspaceCardsManagement) {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(<TodayCards cards={cards} client={client({[`@report:${uuid(1)}`]: rowsAnswer})} describe={describeVisit} userName={userName} onNavigate={vi.fn()} layoutScope={scope} manage={manage} />);
+    });
+    await settle();
+    await act(async () => { container?.querySelector<HTMLButtonElement>('.today-toolbar button')?.click(); });
+    await settle();
+  }
+
+  it('is not offered to a member who cannot manage reports', async () => {
+    await mountWith([...plugin(), added(1, 'Overdue')]);
+    expect(section()).toBeNull();
+    expect(panel()?.textContent).toContain('For everyone');
+    expect(named('Remove Overdue for everyone')).toBeUndefined();
+  });
+
+  it('offers only reports shared with the workspace that are not already here', async () => {
+    const {manage} = management();
+    await mountWith([...plugin(), added(1, 'Overdue')], manage);
+    expect(plain(section()?.querySelector('h3')?.textContent)).toBe('Reports for everyone');
+    expect(Array.from(select()?.options ?? []).map(option => option.textContent)).toEqual(['Quotes sent']);
+    expect(section()?.querySelector('label')?.textContent).toBe('Report');
+    // The added report is marked and can be taken off; the plugin's cards cannot.
+    const rows = Array.from(panel()?.querySelectorAll('li') ?? []);
+    expect(rows.map(row => row.querySelector('.today-customise__workspace') !== null)).toEqual([false, false, true]);
+    expect(named('Remove Overdue for everyone')).toBeDefined();
+    expect(named('Remove Done today for everyone')).toBeUndefined();
+  });
+
+  it('adds the chosen report for everyone, says so and reads the cards again', async () => {
+    const {manage, client: cards} = management([report(1, 'Overdue'), report(3, 'Quotes sent')]);
+    await mountWith(plugin(), manage);
+    await act(async () => {
+      const field = select();
+      if (field) field.value = uuid(3);
+      field?.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+    await act(async () => { addButton()?.click(); });
+    await settle();
+    expect(cards.add).toHaveBeenCalledWith(appId, uuid(3));
+    expect(announced()).toBe('Quotes sent added for everyone. It appears in a moment.');
+    expect(manage.onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('says why a report could not be added, and reads nothing again', async () => {
+    const {manage} = management([report(1, 'Overdue')], {add: vi.fn(async () => { throw new WorkspaceCardError('private'); })});
+    await mountWith(plugin(), manage);
+    await act(async () => { addButton()?.click(); });
+    await settle();
+    expect(alert()).toBe('Overdue is no longer shared with the workspace. Share it from Reports first.');
+    expect(select()?.getAttribute('aria-invalid')).toBe('true');
+    expect(manage.onChanged).not.toHaveBeenCalled();
+  });
+
+  it('takes an added report off for everyone, keeping the report', async () => {
+    const {manage, client: cards} = management();
+    await mountWith([...plugin(), added(1, 'Overdue')], manage);
+    await act(async () => { named('Remove Overdue for everyone')?.click(); });
+    await settle();
+    expect(cards.remove).toHaveBeenCalledWith(appId, uuid(1));
+    expect(announced()).toBe('Overdue removed for everyone. The report is kept.');
+    expect(manage.onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when a report could not be taken off', async () => {
+    const {manage} = management(undefined, {remove: vi.fn(async () => { throw new WorkspaceCardError('denied'); })});
+    await mountWith([...plugin(), added(1, 'Overdue')], manage);
+    await act(async () => { named('Remove Overdue for everyone')?.click(); });
+    await settle();
+    expect(alert()).toBe('You can no longer manage reports, so this could not be changed.');
+    expect(manage.onChanged).not.toHaveBeenCalled();
+  });
+
+  it('offers no more once the app holds ten', async () => {
+    const {manage} = management(Array.from({length: 11}, (_, index) => report(index + 1, `Report ${index + 1}`)));
+    await mountWith([...plugin(), ...Array.from({length: 10}, (_, index) => added(index + 1, `Report ${index + 1}`))], manage);
+    expect(select()).toBeNull();
+    expect(plain(section()?.textContent)).toContain('This app holds 10 reports for everyone, the most it can.');
+  });
+
+  it('says when no report is shared with the workspace', async () => {
+    const {manage} = management([report(2, 'Mine only', 'private')]);
+    await mountWith(plugin(), manage);
+    expect(select()).toBeNull();
+    expect(plain(section()?.textContent)).toContain('No report is shared with the workspace yet.');
+  });
+
+  it('says when the reports cannot be read, and tries again', async () => {
+    const {manage} = management(new Error('offline'));
+    await mountWith(plugin(), manage);
+    expect(plain(section()?.textContent)).toContain('Your reports could not be loaded.');
+    const retry = Array.from(section()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(element => element.textContent === 'Try again');
+    await act(async () => { retry?.click(); });
+    await settle();
+    expect(manage.reports).toHaveBeenCalledTimes(2);
+  });
+
+  it('can be customised to add a first report to an app with no cards of its own', async () => {
+    const {manage} = management();
+    await mountWith([], manage);
+    expect(container?.querySelector('.today-toolbar button')?.textContent).toBe('Customise');
+    expect(Array.from(select()?.options ?? []).map(option => option.textContent)).toEqual(['Overdue', 'Quotes sent']);
+    expect(container?.querySelector('.today-cards')).toBeNull();
+    expect(container?.querySelector('.today-cards__all-hidden')).toBeNull();
+  });
+
+  it('renders report names as text, never as markup', async () => {
+    const {manage} = management([report(1, '<img src=x onerror=alert(1)>')]);
+    await mountWith(plugin(), manage);
+    expect(select()?.options[0]?.textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(section()?.querySelector('img')).toBeNull();
+  });
+});

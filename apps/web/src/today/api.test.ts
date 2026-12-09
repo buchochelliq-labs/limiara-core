@@ -1,7 +1,7 @@
 import {isLocalRoute} from '../shell/data';
 import {describe, expect, it, vi} from 'vitest';
 import {appCardsFromApi, appsFromApi} from '../shell/data';
-import {cardBodyFromApi, createDashboardCardsApiClient, DashboardCardsError, MAX_CARD_RECORDS, MAX_REPORT_CARD_ROWS} from './api';
+import {cardBodyFromApi, createDashboardCardsApiClient, createWorkspaceCardsApiClient, DashboardCardsError, MAX_CARD_RECORDS, MAX_REPORT_CARD_ROWS, WorkspaceCardError} from './api';
 
 const record = (id: string, extra: Record<string, unknown> = {}) => ({id, name: `Visit ${id}`, route: `/o/platform.fieldservice:visit/${id}`, fields: [{key: 'platform.fieldservice:status', label: 'Status', value: 'scheduled'}], ...extra});
 
@@ -159,5 +159,61 @@ describe('in-app routes from plugins and answers', () => {
     for (const route of ['/\t/evil.example', '/\n/evil.example', '/\r/evil.example', '//evil.example', '/\\evil.example', 'javascript:alert(1)', 'https://evil.example', '/ /evil.example', '/\u0000x', '/ /x']) {
       expect(isLocalRoute(route), JSON.stringify(route)).toBe(false);
     }
+  });
+});
+
+describe('reports added for everyone (ADR 0041 §5)', () => {
+  const report = '00000000-0000-4000-8000-000000000001';
+  const card = (id: string, extra: Record<string, unknown> = {}) => ({id, plugin: 'platform.reports', label: 'Overdue', presentation: 'report', route: `/reports/${report}`, ...extra});
+
+  it('marks a card the workspace added, and only one whose id names a report', () => {
+    const cards = appCardsFromApi([
+      card(`@report:${report}`, {workspace: true}),
+      card('platform.fieldservice:pipeline', {workspace: true}),
+      card('@report:not-a-uuid', {workspace: true}),
+      card(`@report:${report.replace('1', '2')}`, {workspace: 'yes'}),
+    ]);
+    expect(cards.map(item => [item.id, item.workspace ?? false])).toEqual([
+      [`@report:${report}`, true],
+      ['platform.fieldservice:pipeline', false],
+      ['@report:not-a-uuid', false],
+      [`@report:${report.replace('1', '2')}`, false],
+    ]);
+  });
+
+  it('adds and removes through the app\'s card routes, with the ids encoded', async () => {
+    const fetcher = respond(201, {});
+    const client = createWorkspaceCardsApiClient('ws 1', fetcher);
+    await client.add('platform.fieldservice:jobs', report);
+    const [addUrl, addInit] = fetcher.mock.calls[0] ?? [];
+    expect(addUrl).toBe('/api/v1/workspaces/ws%201/apps/platform.fieldservice%3Ajobs/cards');
+    expect(addInit?.method).toBe('POST');
+    expect(addInit?.credentials).toBe('same-origin');
+    expect(JSON.parse(String(addInit?.body))).toEqual({report_id: report});
+    const removing = vi.fn<typeof fetch>(async () => new Response(null, {status: 204}));
+    await createWorkspaceCardsApiClient('ws', removing).remove('a:b', '../x');
+    expect(removing.mock.calls[0]?.[0]).toBe('/api/v1/workspaces/ws/apps/a%3Ab/cards/..%2Fx');
+    expect(removing.mock.calls[0]?.[1]?.method).toBe('DELETE');
+  });
+
+  it('names each failure by its stable code', async () => {
+    const reason = async (status: number, body: unknown) => {
+      try {
+        await createWorkspaceCardsApiClient('ws', respond(status, body)).add('a:b', report);
+      } catch (error) {
+        return error instanceof WorkspaceCardError ? error.reason : 'other';
+      }
+      return 'none';
+    };
+    expect(await reason(409, {code: 'apps.card_exists'})).toBe('exists');
+    expect(await reason(409, {code: 'apps.cards_limit_reached'})).toBe('limit');
+    expect(await reason(409, {code: 'records.version_conflict'})).toBe('unavailable');
+    expect(await reason(400, {code: 'validation.failed', errors: [{field: 'report_id', code: 'apps.card_report_private', detail: ''}]})).toBe('private');
+    expect(await reason(400, {code: 'validation.failed', errors: []})).toBe('unavailable');
+    expect(await reason(404, {code: 'resource.unavailable'})).toBe('missing');
+    expect(await reason(403, 'not json')).toBe('denied');
+    expect(await reason(500, {})).toBe('unavailable');
+    const offline = vi.fn<typeof fetch>(async () => { throw new TypeError('offline'); });
+    await expect(createWorkspaceCardsApiClient('ws', offline).remove('a:b', report)).rejects.toMatchObject({reason: 'unavailable'});
   });
 });

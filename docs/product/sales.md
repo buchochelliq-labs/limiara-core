@@ -131,7 +131,9 @@ by `GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`.
 Last week's number on New leads this week is counted the same way, so it
 holds only leads you may see. **Customise** above the cards lets you
 reorder and hide them for yourself on this device, and **Reset to the
-app's order** undoes it.
+app's order** undoes it. If you manage reports, its **Reports for
+everyone** adds a report shared with the workspace to Sales' Today for
+every member who can run it, or takes one off; the report is kept.
 
 ## Activities
 
