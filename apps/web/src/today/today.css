@@ -1,0 +1,51 @@
+/* Today (ADR 0041 §5): an app's home, built from its cards. */
+.today-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: var(--space-4); margin-top: var(--space-8); align-items: start; }
+.today-card { min-width: 0; display: grid; gap: var(--space-3); padding: var(--space-5); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); }
+.today-card--next { grid-column: span 2; border-color: var(--border-selected); box-shadow: inset 4px 0 0 var(--color-forest-700); }
+.today-card--report { grid-column: span 2; }
+.today-card__header { display: grid; gap: var(--space-1); }
+.today-card__title { margin: 0; font-family: var(--font-display); font-size: var(--text-lg); line-height: var(--leading-tight); overflow-wrap: anywhere; }
+.today-card__title a { color: var(--text-primary); text-decoration-color: var(--border-default); text-underline-offset: .2em; }
+.today-card__title a:hover { color: var(--text-link); text-decoration-color: currentColor; }
+.today-card__description { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--leading-body); }
+.today-card__empty { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.today-card__error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.today-card__error p { margin: 0; color: var(--text-danger); font-size: var(--text-sm); }
+
+.today-count { margin: 0; }
+.today-count__value { font-family: var(--font-display); font-size: 2.75rem; line-height: 1; font-variant-numeric: tabular-nums; }
+
+.today-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.today-list__item { display: grid; gap: var(--space-1); padding: var(--space-3) 0; border-top: 1px solid var(--border-subtle); }
+.today-list__item:first-child { padding-top: 0; border-top: 0; }
+.today-record__name { font-weight: 600; overflow-wrap: anywhere; }
+.today-record__name a { color: var(--text-link); text-underline-offset: .2em; }
+
+.today-fields { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
+.today-fields__item { display: flex; gap: var(--space-1); min-width: 0; }
+.today-fields dt { color: var(--text-muted); }
+.today-fields dt::after { content: ":"; }
+.today-fields dd { margin: 0; overflow-wrap: anywhere; }
+
+.today-next { display: grid; gap: var(--space-3); }
+.today-next__name { margin: 0; font-size: var(--text-xl); }
+.today-next__address { display: flex; gap: var(--space-2); align-items: start; font-style: normal; color: var(--text-secondary); line-height: var(--leading-body); }
+.today-next__address > svg { width: 1.1rem; height: 1.1rem; flex: 0 0 auto; margin-top: .2rem; color: var(--text-link); }
+.today-next__line { display: block; overflow-wrap: anywhere; }
+.today-next__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.today-action { text-decoration: none; }
+.today-action > span > svg { width: 1.1rem; height: 1.1rem; }
+
+.today-report .report-chart, .today-report .report-metric { margin: 0; }
+.today-report__table { font-size: var(--text-sm); }
+
+.today-items { margin-top: var(--space-10); }
+
+@media (max-width: 48rem) {
+  .today-cards { grid-template-columns: minmax(0, 1fr); margin-top: var(--space-6); gap: var(--space-3); }
+  .today-card--next, .today-card--report { grid-column: auto; }
+  .today-card { padding: var(--space-4); }
+  .today-next__actions { flex-direction: column; }
+  .today-next__actions .today-action { width: 100%; justify-content: center; }
+  .today-items { margin-top: var(--space-8); }
+}

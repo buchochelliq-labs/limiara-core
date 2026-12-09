@@ -1,5 +1,5 @@
 import {draftsContributionFromApi, type DraftsContribution} from '../drafts/types';
-import type {AppContribution, AppItemContribution, AppItemKind, AppItemView, NavigationContribution, SessionUser, ShellViewModel, Workspace} from './types';
+import type {AppCardContribution, AppCardPresentation, AppContribution, AppItemContribution, AppItemKind, AppItemView, NavigationContribution, SessionUser, ShellViewModel, Workspace} from './types';
 
 type ApiProblem = {detail?: string; status?: number};
 
@@ -65,9 +65,16 @@ type ContributionResponse = {navigation: NavigationContribution[]; permissions: 
 
 const itemKinds: readonly AppItemKind[] = ['object', 'report', 'reports'];
 const itemViews: readonly AppItemView[] = ['list', 'board', 'calendar'];
+const cardPresentations: readonly AppCardPresentation[] = ['list', 'count', 'next', 'report'];
+/** The most cards an app lists (`ManifestError::InvalidApp`). */
+const MAX_APP_CARDS = 8;
 const isText = (value: unknown, max = 400): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
-/** An in-app route: one path on this origin, never another origin or a script URL. */
-const isLocalRoute = (value: unknown): value is string => isText(value, 2000) && value.startsWith('/') && !value.startsWith('//') && !value.includes('\\');
+/**
+ * An in-app route: one path on this origin, never another origin or a script
+ * URL. Whitespace and control characters are refused outright: browsers drop
+ * tabs and newlines from URLs, which would turn "/\t/host" into "//host".
+ */
+export const isLocalRoute = (value: unknown): value is string => isText(value, 2000) && value.startsWith('/') && !value.startsWith('//') && !value.includes('\\') && !/[\s\p{Cc}\p{Cf}]/u.test(value);
 
 function appItemFromApi(value: unknown): AppItemContribution | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
@@ -86,6 +93,33 @@ function appItemFromApi(value: unknown): AppItemContribution | undefined {
 }
 
 /**
+ * The cards of an app's Today home (ADR 0041 §5), in the host's order, as
+ * inert data: a card of an unexpected shape, or one listed twice, is
+ * dropped. A route that is not a path on this origin is treated as none.
+ */
+export function appCardsFromApi(value: unknown): AppCardContribution[] {
+  if (!Array.isArray(value)) return [];
+  const cards: AppCardContribution[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const card = entry as Record<string, unknown>;
+    const presentation = cardPresentations.find(known => known === card.presentation);
+    if (!presentation || !isText(card.id, 200) || !card.id.includes(':') || !isText(card.plugin, 200) || !isText(card.label, 200)) continue;
+    if (cards.some(known => known.id === card.id)) continue;
+    cards.push({
+      id: card.id,
+      plugin: card.plugin,
+      label: card.label,
+      presentation,
+      route: isLocalRoute(card.route) ? card.route : null,
+      ...(isText(card.description) ? {description: card.description} : {}),
+    });
+    if (cards.length === MAX_APP_CARDS) break;
+  }
+  return cards;
+}
+
+/**
  * The apps a contribution response carries (ADR 0041 §6), as inert data: an
  * app or item of an unexpected shape is dropped, and an app left with no item
  * is not offered.
@@ -99,7 +133,8 @@ export function appsFromApi(value: unknown): AppContribution[] {
     if (!isText(app.id) || !isText(app.label) || !isText(app.icon, 40) || !Array.isArray(app.items)) continue;
     const items = app.items.map(appItemFromApi).filter((item): item is AppItemContribution => item !== undefined);
     if (items.length === 0 || apps.some(known => known.id === app.id)) continue;
-    apps.push({id: app.id, label: app.label, icon: app.icon, items, ...(isText(app.description) ? {description: app.description} : {})});
+    const cards = appCardsFromApi(app.cards);
+    apps.push({id: app.id, label: app.label, icon: app.icon, items, ...(isText(app.description) ? {description: app.description} : {}), ...(cards.length > 0 ? {cards} : {})});
   }
   return apps;
 }

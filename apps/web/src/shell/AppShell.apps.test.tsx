@@ -3,6 +3,7 @@ import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createFixtureObjectsClient} from '../objects/api';
+import {DashboardCardsError, type DashboardCardsClient} from '../today/api';
 import {AppShell} from './AppShell';
 import {appPreferenceKey} from './apps';
 import {shellFixture} from './data';
@@ -39,18 +40,18 @@ function model(apps: AppContribution[]): ShellViewModel {
   ]};
 }
 
-async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn()) {
+async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn(), dashboardCardsClient?: DashboardCardsClient) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   const client = createFixtureObjectsClient();
   await act(async () => {
-    root?.render(<AppShell model={shell} route={route} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} />);
+    root?.render(<AppShell model={shell} route={route} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} dashboardCardsClient={dashboardCardsClient} />);
   });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   const rerender = async (next: string) => {
     await act(async () => {
-      root?.render(<AppShell model={shell} route={next} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} />);
+      root?.render(<AppShell model={shell} route={next} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={client} dashboardCardsClient={dashboardCardsClient} />);
     });
   };
   return {onNavigate, rerender};
@@ -79,6 +80,31 @@ describe('apps in the shell (ADR 0041 §6)', () => {
     expect(container?.querySelector('#home-apps-heading')?.textContent).toContain('Sales');
     // Nothing from an app the member was not given.
     expect(container?.textContent).not.toContain('Jobs');
+    // Without cards, the home lists the app's items and promises nothing more.
+    expect(container?.querySelector('.today-cards')).toBeNull();
+    expect(container?.querySelectorAll('#home-apps-heading + ul li')).toHaveLength(3);
+  });
+
+  it('opens an app on its Today: the cards it offers, next first, then its items', async () => {
+    const withCards: AppContribution = {...sales, cards: [
+      {id: 'platform.sales:new_leads_this_week', plugin: 'platform.sales', label: 'New leads this week', presentation: 'count', route: '/o/platform.sales:lead'},
+      {id: 'platform.sales:gone', plugin: 'platform.sales', label: 'Gone', presentation: 'list', route: null},
+      {id: 'platform.sales:next_call', plugin: 'platform.sales', label: 'Next call', presentation: 'next', route: null},
+    ]};
+    const cards: DashboardCardsClient = {card: vi.fn(async (id: string) => {
+      if (id === 'platform.sales:new_leads_this_week') return {presentation: 'count' as const, count: 4};
+      if (id === 'platform.sales:next_call') return {presentation: 'next' as const, record: null};
+      throw new DashboardCardsError('missing');
+    })};
+    await mount(model([withCards, service]), '/', vi.fn(), cards);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    const headings = Array.from(container?.querySelectorAll('.today-card h2') ?? []).map(text);
+    expect(headings).toEqual(['Next call', 'New leads this week']);
+    expect(container?.querySelector('.today-count__value')?.textContent).toBe('4');
+    // The items stay reachable after the cards.
+    const items = container?.querySelector('#home-apps-heading');
+    expect(text(items)).toBe('In Sales');
+    expect(container?.querySelector('.today-cards')?.compareDocumentPosition(items as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   it('opens on the device choice, then the member default', async () => {

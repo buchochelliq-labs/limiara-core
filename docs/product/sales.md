@@ -121,10 +121,12 @@ answered as them:
 | New leads this week | How many leads were created this week that you may see. |
 | Open pipeline | The Open pipeline by stage report, where reports are served. |
 
-A member who may not read opportunities sees only the leads card. The web
-Today page that shows them comes next; until then the cards are offered
-through the UI contributions and answered by
-`GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`.
+A member who may not read opportunities sees only the leads card. The
+Sales app opens on its Today home: the greeting, then these cards in this
+order, then the app's items under **In Sales**. Each card loads on its
+own; one you may not use is not shown, and one that fails offers **Try
+again**. The cards are offered through the UI contributions and answered
+by `GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`.
 
 ## Activities
 
