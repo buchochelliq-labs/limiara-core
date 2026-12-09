@@ -38,12 +38,12 @@ from the app switcher next to the workspace name. Its rail holds, in order:
 Like every app, Jobs only arranges navigation and grants nothing. Each
 member sees only the items whose objects they may read, and a member who
 may read none of them is not offered the app. Requests, jobs and visits
-stay under **All features** too. Until the web Today page is built, the
-app's home lists its items.
+stay under **All features** too.
 
-Jobs lists five cards for its Today home (ADR 0041 §5, §7), in this order,
-each shown only to members who may read what it reads and answered as
-them:
+Jobs opens on its Today home (ADR 0041 §5, §7): the greeting, then its
+cards, then its items under **In Jobs**. It lists five cards, in this
+order, each shown only to members who may read what it reads and
+answered as them; the Next visit card always comes first:
 
 | Card | Shows |
 | --- | --- |
@@ -57,6 +57,12 @@ Visits stay private to their owner, so the visit cards hold only your own.
 "Today" is the day in UTC until workspaces have a time zone. A member who
 reads only visits sees the three visit cards; a local workspace on a phone
 answers all five over its own data, without the report link.
+
+Each card loads on its own. A card you may not use is simply not there; a
+card that fails to load says so, with **Try again**; a card with nothing
+to show says that too. On the Next visit card, **Directions** and **Open
+in Maps** open Apple Maps in a new tab on the web; on a phone the cards
+stack in one column with those actions as full-width buttons.
 
 ## Requests
 
@@ -175,8 +181,7 @@ take them from a plugin:
   Scheduled when its first visit is made;
 - a visit's address filled from its job's site address;
 - checklist items that follow their visit's sharing;
-- in the Jobs app, the web Today page that shows its cards, quick actions
-  on the next visit, clients (once Contacts is a dependency) and the map;
+- in the Jobs app, quick actions on the next visit, clients (once Contacts is a dependency) and the map;
 - areas and the Office and Technician role templates;
 - Portuguese labels;
 - signature and photos, once the file field exists.

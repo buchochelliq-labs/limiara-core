@@ -64,7 +64,7 @@ Decided by the product owner (2026-12-07):
   and Jobs are needed from the start, so apps part one moves into the
   first version, ahead of Today and the Field Service plugin, which
   declares Jobs as it lands. Until Today is built, an app's home lists
-  its items. The app builder and workspace layer (part
+  its items (Today on the web was built on 2026-12-09, §5). The app builder and workspace layer (part
   two) stay later, and a business that wants separate office and
   technician apps builds them there (§6, §19).
 
@@ -289,6 +289,20 @@ ADR 0011.
   and over the replica. The comparison period, quick actions on `next`,
   personal order and workspace cards follow
   ([objects](../plugins/objects.md#dashboard-cards), roadmap).
+- **Part two, as built** (2026-12-09, #358). On the web, an app's home is
+  its Today: the greeting, then the app's cards with `next` cards first
+  and the rest in the app's order, then the app's items. Each card loads
+  on its own; one that answers 404 is left out, another failure shows on
+  that card with Try again, and an empty answer says so. The shell draws
+  the four presentations with its own components and renders everything
+  from plugins and records as text. Field values follow the record pages
+  (the object's describe for picklist labels and dates, the users
+  directory for member names), and fall back to the value's shape when
+  either cannot be read. On the web, Directions and Open in Maps on the
+  `next` card hand off to Apple Maps, as the address field's Open in Maps
+  does, until the member's choice of maps app (§3) is built. Cards stack
+  in one column on narrow screens, where the `next` card's actions are
+  full-width buttons.
 
 ### 6. Apps
 
