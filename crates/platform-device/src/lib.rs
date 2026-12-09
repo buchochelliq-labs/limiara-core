@@ -477,6 +477,7 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["ui", "contributions"]
         | ["dashboard-cards", _]
         | ["users"]
+        | ["users", _]
         | ["roles"]
         | ["search"]
         | ["query"] => get,
@@ -585,6 +586,47 @@ async fn users(State(host): State<DeviceHost>) -> Response {
         .into_response(),
         Err(response) => response,
     }
+}
+
+/// `GET .../users/{id}`: a member's user record from the offline directory,
+/// which `owner`, `created_by` and `updated_by` link to. The device knows a
+/// colleague's name only, and its own member's email and roles; what only
+/// the server knows (the reporting line, when someone joined) is left out
+/// rather than answered as empty. A standalone workspace's one member
+/// reports to no one. An unknown or malformed id is the server's `404`.
+async fn user(
+    State(host): State<DeviceHost>,
+    Path((_workspace, user_id)): Path<(String, String)>,
+) -> Response {
+    let Ok(user_id) = Uuid::parse_str(&user_id) else {
+        return user_not_found();
+    };
+    let directory = match host.directory().await {
+        Ok(directory) => directory,
+        Err(response) => return response,
+    };
+    let Some(name) = directory.members.get(&user_id) else {
+        return user_not_found();
+    };
+    let mut user = serde_json::Map::new();
+    user.insert("id".into(), json!(user_id));
+    user.insert("name".into(), json!(name));
+    if user_id == host.0.caller.user_id {
+        user.insert("email".into(), json!(host.0.member.email));
+        user.insert("roles".into(), json!(host.0.member.roles));
+        if host.0.mode == Mode::Standalone {
+            user.insert("manager".into(), Value::Null);
+        }
+    }
+    Json(Value::Object(user)).into_response()
+}
+
+fn user_not_found() -> Response {
+    problem(
+        StatusCode::NOT_FOUND,
+        "resource.unavailable",
+        "the requested resource is unavailable",
+    )
 }
 
 /// `GET .../roles` from the offline directory.
@@ -830,6 +872,7 @@ impl Bridge {
                 post(route_message),
             )
             .route("/api/v1/workspaces/:workspace_id/users", get(users))
+            .route("/api/v1/workspaces/:workspace_id/users/:user_id", get(user))
             .route("/api/v1/workspaces/:workspace_id/roles", get(roles))
             .merge(platform_objects_http::routes::<DeviceHost>())
             .layer(middleware::from_fn_with_state(host.clone(), boundary))

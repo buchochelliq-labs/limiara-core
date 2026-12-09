@@ -522,6 +522,48 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
     let (status, roles) = world.call("GET", &world.path("/roles"), None).await;
     assert_eq!(status, 200, "{roles}");
     assert_eq!(roles["data"], json!([{"id": world.role, "name": "Sales"}]));
+    // User records, from the same directory: the member's own in full but
+    // for what only the server knows (reporting line, joining date), and
+    // a colleague's name alone. Fields the device does not know are left
+    // out rather than shown as empty.
+    let (status, me) = world
+        .call(
+            "GET",
+            &world.path(&format!("/users/{}", world.member_id)),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{me}");
+    assert_eq!(
+        me,
+        json!({
+            "id": world.member_id,
+            "name": "Ada Lovelace",
+            "email": "ada@example.org",
+            "roles": ["Sales"],
+        })
+    );
+    let (status, colleague) = world
+        .call(
+            "GET",
+            &world.path(&format!("/users/{}", world.colleague)),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{colleague}");
+    assert_eq!(
+        colleague,
+        json!({"id": world.colleague, "name": "Grace Hopper"})
+    );
+    let (status, stranger) = world
+        .call(
+            "GET",
+            &world.path(&format!("/users/{}", Uuid::now_v7())),
+            None,
+        )
+        .await;
+    assert_eq!(status, 404, "{stranger}");
+    assert_eq!(stranger["code"], "resource.unavailable", "{stranger}");
     let (status, created) = world
         .call(
             "POST",
