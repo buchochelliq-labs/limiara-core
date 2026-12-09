@@ -26,6 +26,10 @@ use crate::query::{PreparedQuery, QueryColumn, QueryRequest};
 use crate::service::ObjectService;
 use crate::{ObjectAccess, ObjectError, ObjectTx, Report};
 use plugin_contract::cards::{CARD_STANDARD_FIELDS, MAX_CARD_RECORDS};
+
+/// The most rows a report card answers: enough for its chart, where a
+/// list card shows ten; the card links to the whole report.
+pub const MAX_REPORT_CARD_ROWS: u16 = 50;
 use plugin_contract::{AppItem, CardPresentation, CardRef, DashboardCardDecl, Manifest};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -514,7 +518,10 @@ impl ObjectService {
         let body = match usable {
             Usable::Report(report) => {
                 tx.commit().await?;
-                let (report, result) = match self.run_report(report.id, None, None).await {
+                let (report, result) = match self
+                    .run_report(report.id, None, Some(MAX_REPORT_CARD_ROWS))
+                    .await
+                {
                     Ok(answer) => answer,
                     Err(error) => {
                         unusable::<()>(error)?;

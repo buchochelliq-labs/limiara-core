@@ -1804,13 +1804,14 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
         cards(1),
         [
             "platform.fieldservice:next_visit",
+            "platform.fieldservice:done_today",
             "platform.fieldservice:todays_visits",
             "platform.fieldservice:requests_to_assess",
             "platform.fieldservice:unscheduled_jobs",
         ],
         "{ui}"
     );
-    assert!(ui["apps"][1]["cards"][3]["route"].is_null(), "{ui}");
+    assert!(ui["apps"][1]["cards"][4]["route"].is_null(), "{ui}");
     let card = |id: &str| {
         let path = format!("{base}/dashboard-cards/{id}");
         let controller = &controller;

@@ -570,7 +570,10 @@ When a member sets a filtered lookup to a new value, the target must meet
 the filter (`records.lookup_filter_mismatch`). Values a change leaves as they
 were are kept. Automation writes are not bound by the filter. A filter that
 no longer runs, for example after a field it names was deleted, refuses new
-values with `records.lookup_filter_invalid` until it is fixed. Candidates are
+values with `records.lookup_filter_invalid` until it is fixed. A filter may
+use `$me`: it is the member making the change when a value is checked, and
+the member picking when candidates are listed, so `owner = $me` limits each
+member to their own targets. Candidates are
 the target records the caller sees that meet the filter, by name, 50 to a
 page. `search` matches text the name contains, at most 80 characters. A
 related-to field's candidates are those of the object named by `object`;
@@ -833,7 +836,8 @@ LIMIT 500
   from the request: a saved report or a dashboard card with `$me` shows
   each member their own records, whoever wrote or installed it. A caller
   that is no member (the platform, a plugin installer) owns nothing, so
-  `owner = $me` matches no record for it. Elsewhere `$me` is
+  `owner = $me` matches no record for it. In a lookup filter it is the
+  member writing or picking (see Related lists and lookup filters). Elsewhere `$me` is
   `query.value_invalid`; any other `$name` is `query.syntax`.
 - `WHERE`, `ORDER BY` and `GROUP BY` take standard fields, lookups and
   indexed fields only (`query.field_not_indexed` otherwise); any field can

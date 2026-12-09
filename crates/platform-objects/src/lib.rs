@@ -66,7 +66,9 @@ pub use assistant_policy::{
     AssistantMarker, AssistantPolicy, AssistantSettings, MarkedQuickAction, StoredAssistantPolicy,
     UpdateAssistantPolicy, UpdateAssistantSettings, WorkspaceAssistantPolicy,
 };
-pub use dashboard_cards::{CardAnswer, CardBody, CardField, CardRecord, CardReport, ResolvedCard};
+pub use dashboard_cards::{
+    CardAnswer, CardBody, CardField, CardRecord, CardReport, ResolvedCard, MAX_REPORT_CARD_ROWS,
+};
 pub use drafts::{
     DraftSettings, UpdateDraftSettings, DRAFT_EXPIRY_DAYS_DEFAULT, DRAFT_EXPIRY_DAYS_MAX,
     DRAFT_EXPIRY_DAYS_MIN,

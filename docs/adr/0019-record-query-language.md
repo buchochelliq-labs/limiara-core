@@ -57,7 +57,8 @@ LIMIT 500
   a dashboard card with `$me` shows each member their own records, never
   its author's or its installer's. A caller that is no member (the platform
   itself, a plugin installer) owns nothing, so `owner = $me` matches no
-  record for it.
+  record for it. In a lookup filter it is the member writing the value or
+  listing the candidates.
 - **Conditions**: `=`, `!=` (also `<>`), `<`, `<=`, `>`, `>=`, `IN (…)`,
   `NOT IN (…)`, `LIKE` (`%` and `_` wildcards), `NOT LIKE`, `= null`,
   `!= null`, and `INCLUDES (…)` / `EXCLUDES (…)` for multi-select picklists,

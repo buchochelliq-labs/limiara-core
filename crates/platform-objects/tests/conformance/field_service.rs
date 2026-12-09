@@ -301,6 +301,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         card_ids(&apps),
         [
             "platform.fieldservice:next_visit",
+            "platform.fieldservice:done_today",
             "platform.fieldservice:todays_visits",
             "platform.fieldservice:requests_to_assess",
             "platform.fieldservice:unscheduled_jobs",
@@ -308,7 +309,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     );
     // The plugin's reports are not added yet, so the unscheduled jobs card
     // is offered with no heading link rather than one to a missing report.
-    assert_eq!(apps[0].cards[3].route, None);
+    assert_eq!(apps[0].cards[4].route, None);
     assert_eq!(
         apps[0].cards[0].route.as_deref(),
         Some("/o/platform.fieldservice:visit?view=calendar")
@@ -349,6 +350,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         ),
         [
             "platform.fieldservice:next_visit",
+            "platform.fieldservice:done_today",
             "platform.fieldservice:todays_visits",
         ],
         "only the cards over visits"

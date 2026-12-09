@@ -212,19 +212,23 @@ pub fn query_outline(query: &str) -> Option<QueryOutline> {
     let mut select = Vec::new();
     let mut depth = 0_i32;
     let mut item = String::new();
-    for (index, character) in masked[start + "SELECT".len()..from].char_indices() {
-        let original = &query[start + "SELECT".len() + index..][..character.len_utf8()];
-        match character {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => {
+    // Masking keeps every character's byte length, so the masked text and
+    // the query share byte offsets: walk the query's characters and read
+    // the masked byte at each one, where quoted text is only `x`.
+    let begin = start + "SELECT".len();
+    let masked_bytes = masked.as_bytes();
+    for (index, original) in query.get(begin..from)?.char_indices() {
+        match masked_bytes.get(begin + index) {
+            Some(b'(') => depth += 1,
+            Some(b')') => depth -= 1,
+            Some(b',') if depth == 0 => {
                 select.push(item.trim().to_owned());
                 item.clear();
                 continue;
             }
             _ => {}
         }
-        item.push_str(original);
+        item.push(original);
     }
     select.push(item.trim().to_owned());
     if select.iter().any(String::is_empty) {
@@ -490,5 +494,16 @@ mod tests {
         assert!(is_count_item("count ( ) visits"));
         assert!(!is_count_item("COUNT(name)"));
         assert!(!is_count_item("COUNT() a b"));
+    }
+
+    #[test]
+    fn outlines_keep_text_that_is_not_ascii() {
+        // Quoted text before FROM may hold any character; the outline keeps
+        // it as written, and a comma inside it does not split the item.
+        let outline = query_outline("SELECT name, 'é, ü' FROM p.x:visit").expect("outline");
+        assert_eq!(outline.select, ["name", "'é, ü'"]);
+        assert_eq!(outline.from, "p.x:visit");
+        let outline = query_outline("SELECT 'Olá — 日本' FROM p.x:visit").expect("outline");
+        assert_eq!(outline.select, ["'Olá — 日本'"]);
     }
 }

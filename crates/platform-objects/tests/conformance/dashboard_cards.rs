@@ -90,6 +90,12 @@ label_column = "example.today:status"
 value_column = "visits"
 
 [[reports]]
+name = "every_note"
+label = "Every note"
+query = "SELECT name FROM example.today:note ORDER BY name"
+chart = "table"
+
+[[reports]]
 name = "secrets"
 label = "Secrets"
 query = "SELECT COUNT() visits FROM example.today:visit WHERE example.today:secret = 'x'"
@@ -124,6 +130,12 @@ label = "Open visits"
 description = "Visits still to do"
 presentation = "count"
 query = "SELECT COUNT() visits FROM example.today:visit WHERE example.today:status = 'open'"
+
+[[dashboard_cards]]
+name = "every_note"
+label = "Every note"
+presentation = "report"
+report = "every_note"
 
 [[dashboard_cards]]
 name = "by_status"
@@ -529,6 +541,23 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         missing(&dan, &plugins, &format!("{PLUGIN}:{card}")).await;
     }
     assert_eq!(count(&answer(&dan, &plugins, "notes").await), 1);
+
+    // --- A report card answers at most MAX_REPORT_CARD_ROWS rows -----------
+    for index in 0..55 {
+        admin
+            .create_record(
+                NOTE,
+                &body(json!({"name": format!("Note {index:02}")})),
+                context(),
+            )
+            .await
+            .expect("note");
+    }
+    let notes = answer(&admin, &plugins, "every_note").await;
+    let CardBody::Report { rows, .. } = &notes.body else {
+        panic!("a report: {notes:?}")
+    };
+    assert_eq!(rows.len(), usize::from(MAX_REPORT_CARD_ROWS));
 
     // --- Unknown cards are missing like unusable ones ----------------------
     missing(&ana, &plugins, "example.today:nothing").await;

@@ -423,6 +423,13 @@ fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:status
 target = { object = "visit", view = "calendar" }
 
 [[dashboard_cards]]
+name = "done_today"
+label = "Done today"
+description = "Your visits today that are done"
+presentation = "count"
+query = "SELECT COUNT() visits FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status = 'done'"
+
+[[dashboard_cards]]
 name = "todays_visits"
 label = "Today's visits"
 description = "Your visits today, in order"
@@ -461,4 +468,4 @@ items = [
   { object = "visit" },
   { object = "visit", view = "calendar" },
 ]
-cards = ["next_visit", "todays_visits", "requests_to_assess", "unscheduled_jobs"]
+cards = ["next_visit", "done_today", "todays_visits", "requests_to_assess", "unscheduled_jobs"]
