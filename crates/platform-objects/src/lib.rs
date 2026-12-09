@@ -29,6 +29,7 @@ pub mod assistant_policy;
 pub mod automation;
 pub mod bulk;
 pub mod composite;
+pub mod dashboard_cards;
 pub mod drafts;
 pub mod events;
 pub mod field_security;
@@ -64,6 +65,9 @@ pub use apps::{AppItemKind, PluginAppIssue, ResolvedApp, ResolvedAppItem};
 pub use assistant_policy::{
     AssistantMarker, AssistantPolicy, AssistantSettings, MarkedQuickAction, StoredAssistantPolicy,
     UpdateAssistantPolicy, UpdateAssistantSettings, WorkspaceAssistantPolicy,
+};
+pub use dashboard_cards::{
+    CardAnswer, CardBody, CardField, CardRecord, CardReport, ResolvedCard, MAX_REPORT_CARD_ROWS,
 };
 pub use drafts::{
     DraftSettings, UpdateDraftSettings, DRAFT_EXPIRY_DAYS_DEFAULT, DRAFT_EXPIRY_DAYS_MAX,

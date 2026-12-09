@@ -115,12 +115,47 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(value["items"][0]["kind"], json!("object"));
     assert_eq!(value["items"][4]["kind"], json!("reports"));
 
+    // Its Today cards (ADR 0041 §5), each usable by this member, in order.
+    let cards: Vec<&str> = app.cards.iter().map(|card| card.id.as_str()).collect();
+    assert_eq!(
+        cards,
+        [
+            "platform.sales:my_open_opportunities",
+            "platform.sales:new_leads_this_week",
+            "platform.sales:open_pipeline",
+        ]
+    );
+    assert_eq!(
+        app.cards[0].route.as_deref(),
+        Some("/o/platform.sales:opportunity?view=board")
+    );
+    assert_eq!(
+        app.cards[1].route.as_deref(),
+        Some("/o/platform.sales:lead")
+    );
+    for card in &cards {
+        everything
+            .answer_dashboard_card(&plugins, card, true)
+            .await
+            .unwrap_or_else(|error| panic!("{card}: {error:?}"));
+    }
+    assert_eq!(value["cards"][2]["presentation"], json!("report"));
+
     // --- Without read on opportunities, neither they nor their report show --
     let apps = leads_only.resolve_apps(&plugins, true).await.expect("apps");
     assert_eq!(
         ids(&apps),
         [["objects.platform.sales:lead", "reports"]],
         "only what the member reads"
+    );
+    assert_eq!(
+        apps[0]
+            .cards
+            .iter()
+            .map(|card| card.id.as_str())
+            .collect::<Vec<_>>(),
+        ["platform.sales:new_leads_this_week"],
+        "only the cards over what the member reads"
     );
 
     // --- A member who reads nothing is not offered the app at all -----------

@@ -129,6 +129,10 @@ pub enum Literal {
     Date(NaiveDate),
     DateTime(DateTime<Utc>),
     Relative(RelativeDate),
+    /// `$me`: the member running the query, as a user ID. It is the only
+    /// parameter a query may use, and the engine supplies it from the
+    /// verified caller, never from the request.
+    Me,
 }
 
 impl Literal {
@@ -140,6 +144,7 @@ impl Literal {
             Self::Null => "null",
             Self::Date(_) | Self::Relative(_) => "a date",
             Self::DateTime(_) => "a date-time",
+            Self::Me => "$me",
         }
     }
 }
@@ -203,10 +208,15 @@ pub struct Query {
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Word(String),
-    Text { value: String, pattern: String },
+    Text {
+        value: String,
+        pattern: String,
+    },
     Number(f64),
     Date(NaiveDate),
     DateTime(DateTime<Utc>),
+    /// `$name`: a parameter.
+    Param(String),
     Colon,
     Dot,
     Comma,
@@ -222,6 +232,7 @@ impl Token {
             Self::Text { .. } => "text".into(),
             Self::Number(_) => "a number".into(),
             Self::Date(_) | Self::DateTime(_) => "a date".into(),
+            Self::Param(name) => format!("'${name}'"),
             Self::Colon => "':'".into(),
             Self::Dot => "'.'".into(),
             Self::Comma => "','".into(),
@@ -247,6 +258,17 @@ fn lex(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
             ':' => {
                 at += 1;
                 Token::Colon
+            }
+            '$' => {
+                at += 1;
+                let start = at;
+                while at < chars.len() && (chars[at].is_ascii_alphanumeric() || chars[at] == '_') {
+                    at += 1;
+                }
+                if at == start {
+                    return Err(ParseError::new(position, "'$' starts a parameter: use $me"));
+                }
+                Token::Param(chars[start..at].iter().collect())
             }
             '.' => {
                 at += 1;
@@ -601,6 +623,11 @@ impl Parser {
             Some(Token::Number(number)) => Ok(Literal::Number(number)),
             Some(Token::Date(date)) => Ok(Literal::Date(date)),
             Some(Token::DateTime(time)) => Ok(Literal::DateTime(time)),
+            Some(Token::Param(name)) if name.eq_ignore_ascii_case("me") => Ok(Literal::Me),
+            Some(Token::Param(name)) => Err(ParseError::new(
+                position,
+                format!("'${name}' is not a parameter; the only one is $me"),
+            )),
             Some(Token::Word(word)) => {
                 let upper = word.to_ascii_uppercase();
                 match upper.as_str() {
@@ -981,5 +1008,28 @@ mod tests {
                 error.message
             );
         }
+    }
+
+    #[test]
+    fn me_is_the_only_parameter() {
+        let query = parse("SELECT name FROM custom:deal WHERE owner = $me AND created_by != $Me")
+            .expect("parses");
+        let Some(Expr::And(terms)) = query.filter else {
+            panic!("and")
+        };
+        for term in terms {
+            assert!(matches!(
+                term,
+                Expr::Condition(Condition {
+                    operator: Operator::Compare(_, Literal::Me),
+                    ..
+                })
+            ));
+        }
+        let error = parse("SELECT name FROM custom:deal WHERE owner = $user").expect_err("unknown");
+        assert!(error.message.contains("$me"), "{error:?}");
+        assert_eq!(error.position, 44);
+        assert!(parse("SELECT name FROM custom:deal WHERE owner = $").is_err());
+        assert!(parse("SELECT $me FROM custom:deal").is_err());
     }
 }

@@ -1,0 +1,620 @@
+//! Dashboard cards for one member (ADR 0041 §5).
+//!
+//! A plugin's manifest may declare cards (`[[dashboard_cards]]`, see
+//! `plugin_contract::cards`) and an app may list them for its Today home.
+//! A card grants nothing: the engine offers and answers it as the member
+//! who asks, through the same query path every read takes.
+//!
+//! - **A card is offered only when its query plans for the member.** Every
+//!   object it reads must be readable and in service, and every field it
+//!   selects, filters, sorts or groups on readable under field-level
+//!   security: a hidden field fails planning exactly like an unknown one,
+//!   so the card is left out, never run with the condition dropped. A
+//!   report card needs its report visible to the member (ADR 0027) and the
+//!   report's query to plan for them too.
+//! - **Answers come from the normal query path**, so sharing applies: a
+//!   list shows, and a count counts, only records the member can open.
+//! - **A card the member cannot use is missing**: answering one is
+//!   [`ObjectError::NotFound`], exactly as for a card that does not exist.
+//!
+//! `$me` (ADR 0019) is the member asking, never whoever installed the
+//! plugin.
+
+use crate::model::{FieldType, ObjectDefinition};
+use crate::query::parse::{self, Aggregate, Path, SelectItem};
+use crate::query::{PreparedQuery, QueryColumn, QueryRequest};
+use crate::service::ObjectService;
+use crate::{ObjectAccess, ObjectError, ObjectTx, Report};
+use plugin_contract::cards::{CARD_STANDARD_FIELDS, MAX_CARD_RECORDS};
+
+/// The most rows a report card answers: enough for its chart, where a
+/// list card shows ten; the card links to the whole report.
+pub const MAX_REPORT_CARD_ROWS: u16 = 50;
+use plugin_contract::{AppItem, CardPresentation, CardRef, DashboardCardDecl, Manifest};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// A card as one member may use it: what the shell needs to place it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedCard {
+    /// `<plugin>:<name>`, what `GET .../dashboard-cards/{id}` answers.
+    pub id: String,
+    pub plugin: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `list`, `count`, `next` or `report`.
+    pub presentation: &'static str,
+    /// Where the card's heading links; `None` when the member cannot open
+    /// its target.
+    pub route: Option<String>,
+}
+
+/// One field shown beside a record's name.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardField {
+    /// The field's API name.
+    pub key: String,
+    /// Its label as it is now.
+    pub label: String,
+    pub value: Value,
+}
+
+/// A record a `list` or `next` card shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardRecord {
+    pub id: String,
+    pub name: Value,
+    pub route: String,
+    pub fields: Vec<CardField>,
+    /// For `next`: the record's first address the member can read, when
+    /// it has one, so the shell can offer Open in Maps and Directions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<Value>,
+}
+
+/// The report a `report` card shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardReport {
+    pub id: Uuid,
+    pub name: String,
+    pub chart: &'static str,
+    pub label_column: Option<String>,
+    pub value_column: Option<String>,
+}
+
+/// What a card shows, by presentation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CardBody {
+    List {
+        records: Vec<CardRecord>,
+    },
+    Count {
+        count: i64,
+    },
+    Next {
+        record: Option<CardRecord>,
+    },
+    Report {
+        report: CardReport,
+        columns: Vec<QueryColumn>,
+        rows: Vec<Map<String, Value>>,
+    },
+}
+
+/// One card answered for the member.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardAnswer {
+    #[serde(flatten)]
+    pub card: ResolvedCard,
+    #[serde(flatten)]
+    pub body: CardBody,
+}
+
+/// A card that planned for the member, ready to answer.
+enum Usable {
+    Query {
+        prepared: Box<PreparedQuery>,
+        request: QueryRequest,
+        page_size: u16,
+        object: String,
+        fields: Vec<(String, String)>,
+        address: Option<String>,
+    },
+    Report(Report),
+}
+
+fn owned_by(object: &ObjectDefinition, plugin: &str) -> bool {
+    object.owner_plugin.as_deref() == Some(plugin)
+}
+
+/// The plugin an API name belongs to.
+fn namespace(api_name: &str) -> &str {
+    api_name.split_once(':').map_or("", |(plugin, _)| plugin)
+}
+
+/// Whether the plugin `manifest` may read `plugin`'s objects in a card:
+/// its own, or a dependency's or optional dependency's.
+fn may_read(manifest: &Manifest, plugin: &str) -> bool {
+    plugin == manifest.id
+        || manifest.dependencies.contains_key(plugin)
+        || manifest.optional_dependencies.contains_key(plugin)
+}
+
+/// Errors that mean the card is not for this member, rather than a fault.
+fn unusable<T>(error: ObjectError) -> Result<Option<T>, ObjectError> {
+    match error {
+        ObjectError::Validation(_) | ObjectError::NotFound | ObjectError::PermissionDenied => {
+            Ok(None)
+        }
+        other => Err(other),
+    }
+}
+
+fn standard_label(field: &str) -> &'static str {
+    match field {
+        "owner" => "Owner",
+        "created_at" => "Created",
+        "created_by" => "Created by",
+        "updated_at" => "Last modified",
+        "updated_by" => "Last modified by",
+        _ => "Last activity",
+    }
+}
+
+fn selects(query: &parse::Query, key: &str) -> bool {
+    query.select.iter().any(|item| {
+        matches!(item, SelectItem::Path { path, alias: None }
+            if path.segments.len() == 1 && path.segments[0] == key)
+    })
+}
+
+fn select(query: &mut parse::Query, key: &str) {
+    if !selects(query, key) {
+        query.select.push(SelectItem::Path {
+            path: Path {
+                segments: vec![key.to_owned()],
+                position: query.from.position,
+            },
+            alias: None,
+        });
+    }
+}
+
+/// Finds a card among the plugins a workspace has.
+fn find<'a>(
+    plugins: &[&'a Manifest],
+    card: &CardRef,
+) -> Option<(&'a Manifest, &'a DashboardCardDecl)> {
+    let manifest = plugins.iter().find(|manifest| manifest.id == card.plugin)?;
+    let decl = manifest
+        .dashboard_cards
+        .iter()
+        .find(|decl| decl.name == card.name)?;
+    Some((manifest, decl))
+}
+
+/// What a resolution needs from the workspace, read once.
+pub(crate) struct CardContext {
+    access: ObjectAccess,
+    /// Plugins with an object in service.
+    serving: Vec<String>,
+    /// Reports the member sees; empty when the host serves none.
+    reports: Vec<Report>,
+    serves_reports: bool,
+}
+
+impl ObjectService {
+    pub(crate) async fn card_context(
+        &self,
+        tx: &mut dyn ObjectTx,
+        serves_reports: bool,
+    ) -> Result<CardContext, ObjectError> {
+        let access = self.access(tx).await?;
+        let serving = tx
+            .list_objects()
+            .await?
+            .into_iter()
+            .filter_map(|object| object.owner_plugin)
+            .collect();
+        let reports = if serves_reports {
+            tx.reports()
+                .await?
+                .into_iter()
+                .filter(|report| self.sees(report))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(CardContext {
+            access,
+            serving,
+            reports,
+            serves_reports,
+        })
+    }
+
+    fn visible_report<'c>(
+        &self,
+        context: &'c CardContext,
+        plugin: &str,
+        name: &str,
+    ) -> Option<&'c Report> {
+        context.reports.iter().find(|report| {
+            report.owner_plugin.as_deref() == Some(plugin)
+                && report.plugin_report.as_deref() == Some(name)
+        })
+    }
+
+    /// Whether a report's query plans for the member.
+    async fn report_plans(
+        &self,
+        tx: &mut dyn ObjectTx,
+        context: &CardContext,
+        report: &Report,
+    ) -> Result<bool, ObjectError> {
+        let Ok(query) = parse::parse(&report.query) else {
+            return Ok(false);
+        };
+        let request = QueryRequest {
+            q: report.query.clone(),
+            ..QueryRequest::default()
+        };
+        match self
+            .prepare_query(tx, &context.access, &request, &query)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(error) => unusable::<()>(error).map(|_| false),
+        }
+    }
+
+    /// The card, ready to answer, when the member may use it.
+    async fn usable_card(
+        &self,
+        tx: &mut dyn ObjectTx,
+        context: &CardContext,
+        manifest: &Manifest,
+        decl: &DashboardCardDecl,
+    ) -> Result<Option<Usable>, ObjectError> {
+        let serving = manifest.objects.is_empty() || context.serving.contains(&manifest.id);
+        if !serving {
+            return Ok(None);
+        }
+        if decl.presentation == CardPresentation::Report {
+            if !context.serves_reports {
+                return Ok(None);
+            }
+            let Some(name) = decl.report.as_deref() else {
+                return Ok(None);
+            };
+            let Some(report) = self.visible_report(context, &manifest.id, name) else {
+                return Ok(None);
+            };
+            if !self.report_plans(tx, context, report).await? {
+                return Ok(None);
+            }
+            return Ok(Some(Usable::Report(report.clone())));
+        }
+        let Some(text) = decl.query.as_deref() else {
+            return Ok(None);
+        };
+        let Ok(mut query) = parse::parse(text) else {
+            return Ok(None);
+        };
+        let [object] = query.from.segments.as_slice() else {
+            return Ok(None);
+        };
+        let object = object.clone();
+        if !may_read(manifest, namespace(&object)) {
+            return Ok(None);
+        }
+        let Some(definition) = tx
+            .object_by_api_name(&object)
+            .await?
+            .filter(|definition| owned_by(definition, namespace(&object)))
+        else {
+            return Ok(None);
+        };
+        let aggregates = query
+            .select
+            .iter()
+            .filter(|item| matches!(item, SelectItem::Aggregate { .. }))
+            .count();
+        let mut fields = Vec::new();
+        let mut address = None;
+        let page_size = match decl.presentation {
+            CardPresentation::Count => {
+                let counts = matches!(
+                    query.select.as_slice(),
+                    [SelectItem::Aggregate { call, .. }]
+                        if call.function == Aggregate::Count && call.argument.is_none()
+                );
+                if !counts || !query.group_by.is_empty() {
+                    return Ok(None);
+                }
+                1
+            }
+            CardPresentation::List | CardPresentation::Next => {
+                if aggregates > 0 || !query.group_by.is_empty() {
+                    return Ok(None);
+                }
+                // The name is always shown; the fields must be selected
+                // as written, and readable, or the query fails to plan.
+                select(&mut query, "name");
+                let hidden = self.hidden_fields(tx, &context.access, &definition).await?;
+                for key in &decl.fields {
+                    if !selects(&query, key) {
+                        return Ok(None);
+                    }
+                    let label = if CARD_STANDARD_FIELDS.contains(&key.as_str()) {
+                        standard_label(key).to_owned()
+                    } else {
+                        match definition.field(key) {
+                            Some(field) if !hidden.contains(key) => field.label.clone(),
+                            _ => return Ok(None),
+                        }
+                    };
+                    fields.push((key.clone(), label));
+                }
+                if decl.presentation == CardPresentation::Next {
+                    address = definition
+                        .fields
+                        .iter()
+                        .find(|field| {
+                            field.is_active()
+                                && field.field_type == FieldType::Address
+                                && !hidden.contains(&field.api_name)
+                        })
+                        .map(|field| field.api_name.clone());
+                    if let Some(key) = &address {
+                        select(&mut query, key);
+                    }
+                    1
+                } else {
+                    MAX_CARD_RECORDS
+                }
+            }
+            CardPresentation::Report => return Ok(None),
+        };
+        let request = QueryRequest {
+            q: text.to_owned(),
+            page_size: Some(page_size),
+            ..QueryRequest::default()
+        };
+        match self
+            .prepare_query(tx, &context.access, &request, &query)
+            .await
+        {
+            Ok(prepared) => Ok(Some(Usable::Query {
+                prepared: Box::new(prepared),
+                request,
+                page_size,
+                object,
+                fields,
+                address,
+            })),
+            Err(error) => unusable(error),
+        }
+    }
+
+    /// Where a card's heading links, for the member.
+    async fn card_route(
+        &self,
+        tx: &mut dyn ObjectTx,
+        context: &CardContext,
+        manifest: &Manifest,
+        decl: &DashboardCardDecl,
+        usable: &Usable,
+    ) -> Result<Option<String>, ObjectError> {
+        let Some(target) = &decl.target else {
+            return Ok(Some(match usable {
+                Usable::Query { object, .. } => format!("/o/{object}"),
+                Usable::Report(report) => format!("/reports/{}", report.id),
+            }));
+        };
+        match target.as_item().resolve(&manifest.id) {
+            Some(AppItem::Object { api_name, view }) => {
+                let readable = tx
+                    .object_by_api_name(&api_name)
+                    .await?
+                    .filter(|object| object.is_active() && owned_by(object, namespace(&api_name)))
+                    .is_some_and(|object| context.access.for_object(object.id).read);
+                Ok(readable.then(|| match view {
+                    Some(view) => format!("/o/{api_name}?view={}", view.as_str()),
+                    None => format!("/o/{api_name}"),
+                }))
+            }
+            Some(AppItem::Report { plugin, name }) => {
+                let Some(report) = self.visible_report(context, &plugin, &name) else {
+                    return Ok(None);
+                };
+                Ok(self
+                    .report_plans(tx, context, report)
+                    .await?
+                    .then(|| format!("/reports/{}", report.id)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn resolved_card(
+        manifest: &Manifest,
+        decl: &DashboardCardDecl,
+        route: Option<String>,
+    ) -> ResolvedCard {
+        ResolvedCard {
+            id: format!("{}:{}", manifest.id, decl.name),
+            plugin: manifest.id.clone(),
+            label: decl.label.clone(),
+            description: decl.description.clone(),
+            presentation: decl.presentation.as_str(),
+            route,
+        }
+    }
+
+    /// The cards `cards` names, in order, that the member may use: the
+    /// rest are left out without a trace. `cards` names cards of `plugins`.
+    pub(crate) async fn resolve_cards(
+        &self,
+        tx: &mut dyn ObjectTx,
+        context: &CardContext,
+        plugins: &[&Manifest],
+        cards: &[CardRef],
+        cache: &mut BTreeMap<CardRef, Option<ResolvedCard>>,
+    ) -> Result<Vec<ResolvedCard>, ObjectError> {
+        let mut resolved = Vec::new();
+        for card in cards {
+            if let Some(known) = cache.get(card) {
+                resolved.extend(known.clone());
+                continue;
+            }
+            let mut found = None;
+            if let Some((manifest, decl)) = find(plugins, card) {
+                if let Some(usable) = self.usable_card(tx, context, manifest, decl).await? {
+                    let route = self
+                        .card_route(tx, context, manifest, decl, &usable)
+                        .await?;
+                    found = Some(Self::resolved_card(manifest, decl, route));
+                }
+            }
+            resolved.extend(found.clone());
+            cache.insert(card.clone(), found);
+        }
+        Ok(resolved)
+    }
+
+    /// Answers one card as the member: `card_id` is `<plugin>:<name>` of a
+    /// card one of `plugins` declares. `reports` says whether the host
+    /// serves reports. A card that does not exist, or that the member may
+    /// not use, is [`ObjectError::NotFound`].
+    pub async fn answer_dashboard_card(
+        &self,
+        plugins: &[&Manifest],
+        card_id: &str,
+        reports: bool,
+    ) -> Result<CardAnswer, ObjectError> {
+        let Some((plugin, name)) = card_id.rsplit_once(':') else {
+            return Err(ObjectError::NotFound);
+        };
+        let card = CardRef {
+            plugin: plugin.to_owned(),
+            name: name.to_owned(),
+        };
+        let (manifest, decl) = find(plugins, &card).ok_or(ObjectError::NotFound)?;
+        let mut tx = self.begin().await?;
+        let context = self.card_context(tx.as_mut(), reports).await?;
+        let usable = self
+            .usable_card(tx.as_mut(), &context, manifest, decl)
+            .await?
+            .ok_or(ObjectError::NotFound)?;
+        let route = self
+            .card_route(tx.as_mut(), &context, manifest, decl, &usable)
+            .await?;
+        let card = Self::resolved_card(manifest, decl, route);
+        let body = match usable {
+            Usable::Report(report) => {
+                tx.commit().await?;
+                let (report, result) = match self
+                    .run_report(report.id, None, Some(MAX_REPORT_CARD_ROWS))
+                    .await
+                {
+                    Ok(answer) => answer,
+                    Err(error) => {
+                        unusable::<()>(error)?;
+                        return Err(ObjectError::NotFound);
+                    }
+                };
+                // The page size bounds a record report; a grouped report
+                // returns all its groups, so the answer is cut here too.
+                let mut rows = result.rows;
+                rows.truncate(usize::from(MAX_REPORT_CARD_ROWS));
+                return Ok(CardAnswer {
+                    card,
+                    body: CardBody::Report {
+                        report: CardReport {
+                            id: report.id,
+                            name: report.name,
+                            chart: report.chart.as_str(),
+                            label_column: report.label_column,
+                            value_column: report.value_column,
+                        },
+                        columns: result.columns,
+                        rows,
+                    },
+                });
+            }
+            Usable::Query {
+                prepared,
+                request,
+                page_size,
+                object,
+                fields,
+                address,
+            } => {
+                let result = match self
+                    .run_prepared(tx.as_mut(), &context.access, &request, page_size, *prepared)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        unusable::<()>(error)?;
+                        return Err(ObjectError::NotFound);
+                    }
+                };
+                let record = |row: &Map<String, Value>, address: Option<&String>| {
+                    let id = row
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    CardRecord {
+                        route: format!("/o/{object}/{id}"),
+                        id,
+                        name: row.get("name").cloned().unwrap_or(Value::Null),
+                        fields: fields
+                            .iter()
+                            .map(|(key, label)| CardField {
+                                key: key.clone(),
+                                label: label.clone(),
+                                value: row.get(key).cloned().unwrap_or(Value::Null),
+                            })
+                            .collect(),
+                        address: address
+                            .and_then(|key| row.get(key))
+                            .filter(|value| !value.is_null())
+                            .cloned(),
+                    }
+                };
+                match decl.presentation {
+                    CardPresentation::Count => CardBody::Count {
+                        count: result
+                            .rows
+                            .first()
+                            .and_then(|row| row.values().next())
+                            .and_then(|value| {
+                                value.as_i64().or_else(|| value.as_f64().map(|n| n as i64))
+                            })
+                            .unwrap_or(0),
+                    },
+                    CardPresentation::Next => CardBody::Next {
+                        record: result.rows.first().map(|row| record(row, address.as_ref())),
+                    },
+                    _ => CardBody::List {
+                        records: result
+                            .rows
+                            .iter()
+                            .take(usize::from(MAX_CARD_RECORDS))
+                            .map(|row| record(row, None))
+                            .collect(),
+                    },
+                }
+            }
+        };
+        tx.commit().await?;
+        Ok(CardAnswer { card, body })
+    }
+}
