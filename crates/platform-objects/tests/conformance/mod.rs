@@ -17,6 +17,7 @@ pub mod composite;
 pub mod conflicts;
 pub mod contacts;
 pub mod customise;
+pub mod dashboard_cards;
 pub mod definitions;
 pub mod draft_settings;
 pub mod extension_fields;

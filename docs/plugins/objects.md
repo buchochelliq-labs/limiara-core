@@ -427,6 +427,114 @@ What the engine does with them:
   storage per workspace and member. A link into another app's page
   switches app for that visit only.
 
+An app may also list the cards of its Today home, in order, with
+`cards = ["next_visit", "platform.sales:open_pipeline"]`: one of the
+plugin's own [dashboard cards](#dashboard-cards) by name, or a
+dependency's or optional dependency's as `<plugin id>:<name>`, at most 8
+and none twice (`ManifestError::InvalidApp`).
+
+## Dashboard cards
+
+A plugin may declare dashboard cards (ADR 0041 §5) at the top level of its
+manifest, beside `[[apps]]`: the cards an app's Today home is built from.
+A card is declared, not coded: the shell draws it with its own components
+from what the engine answers, and a card grants nothing.
+
+```toml
+[[dashboard_cards]]
+name = "next_visit"                # unique per plugin; the card's id is "<plugin id>:<name>"
+label = "Next visit"
+description = "Your next visit today that is not done"
+presentation = "next"              # list, count, next or report
+query = "SELECT name, platform.fieldservice:scheduled_start FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY ORDER BY platform.fieldservice:scheduled_start"
+fields = ["platform.fieldservice:scheduled_start"]
+target = { object = "visit", view = "calendar" }
+
+[[dashboard_cards]]
+name = "requests_to_assess"
+label = "Requests to assess"
+presentation = "count"
+query = "SELECT COUNT() requests FROM platform.fieldservice:request WHERE platform.fieldservice:status IN ('new', 'assessing')"
+
+[[dashboard_cards]]
+name = "open_pipeline"
+label = "Open pipeline"
+presentation = "report"
+report = "open_pipeline_by_stage"
+```
+
+| Setting | Rule |
+| --- | --- |
+| `name` | A lowercase letter, then lowercase letters, digits or single underscores, up to 63; unique per plugin. |
+| `label` | 1 to 80 characters. |
+| `description` | Optional, 1 to 200 characters. |
+| `presentation` | `list` (up to ten records, each with its name and up to three fields), `count` (a number), `next` (the first record, with its fields and its address) or `report` (a saved report, its first 50 rows, grouped or not). |
+| `query` | For `list`, `count` and `next`, and only for them: a record query (ADR 0019) whose `FROM` names one of the plugin's own objects or a dependency's or optional dependency's. A `count` card's query selects only `COUNT()` (optionally aliased), without `GROUP BY`; a `list` or `next` card's query selects records, not aggregates. |
+| `fields` | For `list` and `next`, and only for them: up to 3 fields to show beside the record's name, each selected by the query exactly as written, and each a field of the `FROM` object itself (its API name, or a standard field such as `owner` or `created_at`), with no alias or relationship path. |
+| `report` | For `report`, and only for it: the name of one of the plugin's `[[reports]]`. |
+| `target` | Optional: where the card's heading links, `{ object = "…" }` (with an optional `view`) or `{ report = "…" }`, named as app items name them. By default, the list of the query's `FROM` object, or the card's report. |
+
+A plugin declares at most 12 cards. Unknown keys are refused, and a broken
+rule refuses the manifest when it is read
+(`ManifestError::InvalidDashboardCard`). The contract checks what it can
+from the text: the query's shape for its presentation, its `FROM` object,
+the fields it selects and the plugin's own objects, fields and reports. The
+engine checks the rest, for each member, every time.
+
+Queries may use `$me`, the member looking at the card, and the relative
+dates such as `TODAY` (in UTC until workspaces have a time zone). Nothing
+else is supplied to them. Only indexed fields may filter or sort
+(`query.field_not_indexed`); any field may be shown.
+
+What the engine does with them:
+
+- **Offered per member.** The apps in the UI contributions carry `cards`,
+  each with its `id`, `label`, `description`, `presentation` and `route`
+  (the target, or `null` when the member cannot open it). A card is
+  offered only when its query, or its report's, plans for the member:
+  every object it reads readable and in service, and every field it
+  selects, filters, sorts or groups on readable under field-level
+  security. A card that fails is left out, never run with the condition
+  dropped. A report card needs its report visible to the member
+  (ADR 0027), and is left out where reports are not served (a standalone
+  device).
+- **Answered as the member.** `GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`
+  (and the device bridge's, over the replica) runs the card through the
+  normal query path, so sharing applies: a list shows, and a count counts,
+  only records the member can open. A `list` shows at most 10 records,
+  whatever the query's `LIMIT`; a `next` card's record carries the first
+  address field the member can read, so the shell can offer Open in Maps
+  and Directions. A card that does not exist and one the member may not
+  use are both `404 resource.unavailable`.
+- **With their plugin.** A suspended plugin's cards are neither offered
+  nor answered.
+
+The answers, by presentation:
+
+```json
+{ "id": "platform.fieldservice:todays_visits", "plugin": "platform.fieldservice",
+  "label": "Today's visits", "presentation": "list",
+  "route": "/o/platform.fieldservice:visit?view=calendar",
+  "records": [{ "id": "vis…", "name": "Boiler service",
+                "route": "/o/platform.fieldservice:visit/vis…",
+                "fields": [{ "key": "platform.fieldservice:status", "label": "Status", "value": "scheduled" }] }] }
+
+{ "id": "platform.fieldservice:requests_to_assess", "presentation": "count", "count": 3, "…": "…" }
+
+{ "id": "platform.fieldservice:next_visit", "presentation": "next", "…": "…",
+  "record": { "id": "vis…", "name": "Boiler service", "route": "…", "fields": [],
+              "address": { "line1": "Rua Augusta 100", "locality": "Lisboa", "country": "PT" } } }
+
+{ "id": "platform.sales:open_pipeline", "presentation": "report", "…": "…",
+  "report": { "id": "…", "name": "Open pipeline by stage", "chart": "bar",
+              "label_column": "platform.sales:stage", "value_column": "amount" },
+  "columns": [{ "key": "platform.sales:stage", "type": "picklist" }, { "key": "amount", "type": "number" }],
+  "rows": [{ "platform.sales:stage": "proposal", "amount": 12000, "opportunities": 2 }] }
+```
+
+A `next` card with no record answers `"record": null`. User fields such as
+`owner` are user IDs.
+
 ## Enabling, upgrading and disabling
 
 | Plugin change | What happens to its objects in the workspace |

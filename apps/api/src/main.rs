@@ -193,6 +193,11 @@ async fn main() -> anyhow::Result<()> {
         .merge(draft_key_routes(state.clone()));
     let workspace_routes = Router::new()
         .route("/api/v1/workspaces/:workspace_id/ui/contributions", get(ui))
+        // Dashboard cards (ADR 0041 §5), answered as the member.
+        .route(
+            "/api/v1/workspaces/:workspace_id/dashboard-cards/:card_id",
+            get(dashboard_card),
+        )
         .route(
             "/api/v1/workspaces/:workspace_id/ui/pages/:page_id",
             get(ui_delivery::page),
@@ -483,6 +488,21 @@ async fn normalize_request_id(
 
     next.run(request).await
 }
+/// One dashboard card of the workspace's active plugins (ADR 0041 §5),
+/// answered by the engine as the member; the server serves reports, so
+/// report cards are answered too.
+async fn dashboard_card(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, card_id)): Path<(Uuid, String)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::dashboard_card(&state, &caller, &manifests, &card_id, true).await
+}
+
 async fn ui(
     axum::extract::State(state): axum::extract::State<AppState>,
     Path(workspace_id): Path<Uuid>,

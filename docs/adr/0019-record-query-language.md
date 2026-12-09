@@ -50,6 +50,15 @@ LIMIT 500
   including today) and `NEXT_N_DAYS:n` (the next n days after today). A
   literal must suit the field's type, so `custom:amount = 'ten'` is an error,
   not an empty result.
+- **`$me`** (2026-12-09, ADR 0041 §5) is the member running the query, as a
+  user ID, usable wherever a user ID compares (`owner = $me`,
+  `created_by IN ($me, …)`). It is the only parameter, and the engine
+  supplies it from the verified caller, never from the request: a report or
+  a dashboard card with `$me` shows each member their own records, never
+  its author's or its installer's. A caller that is no member (the platform
+  itself, a plugin installer) owns nothing, so `owner = $me` matches no
+  record for it. In a lookup filter it is the member writing the value or
+  listing the candidates.
 - **Conditions**: `=`, `!=` (also `<>`), `<`, `<=`, `>`, `>=`, `IN (…)`,
   `NOT IN (…)`, `LIKE` (`%` and `_` wildcards), `NOT LIKE`, `= null`,
   `!= null`, and `INCLUDES (…)` / `EXCLUDES (…)` for multi-select picklists,

@@ -109,6 +109,23 @@ may see. They are the workspace's reports: members who manage reports can
 change or delete them. A changed report stays as the workspace made it
 when Sales is upgraded, and a deleted one is not added again.
 
+## Today cards
+
+Sales declares three cards for the **Sales** app's Today home
+(ADR 0041 §5), each shown only to members who may read what it reads and
+answered as them:
+
+| Card | Shows |
+| --- | --- |
+| My open opportunities | Up to ten of your opportunities still in play, by close date, with their stage, amount and close date. Its heading opens the opportunity board. |
+| New leads this week | How many leads were created this week that you may see. |
+| Open pipeline | The Open pipeline by stage report, where reports are served. |
+
+A member who may not read opportunities sees only the leads card. The web
+Today page that shows them comes next; until then the cards are offered
+through the UI contributions and answered by
+`GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`.
+
 ## Activities
 
 When Activities is enabled too, in either order, opportunities can be

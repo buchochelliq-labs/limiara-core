@@ -285,6 +285,32 @@ chart = "pie"
 label_column = "platform.sales:source"
 value_column = "leads"
 
+# --- Dashboard cards (ADR 0041 §5) -----------------------------------------
+# The Sales app's Today home. Each card is answered as the member who looks
+# at it, under their permissions and sharing: `$me` is that member, and a
+# card reading something they cannot read is not shown to them at all.
+
+[[dashboard_cards]]
+name = "my_open_opportunities"
+label = "My open opportunities"
+description = "Your opportunities still in play, by close date"
+presentation = "list"
+query = "SELECT name, platform.sales:stage, platform.sales:amount, platform.sales:close_date FROM platform.sales:opportunity WHERE owner = $me AND platform.sales:stage NOT IN ('closed_won', 'closed_lost') ORDER BY platform.sales:close_date"
+fields = ["platform.sales:stage", "platform.sales:amount", "platform.sales:close_date"]
+target = { object = "opportunity", view = "board" }
+
+[[dashboard_cards]]
+name = "new_leads_this_week"
+label = "New leads this week"
+presentation = "count"
+query = "SELECT COUNT() leads FROM platform.sales:lead WHERE created_at = THIS_WEEK"
+
+[[dashboard_cards]]
+name = "open_pipeline"
+label = "Open pipeline"
+presentation = "report"
+report = "open_pipeline_by_stage"
+
 # --- App (ADR 0041 §6) ------------------------------------------------------
 # Navigation only: it grants nothing. Each member sees the items they can
 # read, and a member who can read none of them is not offered the app.
@@ -301,3 +327,4 @@ items = [
   { report = "open_pipeline_by_stage" },
   { page = "reports" },
 ]
+cards = ["my_open_opportunities", "new_leads_this_week", "open_pipeline"]

@@ -1774,6 +1774,61 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
         "{visit}"
     );
 
+    // The apps' Today cards (ADR 0041 §5), answered by the local engine.
+    // A local workspace serves no reports: no report card, and a card
+    // linking to a report links nowhere.
+    let (_, ui) = call(
+        &controller,
+        "GET",
+        &format!("{base}/ui/contributions"),
+        None,
+    )
+    .await;
+    let cards = |app: usize| -> Vec<String> {
+        ui["apps"][app]["cards"]
+            .as_array()
+            .expect("cards")
+            .iter()
+            .filter_map(|card| card["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(
+        cards(0),
+        [
+            "platform.sales:my_open_opportunities",
+            "platform.sales:new_leads_this_week"
+        ],
+        "{ui}"
+    );
+    assert_eq!(
+        cards(1),
+        [
+            "platform.fieldservice:next_visit",
+            "platform.fieldservice:done_today",
+            "platform.fieldservice:todays_visits",
+            "platform.fieldservice:requests_to_assess",
+            "platform.fieldservice:unscheduled_jobs",
+        ],
+        "{ui}"
+    );
+    assert!(ui["apps"][1]["cards"][4]["route"].is_null(), "{ui}");
+    let card = |id: &str| {
+        let path = format!("{base}/dashboard-cards/{id}");
+        let controller = &controller;
+        async move { call(controller, "GET", &path, None).await }
+    };
+    let (status, leads) = card("platform.sales:new_leads_this_week").await;
+    assert_eq!(status, 200, "{leads}");
+    assert_eq!(leads["count"], 1, "{leads}");
+    let (status, next) = card("platform.fieldservice:next_visit").await;
+    assert_eq!(status, 200, "{next}");
+    assert_eq!(next["presentation"], "next", "{next}");
+    let (status, mine) = card("platform.sales:my_open_opportunities").await;
+    assert_eq!(status, 200, "{mine}");
+    assert_eq!(mine["records"], json!([]), "{mine}");
+    let (status, pipeline) = card("platform.sales:open_pipeline").await;
+    assert_eq!(status, 404, "{pipeline}");
+
     // Activities, installed last, relates tasks to the others' objects.
     let (status, task) = call(
         &controller,

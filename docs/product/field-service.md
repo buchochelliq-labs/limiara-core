@@ -38,8 +38,25 @@ from the app switcher next to the workspace name. Its rail holds, in order:
 Like every app, Jobs only arranges navigation and grants nothing. Each
 member sees only the items whose objects they may read, and a member who
 may read none of them is not offered the app. Requests, jobs and visits
-stay under **All features** too. Until the Today home is built, the app's
-home lists its items.
+stay under **All features** too. Until the web Today page is built, the
+app's home lists its items.
+
+Jobs lists five cards for its Today home (ADR 0041 §5, §7), in this order,
+each shown only to members who may read what it reads and answered as
+them:
+
+| Card | Shows |
+| --- | --- |
+| Next visit | Your first visit today that is not done or cancelled, with its start, status and address, for Open in Maps and Directions. |
+| Done today | How many of your visits today are Done. |
+| Today's visits | Up to ten of your visits today, in order. |
+| Requests to assess | How many requests are New or Assessing. |
+| Unscheduled jobs | Up to ten jobs with no visit scheduled yet, oldest first; its heading opens the Unscheduled jobs report. |
+
+Visits stay private to their owner, so the visit cards hold only your own.
+"Today" is the day in UTC until workspaces have a time zone. A member who
+reads only visits sees the three visit cards; a local workspace on a phone
+answers all five over its own data, without the report link.
 
 ## Requests
 
@@ -158,8 +175,8 @@ take them from a plugin:
   Scheduled when its first visit is made;
 - a visit's address filled from its job's site address;
 - checklist items that follow their visit's sharing;
-- in the Jobs app, Today as its home with its cards, clients (once
-  Contacts is a dependency) and the map;
+- in the Jobs app, the web Today page that shows its cards, quick actions
+  on the next visit, clients (once Contacts is a dependency) and the map;
 - areas and the Office and Technician role templates;
 - Portuguese labels;
 - signature and photos, once the file field exists.
