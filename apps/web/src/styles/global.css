@@ -2,8 +2,14 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 
+/* The status bar and notch on a phone (env() is zero elsewhere). */
+:root { --safe-top: env(safe-area-inset-top, 0px); }
 html { font-family: var(--font-sans); color: var(--text-primary); background: var(--surface-canvas); }
-body { margin: 0; min-width: 20rem; min-height: 100vh; background: var(--surface-canvas); }
+body { margin: 0; min-width: 20rem; min-height: 100vh; padding: var(--safe-top) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); background: var(--surface-canvas); }
+/* An opaque strip behind the status bar, so content scrolled up passes
+   under it rather than showing through. Dialogs and the drawer sit above
+   it and keep their own top inset. */
+body::before { content: ""; position: fixed; z-index: 45; inset: 0 0 auto; height: var(--safe-top); background: var(--surface-canvas); pointer-events: none; }
 button, input, select, textarea { font: inherit; }
 button, a, input, select { -webkit-tap-highlight-color: transparent; }
 img, svg { display: block; max-width: 100%; }

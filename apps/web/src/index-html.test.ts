@@ -6,7 +6,7 @@ import html from '../index.html?raw';
 // narrow-screen layout never applies and the page overflows the phone.
 describe('index.html', () => {
   it('lays the page out at the device width', () => {
-    expect(html).toMatch(/<meta name="viewport" content="width=device-width, initial-scale=1">/);
+    expect(html).toMatch(/<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">/);
   });
 
   it('is a standards-mode document with a language and charset', () => {
