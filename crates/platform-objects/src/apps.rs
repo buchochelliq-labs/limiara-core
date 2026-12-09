@@ -30,6 +30,7 @@ use crate::ObjectError;
 use plugin_contract::{AppItem, AppViewDecl, CardRef, Manifest};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use uuid::Uuid;
 
 /// An app item names a dependency's object or report the workspace does
 /// not have.
@@ -83,6 +84,12 @@ pub struct PluginAppIssue {
     pub app: String,
     pub item: String,
     pub code: &'static str,
+}
+
+/// Whether one of `cards` shows the report `report` (not merely links to
+/// it: a card's heading may link elsewhere).
+fn cards_show_report(cards: &[ResolvedCard], report: Option<Uuid>) -> bool {
+    report.is_some_and(|report| cards.iter().any(|card| card.report == Some(report)))
 }
 
 fn owned_by(object: &ObjectDefinition, plugin: &str) -> bool {
@@ -229,8 +236,30 @@ impl ObjectService {
                     self.resolve_cards(tx.0.as_mut(), &tx.1, plugins, &refs, &mut card_cache)
                         .await?
                 };
+                // Then the reports the workspace added to this app.
+                let app_id = format!("{}:{}", manifest.id, app.name);
+                let mut cards = cards;
+                if reports {
+                    let tx = match &mut cards_tx {
+                        Some(tx) => tx,
+                        None => {
+                            let mut tx = self.begin().await?;
+                            let context = self.card_context(tx.as_mut(), reports).await?;
+                            cards_tx.insert((tx, context))
+                        }
+                    };
+                    let added = self
+                        .resolve_workspace_cards(tx.0.as_mut(), &tx.1, &manifest.id, &app_id)
+                        .await?;
+                    // A report the plugin's cards already show is not shown twice.
+                    let added: Vec<_> = added
+                        .into_iter()
+                        .filter(|card| !cards_show_report(&cards, card.report))
+                        .collect();
+                    cards.extend(added);
+                }
                 apps.push(ResolvedApp {
-                    id: format!("{}:{}", manifest.id, app.name),
+                    id: app_id,
                     plugin: manifest.id.clone(),
                     label: app.label.clone(),
                     description: app.description.clone(),

@@ -331,6 +331,8 @@ impl ObjectService {
         if !tx.delete_report(id, expected_version).await? {
             return Err(ObjectError::VersionConflict);
         }
+        // It leaves every app's Today with it (ADR 0041 §5).
+        tx.delete_report_cards(id).await?;
         // A plugin's report stays deleted: its plugin never adds it again.
         if let (Some(plugin), Some(name)) = (&report.owner_plugin, &report.plugin_report) {
             tx.remove_plugin_report(plugin, name, Utc::now()).await?;

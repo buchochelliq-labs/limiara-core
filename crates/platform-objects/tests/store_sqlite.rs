@@ -104,6 +104,19 @@ async fn sqlite_store_resolves_apps_for_each_member() {
 }
 
 #[test]
+fn sqlite_store_keeps_workspace_cards() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::app_cards::run(store, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
 fn sqlite_store_answers_dashboard_cards_for_each_member() {
     conformance::on_large_stack(|| async {
         let directory = tempfile::tempdir().expect("temp dir");

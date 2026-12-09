@@ -1104,6 +1104,26 @@ DROP INDEX record_index_record_idx;
 CREATE INDEX record_index_record_idx ON record_index (tenant_id, record_id, field_id);
 "#,
     },
+    // Reports administrators add to an app's Today (ADR 0041 §5). A
+    // device never serves reports, so the table stays empty there; it is
+    // kept so both stores answer the same engine.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0050_app_report_cards",
+        sql: r#"
+CREATE TABLE app_report_cards (
+  tenant_id TEXT NOT NULL,
+  app_id TEXT NOT NULL CHECK (length(app_id) BETWEEN 1 AND 200),
+  report_id TEXT NOT NULL,
+  position INTEGER NOT NULL CHECK (position >= 0),
+  added_at TEXT NOT NULL,
+  added_by TEXT,
+  PRIMARY KEY (tenant_id, app_id, report_id),
+  FOREIGN KEY (tenant_id, report_id) REFERENCES reports (tenant_id, id) ON DELETE CASCADE
+);
+CREATE INDEX app_report_cards_report_idx ON app_report_cards (tenant_id, report_id);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -4207,6 +4227,73 @@ impl ObjectTx for SqliteObjectTx {
         .await?
         .rows_affected();
         Ok(updated == 1)
+    }
+
+    async fn app_report_cards(&mut self) -> Result<Vec<crate::AppReportCard>, ObjectError> {
+        let rows = sqlx::query(
+            "SELECT app_id, report_id, position, added_at, added_by FROM app_report_cards \
+             WHERE tenant_id = ?1 ORDER BY app_id, position, report_id",
+        )
+        .bind(&self.tenant)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(crate::AppReportCard {
+                    app_id: row.try_get("app_id")?,
+                    report_id: uuid(row, "report_id")?,
+                    position: row.try_get("position")?,
+                    added_at: time(row, "added_at")?,
+                    added_by: optional_uuid(row, "added_by")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn insert_app_report_card(
+        &mut self,
+        card: &crate::AppReportCard,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "INSERT INTO app_report_cards (tenant_id, app_id, report_id, position, added_at, added_by) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(&self.tenant)
+        .bind(&card.app_id)
+        .bind(card.report_id.to_string())
+        .bind(card.position)
+        .bind(timestamp(card.added_at))
+        .bind(text(card.added_by))
+        .execute(&mut *self.tx)
+        .await
+        .map_err(|error| conflict_on_unique(error, "apps.card_exists"))?;
+        Ok(())
+    }
+
+    async fn delete_app_report_card(
+        &mut self,
+        app_id: &str,
+        report_id: Uuid,
+    ) -> Result<bool, ObjectError> {
+        let deleted = sqlx::query(
+            "DELETE FROM app_report_cards WHERE tenant_id = ?1 AND app_id = ?2 AND report_id = ?3",
+        )
+        .bind(&self.tenant)
+        .bind(app_id)
+        .bind(report_id.to_string())
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(deleted == 1)
+    }
+
+    async fn delete_report_cards(&mut self, report_id: Uuid) -> Result<(), ObjectError> {
+        sqlx::query("DELETE FROM app_report_cards WHERE tenant_id = ?1 AND report_id = ?2")
+            .bind(&self.tenant)
+            .bind(report_id.to_string())
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
     }
 
     async fn delete_report(

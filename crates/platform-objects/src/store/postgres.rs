@@ -3021,6 +3021,73 @@ impl ObjectTx for PostgresObjectTx {
         Ok(updated == 1)
     }
 
+    async fn app_report_cards(&mut self) -> Result<Vec<crate::AppReportCard>, ObjectError> {
+        let rows = sqlx::query(
+            "SELECT app_id, report_id, position, added_at, added_by FROM app_report_cards \
+             WHERE tenant_id = $1 ORDER BY app_id, position, report_id",
+        )
+        .bind(self.tenant_id)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(crate::AppReportCard {
+                    app_id: row.try_get("app_id")?,
+                    report_id: row.try_get("report_id")?,
+                    position: row.try_get("position")?,
+                    added_at: row.try_get("added_at")?,
+                    added_by: row.try_get("added_by")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn insert_app_report_card(
+        &mut self,
+        card: &crate::AppReportCard,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "INSERT INTO app_report_cards (tenant_id, app_id, report_id, position, added_at, added_by) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(self.tenant_id)
+        .bind(&card.app_id)
+        .bind(card.report_id)
+        .bind(card.position)
+        .bind(card.added_at)
+        .bind(card.added_by)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(|error| conflict_on_unique(error, "apps.card_exists"))?;
+        Ok(())
+    }
+
+    async fn delete_app_report_card(
+        &mut self,
+        app_id: &str,
+        report_id: Uuid,
+    ) -> Result<bool, ObjectError> {
+        let deleted = sqlx::query(
+            "DELETE FROM app_report_cards WHERE tenant_id = $1 AND app_id = $2 AND report_id = $3",
+        )
+        .bind(self.tenant_id)
+        .bind(app_id)
+        .bind(report_id)
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(deleted == 1)
+    }
+
+    async fn delete_report_cards(&mut self, report_id: Uuid) -> Result<(), ObjectError> {
+        sqlx::query("DELETE FROM app_report_cards WHERE tenant_id = $1 AND report_id = $2")
+            .bind(self.tenant_id)
+            .bind(report_id)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
     async fn delete_report(
         &mut self,
         id: Uuid,

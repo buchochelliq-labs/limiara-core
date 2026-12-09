@@ -66,8 +66,12 @@ type ContributionResponse = {navigation: NavigationContribution[]; permissions: 
 const itemKinds: readonly AppItemKind[] = ['object', 'report', 'reports'];
 const itemViews: readonly AppItemView[] = ['list', 'board', 'calendar'];
 const cardPresentations: readonly AppCardPresentation[] = ['list', 'count', 'next', 'report'];
-/** The most cards an app lists (`ManifestError::InvalidApp`). */
-const MAX_APP_CARDS = 8;
+/**
+ * The most cards an app's Today holds: the eight its manifest may list
+ * (`ManifestError::InvalidApp`) and the ten reports the workspace may add
+ * (`MAX_APP_REPORT_CARDS`).
+ */
+const MAX_APP_CARDS = 8 + 10;
 const isText = (value: unknown, max = 400): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
 /**
  * An in-app route: one path on this origin, never another origin or a script

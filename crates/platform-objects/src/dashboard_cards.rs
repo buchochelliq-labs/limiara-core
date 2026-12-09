@@ -25,11 +25,12 @@
 //! `$me` (ADR 0019) is the member asking, never whoever installed the
 //! plugin.
 
+use crate::app_cards::{app_plugin, AppReportCard, WORKSPACE_CARD_PREFIX};
 use crate::model::{FieldType, ObjectDefinition};
 use crate::query::parse::{self, Aggregate, Path, SelectItem};
 use crate::query::{PreparedQuery, QueryColumn, QueryRequest};
 use crate::service::ObjectService;
-use crate::{ObjectAccess, ObjectError, ObjectTx, Report};
+use crate::{ObjectAccess, ObjectError, ObjectTx, Report, ReportVisibility};
 use plugin_contract::cards::{CARD_STANDARD_FIELDS, MAX_CARD_RECORDS};
 
 /// The most rows a report card answers: enough for its chart, where a
@@ -57,6 +58,14 @@ pub struct ResolvedCard {
     /// Where the card's heading links; `None` when the member cannot open
     /// its target.
     pub route: Option<String>,
+    /// A saved report the workspace added (`crate::app_cards`), not one
+    /// a plugin declares.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub workspace: bool,
+    /// The saved report a `report` card shows, which its heading need not
+    /// link to; kept to tell which reports an app's cards already show.
+    #[serde(skip)]
+    pub report: Option<Uuid>,
 }
 
 /// One field shown beside a record's name.
@@ -247,6 +256,9 @@ pub(crate) struct CardContext {
     /// Reports the member sees; empty when the host serves none.
     reports: Vec<Report>,
     serves_reports: bool,
+    /// Reports the workspace added to apps; empty when the host serves
+    /// no reports.
+    app_cards: Vec<AppReportCard>,
 }
 
 impl ObjectService {
@@ -262,20 +274,23 @@ impl ObjectService {
             .into_iter()
             .filter_map(|object| object.owner_plugin)
             .collect();
-        let reports = if serves_reports {
-            tx.reports()
+        let (reports, app_cards) = if serves_reports {
+            let reports = tx
+                .reports()
                 .await?
                 .into_iter()
                 .filter(|report| self.sees(report))
-                .collect()
+                .collect();
+            (reports, tx.app_report_cards().await?)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         Ok(CardContext {
             access,
             serving,
             reports,
             serves_reports,
+            app_cards,
         })
     }
 
@@ -529,6 +544,7 @@ impl ObjectService {
         manifest: &Manifest,
         decl: &DashboardCardDecl,
         route: Option<String>,
+        usable: &Usable,
     ) -> ResolvedCard {
         ResolvedCard {
             id: format!("{}:{}", manifest.id, decl.name),
@@ -537,7 +553,138 @@ impl ObjectService {
             description: decl.description.clone(),
             presentation: decl.presentation.as_str(),
             route,
+            workspace: false,
+            report: match usable {
+                Usable::Report(report) => Some(report.id),
+                Usable::Query { .. } => None,
+            },
         }
+    }
+
+    /// The workspace report `report_id` as a card of `plugin`'s app, when
+    /// the member may use it: shared with the workspace, not suspended, and
+    /// planning for them.
+    async fn usable_workspace_card(
+        &self,
+        tx: &mut dyn ObjectTx,
+        context: &CardContext,
+        plugin: &str,
+        report_id: Uuid,
+    ) -> Result<Option<(ResolvedCard, Report)>, ObjectError> {
+        let Some(report) = context.reports.iter().find(|report| {
+            report.id == report_id && report.visibility == ReportVisibility::Workspace
+        }) else {
+            return Ok(None);
+        };
+        if !self.report_plans(tx, context, report).await? {
+            return Ok(None);
+        }
+        Ok(Some((
+            ResolvedCard {
+                id: format!("{WORKSPACE_CARD_PREFIX}{}", report.id),
+                plugin: plugin.to_owned(),
+                label: report.name.clone(),
+                description: report.description.clone(),
+                presentation: CardPresentation::Report.as_str(),
+                route: Some(format!("/reports/{}", report.id)),
+                workspace: true,
+                report: Some(report.id),
+            },
+            report.clone(),
+        )))
+    }
+
+    /// The reports the workspace added to the app `app_id` of `plugin`, in
+    /// order, that the member may use.
+    pub(crate) async fn resolve_workspace_cards(
+        &self,
+        tx: &mut dyn ObjectTx,
+        context: &CardContext,
+        plugin: &str,
+        app_id: &str,
+    ) -> Result<Vec<ResolvedCard>, ObjectError> {
+        let mut resolved = Vec::new();
+        for card in context
+            .app_cards
+            .iter()
+            .filter(|card| card.app_id == app_id)
+        {
+            if let Some((card, _)) = self
+                .usable_workspace_card(tx, context, plugin, card.report_id)
+                .await?
+            {
+                resolved.push(card);
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// Runs a report for a card, cut to [`MAX_REPORT_CARD_ROWS`].
+    async fn report_body(&self, report: Report) -> Result<CardBody, ObjectError> {
+        let (report, result) = match self
+            .run_report(report.id, None, Some(MAX_REPORT_CARD_ROWS))
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) => {
+                unusable::<()>(error)?;
+                return Err(ObjectError::NotFound);
+            }
+        };
+        // The page size bounds a record report; a grouped report returns
+        // all its groups, so the answer is cut here too.
+        let mut rows = result.rows;
+        rows.truncate(usize::from(MAX_REPORT_CARD_ROWS));
+        Ok(CardBody::Report {
+            report: CardReport {
+                id: report.id,
+                name: report.name,
+                chart: report.chart.as_str(),
+                label_column: report.label_column,
+                value_column: report.value_column,
+            },
+            columns: result.columns,
+            rows,
+        })
+    }
+
+    /// Answers a workspace card: the report must be on an app of one of
+    /// `plugins`, and usable by the member.
+    async fn answer_workspace_card(
+        &self,
+        plugins: &[&Manifest],
+        report_id: &str,
+        reports: bool,
+    ) -> Result<CardAnswer, ObjectError> {
+        let report_id = Uuid::parse_str(report_id).map_err(|_| ObjectError::NotFound)?;
+        if !reports {
+            return Err(ObjectError::NotFound);
+        }
+        let mut tx = self.begin().await?;
+        let context = self.card_context(tx.as_mut(), reports).await?;
+        let mut found = None;
+        for card in context
+            .app_cards
+            .iter()
+            .filter(|card| card.report_id == report_id)
+        {
+            let Some(manifest) = app_plugin(plugins, &card.app_id) else {
+                continue;
+            };
+            let serving = manifest.objects.is_empty() || context.serving.contains(&manifest.id);
+            if serving {
+                found = Some(manifest.id.clone());
+                break;
+            }
+        }
+        let plugin = found.ok_or(ObjectError::NotFound)?;
+        let (card, report) = self
+            .usable_workspace_card(tx.as_mut(), &context, &plugin, report_id)
+            .await?
+            .ok_or(ObjectError::NotFound)?;
+        tx.commit().await?;
+        let body = self.report_body(report).await?;
+        Ok(CardAnswer { card, body })
     }
 
     /// The cards `cards` names, in order, that the member may use: the
@@ -562,7 +709,7 @@ impl ObjectService {
                     let route = self
                         .card_route(tx, context, manifest, decl, &usable)
                         .await?;
-                    found = Some(Self::resolved_card(manifest, decl, route));
+                    found = Some(Self::resolved_card(manifest, decl, route, &usable));
                 }
             }
             resolved.extend(found.clone());
@@ -581,6 +728,11 @@ impl ObjectService {
         card_id: &str,
         reports: bool,
     ) -> Result<CardAnswer, ObjectError> {
+        if let Some(report_id) = card_id.strip_prefix(WORKSPACE_CARD_PREFIX) {
+            return self
+                .answer_workspace_card(plugins, report_id, reports)
+                .await;
+        }
         let Some((plugin, name)) = card_id.rsplit_once(':') else {
             return Err(ObjectError::NotFound);
         };
@@ -598,38 +750,12 @@ impl ObjectService {
         let route = self
             .card_route(tx.as_mut(), &context, manifest, decl, &usable)
             .await?;
-        let card = Self::resolved_card(manifest, decl, route);
+        let card = Self::resolved_card(manifest, decl, route, &usable);
         let body = match usable {
             Usable::Report(report) => {
                 tx.commit().await?;
-                let (report, result) = match self
-                    .run_report(report.id, None, Some(MAX_REPORT_CARD_ROWS))
-                    .await
-                {
-                    Ok(answer) => answer,
-                    Err(error) => {
-                        unusable::<()>(error)?;
-                        return Err(ObjectError::NotFound);
-                    }
-                };
-                // The page size bounds a record report; a grouped report
-                // returns all its groups, so the answer is cut here too.
-                let mut rows = result.rows;
-                rows.truncate(usize::from(MAX_REPORT_CARD_ROWS));
-                return Ok(CardAnswer {
-                    card,
-                    body: CardBody::Report {
-                        report: CardReport {
-                            id: report.id,
-                            name: report.name,
-                            chart: report.chart.as_str(),
-                            label_column: report.label_column,
-                            value_column: report.value_column,
-                        },
-                        columns: result.columns,
-                        rows,
-                    },
-                });
+                let body = self.report_body(report).await?;
+                return Ok(CardAnswer { card, body });
             }
             Usable::Query {
                 prepared,

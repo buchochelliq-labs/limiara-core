@@ -198,6 +198,15 @@ async fn main() -> anyhow::Result<()> {
             "/api/v1/workspaces/:workspace_id/dashboard-cards/:card_id",
             get(dashboard_card),
         )
+        // Reports administrators add to an app's Today (ADR 0041 §5).
+        .route(
+            "/api/v1/workspaces/:workspace_id/apps/:app_id/cards",
+            post(add_app_card),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/apps/:app_id/cards/:report_id",
+            axum::routing::delete(remove_app_card),
+        )
         .route(
             "/api/v1/workspaces/:workspace_id/ui/pages/:page_id",
             get(ui_delivery::page),
@@ -501,6 +510,37 @@ async fn dashboard_card(
     let manifests: Vec<&plugin_contract::Manifest> =
         principal.activation.active_manifests().collect();
     platform_objects_http::dashboard_card(&state, &caller, &manifests, &card_id, true).await
+}
+
+/// Adds a report to an app of the workspace's active plugins.
+async fn add_app_card(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, app_id)): Path<(Uuid, String)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<
+        axum::Json<platform_objects_http::AddAppCard>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::add_app_card(&state, &caller, &request_id, &manifests, &app_id, body)
+        .await
+}
+
+/// Takes a report off an app's Today.
+async fn remove_app_card(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, app_id, report_id)): Path<(Uuid, String, Uuid)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+    Extension(request_id): Extension<RequestId>,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    platform_objects_http::remove_app_card(&state, &caller, &request_id, &app_id, report_id).await
 }
 
 async fn ui(

@@ -1634,6 +1634,39 @@ contributions; API clients are refused. See
 [Dashboard cards](../plugins/objects.md#dashboard-cards) for how plugins
 declare them and the shapes of the answers.
 
+### Workspace cards
+
+Members who hold `reports.manage` may add saved reports to an app's Today,
+after the cards its plugin declares (ADR 0041 §5):
+
+- `POST /api/v1/workspaces/{id}/apps/{app id}/cards` with
+  `{"report_id": "<uuid>"}` adds the report at the end and answers `201`
+  with `{"id", "app", "report_id", "position", "added_at", "added_by"}`.
+  The app id is `<plugin id>:<name>` of an app a plugin of the workspace
+  declares; any other is `404 resource.unavailable`, as is a report the
+  caller does not see. Only a report shared with the workspace can be
+  added: a private one is `400 validation.failed` with
+  `apps.card_report_private` on `report_id`. A report already on the app is
+  `409 apps.card_exists`, and an app holds at most 10 such cards
+  (`409 apps.cards_limit_reached`).
+- `DELETE /api/v1/workspaces/{id}/apps/{app id}/cards/{report id}` takes it
+  off and answers `204`; the report is kept. One that is not there is
+  `404 resource.unavailable`.
+
+Without `reports.manage` both are `403`. Neither is served on a device, and
+API clients are refused, as for the cards themselves.
+
+In the UI contributions an added report appears among the app's `cards`
+with `"workspace": true`, the id `@report:<report id>`, the report's name as
+its label, the `report` presentation and the report's page as its route,
+and is answered by `GET .../dashboard-cards/@report:<report id>` like a
+plugin's report card. Each member is offered it only while the report is
+shared with the workspace and its query plans for them, field-level
+security included; its rows are run as them. A report made private again
+leaves every Today, its owner's included, until it is shared again, and a
+deleted report leaves every app. A report the plugin's own cards already
+show is not shown twice.
+
 ## Errors
 
 Errors use the problem format with a stable `code`. Validation failures
@@ -1746,7 +1779,11 @@ purged from the recycle bin (`record-purged`, one per record, with one
 `records.recycle_bin.purged` audit entry per purge transaction rather than
 one per record), and reports created, updated and
 deleted (`report-created`, `report-updated`, `report-deleted`, naming the
-report, chart and visibility but not the query), the record draft expiry
+report, chart and visibility but not the query), reports added to and
+taken off an app's Today (`platform.objects.app-card-added.v1`,
+`-removed.v1`, audited as `apps.card.added` and `apps.card.removed` on
+`app:<app id>`, naming the app, the report id and its position, never the
+report's name or query), the record draft expiry
 (`platform.objects.draft-settings-updated.v1`, naming the old and new number
 of days), and quick actions created,
 updated and deleted (`platform.objects.quick-action-created.v1`,

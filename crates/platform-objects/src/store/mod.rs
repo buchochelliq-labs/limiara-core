@@ -531,6 +531,23 @@ pub trait ObjectTx: Send {
         report: &str,
         at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), ObjectError>;
+    /// The reports administrators added to apps' Today homes (ADR 0041
+    /// §5), by app and then position.
+    async fn app_report_cards(&mut self) -> Result<Vec<crate::AppReportCard>, ObjectError>;
+    /// Adds a report to an app's Today; one already there is
+    /// `Conflict("apps.card_exists")`.
+    async fn insert_app_report_card(
+        &mut self,
+        card: &crate::AppReportCard,
+    ) -> Result<(), ObjectError>;
+    /// Takes a report off an app's Today; whether it was there.
+    async fn delete_app_report_card(
+        &mut self,
+        app_id: &str,
+        report_id: Uuid,
+    ) -> Result<bool, ObjectError>;
+    /// Takes a deleted report off every app's Today.
+    async fn delete_report_cards(&mut self, report_id: Uuid) -> Result<(), ObjectError>;
     /// The object serving a record resource (ADR 0035 G6), if any.
     async fn object_by_resource(
         &mut self,

@@ -303,6 +303,83 @@ pub async fn dashboard_card<H: ObjectsHost>(
     }
 }
 
+/// The body of `POST .../apps/{app_id}/cards`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddAppCard {
+    pub report_id: Uuid,
+}
+
+fn app_card_json(card: &platform_objects::AppReportCard) -> Value {
+    json!({
+        "id": card.card_id(),
+        "app": card.app_id,
+        "report_id": card.report_id,
+        "position": card.position,
+        "added_at": card.added_at,
+        "added_by": crate::user_reference(card.added_by),
+    })
+}
+
+/// `POST .../apps/{app_id}/cards`: adds a saved report shared with the
+/// workspace to the end of an app's Today (ADR 0041 §5). Needs
+/// `reports.manage`. `plugins` are the manifests of the plugins the
+/// workspace has; an app none of them declares is `404`.
+pub async fn add_app_card<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    request_id: &RequestId,
+    plugins: &[&plugin_contract::Manifest],
+    app_id: &str,
+    body: Result<Json<AddAppCard>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(input)) = body else {
+        return invalid_body();
+    };
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .add_app_card(
+            plugins,
+            app_id,
+            input.report_id,
+            context(request_id, caller),
+        )
+        .await
+    {
+        Ok(card) => {
+            let mut value = app_card_json(&card);
+            state.name_users(caller.tenant_id, &mut value).await;
+            (StatusCode::CREATED, Json(value)).into_response()
+        }
+        Err(error) => error_response(error),
+    }
+}
+
+/// `DELETE .../apps/{app_id}/cards/{report_id}`: takes a report off an
+/// app's Today; the report is kept. Needs `reports.manage`.
+pub async fn remove_app_card<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    request_id: &RequestId,
+    app_id: &str,
+    report_id: Uuid,
+) -> Response {
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .remove_app_card(app_id, report_id, context(request_id, caller))
+        .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 /// Engine objects follow feature navigation.
 const OBJECT_NAVIGATION_ORDER: i32 = 1000;
 /// Reports follow the objects they report on.
