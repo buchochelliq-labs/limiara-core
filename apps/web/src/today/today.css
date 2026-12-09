@@ -77,4 +77,6 @@
   .today-items { margin-top: var(--space-8); }
   .today-toolbar { margin-top: var(--space-6); }
   .today-customise { padding: var(--space-4); }
+  .today-customise__item { gap: var(--space-2); }
+  .today-customise__label { flex-basis: 6rem; }
 }
