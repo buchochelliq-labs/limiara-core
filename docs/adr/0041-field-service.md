@@ -277,6 +277,18 @@ ADR 0011.
 - **Offline.** On the device the cards are answered by the replica.
 - **Phone.** Cards stack in one column at 390 points wide; a `next` card
   comes first and its actions are full-width buttons.
+- **Part one, as built** (2026-12-09, #358). A `count` card's query is
+  `SELECT COUNT() … FROM …` without `GROUP BY`, run as any query, so it
+  counts only what the member can open. A `list` or `next` card's
+  `fields` must be selected by its query as written and be fields of its
+  `FROM` object itself. A card is offered only when its query, or its
+  report's, plans for the member (field-level security included); one
+  answered that the member cannot use is indistinguishable from one that
+  does not exist. Cards are answered by
+  `GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`, on the server
+  and over the replica. The comparison period, quick actions on `next`,
+  personal order and workspace cards follow
+  ([objects](../plugins/objects.md#dashboard-cards), roadmap).
 
 ### 6. Apps
 

@@ -1611,6 +1611,25 @@ reload. The engine permissions the caller holds (`objects.manage`,
 the feature permissions. A `reports` entry routed to `/reports`
 follows the objects.
 
+## Dashboard cards
+
+The apps in the UI contributions carry `cards`: the dashboard cards of
+their Today home that the caller may use (ADR 0041 §5), each with its
+`id` (`<plugin id>:<name>`), `label`, `description`, `presentation`
+(`list`, `count`, `next` or `report`) and `route` (`null` when the caller
+cannot open the card's target).
+
+`GET /api/v1/workspaces/{id}/dashboard-cards/{card id}` answers one card as
+the caller, through the query path, so sharing and field-level security
+apply: `records` for `list` (at most 10), `count` for `count`, `record`
+(or `null`) for `next`, with the record's first readable address, and
+`report`, `columns` and `rows` for `report`. A card that does not exist,
+one of a plugin that is not enabled, and one the caller may not use are all
+`404 resource.unavailable`. The route needs a signed-in member, like the UI
+contributions; API clients are refused. See
+[Dashboard cards](../plugins/objects.md#dashboard-cards) for how plugins
+declare them and the shapes of the answers.
+
 ## Errors
 
 Errors use the problem format with a stable `code`. Validation failures
