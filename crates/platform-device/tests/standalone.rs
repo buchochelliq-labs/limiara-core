@@ -425,6 +425,11 @@ const ROUTES: &[(&str, &str, bool)] = &[
     ),
     ("POST", "/api/v1/workspaces/:workspace_id/ui/route", false),
     ("GET", "/api/v1/workspaces/:workspace_id/users", true),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/users/:user_id",
+        true,
+    ),
     ("GET", "/api/v1/workspaces/:workspace_id/roles", true),
     ("GET", "/api/v1/workspaces/:workspace_id/objects", true),
     ("POST", "/api/v1/workspaces/:workspace_id/objects", true),
@@ -771,6 +776,34 @@ async fn only_the_allow_list_is_served_in_a_standalone_workspace() {
             refused, !served,
             "{method} {route}: {status} {body} (served: {served})"
         );
+    }
+    world.finish().await;
+}
+
+/// The owner's user record, which `created_by` and `owner` link to, is
+/// served from the workspace itself; anyone else is missing.
+#[tokio::test]
+async fn the_owner_has_a_user_record() {
+    let world = World::new();
+    let user = world
+        .ok("GET", &format!("/users/{}", world.owner), None)
+        .await;
+    assert_eq!(
+        user,
+        json!({
+            "id": world.owner,
+            "name": "Ada Lovelace",
+            "email": null,
+            "roles": ["Owner"],
+            "manager": null,
+        })
+    );
+    for id in [Uuid::now_v7().to_string(), "not-an-id".to_owned()] {
+        let (status, body) = world
+            .call("GET", &world.path(&format!("/users/{id}")), None)
+            .await;
+        assert_eq!(status, 404, "{id}: {body}");
+        assert_eq!(body["code"], "resource.unavailable", "{id}: {body}");
     }
     world.finish().await;
 }

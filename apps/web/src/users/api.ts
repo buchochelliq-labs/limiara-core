@@ -1,14 +1,20 @@
 // Workspace user records (ADR 0014): the people `created_by` and
 // `updated_by` link to. Served by the kernel, never by a feature plugin.
 
+/**
+ * A member's user record. The server answers every field; a device's local
+ * workspace leaves out what it does not know (a colleague's email and
+ * roles, anyone's reporting line and joining date), so a missing field is
+ * unknown here, never empty.
+ */
 export type UserRecord = {
   id: string;
   name: string;
-  email: string | null;
-  roles: string[];
-  createdAt: string;
-  /** Who the member reports to (ADR 0016). */
-  manager: {id: string; name?: string} | null;
+  email?: string | null;
+  roles?: string[];
+  createdAt?: string;
+  /** Who the member reports to (ADR 0016); `null` is no one. */
+  manager?: {id: string; name?: string} | null;
 };
 
 export type UserLoadError = 'missing' | 'unavailable';
@@ -23,10 +29,15 @@ export type UsersClient = {
   getUser(id: string, signal?: AbortSignal): Promise<UserRecord>;
 };
 
-type ApiUser = {id: string; name: string; email: string | null; roles: string[]; created_at: string; manager?: {id: string; name?: string} | null};
+type ApiUser = {id: string; name: string; email?: string | null; roles?: unknown; created_at?: string; manager?: {id: string; name?: string} | null};
 
 export function userFromApi(user: ApiUser): UserRecord {
-  return {id: user.id, name: user.name, email: user.email ?? null, roles: Array.isArray(user.roles) ? user.roles : [], createdAt: user.created_at, manager: user.manager && typeof user.manager.id === 'string' ? {id: user.manager.id, ...(typeof user.manager.name === 'string' ? {name: user.manager.name} : {})} : null};
+  const record: UserRecord = {id: user.id, name: user.name};
+  if ('email' in user) record.email = typeof user.email === 'string' ? user.email : null;
+  if ('roles' in user) record.roles = Array.isArray(user.roles) ? user.roles.filter((role): role is string => typeof role === 'string') : [];
+  if (typeof user.created_at === 'string') record.createdAt = user.created_at;
+  if ('manager' in user) record.manager = user.manager && typeof user.manager.id === 'string' ? {id: user.manager.id, ...(typeof user.manager.name === 'string' ? {name: user.manager.name} : {})} : null;
+  return record;
 }
 
 export function createUsersApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): UsersClient {

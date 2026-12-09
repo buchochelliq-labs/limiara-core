@@ -599,6 +599,17 @@ records name the people and roles they mention while offline.
   `owner`, `created_by` and the other user fields in record responses, and
   fills role names in the sharing panel. A member someone added since the
   last sync appears after the next one.
+- The bridge also serves `users/{id}` (2026-12-09), the user record that
+  `owner`, `created_by` and `updated_by` link to, from the same directory.
+  It answers what the device holds and leaves out the rest, rather than
+  answering it as empty. For a colleague that is the name. For the
+  device's own member it is also their email and role names. The
+  reporting line and the joining date stay on the server, except that a
+  local workspace's one member reports to no one (`"manager": null`). The
+  web page shows a field that is left out as "Not available on this
+  device". An id that is unknown, malformed or not in the directory is
+  the server's `404 resource.unavailable`. A local workspace serves the
+  route too.
 - A locked replica (an expired lease) answers `409 sync.lease_expired` for
   the directory too.
 - Sharing stays a server change (`403 sync.server_only`), as before. The

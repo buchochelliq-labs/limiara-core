@@ -11,10 +11,26 @@ function respond(status: number, body: unknown = {}) {
 
 describe('workspace user records', () => {
   it('reads a member from the kernel users route', async () => {
-    const fetcher = respond(200, {id: 'u1', name: 'Grace Hopper', email: 'grace@example.org', roles: ['Administrator'], created_at: '2026-01-02T03:04:05Z'});
+    const fetcher = respond(200, {id: 'u1', name: 'Grace Hopper', email: 'grace@example.org', roles: ['Administrator'], created_at: '2026-01-02T03:04:05Z', manager: null});
     const user = await createUsersApiClient(workspace, fetcher).getUser('u/1');
     expect(user).toEqual({id: 'u1', name: 'Grace Hopper', email: 'grace@example.org', roles: ['Administrator'], createdAt: '2026-01-02T03:04:05Z', manager: null});
     expect(vi.mocked(fetcher).mock.calls[0]?.[0]).toBe(`/api/v1/workspaces/${workspace}/users/u%2F1`);
+  });
+
+  it('keeps what a device does not know apart from what is empty', async () => {
+    // A phone knows a colleague's name only; it leaves out the rest.
+    const colleague = await createUsersApiClient(workspace, respond(200, {id: 'u2', name: 'Grace Hopper'})).getUser('u2');
+    expect(colleague).toEqual({id: 'u2', name: 'Grace Hopper'});
+    const page = renderToStaticMarkup(<UserRecordView load={{status: 'ready', user: colleague}} title="Grace Hopper" onRetry={() => undefined} />);
+    expect(page.match(/Not available on this device/g)).toHaveLength(4);
+    for (const empty of ['Not provided', 'No roles', 'No one', 'Not recorded']) expect(page).not.toContain(empty);
+    // Its own member: email and roles, but no reporting line or joining date.
+    const me = await createUsersApiClient(workspace, respond(200, {id: 'u1', name: 'Ada Lovelace', email: null, roles: []})).getUser('u1');
+    expect(me).toEqual({id: 'u1', name: 'Ada Lovelace', email: null, roles: []});
+    const mine = renderToStaticMarkup(<UserRecordView load={{status: 'ready', user: me}} title="Ada Lovelace" onRetry={() => undefined} />);
+    expect(mine).toContain('Not provided');
+    expect(mine).toContain('No roles');
+    expect(mine.match(/Not available on this device/g)).toHaveLength(2);
   });
 
   it('tells a missing member apart from an outage', async () => {

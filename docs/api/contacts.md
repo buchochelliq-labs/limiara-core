@@ -83,7 +83,9 @@ name>" }`. The name comes from the workspace's membership; a user who is no
 longer a member keeps their `id` with `"name": null`. Records created before
 these fields existed return `null` for both. Each reference links to the member's user
 record at `GET /api/v1/workspaces/{workspace}/users/{id}`, which any member
-of the workspace may read; users outside the workspace get `404`. The acting member always comes
+of the workspace may read; users outside the workspace get `404`. On a device,
+the record leaves out what the device does not hold (ADR 0024, "Offline
+directory"). The acting member always comes
 from the session; request bodies cannot set any standard field.
 
 List routes accept these shared query parameters:
