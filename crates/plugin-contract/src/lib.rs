@@ -6,7 +6,7 @@ pub mod reports;
 pub mod ui;
 
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
-pub use cards::{CardPresentation, CardRef, CardTargetDecl, DashboardCardDecl};
+pub use cards::{CardCompareDecl, CardPresentation, CardRef, CardTargetDecl, DashboardCardDecl};
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
@@ -2410,6 +2410,92 @@ query = "SELECT COUNT() FROM example.crm:account"
             .expect("json")
             .get("dashboard_cards")
             .is_none());
+    }
+
+    #[test]
+    fn count_card_comparisons_are_validated_when_the_manifest_is_read() {
+        const CARDS: &str = r#"
+[[dashboard_cards]]
+name = "done_today"
+label = "Done today"
+presentation = "count"
+query = "SELECT COUNT() done FROM example.work:task WHERE owner = $me AND updated_at = TODAY"
+compare = { query = "SELECT COUNT() done FROM example.work:task WHERE owner = $me AND updated_at = YESTERDAY", label = "yesterday" }
+
+[[dashboard_cards]]
+name = "mine"
+label = "Mine"
+presentation = "list"
+query = "SELECT name FROM example.work:task WHERE owner = $me"
+"#;
+        let manifest = |cards: &str| objects_manifest("example.work", &format!("{TASK}{cards}"));
+        let parsed = manifest(CARDS).expect("a valid comparison");
+        let compare = parsed.dashboard_cards[0]
+            .compare
+            .as_ref()
+            .expect("the comparison");
+        assert_eq!(compare.label, "yesterday");
+        assert!(compare.query.ends_with("YESTERDAY"));
+        // Stored as declared, and left out when a card has none.
+        let json = serde_json::to_value(&parsed).expect("json");
+        assert_eq!(json["dashboard_cards"][0]["compare"]["label"], "yesterday");
+        assert!(json["dashboard_cards"][1].get("compare").is_none());
+
+        let refused = |cards: &str| match manifest(cards) {
+            Err(ManifestError::InvalidDashboardCard { card, reason }) => {
+                assert!(!card.is_empty());
+                reason
+            }
+            other => panic!("expected a card error, got {other:?}"),
+        };
+        let swap = |from: &str, to: &str| {
+            assert!(CARDS.contains(from), "{from}");
+            CARDS.replacen(from, to, 1)
+        };
+        // Only a count card compares.
+        let on_list = swap(
+            "WHERE owner = $me\"\n",
+            "WHERE owner = $me\"\ncompare = { query = \"SELECT COUNT() FROM example.work:task\", label = \"before\" }\n",
+        );
+        assert!(refused(&on_list).contains("only a count card"));
+        // The label: short, declared text.
+        assert!(refused(&swap("label = \"yesterday\"", "label = \" \"")).contains("label"));
+        let long = format!("label = \"{}\"", "y".repeat(41));
+        assert!(refused(&swap("label = \"yesterday\"", &long)).contains("1 to 40"));
+        assert!(manifest(&swap("label = \"yesterday\"", "label = \"y\\u0007\"")).is_err());
+        // The query: a count over the card's own object, without GROUP BY.
+        assert!(refused(&swap(
+            "compare = { query = \"SELECT COUNT() done FROM",
+            "compare = { query = \"SELECT name FROM"
+        ))
+        .contains("COUNT()"));
+        assert!(refused(&swap(
+            "updated_at = YESTERDAY\"",
+            "updated_at = YESTERDAY GROUP BY owner\""
+        ))
+        .contains("GROUP BY"));
+        assert!(refused(&swap(
+            "compare = { query = \"SELECT COUNT() done FROM example.work:task",
+            "compare = { query = \"SELECT COUNT() done FROM example.work:project"
+        ))
+        .contains("own object"));
+        assert!(refused(&swap(
+            "compare = { query = \"SELECT COUNT() done FROM",
+            "compare = { query = \"COUNT() done FROM"
+        ))
+        .contains("SELECT"));
+        assert!(refused(&swap(
+            "compare = { query = \"SELECT COUNT() done FROM example.work:task WHERE owner = $me AND updated_at = YESTERDAY\"",
+            "compare = { query = \" \""
+        ))
+        .contains("1 to 10000"));
+        // Both keys are required, and no other key is allowed.
+        assert!(manifest(&swap(", label = \"yesterday\"", "")).is_err());
+        assert!(manifest(&swap(
+            "label = \"yesterday\"",
+            "label = \"yesterday\", colour = \"red\""
+        ))
+        .is_err());
     }
 
     #[test]
