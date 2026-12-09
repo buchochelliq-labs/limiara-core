@@ -51,6 +51,11 @@ pub const REPORT_CREATED_V1: &str = "platform.objects.report-created.v1";
 pub const REPORT_UPDATED_V1: &str = "platform.objects.report-updated.v1";
 pub const REPORT_DELETED_V1: &str = "platform.objects.report-deleted.v1";
 
+/// Reports administrators add to an app's Today (ADR 0041 §5): which
+/// report on which app, never its rows.
+pub const APP_CARD_ADDED_V1: &str = "platform.objects.app-card-added.v1";
+pub const APP_CARD_REMOVED_V1: &str = "platform.objects.app-card-removed.v1";
+
 /// Quick actions (ADR 0032): definitions only, never preset values.
 pub const QUICK_ACTION_CREATED_V1: &str = "platform.objects.quick-action-created.v1";
 pub const QUICK_ACTION_UPDATED_V1: &str = "platform.objects.quick-action-updated.v1";
@@ -63,7 +68,7 @@ pub const ASSISTANT_POLICY_UPDATED_V1: &str = "platform.objects.assistant-policy
 /// themselves never leave the member's browser and have no events.
 pub const DRAFT_SETTINGS_UPDATED_V1: &str = "platform.objects.draft-settings-updated.v1";
 
-pub const ENGINE_EVENT_TYPES: [&str; 36] = [
+pub const ENGINE_EVENT_TYPES: [&str; 38] = [
     OBJECT_CREATED_V1,
     OBJECT_UPDATED_V1,
     OBJECT_DELETED_V1,
@@ -95,6 +100,8 @@ pub const ENGINE_EVENT_TYPES: [&str; 36] = [
     REPORT_CREATED_V1,
     REPORT_UPDATED_V1,
     REPORT_DELETED_V1,
+    APP_CARD_ADDED_V1,
+    APP_CARD_REMOVED_V1,
     QUICK_ACTION_CREATED_V1,
     QUICK_ACTION_UPDATED_V1,
     QUICK_ACTION_DELETED_V1,
@@ -188,6 +195,10 @@ pub enum Change<'a> {
     ReportCreated(&'a crate::Report),
     ReportUpdated(&'a crate::Report),
     ReportDeleted(&'a crate::Report),
+    /// An administrator added a report to an app's Today (ADR 0041 §5).
+    AppCardAdded(&'a crate::AppReportCard),
+    /// An administrator took a report off an app's Today.
+    AppCardRemoved(&'a crate::AppReportCard),
     QuickActionCreated(&'a ObjectDefinition, &'a crate::QuickAction),
     QuickActionUpdated(&'a ObjectDefinition, &'a crate::QuickAction),
     QuickActionDeleted(&'a ObjectDefinition, &'a crate::QuickAction),
@@ -415,6 +426,18 @@ impl Change<'_> {
                 "reports.report.deleted",
                 report_target(report),
                 report_payload(report),
+            ),
+            Self::AppCardAdded(card) => (
+                APP_CARD_ADDED_V1,
+                "apps.card.added",
+                app_card_target(card),
+                app_card_payload(card),
+            ),
+            Self::AppCardRemoved(card) => (
+                APP_CARD_REMOVED_V1,
+                "apps.card.removed",
+                app_card_target(card),
+                app_card_payload(card),
             ),
             Self::QuickActionCreated(object, action) => (
                 QUICK_ACTION_CREATED_V1,
@@ -718,6 +741,19 @@ fn report_payload(report: &crate::Report) -> Value {
         "chart": report.chart.as_str(),
         "visibility": report.visibility.as_str(),
         "version": report.version,
+    })
+}
+
+fn app_card_target(card: &crate::AppReportCard) -> String {
+    format!("app:{}", card.app_id)
+}
+
+/// Names the app and the report; the report's name and query stay out.
+fn app_card_payload(card: &crate::AppReportCard) -> Value {
+    json!({
+        "app": card.app_id,
+        "report_id": card.report_id,
+        "position": card.position,
     })
 }
 

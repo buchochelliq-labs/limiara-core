@@ -303,6 +303,19 @@ ADR 0011.
   does, until the member's choice of maps app (§3) is built. Cards stack
   in one column on narrow screens, where the `next` card's actions are
   full-width buttons.
+- **Workspace cards, as built** (2026-12-09, #358). Members who manage
+  reports (`reports.manage`, the permission that already shares a report
+  with the whole workspace) add saved reports to an app's Today, after the
+  plugin's cards, at most ten per app. The placement is kept per workspace
+  in `app_report_cards` (forced row-level security, tenant first), and
+  every addition and removal is audited and leaves an event naming the app
+  and the report only. A placement grants nothing: only a report shared
+  with the workspace can be added, the card shows only while it still is,
+  and each member is offered it only when the report's query plans for
+  them, with its rows run as them. Such a card's id is
+  `@report:<report id>`, which no plugin's card id can be. Devices neither
+  show nor change them, as they serve no reports
+  ([objects API](../api/objects.md#workspace-cards)).
 
 ### 6. Apps
 

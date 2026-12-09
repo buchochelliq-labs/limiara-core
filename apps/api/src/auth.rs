@@ -1166,6 +1166,8 @@ mod tests {
             "plugins/p/enable",
             "ui/contributions",
             "dashboard-cards/platform.sales:open_pipeline",
+            "apps/platform.sales:sales/cards",
+            "apps/platform.sales:sales/cards/018f0000-0000-7000-8000-000000000003",
             "contacts/people",
             "objectsx",
             "bulkhead",

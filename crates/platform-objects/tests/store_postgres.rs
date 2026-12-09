@@ -385,6 +385,118 @@ fn postgres_store_answers_dashboard_cards_for_each_member() {
     conformance::on_large_stack(dashboard_cards_suite);
 }
 
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_workspace_cards() {
+    conformance::on_large_stack(workspace_cards_suite);
+}
+
+async fn workspace_cards_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    let other = Uuid::now_v7();
+    for (id, name) in [
+        (tenant, "Workspace cards"),
+        (other, "Workspace cards, other"),
+    ] {
+        sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, $2)")
+            .bind(id)
+            .bind(name)
+            .execute(&migrator)
+            .await
+            .expect("tenant");
+    }
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let changes = conformance::app_cards::run(store, tenant).await;
+
+    // Each change left one event and one audit entry, naming the app and
+    // the report, never the report's name.
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox WHERE tenant_id = $1 \
+         AND event_type IN ('platform.objects.app-card-added.v1', 'platform.objects.app-card-removed.v1') \
+         AND envelope->'payload'->>'app' = 'example.today:today' \
+         AND envelope->'payload' ? 'report_id' \
+         AND NOT (envelope::text LIKE '%Every visit%')",
+    )
+    .bind(tenant)
+    .fetch_one(&migrator)
+    .await
+    .expect("events");
+    assert_eq!(events, changes);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 \
+         AND action IN ('apps.card.added', 'apps.card.removed') AND target = 'app:example.today:today'",
+    )
+    .bind(tenant)
+    .fetch_one(&migrator)
+    .await
+    .expect("audit");
+    assert_eq!(audited, changes);
+
+    // Forced RLS with both policies: no rows without a workspace context,
+    // and none of another workspace's.
+    let forced: (bool, bool) = sqlx::query_as(
+        "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'app_report_cards'",
+    )
+    .fetch_one(&migrator)
+    .await
+    .expect("rls flags");
+    assert_eq!(forced, (true, true));
+    let policies: Vec<String> = sqlx::query_scalar(
+        "SELECT policyname::text FROM pg_policies WHERE tablename = 'app_report_cards' ORDER BY 1",
+    )
+    .fetch_all(&migrator)
+    .await
+    .expect("policies");
+    assert_eq!(
+        policies,
+        [
+            "app_report_cards_migrator_management",
+            "app_report_cards_tenant_isolation"
+        ]
+    );
+    let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM app_report_cards")
+        .fetch_one(&app)
+        .await
+        .expect("no context");
+    assert_eq!(visible, 0, "app_report_cards without app.tenant_id");
+    let mut tx = platform_db::begin_tenant_tx(&app, other)
+        .await
+        .expect("other");
+    let foreign: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM app_report_cards WHERE tenant_id = $1")
+            .bind(tenant)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("foreign");
+    assert_eq!(foreign, 0, "another workspace cannot read the cards");
+    let report: Uuid =
+        sqlx::query_scalar("SELECT report_id FROM app_report_cards WHERE tenant_id = $1 LIMIT 1")
+            .bind(tenant)
+            .fetch_one(&migrator)
+            .await
+            .expect("a card");
+    let smuggled = sqlx::query(
+        "INSERT INTO app_report_cards (tenant_id, app_id, report_id, position, added_at) \
+         VALUES ($1, 'example.today:other', $2, 0, now())",
+    )
+    .bind(tenant)
+    .bind(report)
+    .execute(&mut *tx)
+    .await;
+    assert!(smuggled.is_err(), "another workspace cannot add a card");
+    drop(tx);
+    let mut tx = platform_db::begin_tenant_tx(&app, tenant)
+        .await
+        .expect("own");
+    let own: i64 = sqlx::query_scalar("SELECT count(*) FROM app_report_cards")
+        .fetch_one(&mut *tx)
+        .await
+        .expect("own");
+    assert_eq!(own, 10);
+}
+
 async fn dashboard_cards_suite() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;

@@ -19,7 +19,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use tower_http::request_id::RequestId;
 use uuid::Uuid;
 
-pub use handlers::{app_contributions, dashboard_card, draft_expiry_days, ui_contributions};
+pub use handlers::{
+    add_app_card, app_contributions, dashboard_card, draft_expiry_days, remove_app_card,
+    ui_contributions, AddAppCard,
+};
 
 /// The verified member a request runs as, which the host inserts as a request
 /// extension once it has authenticated the request and checked membership.

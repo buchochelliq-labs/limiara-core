@@ -5,6 +5,7 @@
 
 pub mod activity;
 pub mod addresses;
+pub mod app_cards;
 pub mod apps;
 pub mod archive;
 pub mod assistant_policy;

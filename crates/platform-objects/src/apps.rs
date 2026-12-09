@@ -85,6 +85,15 @@ pub struct PluginAppIssue {
     pub code: &'static str,
 }
 
+/// Whether one of `cards` is a report card for the same report as `route`.
+fn cards_contain_route(cards: &[ResolvedCard], route: Option<&str>) -> bool {
+    route.is_some_and(|route| {
+        cards
+            .iter()
+            .any(|card| card.presentation == "report" && card.route.as_deref() == Some(route))
+    })
+}
+
 fn owned_by(object: &ObjectDefinition, plugin: &str) -> bool {
     object.owner_plugin.as_deref() == Some(plugin)
 }
@@ -229,8 +238,30 @@ impl ObjectService {
                     self.resolve_cards(tx.0.as_mut(), &tx.1, plugins, &refs, &mut card_cache)
                         .await?
                 };
+                // Then the reports the workspace added to this app.
+                let app_id = format!("{}:{}", manifest.id, app.name);
+                let mut cards = cards;
+                if reports {
+                    let tx = match &mut cards_tx {
+                        Some(tx) => tx,
+                        None => {
+                            let mut tx = self.begin().await?;
+                            let context = self.card_context(tx.as_mut(), reports).await?;
+                            cards_tx.insert((tx, context))
+                        }
+                    };
+                    let added = self
+                        .resolve_workspace_cards(tx.0.as_mut(), &tx.1, &manifest.id, &app_id)
+                        .await?;
+                    // A report the plugin's cards already show is not shown twice.
+                    let added: Vec<_> = added
+                        .into_iter()
+                        .filter(|card| !cards_contain_route(&cards, card.route.as_deref()))
+                        .collect();
+                    cards.extend(added);
+                }
                 apps.push(ResolvedApp {
-                    id: format!("{}:{}", manifest.id, app.name),
+                    id: app_id,
                     plugin: manifest.id.clone(),
                     label: app.label.clone(),
                     description: app.description.clone(),
