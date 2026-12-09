@@ -45,6 +45,7 @@ SOQL
 SQLx
 SurrealDB
 Tauri
+Teialo
 Trameia
 usbipd
 Vite

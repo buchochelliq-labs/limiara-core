@@ -320,6 +320,7 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 - AI assistants and agents with explicit tool grants, human approval gates, audit trails, and rate limits.
 - Data minimisation/redaction, prompt/tool/version audit, evaluation harnesses, residency policy, and cost attribution.
 - Suggested label translations ([ADR 0043](../adr/0043-suggested-label-translations.md), proposed, designed now and built in a later release): a Suggest action in the Object Manager and the translation workbench fills a workspace's missing label languages with suggestions an administrator reads, edits and accepts, never saved by themselves; a narrow kernel interface with pluggable providers (a language model on the device, a granted service plugin, or none, the default); only labels a workspace owns, never the platform's own text, security-critical messages or record data; accepted suggestions audited with their provider.
+- Assistant knowledge from Teialo ([ADR 0044](../adr/0044-assistant-knowledge.md), proposed): the workspace's meaning (synonyms, definitions and rules from metadata, an administrator-reviewed glossary, plugin knowledge and help pages) served to Siri, Gemini and later assistants through the Teialo library, scoped to each member's access and the assistant policy; never records; synonym matching and an `explain` operation on the assistant bridge, and glossary entries in the OS index under ADR 0034's rules.
 
 ## Cross-roadmap non-goals until explicitly promoted
 
