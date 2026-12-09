@@ -409,6 +409,44 @@ description = "Jobs with no visit scheduled yet, oldest first"
 query = "SELECT name, platform.fieldservice:client_name, created_at FROM platform.fieldservice:job WHERE platform.fieldservice:status = 'unscheduled' ORDER BY created_at"
 chart = "table"
 
+# Today cards (ADR 0041 §5, §7) for the Jobs app's home. Each is answered as
+# the member who looks at it: `$me` is that member, visits stay private to
+# their owner, and a card reading something the member cannot read is not
+# shown at all. Days are UTC until workspaces have a time zone (ADR 0019).
+[[dashboard_cards]]
+name = "next_visit"
+label = "Next visit"
+description = "Your next visit today that is not done"
+presentation = "next"
+query = "SELECT name, platform.fieldservice:scheduled_start, platform.fieldservice:status FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status NOT IN ('done', 'cancelled') ORDER BY platform.fieldservice:scheduled_start"
+fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:status"]
+target = { object = "visit", view = "calendar" }
+
+[[dashboard_cards]]
+name = "todays_visits"
+label = "Today's visits"
+description = "Your visits today, in order"
+presentation = "list"
+query = "SELECT name, platform.fieldservice:scheduled_start, platform.fieldservice:status FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY ORDER BY platform.fieldservice:scheduled_start"
+fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:status"]
+target = { object = "visit", view = "calendar" }
+
+[[dashboard_cards]]
+name = "requests_to_assess"
+label = "Requests to assess"
+description = "New requests and those being assessed"
+presentation = "count"
+query = "SELECT COUNT() requests FROM platform.fieldservice:request WHERE platform.fieldservice:status IN ('new', 'assessing')"
+
+[[dashboard_cards]]
+name = "unscheduled_jobs"
+label = "Unscheduled jobs"
+description = "Jobs with no visit scheduled yet, oldest first"
+presentation = "list"
+query = "SELECT name, platform.fieldservice:client_name, created_at FROM platform.fieldservice:job WHERE platform.fieldservice:status = 'unscheduled' ORDER BY created_at"
+fields = ["platform.fieldservice:client_name", "created_at"]
+target = { report = "unscheduled_jobs" }
+
 # The Jobs app (ADR 0041 §6): Today is its home; then requests, jobs,
 # visits and the schedule. Clients and the map join once Contacts is a
 # dependency and a map view exists (docs/roadmap).
@@ -423,3 +461,4 @@ items = [
   { object = "visit" },
   { object = "visit", view = "calendar" },
 ]
+cards = ["next_visit", "todays_visits", "requests_to_assess", "unscheduled_jobs"]

@@ -290,6 +290,34 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         item_ids(&dispatcher.resolve_apps(&plugins, true).await.expect("apps")),
         [("platform.fieldservice:jobs".to_owned(), every_item)]
     );
+    // Its Today cards (ADR 0041 §5), the next visit first, each answered
+    // as the member.
+    let card_ids = |apps: &[ResolvedApp]| -> Vec<String> {
+        apps.iter()
+            .flat_map(|app| app.cards.iter().map(|card| card.id.clone()))
+            .collect()
+    };
+    assert_eq!(
+        card_ids(&apps),
+        [
+            "platform.fieldservice:next_visit",
+            "platform.fieldservice:todays_visits",
+            "platform.fieldservice:requests_to_assess",
+            "platform.fieldservice:unscheduled_jobs",
+        ]
+    );
+    // The plugin's reports are not added yet, so the unscheduled jobs card
+    // is offered with no heading link rather than one to a missing report.
+    assert_eq!(apps[0].cards[3].route, None);
+    assert_eq!(
+        apps[0].cards[0].route.as_deref(),
+        Some("/o/platform.fieldservice:visit?view=calendar")
+    );
+    for card in card_ids(&apps) {
+        ana.answer_dashboard_card(&plugins, &card, true)
+            .await
+            .unwrap_or_else(|error| panic!("{card}: {error:?}"));
+    }
     // A member who reads only visits sees visits and the schedule.
     let visits_role = Uuid::now_v7();
     office
@@ -311,6 +339,19 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
                 "objects.platform.fieldservice:visit.calendar".to_owned(),
             ]
         )]
+    );
+    assert_eq!(
+        card_ids(
+            &visits_only
+                .resolve_apps(&plugins, true)
+                .await
+                .expect("apps")
+        ),
+        [
+            "platform.fieldservice:next_visit",
+            "platform.fieldservice:todays_visits",
+        ],
+        "only the cards over visits"
     );
     // A member who reads none of them is not offered the app.
     let nobody = service(&store, caller(tenant, Uuid::now_v7(), &[], &[]));
