@@ -319,6 +319,15 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .await
             .unwrap_or_else(|error| panic!("{card}: {error:?}"));
     }
+    // Done today compares with yesterday, counted as the member too.
+    let done = ana
+        .answer_dashboard_card(&plugins, "platform.fieldservice:done_today", true)
+        .await
+        .expect("done today");
+    assert_eq!(
+        serde_json::to_value(&done).expect("json")["compare"],
+        json!({"label": "yesterday", "count": 0})
+    );
     // A member who reads only visits sees visits and the schedule.
     let visits_role = Uuid::now_v7();
     office

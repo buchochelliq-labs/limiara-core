@@ -1543,6 +1543,12 @@ async fn apps_reach_the_replica_filtered_for_the_member() {
     assert_eq!(status, 200, "{card}");
     assert_eq!(card["presentation"], "count", "{card}");
     assert_eq!(card["count"], 0, "{card}");
+    // Its comparison period is answered on the device too, as the member.
+    assert_eq!(
+        card["compare"],
+        json!({"label": "last week", "count": 0}),
+        "{card}"
+    );
     // Cards over opportunities, which the member cannot read, and cards
     // that do not exist, are missing alike.
     for missing in [

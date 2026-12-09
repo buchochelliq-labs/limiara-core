@@ -5,7 +5,8 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {ObjectsApiError, type ObjectDescription, type ObjectField} from '../objects/api';
 import type {AppCardContribution} from '../shell/types';
 import {DashboardCardsError, type CardBody, type DashboardCardsClient} from './api';
-import {formatCardValue, orderCards} from './format';
+import {countTrend, formatCardValue, orderCards} from './format';
+import {cardLayoutKey, readCardLayout, type CardLayoutScope} from './layout';
 import {TodayCards} from './TodayCards';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,6 +15,8 @@ let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  window.localStorage.clear();
   act(() => root?.unmount());
   container?.remove();
   root = undefined;
@@ -66,12 +69,12 @@ const describeVisit = vi.fn(async (apiName: string) => {
 });
 const userName = vi.fn(async (id: string) => (id === 'usr-ana' ? 'Ana Costa' : undefined));
 
-async function mount(cards: AppCardContribution[], cardsClient: DashboardCardsClient = client(), onNavigate = vi.fn()) {
+async function mount(cards: AppCardContribution[], cardsClient: DashboardCardsClient = client(), onNavigate = vi.fn(), layoutScope?: CardLayoutScope) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root?.render(<TodayCards cards={cards} client={cardsClient} describe={describeVisit} userName={userName} onNavigate={onNavigate} />);
+    root?.render(<TodayCards cards={cards} client={cardsClient} describe={describeVisit} userName={userName} onNavigate={onNavigate} layoutScope={layoutScope} />);
   });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   return {onNavigate};
@@ -212,4 +215,137 @@ describe('Today (ADR 0041 §5)', () => {
     expect(element?.textContent).toContain('<b>Label</b>');
     expect((window as {pwned?: number}).pwned).toBeUndefined();
   });
+
+  it('shows a count\'s comparison period under the number, and says the change in words', async () => {
+    expect(countTrend(5, {label: 'yesterday', count: 2})).toEqual({direction: 'up', difference: 3});
+    expect(countTrend(1, {label: 'yesterday', count: 2})).toEqual({direction: 'down', difference: 1});
+    expect(countTrend(2, {label: 'yesterday', count: 2})).toEqual({direction: 'same', difference: 0});
+    await mount([card('done_today', 'count'), card('up', 'count'), card('down', 'count'), card('same', 'count')], client({
+      'platform.fieldservice:up': {presentation: 'count', count: 5, compare: {label: 'yesterday', count: 2}},
+      'platform.fieldservice:down': {presentation: 'count', count: 1, compare: {label: 'last week', count: 4}},
+      'platform.fieldservice:same': {presentation: 'count', count: 2, compare: {label: 'yesterday', count: 2}},
+    }));
+    const plain = (text: string | null | undefined) => (text ?? '').replace(/[⁨⁩]/g, '');
+    // Without a comparison, only the number.
+    expect(section('done_today')?.querySelector('.today-compare')).toBeNull();
+    const up = section('up')?.querySelector('.today-compare');
+    expect(plain(up?.querySelector('.today-compare__period')?.textContent)).toBe('2 yesterday');
+    expect(up?.querySelector('.today-compare__trend')?.textContent).toBe('+3');
+    expect(plain(up?.querySelector('.sr-only')?.textContent)).toBe('3 more than yesterday (2)');
+    // The drawn parts are hidden from assistive technology; the sentence says it all.
+    expect(up?.querySelector('.today-compare__trend')?.getAttribute('aria-hidden')).toBe('true');
+    expect(up?.querySelector('.today-compare__period')?.getAttribute('aria-hidden')).toBe('true');
+    const down = section('down')?.querySelector('.today-compare');
+    expect(down?.querySelector('.today-compare__trend')?.textContent).toBe('−3');
+    expect(plain(down?.querySelector('.sr-only')?.textContent)).toBe('3 fewer than last week (4)');
+    expect(plain(section('same')?.querySelector('.today-compare .sr-only')?.textContent)).toBe('The same as yesterday (2)');
+    // Each direction has its own arrow shape, never colour alone.
+    expect(up?.querySelector('svg')?.outerHTML).not.toBe(down?.querySelector('svg')?.outerHTML);
+  });
+
+  it('renders a comparison label as text, never as markup', async () => {
+    const markup = '<img src=x onerror=alert(1)>';
+    await mount([card('up', 'count')], client({'platform.fieldservice:up': {presentation: 'count', count: 1, compare: {label: markup, count: 0}}}));
+    expect(section('up')?.querySelector('img')).toBeNull();
+    expect(section('up')?.querySelector('.today-compare__period')?.textContent).toContain(markup);
+  });
 });
+
+describe('customising Today (ADR 0011\'s personal layer)', () => {
+  const scope: CardLayoutScope = {workspaceId: 'ws1', memberId: 'usr-ana', appId: 'platform.fieldservice:jobs'};
+  const offered = () => [card('done_today', 'count', {label: 'Done today'}), card('todays_visits', 'list', {label: "Today's visits"}), card('next_visit', 'next', {label: 'Next visit'}), card('unscheduled_jobs', 'list', {label: 'Unscheduled jobs'})];
+  const customise = () => container?.querySelector<HTMLButtonElement>('.today-toolbar button');
+  const panel = () => container?.querySelector<HTMLElement>('.today-customise');
+  const rows = () => Array.from(panel()?.querySelectorAll('li') ?? []);
+  const named = <Element extends HTMLElement>(selector: string, label: string) => Array.from(panel()?.querySelectorAll<Element>(selector) ?? []).find(element => element.getAttribute('aria-label') === label);
+  const button = (label: string) => named<HTMLButtonElement>('button', label);
+  const checkbox = (label: string) => named<HTMLInputElement>('input', label);
+  const status = () => panel()?.querySelector('[role="status"]')?.textContent?.replace(/[⁨⁩]/g, '');
+  const open = async () => { await act(async () => { customise()?.click(); }); };
+
+  it('is offered only with somewhere to keep it', async () => {
+    await mount(offered());
+    expect(customise()).toBeNull();
+  });
+
+  it('opens a labelled panel from a button that says it is expanded', async () => {
+    await mount(offered(), client(), vi.fn(), scope);
+    expect(customise()?.textContent).toBe('Customise');
+    expect(customise()?.getAttribute('aria-expanded')).toBe('false');
+    await open();
+    expect(customise()?.getAttribute('aria-expanded')).toBe('true');
+    expect(customise()?.getAttribute('aria-controls')).toBe(panel()?.id);
+    expect(panel()?.getAttribute('aria-labelledby')).toBe(panel()?.querySelector('h2')?.id);
+    expect(panel()?.textContent).toContain('kept on this device only');
+    // Next is pinned first: no move buttons, but it can be hidden.
+    expect(rows().map(row => row.querySelector('.today-customise__name')?.textContent)).toEqual(['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']);
+    expect(rows()[0]?.textContent).toContain('Always first');
+    expect(rows()[0]?.querySelectorAll('button')).toHaveLength(0);
+    expect(checkbox('Show Next visit')?.checked).toBe(true);
+    // The first and last movable cards cannot move past the ends.
+    expect(button('Move Done today up')?.disabled).toBe(true);
+    expect(button('Move Unscheduled jobs down')?.disabled).toBe(true);
+    // Done closes it and returns focus to Customise.
+    const done = Array.from(panel()?.querySelectorAll<HTMLButtonElement>('.today-customise__actions button') ?? []).find(item => item.textContent === 'Done');
+    await act(async () => { done?.click(); });
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(customise());
+  });
+
+  it('moves a card, keeps focus on it, says where it went, and keeps the order on this device', async () => {
+    await mount(offered(), client(), vi.fn(), scope);
+    await open();
+    button("Move Today's visits up")?.focus();
+    await act(async () => { button("Move Today's visits up")?.click(); });
+    expect(headings()).toEqual(['Next visit', "Today's visits", 'Done today', 'Unscheduled jobs']);
+    expect(status()).toBe("Today's visits moved up, to 1 of 3.");
+    // At the top its Up button is disabled, so focus moves to its Down button.
+    expect(document.activeElement).toBe(button("Move Today's visits down"));
+    expect(readCardLayout(scope)).toEqual({order: ['platform.fieldservice:todays_visits', 'platform.fieldservice:done_today', 'platform.fieldservice:unscheduled_jobs'], hidden: []});
+  });
+
+  it('hides and shows cards, and says when every card is hidden', async () => {
+    await mount(offered(), client(), vi.fn(), scope);
+    await open();
+    await act(async () => { checkbox('Show Done today')?.click(); });
+    expect(headings()).toEqual(['Next visit', "Today's visits", 'Unscheduled jobs']);
+    expect(status()).toBe('Done today hidden.');
+    expect(readCardLayout(scope)?.hidden).toEqual(['platform.fieldservice:done_today']);
+    for (const label of ['Next visit', "Today's visits", 'Unscheduled jobs']) await act(async () => { checkbox(`Show ${label}`)?.click(); });
+    expect(sections()).toHaveLength(0);
+    expect(container?.querySelector('.today-cards__all-hidden')?.textContent).toContain('Customise');
+    await act(async () => { checkbox('Show Next visit')?.click(); });
+    expect(headings()).toEqual(['Next visit']);
+    expect(status()).toBe('Next visit shown.');
+  });
+
+  it('resets to the app\'s order', async () => {
+    window.localStorage.setItem(cardLayoutKey(scope), JSON.stringify({order: ['platform.fieldservice:unscheduled_jobs'], hidden: ['platform.fieldservice:done_today']}));
+    await mount(offered(), client(), vi.fn(), scope);
+    expect(headings()).toEqual(['Next visit', 'Unscheduled jobs', "Today's visits"]);
+    await open();
+    const reset = Array.from(panel()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(item => item.textContent === "Reset to the app's order");
+    await act(async () => { reset?.click(); });
+    expect(headings()).toEqual(['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']);
+    expect(status()).toBe("Back to the app's order.");
+    expect(window.localStorage.getItem(cardLayoutKey(scope))).toBeNull();
+  });
+
+  it('never shows a stored card the app no longer offers, and adds new ones at the end', async () => {
+    window.localStorage.setItem(cardLayoutKey(scope), JSON.stringify({order: ['platform.fieldservice:gone', 'platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:done_today'], hidden: ['platform.fieldservice:gone']}));
+    await mount(offered(), client({'platform.fieldservice:gone': {presentation: 'count', count: 9}}), vi.fn(), scope);
+    expect(headings()).toEqual(['Next visit', 'Unscheduled jobs', 'Done today', "Today's visits"]);
+  });
+
+  it('falls back to the app\'s order when storage is malformed, and still applies changes when it cannot be kept', async () => {
+    window.localStorage.setItem(cardLayoutKey(scope), '{"order": "everything"}');
+    await mount(offered(), client(), vi.fn(), scope);
+    expect(headings()).toEqual(['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']);
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new Error('blocked'); });
+    await open();
+    await act(async () => { checkbox('Show Done today')?.click(); });
+    expect(headings()).toEqual(['Next visit', "Today's visits", 'Unscheduled jobs']);
+    expect(status()).toContain('could not be kept on this device');
+  });
+});
+

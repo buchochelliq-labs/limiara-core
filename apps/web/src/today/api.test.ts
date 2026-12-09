@@ -103,6 +103,15 @@ describe('a card\'s answer (ADR 0041 §5)', () => {
     expect(body.presentation === 'list' && body.records.map(item => [item.name, item.route])).toEqual([['', '/o/platform.fieldservice:visit/a'], ['42', '/o/platform.fieldservice:visit/b'], ['Visit c', null]]);
   });
 
+  it('reads a count card\'s comparison, and drops one of another shape without failing the count', () => {
+    expect(cardBodyFromApi({presentation: 'count', count: 5, compare: {label: ' yesterday ', count: 2}}, 'count')).toEqual({presentation: 'count', count: 5, compare: {label: 'yesterday', count: 2}});
+    for (const compare of [null, 'yesterday', {label: 'yesterday'}, {label: 'yesterday', count: '2'}, {label: 'yesterday', count: Number.POSITIVE_INFINITY}, {label: '', count: 2}, {label: '   ', count: 2}, {label: 'y'.repeat(41), count: 2}, {label: 'a\u0007b', count: 2}, {label: 7, count: 2}, [2]]) {
+      expect(cardBodyFromApi({presentation: 'count', count: 5, compare}, 'count'), JSON.stringify(compare)).toEqual({presentation: 'count', count: 5});
+    }
+    // A comparison label is text, never markup.
+    expect(cardBodyFromApi({presentation: 'count', count: 1, compare: {label: '<img src=x onerror=alert(1)>', count: 0}}, 'count')).toMatchObject({compare: {label: '<img src=x onerror=alert(1)>'}});
+  });
+
   it('refuses an answer of another shape or presentation', () => {
     const invalid = (body: unknown, presentation: 'list' | 'count' | 'next' | 'report') => {
       try {

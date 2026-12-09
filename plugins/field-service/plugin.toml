@@ -413,6 +413,9 @@ chart = "table"
 # the member who looks at it: `$me` is that member, visits stay private to
 # their owner, and a card reading something the member cannot read is not
 # shown at all. Days are UTC until workspaces have a time zone (ADR 0019).
+# A count card may compare with an earlier period (`compare`): its query is
+# answered the same way, and a card whose comparison the member cannot read
+# is not shown either.
 [[dashboard_cards]]
 name = "next_visit"
 label = "Next visit"
@@ -428,6 +431,7 @@ label = "Done today"
 description = "Your visits today that are done"
 presentation = "count"
 query = "SELECT COUNT() visits FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status = 'done'"
+compare = { query = "SELECT COUNT() visits FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = YESTERDAY AND platform.fieldservice:status = 'done'", label = "yesterday" }
 
 [[dashboard_cards]]
 name = "todays_visits"

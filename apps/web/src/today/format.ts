@@ -8,7 +8,7 @@
 import {formatValue, type FieldType, type ObjectDescription, type ObjectField} from '../objects/api';
 import {addressText, isMaskedValue} from '../objects/address';
 import {routeObject} from '../shell/apps';
-import type {CardBody, CardRecord} from './api';
+import type {CardBody, CardCompare, CardRecord} from './api';
 
 /** Standard fields that hold a member's user id. */
 const USER_FIELDS = new Set(['owner', 'created_by', 'updated_by']);
@@ -26,7 +26,7 @@ export type ShownRecord = Omit<CardRecord, 'fields'> & {fields: ShownField[]};
 /** A card ready to draw. */
 export type ShownCard =
   | {presentation: 'list'; records: ShownRecord[]}
-  | {presentation: 'count'; count: number}
+  | {presentation: 'count'; count: number; compare?: CardCompare}
   | {presentation: 'next'; record: ShownRecord | null}
   | Extract<CardBody, {presentation: 'report'}>;
 
@@ -120,4 +120,10 @@ export async function prepareCard(body: CardBody, lookups: CardLookups): Promise
 /** Cards in the order Today shows them (ADR 0041 §5): `next` cards first, then the rest as the app lists them. */
 export function orderCards<Card extends {presentation: string}>(cards: readonly Card[]): Card[] {
   return [...cards.filter(card => card.presentation === 'next'), ...cards.filter(card => card.presentation !== 'next')];
+}
+
+/** How a count compares with its comparison period: the direction and the size of the change. */
+export function countTrend(count: number, compare: CardCompare): {direction: 'up' | 'down' | 'same'; difference: number} {
+  const difference = count - compare.count;
+  return {direction: difference > 0 ? 'up' : difference < 0 ? 'down' : 'same', difference: Math.abs(difference)};
 }

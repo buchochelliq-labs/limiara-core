@@ -1820,6 +1820,14 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
     let (status, leads) = card("platform.sales:new_leads_this_week").await;
     assert_eq!(status, 200, "{leads}");
     assert_eq!(leads["count"], 1, "{leads}");
+    assert_eq!(
+        leads["compare"],
+        json!({"label": "last week", "count": 0}),
+        "{leads}"
+    );
+    let (status, done) = card("platform.fieldservice:done_today").await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["compare"]["label"], "yesterday", "{done}");
     let (status, next) = card("platform.fieldservice:next_visit").await;
     assert_eq!(status, 200, "{next}");
     assert_eq!(next["presentation"], "next", "{next}");
