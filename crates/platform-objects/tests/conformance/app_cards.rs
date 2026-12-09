@@ -79,7 +79,18 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> i64 {
         &store,
         ObjectCaller::plugin_installer(tenant, admin_id, PLUGIN),
     );
-    let manifest = manifest();
+    // The plugin's "By status" card shows one report and links to another:
+    // what it shows, not where it links, is the report it already shows.
+    let mut manifest = manifest();
+    manifest
+        .dashboard_cards
+        .iter_mut()
+        .find(|card| card.name == "by_status")
+        .expect("by_status")
+        .target = Some(plugin_contract::CardTargetDecl {
+        report: Some("every_note".to_owned()),
+        ..Default::default()
+    });
     let plugins: [&Manifest; 1] = [&manifest];
     installer
         .install_plugin_objects(&manifest, context())
@@ -344,28 +355,33 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> i64 {
         .expect("shared");
     assert_eq!(workspace_cards(&ana, &plugins).await, [card_id(visits.id)]);
 
-    // --- A plugin's report card is not shown twice -------------------------
-    let by_status = admin
-        .list_reports()
-        .await
-        .expect("reports")
-        .into_iter()
-        .find(|report| report.plugin_report.as_deref() == Some("visits_by_status"))
-        .expect("the plugin's report");
-    admin
-        .add_app_card(&plugins, APP, by_status.id, context())
-        .await
-        .expect("plugin report card");
-    changes += 1;
-    let apps = ana.resolve_apps(&plugins, true).await.expect("apps");
-    let route = format!("/reports/{}", by_status.id);
+    // --- A report the plugin's cards already show is not shown twice ------
+    let plugin_report = |name: &'static str| {
+        let admin = &admin;
+        async move {
+            admin
+                .list_reports()
+                .await
+                .expect("reports")
+                .into_iter()
+                .find(|report| report.plugin_report.as_deref() == Some(name))
+                .expect("the plugin's report")
+        }
+    };
+    let by_status = plugin_report("visits_by_status").await;
+    let every_note = plugin_report("every_note").await;
+    for report in [&by_status, &every_note] {
+        admin
+            .add_app_card(&plugins, APP, report.id, context())
+            .await
+            .expect("plugin report card");
+        changes += 1;
+    }
+    // "By status" shows its report while linking to Every note: the
+    // report it shows is left out, the one it links to is not.
     assert_eq!(
-        apps[0]
-            .cards
-            .iter()
-            .filter(|card| card.route.as_deref() == Some(route.as_str()))
-            .count(),
-        1
+        workspace_cards(&ana, &plugins).await,
+        [card_id(visits.id), card_id(every_note.id)]
     );
 
     // --- Removing takes it off; the report stays ---------------------------
@@ -389,7 +405,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> i64 {
 
     // --- At most MAX_APP_REPORT_CARDS per app ------------------------------
     let mut fillers = Vec::new();
-    for index in 2..MAX_APP_REPORT_CARDS {
+    for index in 3..MAX_APP_REPORT_CARDS {
         let filler = admin
             .create_report(
                 report(

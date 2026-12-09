@@ -30,6 +30,7 @@ use crate::ObjectError;
 use plugin_contract::{AppItem, AppViewDecl, CardRef, Manifest};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use uuid::Uuid;
 
 /// An app item names a dependency's object or report the workspace does
 /// not have.
@@ -85,13 +86,10 @@ pub struct PluginAppIssue {
     pub code: &'static str,
 }
 
-/// Whether one of `cards` is a report card for the same report as `route`.
-fn cards_contain_route(cards: &[ResolvedCard], route: Option<&str>) -> bool {
-    route.is_some_and(|route| {
-        cards
-            .iter()
-            .any(|card| card.presentation == "report" && card.route.as_deref() == Some(route))
-    })
+/// Whether one of `cards` shows the report `report` (not merely links to
+/// it: a card's heading may link elsewhere).
+fn cards_show_report(cards: &[ResolvedCard], report: Option<Uuid>) -> bool {
+    report.is_some_and(|report| cards.iter().any(|card| card.report == Some(report)))
 }
 
 fn owned_by(object: &ObjectDefinition, plugin: &str) -> bool {
@@ -256,7 +254,7 @@ impl ObjectService {
                     // A report the plugin's cards already show is not shown twice.
                     let added: Vec<_> = added
                         .into_iter()
-                        .filter(|card| !cards_contain_route(&cards, card.route.as_deref()))
+                        .filter(|card| !cards_show_report(&cards, card.report))
                         .collect();
                     cards.extend(added);
                 }

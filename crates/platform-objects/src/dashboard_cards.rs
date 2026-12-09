@@ -55,6 +55,10 @@ pub struct ResolvedCard {
     /// a plugin declares.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub workspace: bool,
+    /// The saved report a `report` card shows, which its heading need not
+    /// link to; kept to tell which reports an app's cards already show.
+    #[serde(skip)]
+    pub report: Option<Uuid>,
 }
 
 /// One field shown beside a record's name.
@@ -456,6 +460,7 @@ impl ObjectService {
         manifest: &Manifest,
         decl: &DashboardCardDecl,
         route: Option<String>,
+        usable: &Usable,
     ) -> ResolvedCard {
         ResolvedCard {
             id: format!("{}:{}", manifest.id, decl.name),
@@ -465,6 +470,10 @@ impl ObjectService {
             presentation: decl.presentation.as_str(),
             route,
             workspace: false,
+            report: match usable {
+                Usable::Report(report) => Some(report.id),
+                Usable::Query { .. } => None,
+            },
         }
     }
 
@@ -495,6 +504,7 @@ impl ObjectService {
                 presentation: CardPresentation::Report.as_str(),
                 route: Some(format!("/reports/{}", report.id)),
                 workspace: true,
+                report: Some(report.id),
             },
             report.clone(),
         )))
@@ -615,7 +625,7 @@ impl ObjectService {
                     let route = self
                         .card_route(tx, context, manifest, decl, &usable)
                         .await?;
-                    found = Some(Self::resolved_card(manifest, decl, route));
+                    found = Some(Self::resolved_card(manifest, decl, route, &usable));
                 }
             }
             resolved.extend(found.clone());
@@ -656,7 +666,7 @@ impl ObjectService {
         let route = self
             .card_route(tx.as_mut(), &context, manifest, decl, &usable)
             .await?;
-        let card = Self::resolved_card(manifest, decl, route);
+        let card = Self::resolved_card(manifest, decl, route, &usable);
         let body = match usable {
             Usable::Report(report) => {
                 tx.commit().await?;

@@ -52,9 +52,9 @@ describe('the cards an app offers (ADR 0041 §5)', () => {
     expect(appCardsFromApi(routes.map((route, index) => ({...base, id: `p.x:c${index}`, route}))).map(card => card.route)).toEqual(routes.map(() => null));
   });
 
-  it('keeps at most eight cards per app', () => {
-    const cards = Array.from({length: 12}, (_, index) => ({id: `p.x:c${index}`, plugin: 'p.x', label: `Card ${index}`, presentation: 'count', route: null}));
-    expect(appCardsFromApi(cards)).toHaveLength(8);
+  it('keeps the plugin\'s eight cards and the workspace\'s ten, and no more', () => {
+    const cards = Array.from({length: 20}, (_, index) => ({id: `p.x:c${index}`, plugin: 'p.x', label: `Card ${index}`, presentation: 'count', route: null}));
+    expect(appCardsFromApi(cards)).toHaveLength(18);
   });
 
   it('carries the cards on the app, and none when it lists none', () => {
