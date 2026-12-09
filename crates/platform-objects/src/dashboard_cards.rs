@@ -14,6 +14,11 @@
 //!   report's query to plan for them too.
 //! - **Answers come from the normal query path**, so sharing applies: a
 //!   list shows, and a count counts, only records the member can open.
+//! - **A count card's comparison is part of the card.** Its query plans
+//!   and runs as the member exactly like the card's own; a comparison the
+//!   member cannot plan (a hidden field, say) leaves the whole card out,
+//!   and one that fails when answered makes the card missing, so the
+//!   answer never says why.
 //! - **A card the member cannot use is missing**: answering one is
 //!   [`ObjectError::NotFound`], exactly as for a card that does not exist.
 //!
@@ -30,7 +35,9 @@ use plugin_contract::cards::{CARD_STANDARD_FIELDS, MAX_CARD_RECORDS};
 /// The most rows a report card answers: enough for its chart, where a
 /// list card shows ten; the card links to the whole report.
 pub const MAX_REPORT_CARD_ROWS: u16 = 50;
-use plugin_contract::{AppItem, CardPresentation, CardRef, DashboardCardDecl, Manifest};
+use plugin_contract::{
+    AppItem, CardCompareDecl, CardPresentation, CardRef, DashboardCardDecl, Manifest,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -85,6 +92,13 @@ pub struct CardReport {
     pub value_column: Option<String>,
 }
 
+/// A count card's comparison period: its declared label and its count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CardCompare {
+    pub label: String,
+    pub count: i64,
+}
+
 /// What a card shows, by presentation.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -94,6 +108,9 @@ pub enum CardBody {
     },
     Count {
         count: i64,
+        /// The card's comparison period, when it declares one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        compare: Option<CardCompare>,
     },
     Next {
         record: Option<CardRecord>,
@@ -123,8 +140,33 @@ enum Usable {
         object: String,
         fields: Vec<(String, String)>,
         address: Option<String>,
+        compare: Option<Box<Comparison>>,
     },
     Report(Report),
+}
+
+/// A count card's comparison, planned for the member.
+struct Comparison {
+    label: String,
+    prepared: PreparedQuery,
+    request: QueryRequest,
+}
+
+/// Whether a parsed query only counts, without grouping.
+fn counts_only(query: &parse::Query) -> bool {
+    matches!(
+        query.select.as_slice(),
+        [SelectItem::Aggregate { call, .. }]
+            if call.function == Aggregate::Count && call.argument.is_none()
+    ) && query.group_by.is_empty()
+}
+
+/// The count a `COUNT()` query's first row holds.
+fn first_count(rows: &[Map<String, Value>]) -> i64 {
+    rows.first()
+        .and_then(|row| row.values().next())
+        .and_then(|value| value.as_i64().or_else(|| value.as_f64().map(|n| n as i64)))
+        .unwrap_or(0)
 }
 
 fn owned_by(object: &ObjectDefinition, plugin: &str) -> bool {
@@ -328,12 +370,7 @@ impl ObjectService {
         let mut address = None;
         let page_size = match decl.presentation {
             CardPresentation::Count => {
-                let counts = matches!(
-                    query.select.as_slice(),
-                    [SelectItem::Aggregate { call, .. }]
-                        if call.function == Aggregate::Count && call.argument.is_none()
-                );
-                if !counts || !query.group_by.is_empty() {
+                if !counts_only(&query) {
                     return Ok(None);
                 }
                 1
@@ -385,17 +422,64 @@ impl ObjectService {
             page_size: Some(page_size),
             ..QueryRequest::default()
         };
+        let prepared = match self
+            .prepare_query(tx, &context.access, &request, &query)
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) => return unusable(error),
+        };
+        let compare = match (&decl.compare, decl.presentation) {
+            (None, _) => None,
+            (Some(compare), CardPresentation::Count) => {
+                match self.comparison(tx, context, &object, compare).await? {
+                    Some(comparison) => Some(Box::new(comparison)),
+                    None => return Ok(None),
+                }
+            }
+            // Only a count card compares; the manifest refuses the rest.
+            (Some(_), _) => return Ok(None),
+        };
+        Ok(Some(Usable::Query {
+            prepared: Box::new(prepared),
+            request,
+            page_size,
+            object,
+            fields,
+            address,
+            compare,
+        }))
+    }
+
+    /// A count card's comparison, when it plans for the member: a count
+    /// over the card's own object, as the card's own query is.
+    async fn comparison(
+        &self,
+        tx: &mut dyn ObjectTx,
+        context: &CardContext,
+        object: &str,
+        compare: &CardCompareDecl,
+    ) -> Result<Option<Comparison>, ObjectError> {
+        let Ok(query) = parse::parse(&compare.query) else {
+            return Ok(None);
+        };
+        let same_object = matches!(query.from.segments.as_slice(), [from] if from == object);
+        if !same_object || !counts_only(&query) {
+            return Ok(None);
+        }
+        let request = QueryRequest {
+            q: compare.query.clone(),
+            page_size: Some(1),
+            ..QueryRequest::default()
+        };
         match self
             .prepare_query(tx, &context.access, &request, &query)
             .await
         {
-            Ok(prepared) => Ok(Some(Usable::Query {
-                prepared: Box::new(prepared),
+            Ok(prepared) => Ok(Some(Comparison {
+                label: compare.label.trim().to_owned(),
+                prepared,
                 request,
-                page_size,
-                object,
-                fields,
-                address,
             })),
             Err(error) => unusable(error),
         }
@@ -554,6 +638,7 @@ impl ObjectService {
                 object,
                 fields,
                 address,
+                compare,
             } => {
                 let result = match self
                     .run_prepared(tx.as_mut(), &context.access, &request, page_size, *prepared)
@@ -590,16 +675,41 @@ impl ObjectService {
                     }
                 };
                 match decl.presentation {
-                    CardPresentation::Count => CardBody::Count {
-                        count: result
-                            .rows
-                            .first()
-                            .and_then(|row| row.values().next())
-                            .and_then(|value| {
-                                value.as_i64().or_else(|| value.as_f64().map(|n| n as i64))
-                            })
-                            .unwrap_or(0),
-                    },
+                    CardPresentation::Count => {
+                        let compare = match compare {
+                            None => None,
+                            Some(comparison) => {
+                                let Comparison {
+                                    label,
+                                    prepared,
+                                    request,
+                                } = *comparison;
+                                match self
+                                    .run_prepared(
+                                        tx.as_mut(),
+                                        &context.access,
+                                        &request,
+                                        1,
+                                        prepared,
+                                    )
+                                    .await
+                                {
+                                    Ok(result) => Some(CardCompare {
+                                        label,
+                                        count: first_count(&result.rows),
+                                    }),
+                                    Err(error) => {
+                                        unusable::<()>(error)?;
+                                        return Err(ObjectError::NotFound);
+                                    }
+                                }
+                            }
+                        };
+                        CardBody::Count {
+                            count: first_count(&result.rows),
+                            compare,
+                        }
+                    }
                     CardPresentation::Next => CardBody::Next {
                         record: result.rows.first().map(|row| record(row, address.as_ref())),
                     },

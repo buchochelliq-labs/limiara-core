@@ -304,6 +304,7 @@ name = "new_leads_this_week"
 label = "New leads this week"
 presentation = "count"
 query = "SELECT COUNT() leads FROM platform.sales:lead WHERE created_at = THIS_WEEK"
+compare = { query = "SELECT COUNT() leads FROM platform.sales:lead WHERE created_at = LAST_WEEK", label = "last week" }
 
 [[dashboard_cards]]
 name = "open_pipeline"
