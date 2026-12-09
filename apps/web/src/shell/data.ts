@@ -69,8 +69,12 @@ const cardPresentations: readonly AppCardPresentation[] = ['list', 'count', 'nex
 /** The most cards an app lists (`ManifestError::InvalidApp`). */
 const MAX_APP_CARDS = 8;
 const isText = (value: unknown, max = 400): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
-/** An in-app route: one path on this origin, never another origin or a script URL. */
-export const isLocalRoute = (value: unknown): value is string => isText(value, 2000) && value.startsWith('/') && !value.startsWith('//') && !value.includes('\\');
+/**
+ * An in-app route: one path on this origin, never another origin or a script
+ * URL. Whitespace and control characters are refused outright: browsers drop
+ * tabs and newlines from URLs, which would turn "/\t/host" into "//host".
+ */
+export const isLocalRoute = (value: unknown): value is string => isText(value, 2000) && value.startsWith('/') && !value.startsWith('//') && !value.includes('\\') && !/[\s\p{Cc}\p{Cf}]/u.test(value);
 
 function appItemFromApi(value: unknown): AppItemContribution | undefined {
   if (typeof value !== 'object' || value === null) return undefined;

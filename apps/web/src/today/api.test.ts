@@ -1,3 +1,4 @@
+import {isLocalRoute} from '../shell/data';
 import {describe, expect, it, vi} from 'vitest';
 import {appCardsFromApi, appsFromApi} from '../shell/data';
 import {cardBodyFromApi, createDashboardCardsApiClient, DashboardCardsError, MAX_CARD_RECORDS, MAX_REPORT_CARD_ROWS} from './api';
@@ -139,5 +140,15 @@ describe('the card client', () => {
     expect(await failure(createDashboardCardsApiClient('ws', respond(200, {presentation: 'count'})).card('p.x:y', 'count'))).toBe('invalid');
     const offline = vi.fn<typeof fetch>(async () => { throw new TypeError('offline'); });
     expect(await failure(createDashboardCardsApiClient('ws', offline).card('p.x:y', 'count'))).toBe('unavailable');
+  });
+});
+
+describe('in-app routes from plugins and answers', () => {
+  it('stay one path on this origin, whatever a browser would strip from them', () => {
+    for (const route of ['/o/platform.fieldservice:visit', '/o/x?view=calendar', '/reports/r1']) expect(isLocalRoute(route)).toBe(true);
+    // Browsers drop tabs and newlines from URLs, so these would become "//evil.example".
+    for (const route of ['/\t/evil.example', '/\n/evil.example', '/\r/evil.example', '//evil.example', '/\\evil.example', 'javascript:alert(1)', 'https://evil.example', '/ /evil.example', '/\u0000x', '/ /x']) {
+      expect(isLocalRoute(route), JSON.stringify(route)).toBe(false);
+    }
   });
 });
