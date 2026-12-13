@@ -52,10 +52,15 @@ Decided in review (2026-12-13):
   records keep that there was a person, without who they were (§12). The
   record an erased person leaves is named "Erased person" (Pessoa
   apagada).
-- A household account's name follows its members until a member renames
-  it by hand (§5).
+- A household account's name follows its members, first names included
+  ("Ana & João Silva"), until a member renames it by hand (§5).
 - A person whose name is not known can still be recorded, named by their
-  role, such as Occupant or Owner (§5).
+  role, such as Occupant or Homeowner (§5).
+- Property contact gains the role Homeowner, an owner who lives there,
+  beside Owner (§2).
+- The labels Name follows members (Nome segue os membros), Name unknown
+  (Nome desconhecido) and "Don't know their name" (Não sei o nome) are
+  confirmed.
 
 ## Context
 
@@ -182,7 +187,7 @@ accounts in one place, as Salesforce's Contacts to Multiple Accounts does.
 | `property` | Property / Imóvel | lookup to Property, required | `delete_behaviour = "restrict"` |
 | `account` | Account / Conta | lookup to Account | `delete_behaviour = "restrict"`; required unless a contact is named (validation rule) |
 | `contact` | Contact / Contacto | lookup to Contact | the person at that account for this property, such as a letting agent's property manager, or on their own for a person whose name is unknown (§5) |
-| `roles` | Role / Função | multi-picklist | Owner (Proprietário), Tenant (Inquilino), Occupant (Ocupante), Managing agent (Gestor do imóvel) |
+| `roles` | Role / Função | multi-picklist | Homeowner (Proprietário residente), Owner (Proprietário), Tenant (Inquilino), Occupant (Ocupante), Managing agent (Gestor do imóvel) |
 | `start_date`, `end_date` | Start date, End date / Data de início, Data de fim | date | as on Account contact |
 
 **Property point**
@@ -304,18 +309,19 @@ model, the individual's household is an account:
   existing account or contact or makes a new individual or business. The
   guided create ADR designs that step; this ADR fixes what it creates.
 - **The household's name follows its members**, as in Salesforce's
-  household naming, while `name_follows_members` is on: from the last
-  names of its current Household members, in the order they joined, each
-  once, as "Silva household" or "Silva and Costa household" (pt-PT
-  "Família Silva", "Família Silva e Costa"). It is recomputed when a
-  Household member relationship starts or ends or a member's last name
-  changes (E10). Members whose name is unknown or erased are left out;
+  household naming, while `name_follows_members` is on: from the first
+  and last names of its current Household members, in the order they
+  joined, with members who share a last name grouped under it: "Ana
+  Silva", "Ana & João Silva", "Ana Silva & João Costa", "Ana, João & Rita
+  Silva". It is recomputed when a Household member relationship starts or
+  ends or a member's first or last name changes (E10). Members whose name is unknown or erased are left out;
   with none left, the name stays as it was. A member who edits the name
   by hand turns `name_follows_members` off, and may turn it back on.
 - **A person whose name is not known** ("the occupant of 3B") can be
   recorded without one. "Don't know their name" in New individual makes
   a Contact with `name_unknown` on, named by the role chosen for them:
-  a Property contact role (Occupant, Owner, Tenant, Managing agent) or an
+  a Property contact role (Occupant, Homeowner, Owner, Tenant, Managing
+  agent) or an
   Account contact role, in the workspace's language ("Occupant",
   "Ocupante"). Search and related lists show it beside its relationships,
   so two occupants of different properties are told apart by their
@@ -399,7 +405,7 @@ the API, the device replica and conformance tests.
 | E7 | **Workspace values on a plugin's picklist.** A plugin may mark a picklist `extensible`; administrators with `objects.manage` (or the object's `customise`) may then add, relabel, reorder and deactivate their own values beside the plugin's, which they may deactivate but not remove. | Relationship roles (§3), as Salesforce lets administrators edit Roles, and Property's type (§2). |
 | E8 | **The previous value of a lookup in automations.** An `update_related` action may reach the record a lookup pointed to before the change (`PRIORVALUE` of the lookup). | Keeping the direct relationship in step (§4). |
 | E9 | **A location field type**: latitude and longitude as one field, range-checked, with the address field's masking (a location the member cannot read is masked whole) and its Open in Maps and Directions actions. | Property point (§2). The address field holds coordinates only as part of an address. |
-| E10 | **Composed text from related records.** An automation may set a text field from the distinct values of a field across related records matched by a filter, in a declared order and joined with the language's list format ("Silva and Costa", "Silva e Costa"), with a fixed text around it, limited to 10 values and the field's length. It runs as the system, and only while a declared boolean on the record is on. | Household names (§5). |
+| E10 | **Composed text from related records.** An automation may set a text field from two fields of the related records matched by a filter, in a declared order: records sharing the second field's value are grouped, each group reads as its first-field values joined then the shared value, and groups are joined in the same way ("Ana & João Silva", "Ana Silva & João Costa"), limited to 10 records and the field's length. It runs as the system, and only while a declared boolean on the record is on. | Household names (§5). |
 
 Related-to traversal in queries and the guided create wizard are designed
 in the guided create ADR, not here.
@@ -467,11 +473,11 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
   because the engine leaves out names of targets the reader cannot read
   (`related`, docs/api/objects.md). This is why relationship names are
   auto-numbered (E4) rather than composed from the linked records' names.
-- **Household names show members' last names**, as a household named
-  after its first member already does. Names are `internal` (below), the
-  composition (E10) uses last names only, and a member who can read the
-  account but not a member contact sees that last name in the account's
-  name and nothing else of the contact.
+- **Household names show members' names**, as a household named after
+  its first member already does. Names are `internal` (below): a member
+  who can read the account but not a member contact sees that person's
+  first and last name in the account's name and nothing else of the
+  contact. Unknown and erased members are never part of it.
 - **Personal data.** Contact details, tax numbers, billing addresses,
   property addresses and access notes are classified `personal` with
   purposes, so ADR 0038's masking, revealing and exports apply. A
@@ -500,7 +506,7 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
     numbers, a primary-contact change naming them) are redacted, and the
     entry keeps who changed it and when;
   - a household account (§5) whose only member is erased is anonymised
-    the same way; one with other members drops the erased last name if
+    the same way; one with other members drops the erased person's name if
     its name follows its members, and is listed for review if a member
     named it by hand;
   - free text that mentions them (notes, access notes, descriptions)
@@ -587,11 +593,5 @@ the server numbers them.
 
 ## Open questions
 
-- The names written for the latest decisions, proposed and not yet
-  agreed: the household name pattern "Silva household" / "Família Silva"
-  and "Silva and Costa household" / "Família Silva e Costa"; the fields
-  Name follows members (Nome segue os membros) and Name unknown (Nome
-  desconhecido); and the New individual option "Don't know their name"
-  (Não sei o nome).
-- Whether "Homeowner" should be a role of its own or the label of Owner
-  for House properties; today Owner (Proprietário) covers it.
+- Homeowner's pt-PT label: proposed as Proprietário residente, not yet
+  agreed.
