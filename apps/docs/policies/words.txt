@@ -89,3 +89,8 @@ faturas
 início
 próprio
 Direto
+Apartamento
+Edifício
+Espaço
+Moradia
+comercial

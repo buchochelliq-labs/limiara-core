@@ -28,9 +28,13 @@ Agreed in discussion before writing (2026-12-13):
   is per visit and defaults to the property's primary contact on the
   visit's date.
 
-Decided in review (2026-12-13): take Salesforce's learnings wherever they
-fit. §3 maps each object to its Salesforce counterpart and lists where
-this design follows it and the few places it deliberately differs.
+Decided in review (2026-12-13):
+
+- Take Salesforce's learnings wherever they fit. §3 maps each object to
+  its Salesforce counterpart and lists where this design follows it and
+  the few places it deliberately differs.
+- Property has a required Type, as Salesforce's Location has a required
+  Location Type (§2).
 
 The names in §1 that were not agreed in that discussion are proposals,
 listed under Open questions for review.
@@ -145,6 +149,7 @@ accounts in one place, as Salesforce's Contacts to Multiple Accounts does.
 | --- | --- | --- | --- |
 | standard `name` | Name / Nome | text | defaults to the address's first line in the wizard; a member may name it ("Flat 3B") |
 | `address` | Address / Morada | address, required | `personal`; purpose "Know where the work is done" |
+| `type` | Type / Tipo | picklist, required, extensible (E7) | House (Moradia), Flat (Apartamento), Commercial unit (Espaço comercial), Building (Edifício); workspaces add their own, as each Salesforce organisation sets its Location Type values; history tracked |
 | `parent_property` | Parent property / Imóvel principal | lookup to Property | a building for its flats, as Salesforce's parent location; no cycles (E3) |
 | `primary_contact` | Primary contact / Contacto principal | lookup to Contact | limited to contacts named on a current Property contact of this property (§4); history tracked |
 | `access_notes` | Access notes / Notas de acesso | long text | `personal`; purpose "Get into the property for the work" |
@@ -181,7 +186,7 @@ checked against their documentation.
 | Contact, with Account | Contact, with `AccountId` | A contact's main account is a field on the contact |
 | Account contact, with Direct, Roles and dates | AccountContactRelation (`IsDirect`, `Roles`, `StartDate`, `EndDate`, `IsActive`) | Contacts related to several accounts, with roles and dates. `IsDirect` marks the contact's primary account, is set by Salesforce rather than written, and a change of the contact's account creates or edits the relationship; the same here. Salesforce's role values are sales roles (Decision Maker, Economic Buyer, Influencer and others); the values here suit customers and households |
 | Household account for an individual (§5) | The household account model of Salesforce's nonprofit and financial services products | One account per household, created with its first member, named after them |
-| Property, with Parent property | Field Service Location, with `ParentLocationId`, a read-only `RootLocationId` and a hierarchy level | A place as a record of its own; a building above its flats |
+| Property, with Type and Parent property | Field Service Location, with a required `LocationType`, `ParentLocationId`, a read-only `RootLocationId` and a hierarchy level | A place as a record of its own, with a type whose values the workspace may extend; a building above its flats |
 | Property contact | Field Service AssociatedLocation: an account linked to a location, with `ActiveFrom` and `ActiveTo` and an auto-numbered name | Accounts related to a place, with dates and an auto-numbered name (E4). Salesforce's `Type` is an address type (Bill To, Ship To) and it has no contact; here the role says how the account relates to the place (Owner, Tenant) and a contact may be named |
 | Request: Reported by, Account | Case: `ContactId`, `AccountId` | Who reported it and for which account |
 | Job: Client, Property | Work Order: `AccountId`, `LocationId` | Who the work is for and where |
@@ -327,7 +332,7 @@ the API, the device replica and conformance tests.
 | E4 | **Auto-numbered names.** An object may declare `name_auto = { prefix = "PC-", digits = 6 }`; the engine names each record from a per-object sequence and refuses writes to the name. Devices number offline records from their own range (ADR 0031) and the server renames them on sync. | Account contact and Property contact have no natural name. A name composed from the two lookups' names would show a record's name to a member who cannot read that record, so it is not used. |
 | E5 | **`shown_for`** (§7). | Account types. |
 | E6 | **Related lists through relationship objects** (#390): the account page lists its contacts through Account contact, showing the contact's fields beside the relationship's roles and dates; the same for a contact's accounts and a property's accounts. | Without it a member sees relationship records, not people. |
-| E7 | **Workspace values on a plugin's picklist.** A plugin may mark a picklist `extensible`; administrators with `objects.manage` (or the object's `customise`) may then add, relabel, reorder and deactivate their own values beside the plugin's, which they may deactivate but not remove. | Relationship roles (§3), as Salesforce lets administrators edit Roles. |
+| E7 | **Workspace values on a plugin's picklist.** A plugin may mark a picklist `extensible`; administrators with `objects.manage` (or the object's `customise`) may then add, relabel, reorder and deactivate their own values beside the plugin's, which they may deactivate but not remove. | Relationship roles (§3), as Salesforce lets administrators edit Roles, and Property's type (§2). |
 | E8 | **The previous value of a lookup in automations.** An `update_related` action may reach the record a lookup pointed to before the change (`PRIORVALUE` of the lookup). | Keeping the direct relationship in step (§4). |
 
 Related-to traversal in queries and the guided create wizard are designed
@@ -500,9 +505,9 @@ Names and values not agreed in discussion, to confirm in review:
 - Field labels in §2 and §5, notably Client (Cliente) for the job's
   account and Reported by (Comunicado por).
 
-- Whether Property gets a required Type (House, Flat, Commercial unit,
-  Building), as Salesforce's Location has a required Location Type whose
-  values each organisation sets.
+- Property's starting type values and their pt-PT labels: House
+  (Moradia), Flat (Apartamento), Commercial unit (Espaço comercial),
+  Building (Edifício).
 
 Design questions:
 
