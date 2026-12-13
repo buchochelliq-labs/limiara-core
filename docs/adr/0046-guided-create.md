@@ -34,7 +34,12 @@ Decided in review (2026-12-13):
 - **Workspaces may reorder, turn off and add steps** (§9).
 - **Portuguese address data is supported** (§4.5).
 - What the providers' terms allow us to keep shapes what is stored
-  (§4.4); the choice it leaves is an open question.
+  (§4.4).
+- **No server for now.** The first version is the one-person, offline
+  one (ADR 0041), so every lookup runs on the device and nothing in this
+  ADR needs a server until there is one. The server route (§4.1) and
+  the platforms that need it (web, Windows, Android suggestions) wait
+  for it.
 
 ## Context
 
@@ -264,23 +269,36 @@ design must follow them. From the terms as read on 2026-12-13:
   content may not be used with a non-Google map.
 - **Microsoft** (Azure Maps): not yet checked.
 
-So:
+So, with no server:
 
 - **Lookups help the member fill in the form.** The confirmation map
   shows the result on the provider's own map (an Apple map on Apple
-  platforms; a Google map image on the web, not a script, ADR 0041 §12).
-- **Nothing a provider's terms forbid us to keep is stored.** In
-  particular, coordinates from Apple or Google are not kept on a shared
-  property. Coordinates stored on a property come from a source whose
-  terms allow it: the member's own pin, or a provider licensed for
-  stored geocoding, or national address data whose licence allows it
-  (§4.5). Which of these is the default is an open question, and slice 3
-  waits for it.
+  platforms).
+- **The property keeps the address; MapKit finds it again when needed.**
+  Coordinates are needed only for the map, ordering a day's visits and
+  the arrival prompt; Open in Maps and Directions work from the address
+  text (ADR 0041 §3). The device geocodes a property's address with
+  MapKit when one of these needs it, which costs nothing and needs no
+  key, and keeps the result only in a device cache, as Apple's terms
+  allow for using the service and for performance: for the properties of
+  the coming days' visits, so the map works offline, and deleted when
+  the visit is done or after 7 days. The cache is encrypted with the
+  replica and wiped with it (ADR 0024, ADR 0029).
+- **Coordinates stored on the property come only from sources that are
+  ours to keep:**
+  - **the phone's own position**, when the member uses **Use where I am
+    now** on site: a reading from Core Location, not Apple Maps data;
+  - **a pin the member places or moves** themselves;
+  - **national address data** whose licence allows storing it (§4.5).
+- **When there is a server**, a geocoder licensed for stored results can
+  give every confirmed address permanent coordinates; choosing one is an
+  open question for then.
 - **Whether the address text the member accepts counts as the provider's
-  data** is a legal question, answered before slice 3 ships. Until then
-  the design treats it as the provider's data.
+  data** is a legal question, answered before slice 3 ships. The member
+  confirms and may edit every part, which supports treating it as their
+  entry, but the review decides.
 - **Google `place_id`** may be kept with an address to refresh it, where
-  Google is the provider.
+  Google is the provider (later, with a server).
 
 #### 4.5. National address data, Portugal first
 
@@ -317,7 +335,7 @@ it per country, starting with Portugal:
   record the member cannot read.
 - **Properties.** Before a new property is made, the step looks for one
   with the same normalised line 1, postcode and country and the same
-  line 2, or, when the result has coordinates, within 25 metres and the
+  line 2, or, when both have coordinates (the property's own or from the device cache), within 25 metres and the
   same line 2. A match is offered ("Flat 3B, Rua das Flores 12 already
   exists. Use it"). A match on line 1 without line 2 offers the building
   as the parent property instead. The search runs as the member.
@@ -427,16 +445,18 @@ still runs as the member (§6).
 2. **Field Service New request on the text fields** (fallbacks), usable
    before ADR 0045's objects are in service. Typed addresses only.
 3. **iPhone address lookup**: the native plugin, the workspace setting,
-   the `place` step's filling-in and matching, once the storage question
-   of §4.4 is settled.
+   the `place` step's filling-in and matching, the device's coordinate
+   cache, and stored coordinates from the phone's position or the
+   member's pin (§4.4), once the legal review of §4.4 is done.
 4. **On the customer model**, once ADR 0045's objects are in service:
    the customer and property steps with their create options and
    relationships, and the End action that ends a relationship and offers
    to move open jobs (ADR 0045 §6).
 5. **Matching rules** (§5) and **workspace changes** (§9).
 6. **Portuguese address data** (§4.5).
-7. **Mac** through MapKit; **Android** through `Geocoder` and the server
-   route; **web and Windows** through the server route.
+7. **Mac** through MapKit and **Android** through `Geocoder`, on the
+   device; then, once there is a server, the server route for Android
+   suggestions, **web and Windows**.
 8. **Sales New opportunity** (account, contact, opportunity) on the same
    model.
 
@@ -476,9 +496,8 @@ still runs as the member (§6).
 
 ## Open questions
 
-- **Where stored coordinates come from** (§4.4): the member's pin, a
-  provider licensed for stored geocoding, or national address data, and
-  which is the default. Blocks slice 3.
+- **A geocoder licensed for stored results**, once there is a server
+  (§4.4).
 - **Whether accepted address text is the provider's data** under Apple's
   and Google's terms (§4.4): a legal review before slice 3.
 - **Azure Maps' terms** on storing results, before Windows uses it.
