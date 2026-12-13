@@ -168,7 +168,7 @@ now, and picks one result.
 
 Every filled value is shown and editable on the step before the member
 goes on; a small map shows the pin, which the member may drag (the
-coordinates of the pin are the member's own and are what is kept; the address parts do not change). Nothing is saved
+pin's coordinates follow; the address parts do not change). Nothing is saved
 until the review is confirmed.
 
 **Where the data comes from:**
