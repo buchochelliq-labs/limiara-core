@@ -169,27 +169,30 @@ cleared silently: an account with relationships is archived, not deleted.
 
 Salesforce has solved each part of this before, across its core objects,
 Field Service and its industry clouds. This design follows it except where
-noted. The mapping below is from the team's knowledge of Salesforce; its
-documentation could not be reached when this ADR was written, so field
-names are checked against it before the build.
+noted. The core and Field Service rows were checked against Salesforce's
+object reference (AccountContactRelation, Location, AssociatedLocation,
+WorkOrder and ServiceAppointment) on 2026-12-13. The household rows come
+from Salesforce's nonprofit and financial services products and were not
+checked against their documentation.
 
 | Here | Salesforce | What is taken from it |
 | --- | --- | --- |
 | Account, with Type and Parent account | Account, with record types (industry clouds) and `ParentId` | Types for consumer, business and billing accounts; the account hierarchy, with billing accounts under the account they bill for |
 | Contact, with Account | Contact, with `AccountId` | A contact's main account is a field on the contact |
-| Account contact, with Direct, Roles and dates | AccountContactRelation (`IsDirect`, `Roles`, `StartDate`, `EndDate`) | Contacts related to several accounts, with roles and dates; the direct relationship mirrored as one of them; ended relationships kept, not deleted |
+| Account contact, with Direct, Roles and dates | AccountContactRelation (`IsDirect`, `Roles`, `StartDate`, `EndDate`, `IsActive`) | Contacts related to several accounts, with roles and dates. `IsDirect` marks the contact's primary account, is set by Salesforce rather than written, and a change of the contact's account creates or edits the relationship; the same here. Salesforce's role values are sales roles (Decision Maker, Economic Buyer, Influencer and others); the values here suit customers and households |
 | Household account for an individual (§5) | The household account model of Salesforce's nonprofit and financial services products | One account per household, created with its first member, named after them |
-| Property, with Parent property | Field Service Location, with `ParentLocationId` | A place as a record of its own; a building above its flats |
-| Property contact | Field Service AssociatedLocation (an account related to a location with a type and active dates) | Accounts related to a place over time, with a type and dates |
+| Property, with Parent property | Field Service Location, with `ParentLocationId`, a read-only `RootLocationId` and a hierarchy level | A place as a record of its own; a building above its flats |
+| Property contact | Field Service AssociatedLocation: an account linked to a location, with `ActiveFrom` and `ActiveTo` and an auto-numbered name | Accounts related to a place, with dates and an auto-numbered name (E4). Salesforce's `Type` is an address type (Bill To, Ship To) and it has no contact; here the role says how the account relates to the place (Owner, Tenant) and a contact may be named |
 | Request: Reported by, Account | Case: `ContactId`, `AccountId` | Who reported it and for which account |
 | Job: Client, Property | Work Order: `AccountId`, `LocationId` | Who the work is for and where |
-| Visit: On-site contact, own address | Service Appointment: `ContactId` and its own address | Who will be there; the visit keeps its own copy of the address (§6) |
+| Visit: On-site contact, own address | Service Appointment: `ContactId`, taken from its parent and editable, and its own address, inherited from its parent work order | Who will be there; the visit keeps its own copy of the address (§6) |
 | Primary contact on an account | The primary contact of a household account | One named person, as a lookup to Contact |
 
 Where this design deliberately differs:
 
 - **Current is decided by the dates alone.** Salesforce has an `IsActive`
-  checkbox beside the dates, and the two can disagree. Here a
+  checkbox beside the dates, set by hand and `false` by default, so the
+  two can disagree. Here a
   relationship is current when its dates say so (§4).
 - **No Person Accounts.** Salesforce's Person Account is an account that
   is also a contact, which every query and integration then has to treat
@@ -287,7 +290,8 @@ tracked, so a change shows who changed it and when.
   and jobs show the property's address once a property is set, and keep
   their own address fields only while workspaces move over (§11). A
   visit keeps its own address, copied from the property when the visit is
-  made, as Salesforce's Service Appointment does: routing, the calendar
+  made, as Salesforce's Service Appointment keeps its own address
+  inherited from its work order: routing, the calendar
   and offline work read it directly, and correcting a property's address
   later does not rewrite where past visits took place. A member may
   update an upcoming visit's copy from the property.
@@ -495,6 +499,10 @@ Names and values not agreed in discussion, to confirm in review:
   (several, as Salesforce's), given it now relates an account.
 - Field labels in §2 and §5, notably Client (Cliente) for the job's
   account and Reported by (Comunicado por).
+
+- Whether Property gets a required Type (House, Flat, Commercial unit,
+  Building), as Salesforce's Location has a required Location Type whose
+  values each organisation sets.
 
 Design questions:
 
