@@ -27,9 +27,9 @@ const isSearchIndex = (file) => /(^|[\\/])@localSearchIndex[^\\/]*\.js$/.test(fi
 // so the total only guards against accidental bulk such as stray media.
 // Raised from 6 MB at 84 pages (ADR 0032), to 7.5 MB at 89 pages (ADR
 // 0036), to 8 MB at 92 pages (iOS on Windows), to 9 MB at 95 pages (ADR
-// 0038) and to 10 MB at 100 pages (ADRs 0041 and 0042), each time when page
-// growth alone reached it.
-const TOTAL_BUDGET = 10_000_000;
+// 0038), to 10 MB at 100 pages (ADRs 0041 and 0042) and to 11 MB at 107
+// pages (ADRs 0045 and 0046), each time when page growth alone reached it.
+const TOTAL_BUDGET = 11_000_000;
 if (totalBytes > TOTAL_BUDGET) failures.push(`built output is ${totalBytes} bytes; budget is ${TOTAL_BUDGET}`);
 for (const { file, bytes } of sizes) {
   const budget = isSearchIndex(file) ? SEARCH_INDEX_BUDGET : ASSET_BUDGET;
