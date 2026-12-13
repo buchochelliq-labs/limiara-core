@@ -124,6 +124,11 @@ kinds or run code.
    - **New individual**: first and last name, mobile, optional email.
      Makes a Consumer account, the contact with it as their Account, and
      their direct Account contact (ADR 0045 §5).
+   - **Don't know their name** (in New individual): the member picks a
+     role instead, and the property step makes the Property contact for
+     that person alone, named by the role ("Occupant"), with no household
+     account (ADR 0045 §5). The request's `account` stays empty until
+     someone names them.
    - **New business**: business name, telephone, optional email, and the
      person to deal with, if any.
    - Duplicates are offered before anything new is made (§5).

@@ -106,3 +106,9 @@ Pontos
 Portão
 contador
 apagada
+Família
+desconhecido
+desconhecida
+segue
+membros
+Homeowner
