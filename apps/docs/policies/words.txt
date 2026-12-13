@@ -88,3 +88,4 @@ agregado
 faturas
 início
 próprio
+Direto

@@ -28,6 +28,10 @@ Agreed in discussion before writing (2026-12-13):
   is per visit and defaults to the property's primary contact on the
   visit's date.
 
+Decided in review (2026-12-13): take Salesforce's learnings wherever they
+fit. §3 maps each object to its Salesforce counterpart and lists where
+this design follows it and the few places it deliberately differs.
+
 The names in §1 that were not agreed in that discussion are proposals,
 listed under Open questions for review.
 
@@ -77,7 +81,7 @@ working throughout.
 
 - Account and Contact keep the prefixes `org` and `per` that ADR 0035 §1
   gives Organisation and Person, so every public id the typed store has
-  issued stays valid after migration (§8).
+  issued stays valid after migration (§9).
 - Account, Contact and Account contact belong to Contacts, which already
   owns people and organisations. Property and Property contact belong to
   Field Service, the first plugin that needs places; if another plugin
@@ -95,14 +99,14 @@ ADR 0014 (name, owner, created and updated stamps) are not repeated.
 | Field | Label (EN / pt-PT) | Type | Notes |
 | --- | --- | --- | --- |
 | `type` | Type / Tipo | picklist, required | Consumer (Particular), Business (Empresa), Billing (Faturação); history tracked |
-| `parent_account` | Parent account / Conta principal | lookup to Account | no cycles (§7, E3); history tracked |
-| `primary_contact` | Primary contact / Contacto principal | lookup to Account contact | limited to this account's current account contacts (§3) |
+| `parent_account` | Parent account / Conta principal | lookup to Account | no cycles (§8, E3); history tracked |
+| `primary_contact` | Primary contact / Contacto principal | lookup to Contact | limited to contacts with a current Account contact on this account (§4); history tracked |
 | `email` | Email / Email | email | `personal` |
 | `telephone` | Telephone / Telefone | phone | `personal` |
 | `tax_number` | Tax number / NIF | text, `max_length` 20 | `personal`; purpose "Invoice the account" |
 | `billing_address` | Billing address / Morada de faturação | address | `personal`; purpose "Invoice the account" |
-| `website` | Website / Site | url | shown for Business (§6) |
-| `invoice_email` | Invoice email / Email para faturas | email | `personal`; shown for Billing (§6) |
+| `website` | Website / Site | url | shown for Business (§7) |
+| `invoice_email` | Invoice email / Email para faturas | email | `personal`; shown for Billing (§7) |
 
 There is no Service type: the place the service happens is the Property.
 
@@ -115,9 +119,13 @@ There is no Service type: the place the service happens is the Property.
 | `telephone` | Telephone / Telefone | phone | `personal` |
 | `mobile` | Mobile / Telemóvel | phone | `personal` |
 | `tags` | Tags / Etiquetas | text list | as ADR 0035 G7 |
+| `account` | Account / Conta | lookup to Account | the contact's main account, as Salesforce's `Contact.AccountId`; history tracked |
 
-A contact has no account lookup of its own: every relationship to an
-account is an Account contact.
+A contact's **Account** is its direct relationship. Every other account
+the contact relates to is an indirect Account contact. The direct
+relationship also exists as an Account contact marked direct, kept in step
+with the field (§4), so related lists and reports see all of a contact's
+accounts in one place, as Salesforce's Contacts to Multiple Accounts does.
 
 **Account contact**
 
@@ -127,6 +135,7 @@ account is an Account contact.
 | `contact` | Contact / Contacto | lookup to Contact, required | `delete_behaviour = "restrict"` |
 | `roles` | Roles / Funções | multi-picklist | Household member (Membro do agregado), Employee (Funcionário), Decision maker (Decisor), Billing contact (Contacto de faturação), Site manager (Responsável no local) |
 | `job_title` | Job title / Cargo | text | |
+| `is_direct` | Direct / Direto | boolean, read-only to members | set by Contacts on the relationship that mirrors the contact's Account field (§4) |
 | `start_date` | Start date / Data de início | date | |
 | `end_date` | End date / Data de fim | date | not before the start date (validation rule) |
 
@@ -136,7 +145,8 @@ account is an Account contact.
 | --- | --- | --- | --- |
 | standard `name` | Name / Nome | text | defaults to the address's first line in the wizard; a member may name it ("Flat 3B") |
 | `address` | Address / Morada | address, required | `personal`; purpose "Know where the work is done" |
-| `primary_contact` | Primary contact / Contacto principal | lookup to Property contact | limited to this property's current property contacts (§3); history tracked |
+| `parent_property` | Parent property / Imóvel principal | lookup to Property | a building for its flats, as Salesforce's parent location; no cycles (E3) |
+| `primary_contact` | Primary contact / Contacto principal | lookup to Contact | limited to contacts named on a current Property contact of this property (§4); history tracked |
 | `access_notes` | Access notes / Notas de acesso | long text | `personal`; purpose "Get into the property for the work" |
 
 **Property contact**
@@ -150,12 +160,48 @@ account is an Account contact.
 | `start_date`, `end_date` | Start date, End date / Data de início, Data de fim | date | as on Account contact |
 
 A Property contact names an account, not only a person: Ana as a tenant is
-her household account (§4), a letting agent is its business account, and
+her household account (§5), a letting agent is its business account, and
 the optional contact says which of the agent's people deals with this
 property. `delete_behaviour = "restrict"` keeps relationships from being
 cleared silently: an account with relationships is archived, not deleted.
 
-### 3. Relationships over time, and primaries
+### 3. Learning from Salesforce
+
+Salesforce has solved each part of this before, across its core objects,
+Field Service and its industry clouds. This design follows it except where
+noted. The mapping below is from the team's knowledge of Salesforce; its
+documentation could not be reached when this ADR was written, so field
+names are checked against it before the build.
+
+| Here | Salesforce | What is taken from it |
+| --- | --- | --- |
+| Account, with Type and Parent account | Account, with record types (industry clouds) and `ParentId` | Types for consumer, business and billing accounts; the account hierarchy, with billing accounts under the account they bill for |
+| Contact, with Account | Contact, with `AccountId` | A contact's main account is a field on the contact |
+| Account contact, with Direct, Roles and dates | AccountContactRelation (`IsDirect`, `Roles`, `StartDate`, `EndDate`) | Contacts related to several accounts, with roles and dates; the direct relationship mirrored as one of them; ended relationships kept, not deleted |
+| Household account for an individual (§5) | The household account model of Salesforce's nonprofit and financial services products | One account per household, created with its first member, named after them |
+| Property, with Parent property | Field Service Location, with `ParentLocationId` | A place as a record of its own; a building above its flats |
+| Property contact | Field Service AssociatedLocation (an account related to a location with a type and active dates) | Accounts related to a place over time, with a type and dates |
+| Request: Reported by, Account | Case: `ContactId`, `AccountId` | Who reported it and for which account |
+| Job: Client, Property | Work Order: `AccountId`, `LocationId` | Who the work is for and where |
+| Visit: On-site contact, own address | Service Appointment: `ContactId` and its own address | Who will be there; the visit keeps its own copy of the address (§6) |
+| Primary contact on an account | The primary contact of a household account | One named person, as a lookup to Contact |
+
+Where this design deliberately differs:
+
+- **Current is decided by the dates alone.** Salesforce has an `IsActive`
+  checkbox beside the dates, and the two can disagree. Here a
+  relationship is current when its dates say so (§4).
+- **No Person Accounts.** Salesforce's Person Account is an account that
+  is also a contact, which every query and integration then has to treat
+  specially. Household accounts (§5) give members the same single step.
+- **Fields by type before record types.** Salesforce's industry clouds
+  use record types; this design starts with `shown_for` (§7) and takes
+  record types (#195) later.
+- **Relationship roles are workspace-editable**, as in Salesforce, where
+  administrators edit the Roles picklist. That needs an engine addition
+  (E7), since workspaces cannot yet add values to a plugin's picklist.
+
+### 4. Relationships over time, and primaries
 
 Account contact and Property contact are both relationships with dates:
 
@@ -165,12 +211,22 @@ Account contact and Property contact are both relationships with dates:
   history stay. Lists, related lists and lookups default to current
   relationships; an "All, including ended" view shows the rest.
 - **One primary at a time.** Property and Account each hold a
-  `primary_contact` lookup to one of their own current relationships,
-  enforced by a lookup filter on the target's `property` (or `account`)
-  being the record itself and its dates being current. That needs a
-  `$record` binding in lookup filters (§7, E1). Because it is one field,
+  `primary_contact` lookup to a Contact, so the picker shows people by
+  name. A lookup filter limits it to contacts with a current relationship
+  to the record being edited: a current Account contact on this account,
+  or a current Property contact on this property that names the contact.
+  That needs lookup filters that refer to the record being edited and
+  look through a relationship object (§8, E1). Because it is one field,
   there cannot be two primaries, and its field history is the history of
   who was primary when.
+- **The direct relationship follows the contact's Account.** Setting a
+  contact's Account creates an Account contact marked direct; changing it
+  makes the previous one indirect (keeping its roles and dates, as
+  Salesforce does) and makes or marks the new one direct. Contacts
+  declares this as automations (ADR 0022); making the previous
+  relationship indirect needs the automation to reach the record through
+  the lookup's previous value (E8). Members cannot set `is_direct`
+  themselves.
 - **A primary that has ended stays set** until someone changes it: the
   date passing changes no data. Pages and cards show it as ended, and
   ending a primary relationship through the platform's End action asks
@@ -179,15 +235,16 @@ Account contact and Property contact are both relationships with dates:
   so a job's history page can show who lived at the property when it was
   reported and when it was done.
 
-### 4. Individuals: household accounts
+### 5. Individuals: household accounts
 
 A one-person business logging "Ana, leaking boiler" should not have to
-make an account and a contact. Salesforce answers this with Person
-Accounts; this platform answers it without merging the two objects:
+make an account and a contact. As in Salesforce's household account
+model, the individual's household is an account:
 
 - **New individual** creates, in one composite (ADR 0023), a Consumer
-  account named after the person, a Contact, and an Account contact with
-  the role Household member, set as the account's primary. On a device it
+  account named after the person and a Contact whose Account is that
+  household, which makes their direct Account contact (§4) with the role
+  Household member; the person is the account's primary contact. On a device it
   runs on the replica like any composite and syncs with the queue.
 - Members see one step, "Who is the customer?", which either picks an
   existing account or contact or makes a new individual or business. The
@@ -195,11 +252,11 @@ Accounts; this platform answers it without merging the two objects:
 - The account's name is set from the person once, at creation, and is
   then the account's own: renaming the contact does not rename the
   household (Open questions).
-- A contact may exist without any account (for example a supplier's
+- A contact may exist without an account (for example a supplier's
   engineer logged against a visit); nothing creates an account for them
   unless a member asks.
 
-### 5. Who is who on the work
+### 6. Who is who on the work
 
 Field Service's objects gain these fields. All are lookups with history
 tracked, so a change shows who changed it and when.
@@ -222,16 +279,20 @@ tracked, so a change shows who changed it and when.
   is the client of open jobs offers to move them to the new primary; it
   never moves them silently (the End action, guided create ADR).
 - **The on-site contact is per visit.** New visits default it to the
-  contact of the property's primary property contact, or that account's
-  primary contact when the property contact names none, as they are on
-  the visit's date. The member may change it. The default is filled in
+  property's primary contact as it is on the visit's date (from the
+  field's history when the visit is not today). The member may change it. The default is filled in
   by whatever creates the visit (the wizard, a quick action); the engine
   has no field defaults computed from related records.
-- **The property, not the job, holds the address.** Requests, jobs and
-  visits keep their address fields while workspaces move over and show
-  the property's address once a property is set (§10).
+- **The property holds the address; the visit keeps a copy.** Requests
+  and jobs show the property's address once a property is set, and keep
+  their own address fields only while workspaces move over (§11). A
+  visit keeps its own address, copied from the property when the visit is
+  made, as Salesforce's Service Appointment does: routing, the calendar
+  and offline work read it directly, and correcting a property's address
+  later does not rewrite where past visits took place. A member may
+  update an upcoming visit's copy from the property.
 
-### 6. Fields shown for some types
+### 7. Fields shown for some types
 
 Account's types need different fields. Record types (#195) would give
 each type its own layout, picklist values and create rights; they are a
@@ -249,24 +310,26 @@ large change. The first step is smaller:
 - Record types, when they come, take over these declarations as the
   layouts of the matching types.
 
-### 7. Engine additions
+### 8. Engine additions
 
 Each is domain-neutral, serves every object, and ships with both stores,
 the API, the device replica and conformance tests.
 
 | # | Addition | Why here |
 | --- | --- | --- |
-| E1 | **`$record` in lookup filters.** A filter may compare the target's field with a field of the record being edited, including its id (`property = $record.id`). On a new record not yet saved, `$record.id` matches nothing. | One primary at a time (§3). Today a filter can reference only the target (ADR 0028). |
-| E2 | **Current-relationship filters.** `TODAY` in lookup filters and list views (`start_date <= TODAY AND (end_date = null OR end_date >= TODAY)`), evaluated in the workspace's time zone. | Current relationships (§3). |
+| E1 | **Lookup filters that refer to the record being edited, through a relationship object.** A filter may compare a field with one of the record being edited (`$record.id`), and may require a matching record of a relationship object (the target is a contact named on a current Property contact whose property is `$record.id`). On a new record not yet saved, `$record.id` matches nothing. The check runs as the member, so it only finds relationships the member can read. | One primary at a time (§4). Today a filter can reference only the target (ADR 0028). |
+| E2 | **Current-relationship filters.** `TODAY` in lookup filters and list views (`start_date <= TODAY AND (end_date = null OR end_date >= TODAY)`), evaluated in the workspace's time zone. | Current relationships (§4). |
 | E3 | **Hierarchy lookups.** A lookup to its own object may declare `hierarchy = true`; a write that would make a cycle is refused with `records.hierarchy_cycle`, and depth is limited to 10. | Parent account. |
 | E4 | **Auto-numbered names.** An object may declare `name_auto = { prefix = "PC-", digits = 6 }`; the engine names each record from a per-object sequence and refuses writes to the name. Devices number offline records from their own range (ADR 0031) and the server renames them on sync. | Account contact and Property contact have no natural name. A name composed from the two lookups' names would show a record's name to a member who cannot read that record, so it is not used. |
-| E5 | **`shown_for`** (§6). | Account types. |
+| E5 | **`shown_for`** (§7). | Account types. |
 | E6 | **Related lists through relationship objects** (#390): the account page lists its contacts through Account contact, showing the contact's fields beside the relationship's roles and dates; the same for a contact's accounts and a property's accounts. | Without it a member sees relationship records, not people. |
+| E7 | **Workspace values on a plugin's picklist.** A plugin may mark a picklist `extensible`; administrators with `objects.manage` (or the object's `customise`) may then add, relabel, reorder and deactivate their own values beside the plugin's, which they may deactivate but not remove. | Relationship roles (§3), as Salesforce lets administrators edit Roles. |
+| E8 | **The previous value of a lookup in automations.** An `update_related` action may reach the record a lookup pointed to before the change (`PRIORVALUE` of the lookup). | Keeping the direct relationship in step (§4). |
 
 Related-to traversal in queries and the guided create wizard are designed
 in the guided create ADR, not here.
 
-### 8. Changes to ADR 0035
+### 9. Changes to ADR 0035
 
 ADR 0035's migration copies Contacts' typed store into engine objects and
 keeps the v1 API as a compatibility layer. Its target changes; its method
@@ -276,9 +339,10 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
   with the same fields and the name split of G17. Mobile is new and empty.
 - **Organisation becomes Account** (`platform.contacts:account`, prefix
   `org`) of type Business, with its email and telephone.
-- **A person's organisation becomes an Account contact**: current, no
-  roles, no start date. A person without an organisation gets no account;
-  the migration does not invent households.
+- **A person's organisation becomes the contact's Account**, with its
+  direct Account contact: current, no roles, no start date. A person
+  without an organisation gets no account; the migration does not invent
+  households.
 - **The dormant objects are replaced.** ADR 0035 slice 2 installed
   `person` and `organisation` dormant and empty in every workspace. A
   manifest upgrade retires them and installs the three new dormant
@@ -286,31 +350,32 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
   and refuses otherwise.
 - **The v1 compatibility layer** maps v1 people to contacts and v1
   organisations to accounts of every type. A v1 person's `organisation`
-  reads as the account of the person's earliest-started current Account
-  contact; writing it ends that relationship and starts one to the new
-  account. Accounts of other types appear in v1 as organisations; v1
-  clients cannot see types, relationships or dates, and the v1 API is
-  deprecated as ADR 0035 §3 planned.
+  is the contact's Account, read and written directly, so the direct
+  relationship follows as for any change (§4). Accounts of other types
+  appear in v1 as organisations; v1 clients cannot see types, indirect
+  relationships or dates, and the v1 API is deprecated as ADR 0035 §3
+  planned.
 - **Activities' allowlists** (ADR 0035 §7) name Contact in *Who* and
   Contact and Account in *Related to*, added at cutover as planned.
 - Delivered work this changes: the slice 2 manifest, the migration tool's
   mapping (slice 3), and the compatibility layer (slice 4). The engine
   gaps of slice 1 are unaffected.
 
-### 9. Changes to ADR 0037 (Sales)
+### 10. Changes to ADR 0037 (Sales)
 
 - An opportunity's account is a lookup to Account; its contact roles
   (ADR 0037 §6) name Contacts.
 - Lead conversion (#389) creates or matches an Account (Business when the
-  lead has a company, otherwise a new individual as in §4), a Contact and
-  their Account contact, then the opportunity.
+  lead has a company, otherwise a new individual as in §5) and a Contact
+  whose Account it is, then the opportunity, as Salesforce's lead
+  conversion does.
 
-### 10. Changes to ADR 0041 (Field Service)
+### 11. Changes to ADR 0041 (Field Service)
 
 - Field Service gains Property and Property contact (§1, §2) and the
-  lookups of §5, and depends on Contacts. Its `client_name` and
-  `client_phone` text fields and the address fields on requests, jobs and
-  visits stay while workspaces move over: before a workspace's Contacts
+  lookups of §6, and depends on Contacts. Its `client_name` and
+  `client_phone` text fields and the address fields on requests and jobs
+  stay while workspaces move over (visits keep theirs, §6): before a workspace's Contacts
   objects are in service the wizard fills the text fields as today, and
   afterwards it fills the lookups. A later change offers to match
   existing requests and jobs to accounts and properties, and then retires
@@ -318,7 +383,7 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
 - The Jobs app's cards and reports that show `client_name` move to the
   client account's name.
 
-### 11. Permissions, personal data and security
+### 12. Permissions, personal data and security
 
 - **No new permissions.** The five objects use object permissions per
   role and record sharing like any other. Reading a relationship does not
@@ -342,32 +407,37 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
   Contact and anonymise the relationships and history entries that name
   it, so the property keeps dates and roles without the person (Open
   questions).
-- **`shown_for` is not access control** (§6), and nothing in this ADR
+- **Lookup filters through relationships run as the member** (E1), so a
+  primary-contact picker never reveals that a relationship the member
+  cannot read exists. `is_direct` is set only by Contacts' automations.
+- **The visit's copy of the address** is classified and purposed like
+  the property's, and erasure (Open questions) must reach it.
+- **`shown_for` is not access control** (§7), and nothing in this ADR
   hides data by type.
-- **The household composite** (§4) runs as the member through the normal
+- **The household composite** (§5) runs as the member through the normal
   composite path: object permissions, validation and audit as for three
   separate creates.
 
-### 12. Devices and offline
+### 13. Devices and offline
 
 The five objects sync to replicas like other engine objects, subject to
 the member's access. Creating an individual, a property and its first
 relationship works offline as one composite. Lookup filters with
-`$record` and `TODAY` (E1, E2) evaluate on the replica with the device's
+references to the record being edited and `TODAY` (E1, E2) evaluate on the replica with the device's
 date in the workspace's time zone, and the server checks them again on
 sync. Auto-numbered names (E4) from offline creates are provisional until
 the server numbers them.
 
-### 13. Delivery slices
+### 14. Delivery slices
 
-1. **Engine additions** E1 to E5, each alone.
+1. **Engine additions** E1 to E5, E7 and E8, each alone.
 2. **Contacts' new target model**: the manifest with Account, Contact and
-   Account contact dormant, replacing Person and Organisation; the
-   migration mapping and the compatibility layer of §8; E6 for their
-   related lists.
-3. **Field Service's Property and Property contact**, the §5 lookups, and
+   Account contact dormant, replacing Person and Organisation, with the
+   direct-relationship automations; the migration mapping and the
+   compatibility layer of §9; E6 for their related lists.
+3. **Field Service's Property and Property contact**, the §6 lookups, and
    the dependency on Contacts. Workspaces whose Contacts objects are not
-   in service keep the text fields (§10).
+   in service keep the text fields (§11).
 4. **Guided create** (the guided create ADR, issue #387): New individual,
    New request through the customer, property and work steps, and the End
    action.
@@ -386,7 +456,7 @@ the server numbers them.
   is unfamiliar to Salesforce-trained administrators.
 - **Person Accounts** (Salesforce): an account that is also a contact.
   It saves a record per individual but makes every query and integration
-  handle a dual object. The household composite (§4) gives members the
+  handle a dual object. The household composite (§5) gives members the
   same single step.
 - **Linking jobs to the property contact rather than to an account.**
   Discussed and rejected: a job outlives a tenancy (the leak case), so the
@@ -404,8 +474,12 @@ the server numbers them.
   text fields and lookups until the matching change retires the text.
 - An individual customer is three records underneath, hidden behind one
   step.
-- Six engine additions, all reusable, and a first step towards record
+- Eight engine additions, all reusable, and a first step towards record
   types.
+- Administrators who know Salesforce find the same shapes: accounts and
+  their hierarchy, contacts with a main account and further relationships,
+  places with the accounts related to them, and work orders and
+  appointments that name who and where.
 
 ## Open questions
 
@@ -415,9 +489,8 @@ Names and values not agreed in discussion, to confirm in review:
   Account and Contact.
 - Account's type values and their pt-PT labels: Consumer (Particular),
   Business (Empresa), Billing (Faturação).
-- The role values on Account contact and Property contact, and whether
-  workspaces may add their own values to a plugin's picklist (today only
-  the plugin may change them).
+- The starting role values on Account contact and Property contact
+  (workspaces may add their own, E7).
 - Whether Property contact's field is labelled Role (single) or Roles
   (several, as Salesforce's), given it now relates an account.
 - Field labels in §2 and §5, notably Client (Cliente) for the job's
@@ -427,8 +500,9 @@ Design questions:
 
 - Whether Property and Property contact belong in Contacts from the
   start, so Sales can use properties without Field Service.
-- Whether a household account's name should follow its primary contact
-  when the person is renamed.
+- Whether a household account's name should follow its members, as
+  Salesforce's household naming does ("Silva household"), or stay as
+  first set.
 - Whether a person may be the primary contact of more than one account.
 - Erasing a person (a right under data protection law) across contacts,
   relationships and field history, which ADR 0038 leaves for later.
