@@ -23,6 +23,19 @@ Agreed in discussion (2026-12-13):
 - On the work: reported by is fixed on the request, the client is on the
   job, and the on-site contact is per visit (ADR 0045 §6).
 
+Decided in review (2026-12-13):
+
+- **Each platform uses its own maps provider:** Apple Maps on iPhone and
+  Mac, Google on Android, Microsoft on Windows, and Google everywhere
+  else (§4). Bing Maps, named in review for Windows, is retired for new
+  customers, so Windows uses Azure Maps, its successor (proposed).
+- **Duplicates follow matching rules** that administrators choose, and
+  the member picks from what they find (§5).
+- **Workspaces may reorder, turn off and add steps** (§9).
+- **Portuguese address data is supported** (§4.5).
+- What the providers' terms allow us to keep shapes what is stored
+  (§4.4); the choice it leaves is an open question.
+
 ## Context
 
 Logging a request today means creating the client and their address
@@ -146,7 +159,7 @@ now, and picks one result.
 | Line 1 (street and number) | the result's street and number |
 | Line 2 (floor, flat) | the result's sub-premise when the provider gives one; otherwise left for the member, with the cursor placed there |
 | Locality, region, postcode, country | the result's parts; country stored as its ISO code |
-| Latitude and longitude | the result's coordinates |
+| Latitude and longitude | shown from the result on the confirmation map; stored only from a source §4.4 allows |
 | The property's name | line 1, and line 2 when present ("Rua das Flores 12, 3.º B") |
 | The property's Type (ADR 0045 §2) | suggested, never assumed: Flat when there is a floor or flat, Commercial unit when the result is a business, otherwise none until the member picks |
 | Parent property | offered when there is a floor or flat and a Building property at the same street address exists (§5), or **Also add the building** |
@@ -155,16 +168,18 @@ now, and picks one result.
 
 Every filled value is shown and editable on the step before the member
 goes on; a small map shows the pin, which the member may drag (the
-coordinates follow; the address parts do not change). Nothing is saved
+coordinates of the pin are the member's own and are what is kept; the address parts do not change). Nothing is saved
 until the review is confirmed.
 
 **Where the data comes from:**
 
-| Where | Suggestions while typing | Turning a pick into parts and coordinates | Use where I am now | Key |
-| --- | --- | --- | --- | --- |
-| iPhone | MapKit `MKLocalSearchCompleter` (iOS 9.3) | `MKLocalSearch` (iOS 6.1); parts from the map item's placemark | `MKReverseGeocodingRequest` (iOS 26), else `CLGeocoder` | none |
-| Android | none from the platform | `Geocoder.getFromLocationName` with a listener (API 33), else the blocking call off the main thread; parts from `Address` (including `getPremises` and `getSubThoroughfare`) | `Geocoder.getFromLocation` | none; offered only when `Geocoder.isPresent()` |
-| Web and desktop | the workspace's map provider, through the server (§4.1) | the same | the browser's location, then the provider | the provider's, held on the server |
+| Where | Provider | Suggestions while typing | Turning a pick into parts and coordinates | Use where I am now | Key |
+| --- | --- | --- | --- | --- | --- |
+| iPhone | Apple Maps | MapKit `MKLocalSearchCompleter` (iOS 9.3) | `MKLocalSearch` (iOS 6.1); parts from the map item's placemark | `MKReverseGeocodingRequest` (iOS 26), else `CLGeocoder` | none |
+| Mac (desktop app) | Apple Maps | MapKit `MKLocalSearchCompleter` (macOS 10.11.4) | `MKLocalSearch` | as on iPhone | none |
+| Android | Google | Google Places autocomplete through the server route (§4.1); none from the platform alone | `Geocoder.getFromLocationName` with a listener (API 33), else the blocking call off the main thread; parts from `Address` (including `getPremises` and `getSubThoroughfare`) | `Geocoder.getFromLocation` | the server's, for suggestions |
+| Windows (desktop app) | Microsoft (Azure Maps) | Azure Maps search through the server route | the same | Windows location, then the provider | the server's |
+| Web, Linux and anything else | Google | Google Places autocomplete through the server route | Google Places details through the server route | the browser's location, then the provider | the server's |
 
 - **The iPhone comes first.** The app's deployment target is iOS 14, so
   every call is guarded by `#available` for the newer APIs, and the
@@ -180,9 +195,11 @@ until the review is confirmed.
 - **Android** fills in after the member types the address and taps
   **Find**, because the platform has no suggestions without a places
   service and a key. Results depend on the device's geocoding backend.
-- **Web and desktop** use the workspace's map provider (ADR 0041 §12)
-  only when the provider offers geocoding and the administrator turns
-  address lookup on; otherwise the address is typed.
+- **The Mac** uses MapKit through the desktop shell's native side, as
+  the iPhone does. **Windows, the web and other platforms** use the
+  server route (§4.1) with the provider named above; the keys stay on
+  the server. Without a configured provider, or with lookup turned off,
+  the address is typed.
 
 #### 4.1. The server's address lookup route
 
@@ -230,21 +247,83 @@ capability that plugins can declare or be granted.
   country codes checked against ISO 3166. A result never fills a field
   the member cannot edit.
 
+#### 4.4. What the providers' terms allow us to keep
+
+The providers' terms limit what may be stored from a lookup, and the
+design must follow them. From the terms as read on 2026-12-13:
+
+- **Apple** (Apple Developer Program License Agreement, Attachment 6):
+  Map Data, which includes coordinates and any content provided through
+  the service, may not be cached or stored except temporarily as needed
+  to use the service, may not become part of a derived database, and an
+  address result must be shown with the corresponding Apple map.
+- **Google** (Maps Platform Service Specific Terms): coordinates from the
+  Places API may be cached for at most 30 days; Google ids such as
+  `place_id` may be kept; Geocoding API results may be kept longer only
+  for the one end user who asked, never shared across users; and Google
+  content may not be used with a non-Google map.
+- **Microsoft** (Azure Maps): not yet checked.
+
+So:
+
+- **Lookups help the member fill in the form.** The confirmation map
+  shows the result on the provider's own map (an Apple map on Apple
+  platforms; a Google map image on the web, not a script, ADR 0041 §12).
+- **Nothing a provider's terms forbid us to keep is stored.** In
+  particular, coordinates from Apple or Google are not kept on a shared
+  property. Coordinates stored on a property come from a source whose
+  terms allow it: the member's own pin, or a provider licensed for
+  stored geocoding, or national address data whose licence allows it
+  (§4.5). Which of these is the default is an open question, and slice 3
+  waits for it.
+- **Whether the address text the member accepts counts as the provider's
+  data** is a legal question, answered before slice 3 ships. Until then
+  the design treats it as the provider's data.
+- **Google `place_id`** may be kept with an address to refresh it, where
+  Google is the provider.
+
+#### 4.5. National address data, Portugal first
+
+Countries publish postcode and address data that is often better than a
+global provider's and may be licensed for storage. The platform supports
+it per country, starting with Portugal:
+
+- **Postcodes are checked by their country's format** (Portugal
+  `NNNN-NNN`) as the member types, with or without lookup turned on.
+- **A known postcode fills in its locality and region**, and for
+  Portugal the street names of that postcode, offline from data the
+  device carries for the workspace's countries.
+- **The data's licence must allow the use**: CTT's postcode database is
+  licensed, and open alternatives exist with their own terms. The source
+  is chosen by the operator, recorded with its licence, and updated with
+  the app's data releases. It carries no personal data.
+
 ### 5. Matching, before anything new is made
 
-- **People and accounts.** Before a new individual or business is made,
-  the step searches by email, telephone (digits only) and name, and
-  offers up to three matches ("Is this Ana Silva? Use her"). It uses the
-  engine's search as the member, so it never reveals a record the member
-  cannot read. Workspace matching rules are later (Open questions).
+- **Matching rules decide what counts as a possible duplicate**, as
+  Salesforce's matching and duplicate rules do. A rule names an object,
+  the fields to compare and how (exact, normalised, telephone digits,
+  email, name similarity, address and distance), and what happens on a
+  match: **offer** the matches, or **ask for a reason** before making a
+  new one anyway. Plugins ship starting rules; administrators with
+  `objects.manage` (or the object's `customise`) choose which rules are
+  active and add their own. Rules are domain-neutral engine metadata.
+- **The member picks.** Matches are offered with enough to tell them
+  apart ("Ana Silva · Silva household · 912 345 678"), and the member
+  uses one or makes a new record.
+- **People and accounts.** Contacts ships rules on email, telephone
+  (digits only) and name, offering up to three matches ("Is this Ana
+  Silva? Use her"). Matching runs as the member, so it never reveals a
+  record the member cannot read.
 - **Properties.** Before a new property is made, the step looks for one
   with the same normalised line 1, postcode and country and the same
   line 2, or, when the result has coordinates, within 25 metres and the
   same line 2. A match is offered ("Flat 3B, Rua das Flores 12 already
   exists. Use it"). A match on line 1 without line 2 offers the building
   as the parent property instead. The search runs as the member.
-- Matching suggests; the member decides. Choosing **Make a new one
-  anyway** is allowed.
+- Matching suggests; the member decides. **Make a new one anyway** is
+  always possible, with a reason when the rule asks for one, recorded in
+  the new record's history.
 
 ### 6. Creating
 
@@ -319,7 +398,28 @@ actions and cards, only to members who may create the main object, with
 steps and create options the member cannot use left out. A workspace
 revision covers them, as it covers app cards.
 
-### 9. Delivery slices
+### 9. Workspace changes
+
+Administrators with `objects.manage`, or `customise` on the main object,
+may change a plugin's guided create for their workspace, in a layer over
+the shipped one, as apps are (ADR 0041 §19):
+
+- **Reorder** steps (the review stays last).
+- **Turn off** a step. A step that sets a required field cannot be
+  turned off unless its fields are asked in another step.
+- **Add** steps of the same kinds: a `fields` step with fields of the
+  main object, or a `pick_or_create` step for one of its lookups, with
+  create options limited to the target's fields.
+- **Relabel** steps and create options, in each language.
+- **Reset to shipped** restores the plugin's version. A plugin upgrade
+  updates shipped steps the workspace has not changed, and lists the
+  ones it has, as the app layer does.
+
+Workspace changes are metadata, audited and versioned with the
+workspace's other metadata, and they cannot widen anything: every step
+still runs as the member (§6).
+
+### 10. Delivery slices
 
 1. **The engine contract and the web wizard**: the manifest, checks,
    contributions, `pick_or_create`, `fields` and `review`, composite
@@ -327,15 +427,17 @@ revision covers them, as it covers app cards.
 2. **Field Service New request on the text fields** (fallbacks), usable
    before ADR 0045's objects are in service. Typed addresses only.
 3. **iPhone address lookup**: the native plugin, the workspace setting,
-   the `place` step's filling-in and matching.
+   the `place` step's filling-in and matching, once the storage question
+   of §4.4 is settled.
 4. **On the customer model**, once ADR 0045's objects are in service:
    the customer and property steps with their create options and
    relationships, and the End action that ends a relationship and offers
    to move open jobs (ADR 0045 §6).
-5. **Android** lookup through `Geocoder`.
-6. **Web and desktop** lookup through the server route, for providers
-   that offer geocoding.
-7. **Sales New opportunity** (account, contact, opportunity) on the same
+5. **Matching rules** (§5) and **workspace changes** (§9).
+6. **Portuguese address data** (§4.5).
+7. **Mac** through MapKit; **Android** through `Geocoder` and the server
+   route; **web and Windows** through the server route.
+8. **Sales New opportunity** (account, contact, opportunity) on the same
    model.
 
 ## Alternatives considered
@@ -374,11 +476,10 @@ revision covers them, as it covers app cards.
 
 ## Open questions
 
-- Which provider to recommend for web lookup, among those the map
-  provider setting can hold, and whether it may also serve Android
-  suggestions through the server route.
-- Workspace matching rules for duplicates, or engine search only.
-- Whether a workspace may turn steps off, reorder them or add fields,
-  as the app layer allows for apps.
-- Whether national postcode data (CTT in Portugal) should fill locality
-  from a typed postcode offline.
+- **Where stored coordinates come from** (§4.4): the member's pin, a
+  provider licensed for stored geocoding, or national address data, and
+  which is the default. Blocks slice 3.
+- **Whether accepted address text is the provider's data** under Apple's
+  and Google's terms (§4.4): a legal review before slice 3.
+- **Azure Maps' terms** on storing results, before Windows uses it.
+- **The Portuguese address data source** and its licence (§4.5).
