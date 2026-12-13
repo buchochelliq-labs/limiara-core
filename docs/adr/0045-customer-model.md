@@ -56,8 +56,8 @@ Decided in review (2026-12-13):
   ("Ana & João Silva"), until a member renames it by hand (§5).
 - A person whose name is not known can still be recorded, named by their
   role, such as Occupant or Homeowner (§5).
-- Property contact gains the role Homeowner, an owner who lives there,
-  beside Owner (§2).
+- Property contact gains the role Homeowner (Proprietário residente), an
+  owner who lives there, beside Owner (§2).
 - The labels Name follows members (Nome segue os membros), Name unknown
   (Nome desconhecido) and "Don't know their name" (Não sei o nome) are
   confirmed.
@@ -593,5 +593,5 @@ the server numbers them.
 
 ## Open questions
 
-- Homeowner's pt-PT label: proposed as Proprietário residente, not yet
-  agreed.
+None. Every name, value and label in this ADR has been agreed in
+discussion or review.
