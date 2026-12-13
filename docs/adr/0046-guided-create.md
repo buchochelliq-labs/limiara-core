@@ -120,7 +120,7 @@ kinds or run code.
 
 1. **Who is the customer?** (`pick_or_create` over Account and Contact)
    - Search by name, telephone or email; a contact result shows their
-     account ("Ana Silva · Silva household").
+     account ("Ana Silva · Ana & João Silva").
    - **New individual**: first and last name, mobile, optional email.
      Makes a Consumer account, the contact with it as their Account, and
      their direct Account contact (ADR 0045 §5).
@@ -138,8 +138,8 @@ kinds or run code.
      Flores 12 · Tenant").
    - Otherwise the address lookup (§4), **Use where I am now**, or **Type
      it in myself**.
-   - A new property asks how the customer relates to it (Owner, Tenant,
-     Occupant, Managing agent) and makes the Property contact. If the
+   - A new property asks how the customer relates to it (Homeowner, Owner,
+     Tenant, Occupant, Managing agent) and makes the Property contact. If the
      property has no primary contact, the customer becomes it, and the
      review says so.
    - Sets the request's `property`.
@@ -336,7 +336,7 @@ it per country, starting with Portugal:
   `objects.manage` (or the object's `customise`) choose which rules are
   active and add their own. Rules are domain-neutral engine metadata.
 - **The member picks.** Matches are offered with enough to tell them
-  apart ("Ana Silva · Silva household · 912 345 678"), and the member
+  apart ("Ana Silva · Ana & João Silva · 912 345 678"), and the member
   uses one or makes a new record.
 - **People and accounts.** Contacts ships rules on email, telephone
   (digits only) and name, offering up to three matches ("Is this Ana
