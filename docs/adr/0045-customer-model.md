@@ -42,6 +42,8 @@ Decided in review (2026-12-13):
   entrance, a gate, a key safe, a meter. Each has a Type that decides its
   fields, as a Salesforce record type would, and may hold a `what3words`
   field named for exactly what it is (§2).
+- Property point's type values and labels in §2 are confirmed as
+  written, in English and pt-PT.
 
 ## Context
 
@@ -533,9 +535,5 @@ the server numbers them.
   Salesforce's household naming does ("Silva household"), or stay as
   first set.
 - Whether a person may be the primary contact of more than one account.
-- Property point's starting type values and their pt-PT labels: Main
-  entrance (Entrada principal), Side gate (Portão lateral), Parking
-  (Estacionamento), Key safe (Cofre de chaves), Meter (Contador), Other
-  (Outro).
 - Erasing a person (a right under data protection law) across contacts,
   relationships and field history, which ADR 0038 leaves for later.
