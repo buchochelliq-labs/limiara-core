@@ -94,3 +94,14 @@ Edifício
 Espaço
 Moradia
 comercial
+Cofre
+Contador
+Código
+Entrada
+Estacionamento
+Localização
+Número
+Ponto
+Pontos
+Portão
+contador

@@ -38,6 +38,10 @@ Decided in review (2026-12-13):
 - The names, prefixes, values and labels in §1, §2 and §6 are confirmed as
   written, in English and pt-PT. Property contact's field is labelled Role
   and takes several values.
+- A property may have several **Property points** (Pontos do imóvel): an
+  entrance, a gate, a key safe, a meter. Each has a Type that decides its
+  fields, as a Salesforce record type would, and may hold a `what3words`
+  field named for exactly what it is (§2).
 
 ## Context
 
@@ -82,6 +86,7 @@ working throughout.
 | `platform.contacts:account_contact` | Account contact / Account contacts | Contacto da conta / Contactos da conta | `acr` | Contacts |
 | `platform.fieldservice:property` | Property / Properties | Imóvel / Imóveis | `prp` | Field Service |
 | `platform.fieldservice:property_contact` | Property contact / Property contacts | Contacto do imóvel / Contactos do imóvel | `pct` | Field Service |
+| `platform.fieldservice:property_point` | Property point / Property points | Ponto do imóvel / Pontos do imóvel | `ppt` | Field Service |
 
 - Account and Contact keep the prefixes `org` and `per` that ADR 0035 §1
   gives Organisation and Person, so every public id the typed store has
@@ -164,6 +169,26 @@ accounts in one place, as Salesforce's Contacts to Multiple Accounts does.
 | `roles` | Role / Função | multi-picklist | Owner (Proprietário), Tenant (Inquilino), Occupant (Ocupante), Managing agent (Gestor do imóvel) |
 | `start_date`, `end_date` | Start date, End date / Data de início, Data de fim | date | as on Account contact |
 
+**Property point**
+
+| Field | Label (EN / pt-PT) | Type | Notes |
+| --- | --- | --- | --- |
+| `property` | Property / Imóvel | lookup to Property, required | `delete_behaviour = "restrict"` |
+| `type` | Type / Tipo | picklist, required, extensible (E7) | Main entrance (Entrada principal), Side gate (Portão lateral), Parking (Estacionamento), Key safe (Cofre de chaves), Meter (Contador), Other (Outro); decides which fields show (§7) |
+| standard `name` | Name / Nome | text | defaults to the type's label; a member may name it ("Back gate on Rua do Sol") |
+| `location` | Location / Localização | location (E9) | `personal`; from the phone's own position on site or a pin the member places, never from a map provider (ADR 0046 §4.4) |
+| `what3words` | what3words / what3words | text, `max_length` 120 | `personal`; checked as `///word.word.word` in any language; offers **Open in what3words** (`w3w.co`), a plain link with no key or API |
+| `notes` | Notes / Notas | long text | `personal`; never in search or the OS index |
+| `access_code` | Access code / Código de acesso | text | `sensitive`; purpose "Get into the property for the work"; shown for Key safe and Side gate |
+| `meter_number` | Meter number / Número do contador | text | shown for Meter |
+
+A visit may name the point to go to (§6), so the technician goes to the
+side gate rather than the front door. The property's own address keeps
+its main position. A point's type works as a record type would: it
+decides which fields show, and record types (#195) take it over when they
+come. Converting what3words to coordinates needs what3words' API or
+licensed SDK and is not part of this design.
+
 A Property contact names an account, not only a person: Ana as a tenant is
 her household account (§5), a letting agent is its business account, and
 the optional contact says which of the agent's people deals with this
@@ -190,6 +215,7 @@ checked against their documentation.
 | Property contact | Field Service AssociatedLocation: an account linked to a location, with `ActiveFrom` and `ActiveTo` and an auto-numbered name | Accounts related to a place, with dates and an auto-numbered name (E4). Salesforce's `Type` is an address type (Bill To, Ship To) and it has no contact; here the role says how the account relates to the place (Owner, Tenant) and a contact may be named |
 | Request: Reported by, Account | Case: `ContactId`, `AccountId` | Who reported it and for which account |
 | Job: Client, Property | Work Order: `AccountId`, `LocationId` | Who the work is for and where |
+| Property point, with Type | Field Service child locations (a location's `ParentLocationId`, with a `LocationType`) and the Energy & Utilities service point | Several typed points at one place; here a small object of its own rather than a child property, because a gate has no tenants or relationship history |
 | Visit: On-site contact, own address | Service Appointment: `ContactId`, taken from its parent and editable, and its own address, inherited from its parent work order | Who will be there; the visit keeps its own copy of the address (§6) |
 | Primary contact on an account | The primary contact of a household account | One named person, as a lookup to Contact |
 
@@ -278,6 +304,7 @@ tracked, so a change shows who changed it and when.
 | Job | `account` | Client / Cliente | Account | who the work is for; may change, with history |
 | Job | `billing_account` | Billing account / Conta de faturação | Account | who pays; empty means the client |
 | Visit | `on_site_contact` | On-site contact / Contacto no local | Contact | who will be there; per visit |
+| Visit | `property_point` | Property point / Ponto do imóvel | Property point | where to go at the property; limited to the points of the visit's property (E1) |
 
 - **Reported by stays.** If Ana reports a leak in 2024 and it is fixed in
   2025 when João lives there, the request still says Ana reported it.
@@ -303,7 +330,7 @@ tracked, so a change shows who changed it and when.
 
 ### 7. Fields shown for some types
 
-Account's types need different fields. Record types (#195) would give
+Account's and Property point's types need different fields. Record types (#195) would give
 each type its own layout, picklist values and create rights; they are a
 large change. The first step is smaller:
 
@@ -334,6 +361,7 @@ the API, the device replica and conformance tests.
 | E6 | **Related lists through relationship objects** (#390): the account page lists its contacts through Account contact, showing the contact's fields beside the relationship's roles and dates; the same for a contact's accounts and a property's accounts. | Without it a member sees relationship records, not people. |
 | E7 | **Workspace values on a plugin's picklist.** A plugin may mark a picklist `extensible`; administrators with `objects.manage` (or the object's `customise`) may then add, relabel, reorder and deactivate their own values beside the plugin's, which they may deactivate but not remove. | Relationship roles (§3), as Salesforce lets administrators edit Roles, and Property's type (§2). |
 | E8 | **The previous value of a lookup in automations.** An `update_related` action may reach the record a lookup pointed to before the change (`PRIORVALUE` of the lookup). | Keeping the direct relationship in step (§4). |
+| E9 | **A location field type**: latitude and longitude as one field, range-checked, with the address field's masking (a location the member cannot read is masked whole) and its Open in Maps and Directions actions. | Property point (§2). The address field holds coordinates only as part of an address. |
 
 Related-to traversal in queries and the guided create wizard are designed
 in the guided create ADR, not here.
@@ -410,6 +438,12 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
   `personal`, never in search, never sent to the OS index or the
   assistant bridge's summaries (ADR 0034 §7), and an administrator may
   raise them to `sensitive`.
+- **Property points can say how to get in.** A point's location and
+  what3words say where a home's gate is, so they are `personal`; a key
+  safe or gate code is `sensitive` (ADR 0038 §1), so only members granted
+  `data.sensitive.read` see it, masked otherwise, and it is never sent to
+  search, the OS index or the assistant bridge. Points' locations come
+  only from the phone or the member, never from a map provider.
 - **History is personal data too.** Who lived at a property and when is
   kept in relationship records and field history. ADR 0038 does not yet
   design erasure; when it does, erasing a person must remove their
@@ -439,12 +473,13 @@ the server numbers them.
 
 ### 14. Delivery slices
 
-1. **Engine additions** E1 to E5, E7 and E8, each alone.
+1. **Engine additions** E1 to E5, E7 and E8, each alone (E9 with slice 3).
 2. **Contacts' new target model**: the manifest with Account, Contact and
    Account contact dormant, replacing Person and Organisation, with the
    direct-relationship automations; the migration mapping and the
    compatibility layer of §9; E6 for their related lists.
-3. **Field Service's Property and Property contact**, the §6 lookups, and
+3. **Field Service's Property, Property contact and Property point**
+   (with E9), the §6 lookups, and
    the dependency on Contacts. Workspaces whose Contacts objects are not
    in service keep the text fields (§11).
 4. **Guided create** (the guided create ADR, issue #387): New individual,
@@ -483,7 +518,7 @@ the server numbers them.
   text fields and lookups until the matching change retires the text.
 - An individual customer is three records underneath, hidden behind one
   step.
-- Eight engine additions, all reusable, and a first step towards record
+- Nine engine additions, all reusable, and a first step towards record
   types.
 - Administrators who know Salesforce find the same shapes: accounts and
   their hierarchy, contacts with a main account and further relationships,
@@ -498,5 +533,9 @@ the server numbers them.
   Salesforce's household naming does ("Silva household"), or stay as
   first set.
 - Whether a person may be the primary contact of more than one account.
+- Property point's starting type values and their pt-PT labels: Main
+  entrance (Entrada principal), Side gate (Portão lateral), Parking
+  (Estacionamento), Key safe (Cofre de chaves), Meter (Contador), Other
+  (Outro).
 - Erasing a person (a right under data protection law) across contacts,
   relationships and field history, which ADR 0038 leaves for later.
