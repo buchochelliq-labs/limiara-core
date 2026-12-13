@@ -387,9 +387,9 @@ fallback_fields = ["client_name", "client_phone"]
 name = "property"
 kind = "place"
 title = "Where is the work?"
-object = "property"
+object = "platform.contacts:property"
 address_field = "address"
-relationship = { object = "property_contact", role_field = "roles", primary_field = "primary_contact" }
+relationship = { object = "platform.contacts:property_contact", role_field = "roles", primary_field = "primary_contact" }
 sets = { property = "@property.id" }
 fallback_fields = ["address"]
 

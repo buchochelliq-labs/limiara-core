@@ -44,6 +44,12 @@ Decided in review (2026-12-13):
   field named for exactly what it is (§2).
 - Property point's type values and labels in §2 are confirmed as
   written, in English and pt-PT.
+- Property, Property contact and Property point belong to Contacts, not
+  Field Service, so Sales can use properties without Field Service (§1).
+- A person may be the primary contact of more than one account and more
+  than one property (§4).
+- Erasing a person anonymises them rather than deleting every trace: the
+  records keep that there was a person, without who they were (§12).
 
 ## Context
 
@@ -86,17 +92,17 @@ working throughout.
 | `platform.contacts:account` | Account / Accounts | Conta / Contas | `org` | Contacts |
 | `platform.contacts:contact` | Contact / Contacts | Contacto / Contactos | `per` | Contacts |
 | `platform.contacts:account_contact` | Account contact / Account contacts | Contacto da conta / Contactos da conta | `acr` | Contacts |
-| `platform.fieldservice:property` | Property / Properties | Imóvel / Imóveis | `prp` | Field Service |
-| `platform.fieldservice:property_contact` | Property contact / Property contacts | Contacto do imóvel / Contactos do imóvel | `pct` | Field Service |
-| `platform.fieldservice:property_point` | Property point / Property points | Ponto do imóvel / Pontos do imóvel | `ppt` | Field Service |
+| `platform.contacts:property` | Property / Properties | Imóvel / Imóveis | `prp` | Contacts |
+| `platform.contacts:property_contact` | Property contact / Property contacts | Contacto do imóvel / Contactos do imóvel | `pct` | Contacts |
+| `platform.contacts:property_point` | Property point / Property points | Ponto do imóvel / Pontos do imóvel | `ppt` | Contacts |
 
 - Account and Contact keep the prefixes `org` and `per` that ADR 0035 §1
   gives Organisation and Person, so every public id the typed store has
   issued stays valid after migration (§9).
-- Account, Contact and Account contact belong to Contacts, which already
-  owns people and organisations. Property and Property contact belong to
-  Field Service, the first plugin that needs places; if another plugin
-  needs them they move to Contacts in a later change (Open questions).
+- All six belong to Contacts, which already owns people and
+  organisations. Places are customer data as much as people are: Sales
+  can relate an opportunity's account to its properties without Field
+  Service installed, and Field Service only adds lookups to them (§11).
 - All five use `read_write` sharing to start, as ADR 0035 §1 does, and
   track history.
 
@@ -255,6 +261,10 @@ Account contact and Property contact are both relationships with dates:
   look through a relationship object (§8, E1). Because it is one field,
   there cannot be two primaries, and its field history is the history of
   who was primary when.
+- **One person may be primary in many places.** Nothing limits how many
+  accounts or properties name the same contact as primary: a landlord can
+  be the primary contact of each of their properties, and a bookkeeper of
+  several client accounts.
 - **The direct relationship follows the contact's Account.** Setting a
   contact's Account creates an Account contact marked direct; changing it
   makes the previous one indirect (keeping its roles and dates, as
@@ -411,8 +421,8 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
 
 ### 11. Changes to ADR 0041 (Field Service)
 
-- Field Service gains Property and Property contact (§1, §2) and the
-  lookups of §6, and depends on Contacts. Its `client_name` and
+- Field Service gains the lookups of §6 to Contacts' Account, Contact,
+  Property and Property point (§1, §2), and depends on Contacts. Its `client_name` and
   `client_phone` text fields and the address fields on requests and jobs
   stay while workspaces move over (visits keep theirs, §6): before a workspace's Contacts
   objects are in service the wizard fills the text fields as today, and
@@ -446,12 +456,28 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
   `data.sensitive.read` see it, masked otherwise, and it is never sent to
   search, the OS index or the assistant bridge. Points' locations come
   only from the phone or the member, never from a map provider.
-- **History is personal data too.** Who lived at a property and when is
-  kept in relationship records and field history. ADR 0038 does not yet
-  design erasure; when it does, erasing a person must remove their
-  Contact and anonymise the relationships and history entries that name
-  it, so the property keeps dates and roles without the person (Open
-  questions).
+- **History is personal data too, and erasure anonymises.** Who lived at
+  a property and when is kept in relationship records and field history.
+  Erasing a person (a right under data protection law) keeps that there
+  was a person and removes who they were:
+  - their Contact stays as a placeholder named "Erased person" (Pessoa
+    apagada), with every other field cleared, so relationships, visits
+    and opportunities that point at it still hold together;
+  - their Account contacts and Property contacts keep roles and dates,
+    so a property's history reads "a tenant, March 2024 to June 2026";
+  - field history entries that hold their values (names, emails, phone
+    numbers, a primary-contact change naming them) are redacted, and the
+    entry keeps who changed it and when;
+  - a household account (§5) whose only member is erased is anonymised
+    the same way;
+  - free text that mentions them (notes, access notes, descriptions)
+    cannot be found reliably, so erasure lists those records for an
+    administrator to review rather than claiming it caught them;
+  - records the law requires to be kept, such as invoices with a tax
+    number, are left as they are and the erasure records why.
+  ADR 0038 is extended to design the mechanics (who may erase, the audit
+  entry, the device replicas) before slice 2 is in service; this ADR fixes
+  only the outcome.
 - **Lookup filters through relationships run as the member** (E1), so a
   primary-contact picker never reveals that a relationship the member
   cannot read exists. `is_direct` is set only by Contacts' automations.
@@ -480,9 +506,8 @@ the server numbers them.
    Account contact dormant, replacing Person and Organisation, with the
    direct-relationship automations; the migration mapping and the
    compatibility layer of §9; E6 for their related lists.
-3. **Field Service's Property, Property contact and Property point**
-   (with E9), the §6 lookups, and
-   the dependency on Contacts. Workspaces whose Contacts objects are not
+3. **Contacts' Property, Property contact and Property point** (with
+   E9), then Field Service's §6 lookups and its dependency on Contacts. Workspaces whose Contacts objects are not
    in service keep the text fields (§11).
 4. **Guided create** (the guided create ADR, issue #387): New individual,
    New request through the customer, property and work steps, and the End
@@ -529,11 +554,9 @@ the server numbers them.
 
 ## Open questions
 
-- Whether Property and Property contact belong in Contacts from the
-  start, so Sales can use properties without Field Service.
 - Whether a household account's name should follow its members, as
-  Salesforce's household naming does ("Silva household"), or stay as
-  first set.
-- Whether a person may be the primary contact of more than one account.
-- Erasing a person (a right under data protection law) across contacts,
-  relationships and field history, which ADR 0038 leaves for later.
+  Salesforce's household naming does ("Silva household", or "Ana & João
+  Silva" for two members), until a member renames it by hand, or stay as
+  first set (§5).
+- The placeholder an erased person leaves (§12): proposed as "Erased
+  person" (Pessoa apagada), not yet agreed.

@@ -105,3 +105,4 @@ Ponto
 Pontos
 Portão
 contador
+apagada
