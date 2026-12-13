@@ -289,6 +289,10 @@ So, with no server:
   - **the phone's own position**, when the member uses **Use where I am
     now** on site: a reading from Core Location, not Apple Maps data;
   - **a pin the member places or moves** themselves;
+  - and when the member is on site, **Save this spot as a point** offers
+    to keep the phone's position as a Property point (ADR 0045 §2) of the
+    chosen type, such as the side gate, with its what3words if the
+    customer gave one;
   - **national address data** whose licence allows storing it (§4.5).
 - **When there is a server**, a geocoder licensed for stored results can
   give every confirmed address permanent coordinates; choosing one is an
