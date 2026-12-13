@@ -35,9 +35,9 @@ Decided in review (2026-12-13):
   the few places it deliberately differs.
 - Property has a required Type, as Salesforce's Location has a required
   Location Type (§2).
-
-The names in §1 that were not agreed in that discussion are proposals,
-listed under Open questions for review.
+- The names, prefixes, values and labels in §1, §2 and §6 are confirmed as
+  written, in English and pt-PT. Property contact's field is labelled Role
+  and takes several values.
 
 ## Context
 
@@ -491,25 +491,6 @@ the server numbers them.
   appointments that name who and where.
 
 ## Open questions
-
-Names and values not agreed in discussion, to confirm in review:
-
-- The API names and prefixes in §1, and keeping `org` and `per` for
-  Account and Contact.
-- Account's type values and their pt-PT labels: Consumer (Particular),
-  Business (Empresa), Billing (Faturação).
-- The starting role values on Account contact and Property contact
-  (workspaces may add their own, E7).
-- Whether Property contact's field is labelled Role (single) or Roles
-  (several, as Salesforce's), given it now relates an account.
-- Field labels in §2 and §5, notably Client (Cliente) for the job's
-  account and Reported by (Comunicado por).
-
-- Property's starting type values and their pt-PT labels: House
-  (Moradia), Flat (Apartamento), Commercial unit (Espaço comercial),
-  Building (Edifício).
-
-Design questions:
 
 - Whether Property and Property contact belong in Contacts from the
   start, so Sales can use properties without Field Service.
