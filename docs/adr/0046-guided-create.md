@@ -471,6 +471,15 @@ still runs as the member (§6).
 
 ## Alternatives considered
 
+- **An open geocoder now** (OpenStreetMap data through Photon or
+  Nominatim, an address index for Portugal on the device, or a paid
+  service built on open data). Results could be stored with
+  attribution, but the public Photon and Nominatim servers are not for
+  search-as-you-type from apps, an index on the device needs Portuguese
+  coverage measured first, and a paid service puts an API key in the
+  app. Decided in review (2026-12-14): MapKit for now; an open geocoder
+  is the first candidate once there is a server (Open questions).
+
 - **A Field Service screen.** Faster for one journey, but Sales needs the
   same shape, and a plugin-specific screen would sit outside the
   permission checks the generic one gets for free.
@@ -506,7 +515,8 @@ still runs as the member (§6).
 ## Open questions
 
 - **A geocoder licensed for stored results**, once there is a server
-  (§4.4).
+  (§4.4): an open geocoder on OpenStreetMap data, run by us, is the first
+  candidate (Alternatives considered).
 - **Whether accepted address text is the provider's data** under Apple's
   and Google's terms (§4.4): a legal review before slice 3.
 - **Azure Maps' terms** on storing results, before Windows uses it.

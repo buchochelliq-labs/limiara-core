@@ -113,3 +113,4 @@ segue
 membros
 Homeowner
 residente
+Nominatim
