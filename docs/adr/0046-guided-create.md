@@ -43,6 +43,9 @@ Decided in review (2026-12-13):
 
 Decided in review (2026-12-14):
 
+- **An address the member accepts from a lookup is the workspace's own
+  record**, with no legal review before slice 3; the provider's
+  coordinates and unpicked suggestions are never kept (§4.4).
 - **iOS is built first, with MapKit.** Other platforms' providers come
   with those platforms (slice 7); an open geocoder is not adopted now
   (Alternatives considered).
@@ -308,10 +311,18 @@ So, with no server:
 - **When there is a server**, a geocoder licensed for stored results can
   give every confirmed address permanent coordinates; choosing one is an
   open question for then.
-- **Whether the address text the member accepts counts as the provider's
-  data** is a legal question, answered before slice 3 ships. The member
-  confirms and may edit every part, which supports treating it as their
-  entry, but the review decides.
+- **An address the member accepts and saves is the workspace's own
+  record**, as a typed one is. An address is a fact the customer gave;
+  the suggestion only saves typing it, and the member confirms and may
+  edit every part. What would make a database of the provider's results
+  is never done:
+  - the provider's coordinates are never stored (above);
+  - suggestions the member did not pick are never kept;
+  - there are no bulk or background lookups, and results are never
+    shared between workspaces or members beyond the record the member
+    saved.
+  This is a judgement made in review without legal advice (2026-12-14);
+  a lawyer may revisit it, and the rules above keep that cheap.
 - **Google `place_id`** may be kept with an address to refresh it, where
   Google is the provider (later, with a server).
 
@@ -462,7 +473,7 @@ still runs as the member (§6).
 3. **iPhone address lookup**: the native plugin, the workspace setting,
    the `place` step's filling-in and matching, the device's coordinate
    cache, and stored coordinates from the phone's position or the
-   member's pin (§4.4), once the legal review of §4.4 is done.
+   member's pin (§4.4).
 4. **On the customer model**, once ADR 0045's objects are in service:
    the customer and property steps with their create options and
    relationships, and the End action that ends a relationship and offers
@@ -523,7 +534,5 @@ still runs as the member (§6).
 - **A geocoder licensed for stored results**, once there is a server
   (§4.4): an open geocoder on OpenStreetMap data, run by us, is the first
   candidate (Alternatives considered).
-- **Whether accepted address text is the provider's data** under Apple's
-  and Google's terms (§4.4): a legal review before slice 3.
 - **Azure Maps' terms** on storing results, before Windows uses it.
 - **The Portuguese address data source** and its licence (§4.5).
