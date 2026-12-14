@@ -451,7 +451,10 @@ impl Resolver<'_> {
             }
             GuidedStepKind::OptionalRecord => {
                 let object = step.object.as_ref().map(qualify)?;
-                if !self.catalog.get(&object).is_some_and(Usable::create) {
+                let Some(usable) = self.catalog.get(&object) else {
+                    return self.fallback(step).map(|step| (step, Vec::new()));
+                };
+                if !usable.create() {
                     return None;
                 }
                 Some((

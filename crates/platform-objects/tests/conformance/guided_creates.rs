@@ -490,6 +490,23 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(names(&bare), ["legacy", "work", "check"]);
     assert!(bare.steps.iter().all(|step| step.sets.is_empty()));
 
+    // --- An optional record whose plugin is disabled asks its fallback -------
+    notes_installer
+        .suspend_plugin_objects(NOTES, context())
+        .await
+        .expect("suspend notes");
+    let mut falling = manifest.clone();
+    falling.guided_creates[0].steps[4].fallback_fields = vec!["description".into()];
+    let falling_plugins: [&Manifest; 1] = [&falling];
+    let resolved = one(&admin, &falling_plugins).await;
+    let follow_up = step(&resolved, "follow_up").expect("its fallback");
+    assert_eq!(follow_up.kind, "fields");
+    assert!(follow_up.fallback);
+    assert_eq!(follow_up.fields, [f("description")]);
+    assert!(follow_up.object.is_none());
+    // Without fallback fields, the step is left out.
+    assert!(step(&one(&admin, &plugins).await, "follow_up").is_none());
+
     // --- A disabled plugin offers none ----------------------------------------
     installer
         .suspend_plugin_objects(PLUGIN, context())
