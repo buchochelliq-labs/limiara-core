@@ -41,6 +41,12 @@ Decided in review (2026-12-13):
   the platforms that need it (web, Windows, Android suggestions) wait
   for it.
 
+Decided in review (2026-12-14):
+
+- **iOS is built first, with MapKit.** Other platforms' providers come
+  with those platforms (slice 7); an open geocoder is not adopted now
+  (Alternatives considered).
+
 ## Context
 
 Logging a request today means creating the client and their address
