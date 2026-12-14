@@ -180,7 +180,15 @@ possible. It narrows down first and searches last:
 
 1. **Postcode.** The member types the postcode, checked by its
    country's format as they type (Portugal: the código postal,
-   `NNNN-NNN`). Where national data is on the device (§4.5) it fills the
+   `NNNN-NNN`). **It completes as they type**: from the first characters
+   it suggests the postcodes that start with them, each with its
+   locality and, in Portugal, its street ("1100-148 Lisboa · Rua das
+   Flores"), narrowing with every character, so the member can tap
+   one instead of typing the rest. The suggestions come from the
+   national data on the device (§4.5) with no lookup, and the dash is
+   added for them; without national data, suggestions come from the
+   provider under the same pacing and cap (§4.4) once enough characters
+   are typed to be useful (Portugal: the first four digits). Where national data is on the device (§4.5) it fills the
    locality and lists the postcode's streets with no lookup at all;
    otherwise one lookup turns the postcode into its locality and area.
 2. **Street.** The member picks the street from the postcode's streets,
