@@ -560,6 +560,90 @@ browser on this device, per workspace, member and app, and never adds a
 card: one the app no longer offers is ignored, and a newly offered one
 appears at the end. Syncing it across devices is on the roadmap.
 
+## Guided creates
+
+A plugin may declare guided creates (ADR 0046) at the top level of its
+manifest: a step-by-step journey that makes one of its objects and the
+records around it, all at the end. A guided create is declared, not coded:
+its steps are the platform's own kinds, and it grants nothing.
+
+```toml
+[[guided_creates]]
+name = "new_request"               # unique per plugin; its id is "<plugin id>:<name>"
+label = "New request"
+object = "request"                 # one of the plugin's own objects
+
+[[guided_creates.steps]]
+name = "customer"
+kind = "pick_or_create"
+title = "Who is the customer?"
+objects = ["platform.contacts:account", "platform.contacts:contact"]
+create_options = ["new_individual"]
+sets = { account = "@{customer.account}", reported_by = "@{customer.id}" }
+fallback_fields = ["client_name", "client_phone"]
+
+[[guided_creates.steps]]
+name = "property"
+kind = "place"
+title = "Where is the work?"
+object = "platform.contacts:property"
+address_field = "address"
+relationship = { object = "platform.contacts:property_contact", role_field = "roles", primary_field = "primary_contact" }
+sets = { property = "@{property.id}" }
+fallback_fields = ["address"]
+
+[[guided_creates.steps]]
+name = "work"
+kind = "fields"
+title = "What's needed?"
+fields = ["name", "description"]
+
+[[guided_creates.create_options]]
+name = "new_individual"
+label = "New individual"
+
+[[guided_creates.create_options.records]]
+name = "household"
+object = "platform.contacts:account"
+values = { type = "consumer" }
+
+[[guided_creates.create_options.records]]
+name = "person"
+object = "platform.contacts:contact"
+fields = ["first_name", "last_name", "mobile", "email"]
+values = { account = "@{household.id}" }
+```
+
+| Setting | Rule |
+| --- | --- |
+| `name` | A lowercase letter, then lowercase letters, digits or single underscores, up to 63; unique per plugin. Step, create option and record names follow the same rule, unique where they are declared. |
+| `label`, `title` | 1 to 80 characters. |
+| `object` | One of the plugin's own objects: the record the journey makes. |
+| `steps` | 1 to 8, in order, the review included. A `review` step, if declared, is last; one is added if not. |
+| `kind` | `pick_or_create`, `place`, `fields`, `optional_record` or `review`. Each kind takes only its own keys (below). |
+| `objects` | `pick_or_create` only: 1 to 4 objects it searches, the plugin's own or a dependency's or optional dependency's (`<plugin id>:<name>`). |
+| `create_options` | `pick_or_create` only: up to 4 of the guided create's create options, by name. Each create option is offered by exactly one step. |
+| `object`, `address_field`, `relationship` | `place`: the object it finds or makes, its address field, and optionally the relationship object made with it, with its `role_field` and the place's `primary_field`. `optional_record`: `object` only, another plugin's object. |
+| `fields` | `fields`: 1 to 12 fields of the record being made. `optional_record`: up to 12 fields of its object. |
+| `sets` | Fields of the record being made, each a lookup or related-to field set once across the journey, from `@{<step>.id}` or `@{<step>.<field>}` of this step or an earlier one that picks or makes a record (`pick_or_create`, `place` or `optional_record`). |
+| `fallback_fields` | Fields of the record being made that the step asks for instead when one of its objects is not in service in the workspace. |
+| `[[guided_creates.create_options]]` | A `name`, a `label` and 1 to 4 `records`, each with a `name`, an `object`, the `fields` the member is asked for (up to 12) and `values` set without asking: a literal of up to 255 characters, or `@{<record>.id}` for a record made earlier in the same option. |
+
+A plugin declares at most 8 guided creates, and one makes at most 10
+records in all, counting the record it makes, the largest create option of
+each step, a place and its relationship, and an optional record, so it
+always fits in one composite. Unknown keys and kinds are refused, and a
+broken rule refuses the manifest when it is read
+(`ManifestError::InvalidGuidedCreate`). The contract checks what it can
+from the text: the plugin's own objects and fields, that other objects are
+its dependencies', the shape of each step and the references. What a
+dependency's objects declare is checked when a workspace enables the
+plugin.
+
+Declaring a guided create changes nothing yet: serving guided creates in
+the UI contributions and the wizard that runs them follow in later slices
+of ADR 0046 (§10, issue #387).
+
 ## Enabling, upgrading and disabling
 
 | Plugin change | What happens to its objects in the workspace |
