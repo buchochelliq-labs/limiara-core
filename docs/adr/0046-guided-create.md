@@ -121,7 +121,7 @@ kinds or run code.
   one form; underneath, New individual makes an account and a contact
   (ADR 0045 §5).
 - **Steps set the main record's fields** through a `sets` map, from what
-  a step picked or made (`account = "@customer.account"`).
+  a step picked or made (`account = "@{customer.account}"`).
 - **A step can depend on an earlier one.** The property step lists the
   chosen account's properties first; the review describes what every step
   will do.
@@ -462,7 +462,7 @@ kind = "pick_or_create"
 title = "Who is the customer?"
 objects = ["platform.contacts:account", "platform.contacts:contact"]
 create_options = ["new_individual", "new_business"]
-sets = { account = "@customer.account", reported_by = "@customer.contact" }
+sets = { account = "@{customer.account}", reported_by = "@{customer.contact}" }
 fallback_fields = ["client_name", "client_phone"]
 
 [[guided_creates.steps]]
@@ -472,7 +472,7 @@ title = "Where is the work?"
 object = "platform.contacts:property"
 address_field = "address"
 relationship = { object = "platform.contacts:property_contact", role_field = "roles", primary_field = "primary_contact" }
-sets = { property = "@property.id" }
+sets = { property = "@{property.id}" }
 fallback_fields = ["address"]
 
 [[guided_creates.steps]]
