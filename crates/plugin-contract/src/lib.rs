@@ -1,12 +1,17 @@
 #![forbid(unsafe_code)]
 pub mod apps;
 pub mod cards;
+pub mod guided;
 pub mod objects;
 pub mod reports;
 pub mod ui;
 
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
 pub use cards::{CardCompareDecl, CardPresentation, CardRef, CardTargetDecl, DashboardCardDecl};
+pub use guided::{
+    CreateOptionDecl, CreateRecordDecl, GuidedCreateDecl, GuidedStepDecl, GuidedStepKind,
+    StepRelationshipDecl,
+};
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
@@ -338,6 +343,10 @@ pub struct Manifest {
     /// homes of apps, answered for each member by the kernel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dashboard_cards: Vec<DashboardCardDecl>,
+    /// Guided creates the plugin declares (ADR 0046): step-by-step
+    /// journeys that make one of its objects and the records around it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guided_creates: Vec<GuidedCreateDecl>,
     #[serde(default)]
     pub storage: StorageDecl,
     #[serde(default)]
@@ -396,6 +405,11 @@ pub enum ManifestError {
     InvalidApp { app: String, reason: &'static str },
     #[error("invalid dashboard card {card}: {reason}")]
     InvalidDashboardCard { card: String, reason: &'static str },
+    #[error("invalid guided create {guided_create}: {reason}")]
+    InvalidGuidedCreate {
+        guided_create: String,
+        reason: &'static str,
+    },
     #[error("invalid object field {object}/{field}: {reason}")]
     InvalidObjectField {
         object: String,
@@ -469,6 +483,18 @@ impl Manifest {
         })?;
         apps::validate_apps(&self.apps, &scope).map_err(|issue| ManifestError::InvalidApp {
             app: issue.app,
+            reason: issue.reason,
+        })?;
+        guided::validate_guided_creates(
+            &self.guided_creates,
+            &guided::GuidedScope {
+                plugin_id: &self.id,
+                objects: &self.objects,
+                dependencies: scope.dependencies.clone(),
+            },
+        )
+        .map_err(|issue| ManifestError::InvalidGuidedCreate {
+            guided_create: issue.guided_create,
             reason: issue.reason,
         })?;
         self.validate_field_zones()?;
@@ -2206,6 +2232,311 @@ items = [
             .expect("json")
             .get("apps")
             .is_none());
+    }
+
+    #[test]
+    fn guided_creates_are_validated_when_the_manifest_is_read() {
+        const JOB: &str = r#"
+[dependencies."example.crm"]
+version = ">=0.1.0"
+
+[[objects]]
+name = "job"
+label = "Job"
+plural_label = "Jobs"
+key_prefix = "job"
+
+[[objects.fields]]
+name = "client_name"
+label = "Client name"
+field_type = "text"
+
+[[objects.fields]]
+name = "client_phone"
+label = "Client phone"
+field_type = "phone"
+
+[[objects.fields]]
+name = "address"
+label = "Address"
+field_type = "address"
+
+[[objects.fields]]
+name = "description"
+label = "Description"
+field_type = "long_text"
+
+[[objects.fields]]
+name = "account"
+label = "Account"
+field_type = "lookup"
+reference_object = "example.crm:account"
+
+[[objects.fields]]
+name = "reported_by"
+label = "Reported by"
+field_type = "lookup"
+reference_object = "example.crm:contact"
+
+[[objects.fields]]
+name = "site"
+label = "Site"
+field_type = "lookup"
+reference_object = "example.crm:site"
+"#;
+        const GUIDED: &str = r#"
+[[guided_creates]]
+name = "new_job"
+label = "New job"
+object = "job"
+
+[[guided_creates.steps]]
+name = "customer"
+kind = "pick_or_create"
+title = "Who is the customer?"
+objects = ["example.crm:account", "example.crm:contact"]
+create_options = ["new_individual"]
+sets = { account = "@{customer.account}", reported_by = "@{customer.id}" }
+fallback_fields = ["client_name", "client_phone"]
+
+[[guided_creates.steps]]
+name = "where"
+kind = "place"
+title = "Where is the work?"
+object = "example.crm:site"
+address_field = "address"
+relationship = { object = "example.crm:site_contact", role_field = "roles", primary_field = "primary_contact" }
+sets = { site = "@{where.id}" }
+fallback_fields = ["address"]
+
+[[guided_creates.steps]]
+name = "work"
+kind = "fields"
+title = "What's needed?"
+fields = ["name", "description"]
+
+[[guided_creates.steps]]
+name = "check"
+kind = "review"
+title = "Check and create"
+
+[[guided_creates.create_options]]
+name = "new_individual"
+label = "New individual"
+
+[[guided_creates.create_options.records]]
+name = "household"
+object = "example.crm:account"
+values = { type = "consumer" }
+
+[[guided_creates.create_options.records]]
+name = "person"
+object = "example.crm:contact"
+fields = ["first_name", "last_name", "mobile"]
+values = { account = "@{household.id}" }
+"#;
+        let manifest = |guided: &str| objects_manifest("example.work", &format!("{JOB}{guided}"));
+        let parsed = manifest(GUIDED).expect("a valid guided create");
+        let declared = &parsed.guided_creates[0];
+        assert_eq!(declared.steps.len(), 4);
+        assert_eq!(declared.steps[1].kind, crate::GuidedStepKind::Place);
+        assert_eq!(declared.create_options[0].records.len(), 2);
+        let stored = serde_json::to_value(&parsed).expect("json");
+        assert_eq!(
+            stored["guided_creates"][0]["steps"][0]["kind"],
+            "pick_or_create"
+        );
+        let none = manifest("").expect("no guided creates");
+        assert!(serde_json::to_value(&none)
+            .expect("json")
+            .get("guided_creates")
+            .is_none());
+
+        let refused = |guided: &str| match manifest(guided) {
+            Err(ManifestError::InvalidGuidedCreate { reason, .. }) => reason,
+            other => panic!("expected a guided create error, got {other:?}"),
+        };
+        let swap = |from: &str, to: &str| {
+            assert!(GUIDED.contains(from), "{from}");
+            GUIDED.replacen(from, to, 1)
+        };
+        // Names, labels and the object made.
+        assert!(refused(&swap("name = \"new_job\"", "name = \"New job\"")).contains("name"));
+        assert!(refused(&swap("label = \"New job\"", "label = \" \"")).contains("label"));
+        assert!(refused(&swap(
+            "object = \"job\"",
+            "object = \"example.crm:account\""
+        ))
+        .contains("own objects"));
+        assert!(
+            refused(&swap("object = \"job\"", "object = \"ticket\"")).contains("does not declare")
+        );
+        assert!(refused(&swap("name = \"work\"", "name = \"customer\"")).contains("duplicate"));
+        // Objects outside the plugin and its dependencies are refused.
+        assert!(refused(&swap(
+            "\"example.crm:contact\"]",
+            "\"example.other:contact\"]"
+        ))
+        .contains("dependencies"));
+        // Each kind takes only its own keys.
+        assert!(refused(&swap(
+            "fields = [\"name\", \"description\"]",
+            "fields = [\"name\"]\nobjects = [\"job\"]"
+        ))
+        .contains("kind does not take"));
+        assert!(
+            refused(&swap("fields = [\"name\", \"description\"]", "fields = []"))
+                .contains("1 to 12")
+        );
+        assert!(
+            refused(&swap("\"name\", \"description\"]", "\"name\", \"due\"]"))
+                .contains("does not declare")
+        );
+        assert!(
+            refused(&swap("\"name\", \"description\"]", "\"name\", \"name\"]")).contains("twice")
+        );
+        assert!(refused(&swap("address_field = \"address\"\n", "")).contains("address field"));
+        // The review is last.
+        let early_review = GUIDED.replacen(
+            "name = \"work\"\nkind = \"fields\"\ntitle = \"What's needed?\"\nfields = [\"name\", \"description\"]",
+            "name = \"work\"\nkind = \"review\"\ntitle = \"What's needed?\"",
+            1,
+        );
+        assert!(refused(&early_review).contains("last"));
+        // Sets name lookup fields of the record being made, from this step
+        // or an earlier one, written as references.
+        assert!(refused(&swap(
+            "site = \"@{where.id}\"",
+            "description = \"@{where.id}\""
+        ))
+        .contains("lookup"));
+        assert!(
+            refused(&swap("site = \"@{where.id}\"", "site = \"@{work.id}\"")).contains("earlier")
+        );
+        // Sets come from steps that pick or make a record, never from a
+        // fields or review step.
+        let from_fields = GUIDED
+            .replacen("sets = { site = \"@{where.id}\" }\n", "", 1)
+            .replacen(
+                "kind = \"review\"\ntitle = \"Check and create\"",
+                "kind = \"pick_or_create\"\ntitle = \"Check and create\"\nobjects = [\"example.crm:site\"]\nsets = { site = \"@{work.id}\" }",
+                1,
+            );
+        assert!(refused(&from_fields).contains("picks or makes"));
+        // A reference to a field of the plugin's own object must name one it
+        // declares; a dependency's fields are checked when it is enabled.
+        let own_customer = swap(
+            "objects = [\"example.crm:account\", \"example.crm:contact\"]",
+            "objects = [\"job\"]",
+        );
+        manifest(&own_customer).expect("job declares account");
+        assert!(refused(&own_customer.replacen(
+            "account = \"@{customer.account}\"",
+            "account = \"@{customer.nonexistent}\"",
+            1
+        ))
+        .contains("does not declare"));
+        manifest(&swap(
+            "account = \"@{customer.account}\"",
+            "account = \"@{customer.unknown_here}\"",
+        ))
+        .expect("a dependency's field is checked when the plugin is enabled");
+        assert!(
+            refused(&swap("site = \"@{where.id}\"", "site = \"@where.id\"")).contains("written")
+        );
+        assert!(
+            refused(&swap("site = \"@{where.id}\"", "account = \"@{where.id}\""))
+                .contains("same field")
+        );
+        assert!(refused(&swap(
+            "fallback_fields = [\"address\"]",
+            "fallback_fields = [\"postcode\"]"
+        ))
+        .contains("does not declare"));
+        // Create options are declared, offered once, and refer back only.
+        assert!(refused(&swap(
+            "create_options = [\"new_individual\"]",
+            "create_options = [\"new_business\"]"
+        ))
+        .contains("does not declare"));
+        assert!(
+            refused(&swap("create_options = [\"new_individual\"]\n", ""))
+                .contains("offered by a step")
+        );
+        assert!(refused(&swap(
+            "account = \"@{household.id}\"",
+            "account = \"@{person.id}\""
+        ))
+        .contains("earlier in the option"));
+        assert!(refused(&swap(
+            "values = { type = \"consumer\" }",
+            &format!("values = {{ type = \"{}\" }}", "c".repeat(256))
+        ))
+        .contains("255"));
+        // Limits: steps and records.
+        let many_steps: String = (0..8)
+            .map(|index| {
+                format!(
+                    "\n[[guided_creates.steps]]\nname = \"more_{index}\"\nkind = \"fields\"\ntitle = \"More\"\nfields = [\"description\"]\n"
+                )
+            })
+            .collect();
+        let crowded = GUIDED.replacen(
+            "\n[[guided_creates.steps]]\nname = \"check\"",
+            &format!("{many_steps}\n[[guided_creates.steps]]\nname = \"check\""),
+            1,
+        );
+        assert!(refused(&crowded).contains("1 to 8 steps"));
+        let big_option: String = (0..4)
+            .map(|index| {
+                format!(
+                    "\n[[guided_creates.create_options.records]]\nname = \"extra_{index}\"\nobject = \"example.crm:note\"\n"
+                )
+            })
+            .collect();
+        assert!(refused(&format!("{GUIDED}{big_option}")).contains("1 to 4 records"));
+        let heavy_steps: String = (0..2)
+            .map(|index| {
+                format!(
+                    "\n[[guided_creates.steps]]\nname = \"extra_{index}\"\nkind = \"pick_or_create\"\ntitle = \"Extra\"\nobjects = [\"example.crm:note\"]\ncreate_options = [\"notes_{index}\"]\n"
+                )
+            })
+            .collect();
+        let heavy_options: String = (0..2)
+            .map(|index| {
+                let records: String = (0..4)
+                    .map(|record| {
+                        format!(
+                            "\n[[guided_creates.create_options.records]]\nname = \"note_{record}\"\nobject = \"example.crm:note\"\n"
+                        )
+                    })
+                    .collect();
+                format!(
+                    "\n[[guided_creates.create_options]]\nname = \"notes_{index}\"\nlabel = \"Notes\"\n{records}"
+                )
+            })
+            .collect();
+        let heavy = format!(
+            "{}{heavy_options}",
+            GUIDED.replacen(
+                "\n[[guided_creates.steps]]\nname = \"check\"",
+                &format!("{heavy_steps}\n[[guided_creates.steps]]\nname = \"check\""),
+                1,
+            )
+        );
+        assert!(refused(&heavy).contains("at most 10 records"));
+        // Unknown keys and kinds are refused when the manifest is read.
+        assert!(matches!(
+            manifest(&swap("kind = \"fields\"", "kind = \"script\"")),
+            Err(ManifestError::Parse(_))
+        ));
+        assert!(matches!(
+            manifest(&swap(
+                "title = \"What's needed?\"",
+                "title = \"What's needed?\"\nrun = \"x\""
+            )),
+            Err(ManifestError::Parse(_))
+        ));
     }
 
     #[test]
