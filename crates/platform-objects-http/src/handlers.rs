@@ -273,6 +273,37 @@ pub async fn app_contributions<H: ObjectsHost>(
     }
 }
 
+/// The guided creates the workspace's plugins declare (ADR 0046 §8),
+/// resolved for the caller by the engine: only for objects they may
+/// create, with only the steps they may use. When the engine is
+/// unavailable none are offered, and New opens the full form, which grants
+/// nothing either.
+pub async fn guided_create_contributions<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    plugins: &[&plugin_contract::Manifest],
+) -> Vec<Value> {
+    if plugins
+        .iter()
+        .all(|manifest| manifest.guided_creates.is_empty())
+    {
+        return Vec::new();
+    }
+    let Ok(service) = service(state, caller).await else {
+        return Vec::new();
+    };
+    match service.resolve_guided_creates(plugins).await {
+        Ok(guided) => guided
+            .iter()
+            .filter_map(|guided| serde_json::to_value(guided).ok())
+            .collect(),
+        Err(_) => {
+            tracing::warn!("guided creates unavailable");
+            Vec::new()
+        }
+    }
+}
+
 /// `GET .../dashboard-cards/{card_id}`: one dashboard card the
 /// workspace's plugins declare (ADR 0041 §5), answered by the engine as
 /// the caller. `plugins` are the manifests of the plugins the workspace

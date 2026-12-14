@@ -688,14 +688,28 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
         host.0.mode == Mode::Replica,
     )
     .await;
+    // Their guided creates (ADR 0046 §8), resolved for the member as on the
+    // server.
+    let guided_creates =
+        platform_objects_http::guided_create_contributions(&host, host.caller(), &manifests).await;
     let revision = format!(
         "device.{:016x}",
-        stable_hash(&json!([navigation, permissions, apps, host.0.mode.as_str()]).to_string())
+        stable_hash(
+            &json!([
+                navigation,
+                permissions,
+                apps,
+                guided_creates,
+                host.0.mode.as_str()
+            ])
+            .to_string()
+        )
     );
     let mut contributions = json!({
         "navigation": navigation,
         "permissions": permissions,
         "apps": apps,
+        "guided_creates": guided_creates,
         "revision": revision,
         "mode": host.0.mode.as_str(),
     });

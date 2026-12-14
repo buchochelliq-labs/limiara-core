@@ -379,6 +379,21 @@ async fn postgres_store_resolves_apps_for_each_member() {
     conformance::apps::run(store, tenant).await;
 }
 
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_resolves_guided_creates_for_each_member() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Guided conformance')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::guided_creates::run(store, tenant).await;
+}
+
 #[test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 fn postgres_store_answers_dashboard_cards_for_each_member() {

@@ -36,6 +36,7 @@ pub mod events;
 pub mod field_security;
 pub mod formula;
 pub mod formula_fields;
+pub mod guided_creates;
 pub mod import;
 pub mod model;
 pub mod naming;
@@ -77,6 +78,10 @@ pub use drafts::{
     DRAFT_EXPIRY_DAYS_MIN,
 };
 pub use field_security::{FieldAccess, FieldSecurity, FIELD_NOT_WRITABLE};
+pub use guided_creates::{
+    PluginGuidedCreateIssue, ResolvedCreateOption, ResolvedCreateRecord, ResolvedGuidedCreate,
+    ResolvedGuidedStep, ResolvedRelationship, ResolvedSet,
+};
 pub use model::*;
 pub use plugin_objects::{AllowlistJoined, ObjectsWoken, PluginObjectsInstalled};
 pub use push::{PushAnswer, PushBatch, PushOperation, PushReport};
