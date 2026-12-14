@@ -28,6 +28,7 @@ pub mod field_service;
 pub mod field_types;
 pub mod formulas;
 pub mod governance;
+pub mod guided_creates;
 pub mod import;
 pub mod jobs;
 pub mod lease;

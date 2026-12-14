@@ -20,8 +20,8 @@ use tower_http::request_id::RequestId;
 use uuid::Uuid;
 
 pub use handlers::{
-    add_app_card, app_contributions, dashboard_card, draft_expiry_days, remove_app_card,
-    ui_contributions, AddAppCard,
+    add_app_card, app_contributions, dashboard_card, draft_expiry_days,
+    guided_create_contributions, remove_app_card, ui_contributions, AddAppCard,
 };
 
 /// The verified member a request runs as, which the host inserts as a request
