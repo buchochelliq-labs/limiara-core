@@ -321,6 +321,15 @@ So, with no server:
   - there are no bulk or background lookups, and results are never
     shared between workspaces or members beyond the record the member
     saved.
+  Blocks enforce it rather than trust alone:
+  - lookups start only from a member typing or tapping in a `place`
+    step's address field, on screen; no API, automation, import or
+    assistant request can run one;
+  - suggestions are requested after a pause in typing, at most a few a
+    second, and a member's lookups per day are capped (proposed: 500),
+    after which the step falls back to typing the address;
+  - suggestions live only in the open step's memory and are dropped
+    when it closes; only the one the member saves is written.
   This is a judgement made in review without legal advice (2026-12-14);
   a lawyer may revisit it, and the rules above keep that cheap.
 - **Google `place_id`** may be kept with an address to refresh it, where
