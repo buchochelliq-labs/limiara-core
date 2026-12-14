@@ -43,6 +43,9 @@ Decided in review (2026-12-13):
 
 Decided in review (2026-12-14):
 
+- **Lookups are blocked from bulk use**: started only by a member in the
+  address step, paced, capped at 500 a member a day, and suggestions are
+  never written (§4.4).
 - **An address the member accepts from a lookup is the workspace's own
   record**, with no legal review before slice 3; the provider's
   coordinates and unpicked suggestions are never kept (§4.4).
@@ -326,7 +329,7 @@ So, with no server:
     step's address field, on screen; no API, automation, import or
     assistant request can run one;
   - suggestions are requested after a pause in typing, at most a few a
-    second, and a member's lookups per day are capped (proposed: 500),
+    second, and a member's lookups per day are capped at 500,
     after which the step falls back to typing the address;
   - suggestions live only in the open step's memory and are dropped
     when it closes; only the one the member saves is written.
