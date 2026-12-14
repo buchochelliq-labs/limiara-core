@@ -261,7 +261,11 @@ capability that plugins can declare or be granted.
   code change nor a new app release. Starting values: a cap of 500
   lookups a member a day (ceiling 2,000), a pause of 300 ms, and at most
   3 lookups a second. A value outside the ceiling is refused, and a
-  missing or unreadable one falls back to the default.
+  missing or unreadable one falls back to the default. While there is no
+  server, the device app carries the platform defaults in its own
+  configuration and the workspace's settings live on the device, so an
+  administrator's change applies at once; changing a default or a
+  ceiling is a configuration change in the next app build, not code.
 - **It is a purpose and the provider a processor** under ADR 0038:
   "Find addresses", with Apple, Google or the configured map provider
   named as processor. The settings page says what is sent and to whom.
