@@ -247,6 +247,11 @@ key_prefix = "gno"
 name = "body"
 label = "Body"
 field_type = "long_text"
+
+[[objects.fields]]
+name = "customer"
+label = "Customer"
+field_type = "text"
 "#,
     )
     .expect("the notes manifest parses")
@@ -269,11 +274,16 @@ fn names(guided: &ResolvedGuidedCreate) -> Vec<&str> {
     guided.steps.iter().map(|step| step.name.as_str()).collect()
 }
 
-fn set(field: &str, step: &str, from_field: Option<&str>) -> ResolvedSet {
+/// A set from `step`, reading `from_fields` (object, field) of what it
+/// picked; none for the picked record's own id.
+fn set(field: &str, step: &str, from_fields: &[(&str, &str)]) -> ResolvedSet {
     ResolvedSet {
         field: field.to_owned(),
         step: step.to_owned(),
-        from_field: from_field.map(str::to_owned),
+        from_fields: from_fields
+            .iter()
+            .map(|(object, field)| ((*object).to_owned(), (*field).to_owned()))
+            .collect(),
     }
 }
 
@@ -396,8 +406,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(
         who.sets,
         [
-            set(&f("customer"), "who", Some(&f("customer"))),
-            set(&f("reported_by"), "who", None),
+            set(&f("customer"), "who", &[(PERSON, &f("customer"))]),
+            set(&f("reported_by"), "who", &[]),
         ]
     );
     // Not in service: its fallback fields, asked as a fields step.
@@ -421,7 +431,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         relationship.primary_field.as_deref(),
         Some(f("primary_contact").as_str())
     );
-    assert_eq!(place.sets, [set(&f("site"), "where", None)]);
+    assert_eq!(place.sets, [set(&f("site"), "where", &[])]);
     assert_eq!(
         step(&full, "work").expect("work").fields,
         ["name".to_owned(), f("description"), f("priority")]
@@ -429,7 +439,29 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let follow_up = step(&full, "follow_up").expect("follow up");
     assert_eq!(follow_up.object.as_deref(), Some(NOTE));
     assert_eq!(follow_up.fields, ["example.notes:body"]);
+    // A step searching two plugins' objects reads each one's own field.
+    let mut mixed = manifest.clone();
+    mixed.guided_creates[0].steps[0]
+        .objects
+        .push(NOTE.to_owned());
+    let mixed_plugins: [&Manifest; 1] = [&mixed];
+    let resolved = one(&admin, &mixed_plugins).await;
+    assert_eq!(
+        step(&resolved, "who").expect("who").sets[0],
+        set(
+            &f("customer"),
+            "who",
+            &[(NOTE, "example.notes:customer"), (PERSON, &f("customer"))]
+        )
+    );
     let serialised = serde_json::to_value(&full).expect("json");
+    assert_eq!(
+        serialised["steps"][0]["sets"][0]["from_fields"][PERSON],
+        f("customer")
+    );
+    assert!(serialised["steps"][0]["sets"][1]
+        .get("from_fields")
+        .is_none());
     assert_eq!(serialised["steps"][1]["fallback"], true);
     assert!(serialised["steps"][0].get("fallback").is_none());
 

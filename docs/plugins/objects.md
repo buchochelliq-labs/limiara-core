@@ -663,9 +663,12 @@ by hand:
   record it makes and set every value it sets. **A place's relationship** is
   offered only when the member may create it; the member may make a new
   place only when they may create it with its address (`can_create`).
-- **`sets`** are served as `{ field, step, from_field }`, kept only when the
-  member may edit the field and is shown the step it names, and, for a field
-  of what that step picked, may read that field on one of its objects.
+- **`sets`** are served as `{ field, step, from_fields }`, kept only when the
+  member may edit the field and is shown the step it names. For a field of
+  what that step picked, `from_fields` gives that field's API name for each
+  of the step's objects on which the member may read it, since objects of
+  different plugins name it differently; the set is dropped when there is
+  none. `from_fields` is empty for the picked record's own id.
 - **A guided create with nothing left but its review** is not offered.
 
 The review is served as declared; the shell adds one when the plugin does

@@ -121,10 +121,11 @@ pub struct ResolvedSet {
     pub field: String,
     /// The step whose record it comes from.
     pub step: String,
-    /// The field of that record whose value is used, by API name; absent
-    /// for the record's own id.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from_field: Option<String>,
+    /// The field whose value is used, by API name, for each object the
+    /// step's record may be of (by API name), where the member may read it.
+    /// Empty for the record's own id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub from_fields: BTreeMap<String, String>,
 }
 
 /// A create option the member may use.
@@ -316,25 +317,28 @@ impl Resolver<'_> {
             let Some(objects) = offered.get(reference.source) else {
                 continue;
             };
-            let from_field = if reference.part == "id" {
-                None
-            } else {
-                // The field of the first object the member may read it on.
-                let Some(found) = objects.iter().find_map(|object| {
+            let mut from_fields = BTreeMap::new();
+            if reference.part != "id" {
+                // Each object's own field: objects of different plugins
+                // name the same field differently.
+                for object in objects {
                     let api = field_api(object, reference.part);
-                    self.catalog
+                    if self
+                        .catalog
                         .get(object)
                         .is_some_and(|usable| usable.reads(&api))
-                        .then_some(api)
-                }) else {
+                    {
+                        from_fields.insert(object.clone(), api);
+                    }
+                }
+                if from_fields.is_empty() {
                     continue;
-                };
-                Some(found)
-            };
+                }
+            }
             sets.push(ResolvedSet {
                 field,
                 step: reference.source.to_owned(),
-                from_field,
+                from_fields,
             });
         }
         sets
