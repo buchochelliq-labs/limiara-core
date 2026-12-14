@@ -43,6 +43,9 @@ Decided in review (2026-12-13):
 
 Decided in review (2026-12-14):
 
+- **Addresses are found postcode first**: postcode, then street, then
+  house number, so each address needs as few lookups as possible;
+  searching the whole address is the fallback (§4).
 - **Lookups are blocked from bulk use**: started only by a member in the
   address step, paced, capped at 1,000 a member a day to start, and
   suggestions are never written (§4.4). The cap, pause and rate are
@@ -172,9 +175,26 @@ customer that we've got it** (the phone's Messages app, as ADR 0041 §9).
 
 ### 4. Filling in from the address
 
-The `place` step fills in everything it can from one address lookup. The
-member types the start of a street or postcode, or uses where they are
-now, and picks one result.
+The `place` step fills in everything it can from as few lookups as
+possible. It narrows down first and searches last:
+
+1. **Postcode.** The member types the postcode, checked by its
+   country's format as they type (Portugal: the código postal,
+   `NNNN-NNN`). Where national data is on the device (§4.5) it fills the
+   locality and lists the postcode's streets with no lookup at all;
+   otherwise one lookup turns the postcode into its locality and area.
+2. **Street.** The member picks the street from the postcode's streets,
+   or, without national data, types it and gets suggestions limited to
+   the postcode's area. In Portugal a postcode usually covers one street
+   or a stretch of one, so this is often a single choice.
+3. **House number**, then floor or flat. The member types or picks the
+   number, and one lookup confirms the whole address and places the pin.
+
+So a typical address takes one to three lookups, not one per keystroke
+across the whole country. **Search the whole address** stays available
+for a member who does not know the postcode, with the same pacing and
+cap (§4.4), and **Use where I am now** uses the phone's position (one
+lookup).
 
 **What is filled in from the result:**
 
@@ -366,7 +386,9 @@ it per country, starting with Portugal:
   `NNNN-NNN`) as the member types, with or without lookup turned on.
 - **A known postcode fills in its locality and region**, and for
   Portugal the street names of that postcode, offline from data the
-  device carries for the workspace's countries.
+  device carries for the workspace's countries. This is the first step
+  of the address (§4), so in Portugal most addresses need a lookup only
+  to confirm the house number.
 - **The data's licence must allow the use**: CTT's postcode database is
   licensed, and open alternatives exist with their own terms. The source
   is chosen by the operator, recorded with its licence, and updated with
