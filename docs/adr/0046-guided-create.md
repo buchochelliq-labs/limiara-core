@@ -44,7 +44,7 @@ Decided in review (2026-12-13):
 Decided in review (2026-12-14):
 
 - **Lookups are blocked from bulk use**: started only by a member in the
-  address step, paced, capped at 500 a member a day to start, and
+  address step, paced, capped at 1,000 a member a day to start, and
   suggestions are never written (§4.4). The cap, pause and rate are
   configuration with workspace overrides up to a ceiling, never
   constants in code (§4.3).
@@ -258,7 +258,7 @@ capability that plugins can declare or be granted.
   lookup settings may lower them, or raise them up to the ceiling,
   audited like the rest. The values reach devices with the workspace's
   settings, as other workspace settings do, so a change needs neither a
-  code change nor a new app release. Starting values: a cap of 500
+  code change nor a new app release. Starting values: a cap of 1,000
   lookups a member a day (ceiling 2,000), a pause of 300 ms, and at most
   3 lookups a second. A value outside the ceiling is refused, and a
   missing or unreadable one falls back to the default. While there is no
@@ -346,7 +346,7 @@ So, with no server:
     step's address field, on screen; no API, automation, import or
     assistant request can run one;
   - suggestions are requested after a pause in typing, at most a few a
-    second, and a member's lookups per day are capped (500 to start),
+    second, and a member's lookups per day are capped (1,000 to start),
     after which the step falls back to typing the address;
   - the cap, the pause and the rate are settings, not code (§4.3);
   - suggestions live only in the open step's memory and are dropped
