@@ -44,8 +44,10 @@ Decided in review (2026-12-13):
 Decided in review (2026-12-14):
 
 - **Lookups are blocked from bulk use**: started only by a member in the
-  address step, paced, capped at 500 a member a day, and suggestions are
-  never written (§4.4).
+  address step, paced, capped at 500 a member a day to start, and
+  suggestions are never written (§4.4). The cap, pause and rate are
+  configuration with workspace overrides up to a ceiling, never
+  constants in code (§4.3).
 - **An address the member accepts from a lookup is the workspace's own
   record**, with no legal review before slice 3; the provider's
   coordinates and unpicked suggestions are never kept (§4.4).
@@ -249,6 +251,17 @@ capability that plugins can declare or be granted.
 - **Off until an administrator turns it on**, per workspace and per
   platform (iPhone, Android, web), with `maps.settings.manage`
   (ADR 0041 §12). Each change is audited.
+- **Its limits are settings, not code.** The daily cap per member, the
+  pause before a lookup and the rate of lookups (§4.4) have platform
+  defaults and ceilings in the platform configuration (`config/`,
+  `address_lookup.*`), read at start-up, and each workspace's address
+  lookup settings may lower them, or raise them up to the ceiling,
+  audited like the rest. The values reach devices with the workspace's
+  settings, as other workspace settings do, so a change needs neither a
+  code change nor a new app release. Starting values: a cap of 500
+  lookups a member a day (ceiling 2,000), a pause of 300 ms, and at most
+  3 lookups a second. A value outside the ceiling is refused, and a
+  missing or unreadable one falls back to the default.
 - **It is a purpose and the provider a processor** under ADR 0038:
   "Find addresses", with Apple, Google or the configured map provider
   named as processor. The settings page says what is sent and to whom.
@@ -329,8 +342,9 @@ So, with no server:
     step's address field, on screen; no API, automation, import or
     assistant request can run one;
   - suggestions are requested after a pause in typing, at most a few a
-    second, and a member's lookups per day are capped at 500,
+    second, and a member's lookups per day are capped (500 to start),
     after which the step falls back to typing the address;
+  - the cap, the pause and the rate are settings, not code (§4.3);
   - suggestions live only in the open step's memory and are dropped
     when it closes; only the one the member saves is written.
   This is a judgement made in review without legal advice (2026-12-14);
