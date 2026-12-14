@@ -385,7 +385,7 @@ fn validate_one(declared: &GuidedCreateDecl, scope: &GuidedScope<'_>) -> Result<
         if !valid_object_name(&step.name) {
             return Err("a step's name must be a valid name");
         }
-        if steps.insert(step.name.as_str(), step.kind).is_some() {
+        if steps.insert(step.name.as_str(), step).is_some() {
             return Err("duplicate step name");
         }
         check_label(&step.title, "a step's title must have 1 to 80 characters")?;
@@ -422,12 +422,14 @@ fn validate_one(declared: &GuidedCreateDecl, scope: &GuidedScope<'_>) -> Result<
             let Some(reference) = parse_reference(value) else {
                 return Err("a step's sets are written @{step.id} or @{step.field}");
             };
-            match steps.get(reference.source) {
-                None => return Err("a step's sets name this step or an earlier one"),
-                Some(GuidedStepKind::Fields | GuidedStepKind::Review) => {
-                    return Err("a step's sets name a step that picks or makes a record");
-                }
-                Some(_) => {}
+            let Some(source) = steps.get(reference.source) else {
+                return Err("a step's sets name this step or an earlier one");
+            };
+            if matches!(source.kind, GuidedStepKind::Fields | GuidedStepKind::Review) {
+                return Err("a step's sets name a step that picks or makes a record");
+            }
+            if reference.part != "id" {
+                check_reference_field(source, reference.part, scope)?;
             }
         }
     }
@@ -445,6 +447,28 @@ fn validate_one(declared: &GuidedCreateDecl, scope: &GuidedScope<'_>) -> Result<
         return Err("a guided create makes at most 10 records");
     }
     Ok(())
+}
+
+/// Checks that a reference's field is declared by what its step picks or
+/// makes. A step over the plugin's own objects is checked here; one that
+/// may pick a dependency's object is checked when the plugin is enabled.
+fn check_reference_field(
+    source: &GuidedStepDecl,
+    field: &str,
+    scope: &GuidedScope<'_>,
+) -> Result<(), &'static str> {
+    let mut declared = false;
+    for object in source.objects.iter().chain(source.object.iter()) {
+        match resolve(object, scope)? {
+            Named::Dependency => return Ok(()),
+            Named::Own(own) => declared |= has_field(own, field),
+        }
+    }
+    if declared {
+        Ok(())
+    } else {
+        Err("a step's sets name a field its step's object does not declare")
+    }
 }
 
 /// Checks a step's shape for its kind, returning how many records the

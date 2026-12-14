@@ -2423,6 +2423,24 @@ values = { account = "@{household.id}" }
                 1,
             );
         assert!(refused(&from_fields).contains("picks or makes"));
+        // A reference to a field of the plugin's own object must name one it
+        // declares; a dependency's fields are checked when it is enabled.
+        let own_customer = swap(
+            "objects = [\"example.crm:account\", \"example.crm:contact\"]",
+            "objects = [\"job\"]",
+        );
+        manifest(&own_customer).expect("job declares account");
+        assert!(refused(&own_customer.replacen(
+            "account = \"@{customer.account}\"",
+            "account = \"@{customer.nonexistent}\"",
+            1
+        ))
+        .contains("does not declare"));
+        manifest(&swap(
+            "account = \"@{customer.account}\"",
+            "account = \"@{customer.unknown_here}\"",
+        ))
+        .expect("a dependency's field is checked when the plugin is enabled");
         assert!(
             refused(&swap("site = \"@{where.id}\"", "site = \"@where.id\"")).contains("written")
         );

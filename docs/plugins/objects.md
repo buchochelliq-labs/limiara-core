@@ -625,7 +625,7 @@ values = { account = "@{household.id}" }
 | `create_options` | `pick_or_create` only: up to 4 of the guided create's create options, by name. Each create option is offered by exactly one step. |
 | `object`, `address_field`, `relationship` | `place`: the object it finds or makes, its address field, and optionally the relationship object made with it, with its `role_field` and the place's `primary_field`. `optional_record`: `object` only, another plugin's object. |
 | `fields` | `fields`: 1 to 12 fields of the record being made. `optional_record`: up to 12 fields of its object. |
-| `sets` | Fields of the record being made, each a lookup or related-to field set once across the journey, from `@{<step>.id}` or `@{<step>.<field>}` of this step or an earlier one that picks or makes a record (`pick_or_create`, `place` or `optional_record`). |
+| `sets` | Fields of the record being made, each a lookup or related-to field set once across the journey, from `@{<step>.id}` or `@{<step>.<field>}` of this step or an earlier one that picks or makes a record (`pick_or_create`, `place` or `optional_record`). A `<field>` must be declared by the step's object when that is one of the plugin's own; a dependency's is checked when the plugin is enabled. |
 | `fallback_fields` | Fields of the record being made that the step asks for instead when one of its objects is not in service in the workspace. |
 | `[[guided_creates.create_options]]` | A `name`, a `label` and 1 to 4 `records`, each with a `name`, an `object`, the `fields` the member is asked for (up to 12) and `values` set without asking: a literal of up to 255 characters, or `@{<record>.id}` for a record made earlier in the same option. |
 
