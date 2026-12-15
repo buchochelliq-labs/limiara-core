@@ -36,7 +36,16 @@ describe('workspace activation navigation', () => {
       ],
       drafts: null,
       apps: [],
+      guidedCreates: [],
     });
+  });
+
+  it('reads guided creates as inert data (ADR 0046 §8)', async () => {
+    const guided = {id: 'example.service:new_request', plugin: 'example.service', label: 'New request', object: 'example.service:request', steps: [{name: 'work', kind: 'fields', title: 'What is needed?', fields: ['name']}]};
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ok: true, status: 200, json: async () => ({revision: 'r', permissions: [], navigation: [], guided_creates: [guided, {...guided, id: 'example.service:evil', steps: [{name: 'x', kind: 'run_code', title: 'Run'}]}]})}));
+    const activation = await loadWorkspaceNavigation('workspace-a');
+    expect(activation.guidedCreates.map(entry => entry.id)).toEqual(['example.service:new_request']);
+    expect(activation.guidedCreates[0]?.steps.map(step => step.kind)).toEqual(['fields', 'review']);
   });
 
   it('reads apps as inert data and drops malformed ones (ADR 0041 §6)', async () => {

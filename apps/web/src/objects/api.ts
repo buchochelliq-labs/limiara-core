@@ -5,6 +5,7 @@ import {formatLocale} from '../i18n/format';
 // rendered as text.
 
 import {addressText} from './address';
+import type {CompositeCreate} from './guided';
 
 export type FieldType =
   | 'text' | 'long_text' | 'email' | 'phone' | 'url' | 'number' | 'currency' | 'percent'
@@ -478,6 +479,12 @@ export type ObjectsClient = {
   members(signal?: AbortSignal): Promise<{members: Member[]; canManage: boolean}>;
   roles(signal?: AbortSignal): Promise<Role[]>;
   setManager(userId: string, managerId: string | null): Promise<void>;
+  /**
+   * Creates several records in one request, all or none (ADR 0023): a
+   * later value `"@{reference.id}"` names an earlier operation's record.
+   * One result per operation, in order.
+   */
+  composite(operations: readonly CompositeCreate[]): Promise<CompositeResult[]>;
 };
 
 type ApiField = {api_name: string; label: string; description: string | null; field_type: FieldType; origin: ObjectField['origin']; required: boolean; unique: boolean; indexed: boolean; track_history?: boolean; options?: PicklistOption[]; reference_object: string | null; reference_objects?: string[] | null; delete_behaviour: ObjectField['deleteBehaviour']; lookup_filter?: string | null; formula?: string | null; formula_type?: FieldType | null; rollup?: FieldRollup | null; read_permission?: string | null; write_permission?: string | null; access?: {read?: unknown; edit?: unknown}; version: number};
@@ -587,15 +594,36 @@ function isRights(value: unknown): value is RecordRights {
 }
 
 async function failure(response: Response): Promise<ObjectsApiError> {
-  let body: {code?: string; errors?: ValidationIssue[]} = {};
-  try { body = await response.json() as typeof body; } catch { /* no problem body */ }
+  let body: unknown = {};
+  try { body = await response.json(); } catch { /* no problem body */ }
+  return problemError(response.status, body);
+}
+
+/** The error a problem body (RFC 9457) with its status describes. */
+function problemError(status: number, value: unknown): ObjectsApiError {
+  const body = value !== null && typeof value === 'object' ? value as {code?: unknown; errors?: unknown} : {};
   const code = typeof body.code === 'string' ? body.code : '';
-  const issues = Array.isArray(body.errors) ? body.errors : [];
-  if (response.status === 404) return new ObjectsApiError('missing', code);
-  if (response.status === 403) return new ObjectsApiError('denied', code, issues);
-  if (response.status === 400) return new ObjectsApiError('invalid', code, issues);
-  if (response.status === 409) return new ObjectsApiError('conflict', code);
+  const issues = Array.isArray(body.errors) ? body.errors.filter((issue): issue is ValidationIssue => issue !== null && typeof issue === 'object' && typeof (issue as ValidationIssue).field === 'string' && typeof (issue as ValidationIssue).code === 'string' && typeof (issue as ValidationIssue).detail === 'string') : [];
+  if (status === 404) return new ObjectsApiError('missing', code);
+  if (status === 403) return new ObjectsApiError('denied', code, issues);
+  if (status === 400) return new ObjectsApiError('invalid', code, issues);
+  if (status === 409) return new ObjectsApiError('conflict', code);
   return new ObjectsApiError('unavailable', code);
+}
+
+/** One operation's outcome in a composite: the record it made, or why it was not made. */
+export type CompositeResult = {reference: string; record?: ObjectRecord; error?: ObjectsApiError};
+
+function compositeResultsFromApi(value: unknown): CompositeResult[] {
+  const results = value !== null && typeof value === 'object' ? (value as {results?: unknown}).results : undefined;
+  if (!Array.isArray(results)) throw new ObjectsApiError('unavailable');
+  return results.map(entry => {
+    const result = entry !== null && typeof entry === 'object' ? entry as {reference?: unknown; status?: unknown; body?: unknown} : {};
+    const reference = typeof result.reference === 'string' ? result.reference : '';
+    const status = typeof result.status === 'number' ? result.status : 500;
+    if (status < 300 && result.body !== null && typeof result.body === 'object') return {reference, record: recordFromApi(result.body as ApiRecord)};
+    return {reference, error: problemError(status, result.body)};
+  });
 }
 
 export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): ObjectsClient {
@@ -838,6 +866,9 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     },
     async setManager(userId, managerId) {
       await request<unknown>(`${workspaceBase}/users/${encodeURIComponent(userId)}/manager`, {method: 'PUT', json: {manager_id: managerId}});
+    },
+    async composite(operations) {
+      return compositeResultsFromApi(await request<unknown>(`${workspaceBase}/composite`, {method: 'POST', json: {all_or_none: true, operations}}));
     },
   };
 }
@@ -1252,6 +1283,35 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
       const member = members.find(item => item.id === userId);
       if (!member) throw new ObjectsApiError('missing');
       member.managerId = managerId;
+    },
+    async composite(operations) {
+      // All or none, as the server runs it: a failure removes what was made and leaves the rest unrun.
+      const done = new Map<string, ObjectRecord>();
+      const results: CompositeResult[] = [];
+      let failed = false;
+      for (const operation of operations) {
+        if (failed) { results.push({reference: operation.reference, error: new ObjectsApiError('unavailable', 'composite.not_run')}); continue; }
+        const values = Object.fromEntries(Object.entries(operation.values).map(([key, value]) => {
+          const reference = typeof value === 'string' ? /^@\{([A-Za-z][A-Za-z0-9_]*)\.id\}$/.exec(value)?.[1] : undefined;
+          return [key, reference ? done.get(reference)?.id ?? value : value];
+        }));
+        try {
+          const created = await this.createRecord(operation.object, values);
+          done.set(operation.reference, created);
+          results.push({reference: operation.reference, record: created});
+        } catch (reason) {
+          failed = true;
+          results.push({reference: operation.reference, error: reason instanceof ObjectsApiError ? reason : new ObjectsApiError('unavailable')});
+        }
+      }
+      if (failed) {
+        for (const [, record] of done) for (const list of Object.values(records)) {
+          const index = list.findIndex(item => item.id === record.id);
+          if (index >= 0) list.splice(index, 1);
+        }
+        return results.map(result => result.record ? {reference: result.reference, error: new ObjectsApiError('conflict', 'composite.rolled_back')} : result);
+      }
+      return results;
     },
   };
 }

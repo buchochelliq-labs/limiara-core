@@ -274,12 +274,13 @@ fn names(guided: &ResolvedGuidedCreate) -> Vec<&str> {
     guided.steps.iter().map(|step| step.name.as_str()).collect()
 }
 
-/// A set from `step`, reading `from_fields` (object, field) of what it
-/// picked; none for the picked record's own id.
-fn set(field: &str, step: &str, from_fields: &[(&str, &str)]) -> ResolvedSet {
+/// A set from `step`'s `part`, reading `from_fields` (object, field) of
+/// what it picked; none for the picked record's own id.
+fn set(field: &str, step: &str, part: &str, from_fields: &[(&str, &str)]) -> ResolvedSet {
     ResolvedSet {
         field: field.to_owned(),
         step: step.to_owned(),
+        part: part.to_owned(),
         from_fields: from_fields
             .iter()
             .map(|(object, field)| ((*object).to_owned(), (*field).to_owned()))
@@ -406,8 +407,13 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(
         who.sets,
         [
-            set(&f("customer"), "who", &[(PERSON, &f("customer"))]),
-            set(&f("reported_by"), "who", &[]),
+            set(
+                &f("customer"),
+                "who",
+                "customer",
+                &[(PERSON, &f("customer"))]
+            ),
+            set(&f("reported_by"), "who", "id", &[]),
         ]
     );
     // Not in service: its fallback fields, asked as a fields step.
@@ -431,7 +437,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         relationship.primary_field.as_deref(),
         Some(f("primary_contact").as_str())
     );
-    assert_eq!(place.sets, [set(&f("site"), "where", &[])]);
+    assert_eq!(place.sets, [set(&f("site"), "where", "id", &[])]);
     assert_eq!(
         step(&full, "work").expect("work").fields,
         ["name".to_owned(), f("description"), f("priority")]
@@ -451,8 +457,19 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         set(
             &f("customer"),
             "who",
+            "customer",
             &[(NOTE, "example.notes:customer"), (PERSON, &f("customer"))]
         )
+    );
+    // A part that names one of the step's objects is that record's id
+    // when the member picks one: picking a customer sets the customer.
+    let mut customers_only = manifest.clone();
+    customers_only.guided_creates[0].steps[0].objects = vec!["customer".to_owned()];
+    let customers_plugins: [&Manifest; 1] = [&customers_only];
+    let resolved = one(&admin, &customers_plugins).await;
+    assert_eq!(
+        step(&resolved, "who").expect("who").sets[0],
+        set(&f("customer"), "who", "customer", &[])
     );
     let serialised = serde_json::to_value(&full).expect("json");
     assert_eq!(
@@ -462,6 +479,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert!(serialised["steps"][0]["sets"][1]
         .get("from_fields")
         .is_none());
+    assert_eq!(serialised["steps"][0]["sets"][0]["part"], "customer");
+    assert_eq!(serialised["steps"][0]["sets"][1]["part"], "id");
     assert_eq!(serialised["steps"][1]["fallback"], true);
     assert!(serialised["steps"][0].get("fallback").is_none());
 

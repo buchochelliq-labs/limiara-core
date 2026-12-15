@@ -121,6 +121,10 @@ pub struct ResolvedSet {
     pub field: String,
     /// The step whose record it comes from.
     pub step: String,
+    /// What the manifest reads from that step's record: `id`, or a name
+    /// that is either a field of the record or, for a step that makes
+    /// several records, the name of one of them (`@{customer.account}`).
+    pub part: String,
     /// The field whose value is used, by API name, for each object the
     /// step's record may be of (by API name), where the member may read it.
     /// Empty for the record's own id.
@@ -177,6 +181,11 @@ fn field_api(object_api: &str, field: &str) -> String {
     }
     let plugin = object_api.split_once(':').map_or("", |(plugin, _)| plugin);
     format!("{plugin}:{field}")
+}
+
+/// An object's name without its plugin.
+fn local_name(api_name: &str) -> &str {
+    api_name.split_once(':').map_or(api_name, |(_, name)| name)
 }
 
 fn owner_of(api_name: &str) -> &str {
@@ -331,17 +340,42 @@ impl Resolver<'_> {
                         from_fields.insert(object.clone(), api);
                     }
                 }
-                if from_fields.is_empty() {
+                // A part that names one of the step's objects, or a record
+                // one of its create options makes, is that record's id.
+                if from_fields.is_empty()
+                    && !objects
+                        .iter()
+                        .any(|object| local_name(object) == reference.part)
+                    && !self.makes_record(reference.source, reference.part)
+                {
                     continue;
                 }
             }
             sets.push(ResolvedSet {
                 field,
                 step: reference.source.to_owned(),
+                part: reference.part.to_owned(),
                 from_fields,
             });
         }
         sets
+    }
+
+    /// Whether a create option of step `source` makes a record named
+    /// `name`.
+    fn makes_record(&self, source: &str, name: &str) -> bool {
+        self.declared
+            .steps
+            .iter()
+            .filter(|step| step.name == source)
+            .flat_map(|step| &step.create_options)
+            .filter_map(|option| {
+                self.declared
+                    .create_options
+                    .iter()
+                    .find(|declared| &declared.name == option)
+            })
+            .any(|option| option.records.iter().any(|record| record.name == name))
     }
 
     fn fallback(&self, step: &GuidedStepDecl) -> Option<ResolvedGuidedStep> {
