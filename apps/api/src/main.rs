@@ -576,6 +576,10 @@ async fn ui(
     let manifests: Vec<&plugin_contract::Manifest> =
         principal.activation.active_manifests().collect();
     let apps = platform_objects_http::app_contributions(&state, &caller, &manifests, true).await;
+    // The guided creates they declare (ADR 0046 §8), offered only to members
+    // who may create their objects, with only the steps they may use.
+    let guided_creates =
+        platform_objects_http::guided_create_contributions(&state, &caller, &manifests).await;
     if caller
         .permissions
         .contains(users::MEMBERS_MANAGE_PERMISSION)
@@ -596,13 +600,16 @@ async fn ui(
         && object_permissions.is_empty()
         && drafts.is_none()
         && apps.is_empty()
+        && guided_creates.is_empty()
     {
         principal.activation.revision().to_owned()
     } else {
         format!(
             "{}.{:016x}",
             principal.activation.revision(),
-            stable_hash(&json!([objects, object_permissions, drafts, apps]).to_string())
+            stable_hash(
+                &json!([objects, object_permissions, drafts, apps, guided_creates]).to_string()
+            )
         )
     };
     // So do the pages People and Organisations open.
@@ -622,6 +629,7 @@ async fn ui(
             "revision": revision,
             "drafts": drafts,
             "apps": apps,
+            "guided_creates": guided_creates,
         })),
     )
 }

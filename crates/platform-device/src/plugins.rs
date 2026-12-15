@@ -146,6 +146,10 @@ pub async fn set(
             for issue in engine.check_plugin_apps(manifest).await? {
                 tracing::warn!(plugin_id = %manifest.id, app = %issue.app, item = %issue.item, code = issue.code, "plugin app item unresolved");
             }
+            // So are what its guided creates name of a dependency (ADR 0046 §8).
+            for issue in engine.check_plugin_guided_creates(manifest).await? {
+                tracing::warn!(plugin_id = %manifest.id, guided_create = %issue.guided_create, item = %issue.item, code = issue.code, "plugin guided create item unresolved");
+            }
             let dormant: Vec<String> = manifest
                 .objects
                 .iter()

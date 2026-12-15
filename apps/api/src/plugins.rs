@@ -883,8 +883,9 @@ async fn settle_plugin_objects(
 }
 
 /// Logs the app items of `manifest` that name a dependency's object or
-/// report the workspace does not have. They are left out of every
-/// member's navigation, so enabling goes ahead.
+/// report the workspace does not have, and the objects and fields of
+/// dependencies its guided creates name that the workspace lacks. They are
+/// left out for every member, so enabling goes ahead.
 async fn report_unresolved_app_items(engine: &ObjectService, manifest: &plugin_contract::Manifest) {
     match engine.check_plugin_apps(manifest).await {
         Ok(issues) => {
@@ -894,6 +895,18 @@ async fn report_unresolved_app_items(engine: &ObjectService, manifest: &plugin_c
         }
         Err(error) => {
             tracing::warn!(error_type = %std::any::type_name_of_val(&error), "plugin apps could not be checked");
+        }
+    }
+    // So are the objects and fields of dependencies its guided creates name
+    // (ADR 0046 §8): no member is asked for them.
+    match engine.check_plugin_guided_creates(manifest).await {
+        Ok(issues) => {
+            for issue in issues {
+                tracing::warn!(plugin_id = %manifest.id, guided_create = %issue.guided_create, item = %issue.item, code = issue.code, "plugin guided create item unresolved");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(error_type = %std::any::type_name_of_val(&error), "plugin guided creates could not be checked");
         }
     }
 }

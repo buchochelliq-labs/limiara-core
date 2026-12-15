@@ -640,9 +640,46 @@ its dependencies', the shape of each step and the references. What a
 dependency's objects declare is checked when a workspace enables the
 plugin.
 
-Declaring a guided create changes nothing yet: serving guided creates in
-the UI contributions and the wizard that runs them follow in later slices
-of ADR 0046 (§10, issue #387).
+Guided creates are served in the UI contributions (`guided_creates`, on
+the server and on a device), resolved for each member by the engine. A
+guided create grants nothing, so a member is served only what they could do
+by hand:
+
+- **Only members who may create its object** are offered it, and only
+  while the object is in service and belongs to the plugin. Everyone else
+  uses the full form.
+- **Every name is an API name**, as the record API takes it: objects as
+  `<plugin id>:<name>`, and fields as `<plugin id>:<field>` of the object's
+  plugin, except the record's `name`.
+- **Fields the member may not edit are not asked**, in any step or create
+  option, and neither are fields the workspace does not have.
+- **A step whose objects are not all in service** is served as a `fields`
+  step marked `fallback`, asking its editable fallback fields. A step whose
+  objects are in service but which the member cannot use (they read none of
+  a `pick_or_create` step's objects and may use none of its create options;
+  they cannot read the place or its address field; they cannot create the
+  optional record) is left out.
+- **A create option** is offered only when the member may create every
+  record it makes and set every value it sets. **A place's relationship** is
+  offered only when the member may create it; the member may make a new
+  place only when they may create it with its address (`can_create`).
+- **`sets`** are served as `{ field, step, from_fields }`, kept only when the
+  member may edit the field and is shown the step it names. For a field of
+  what that step picked, `from_fields` gives that field's API name for each
+  of the step's objects on which the member may read it, since objects of
+  different plugins name it differently; the set is dropped when there is
+  none. `from_fields` is empty for the picked record's own id.
+- **A guided create with nothing left but its review** is not offered.
+
+The review is served as declared; the shell adds one when the plugin does
+not declare it. A workspace's contributions revision covers its guided
+creates. When a workspace enables the plugin, the objects and fields of
+dependencies its guided creates name that the workspace lacks are logged
+(`guided_creates.plugin_guided_create_unresolved`); no member is asked for
+them, and enabling goes ahead.
+
+The wizard that runs guided creates follows in a later slice of ADR 0046
+(§10, issue #387).
 
 ## Enabling, upgrading and disabling
 
