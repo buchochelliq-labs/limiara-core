@@ -257,6 +257,8 @@ export type ModalProps = {
   onClose: () => void;
   /** Ignores closing while work is in flight, such as a save. */
   busy?: boolean;
+  /** A side panel on wide screens instead of a centred dialog; full screen on a phone either way. */
+  side?: boolean;
   children: React.ReactNode;
 };
 
@@ -266,7 +268,7 @@ const focusable = 'a[href], button:not([disabled]), input:not([disabled]):not([t
  * A modal dialog: focus moves to its first control, Tab stays inside it,
  * Escape closes it, and focus returns to whatever opened it.
  */
-export function Modal({title, onClose, busy = false, children}: ModalProps) {
+export function Modal({title, onClose, busy = false, side = false, children}: ModalProps) {
   const t = useT();
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -306,7 +308,7 @@ export function Modal({title, onClose, busy = false, children}: ModalProps) {
     };
   }, []);
 
-  return <div className="ui-modal" onMouseDown={event => { if (event.target === event.currentTarget && closable.current) close.current(); }}>
+  return <div className={side ? 'ui-modal ui-modal--side' : 'ui-modal'} onMouseDown={event => { if (event.target === event.currentTarget && closable.current) close.current(); }}>
     <div ref={panelRef} className="ui-modal__panel" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
       <header className="ui-modal__header">
         <h2 id={titleId}>{title}</h2>

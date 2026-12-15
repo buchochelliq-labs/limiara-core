@@ -663,12 +663,16 @@ by hand:
   record it makes and set every value it sets. **A place's relationship** is
   offered only when the member may create it; the member may make a new
   place only when they may create it with its address (`can_create`).
-- **`sets`** are served as `{ field, step, from_fields }`, kept only when the
-  member may edit the field and is shown the step it names. For a field of
-  what that step picked, `from_fields` gives that field's API name for each
-  of the step's objects on which the member may read it, since objects of
-  different plugins name it differently; the set is dropped when there is
-  none. `from_fields` is empty for the picked record's own id.
+- **`sets`** are served as `{ field, step, part, from_fields }`, kept only
+  when the member may edit the field and is shown the step it names.
+  `part` is what the manifest reads: `id`, or a name after the step's name
+  (`@{customer.account}`). For a field of what that step picked,
+  `from_fields` gives that field's API name for each of the step's objects
+  on which the member may read it, since objects of different plugins name
+  it differently. `from_fields` is empty for the record's own id. A part
+  that names one of the step's objects (`account` for
+  `platform.contacts:account`), or a record one of its create options
+  makes, means that record's id. A set with none of these is dropped.
 - **A guided create with nothing left but its review** is not offered.
 
 The review is served as declared; the shell adds one when the plugin does
@@ -678,8 +682,31 @@ dependencies its guided creates name that the workspace lacks are logged
 (`guided_creates.plugin_guided_create_unresolved`); no member is asked for
 them, and enabling goes ahead.
 
-The wizard that runs guided creates follows in a later slice of ADR 0046
-(§10, issue #387).
+### The wizard
+
+The web shell runs a guided create wherever New appears for its object: the
+object page's New button and global New, which also offers plugin objects
+that have one. It is a side panel on a wide screen and full screen on a
+phone, one step at a time, with Back, the step's title as its heading, and
+**Use the full form** on every step.
+
+- **`pick_or_create`** searches the step's objects as the member (only
+  records they can read are found), showing the record that a `sets` entry
+  reads from each result, such as a contact's account. Or the member picks
+  a create option and fills in its records.
+- **`place`** finds an existing record, or, with `can_create`, makes a new
+  one from a typed address.
+- **`fields`**, fallbacks included, ask for fields of the main record.
+- **`optional_record`** is made only when the member ticks it.
+- **The review** shows what each step will do, with Change on each.
+
+Nothing is made until the member selects Create. Then everything goes in one
+all-or-none composite, as the member: the records of each create option,
+each new place and each optional record, in step order, then the main
+record with its fields and every step's `sets`. If the composite fails,
+nothing is kept, and the step that owns the failing record opens with the
+error and what the member typed. A guided create the shell cannot read in
+full is not offered: New opens the full form instead.
 
 ## Enabling, upgrading and disabling
 

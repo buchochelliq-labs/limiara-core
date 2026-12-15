@@ -114,6 +114,10 @@
 .ui-modal__close:hover { background: var(--surface-subtle); }
 .ui-modal__close:focus-visible { outline: 2px solid var(--border-selected); outline-offset: 2px; }
 .ui-modal__body { padding: var(--space-5); }
+.ui-modal--side { place-items: stretch end; padding: 0; }
+.ui-modal--side .ui-modal__panel { display: flex; flex-direction: column; width: min(100%, 32rem); min-height: 100%; padding-top: var(--safe-top, 0px); border-width: 0 0 0 1px; border-radius: 0; }
+.ui-modal--side .ui-modal__body { flex: 1; }
+@media (max-width: 40rem) { .ui-modal--side .ui-modal__panel { border-width: 0; } }
 @media (max-width: 40rem) { .ui-modal { padding: 0; } .ui-modal__panel { min-height: 100%; padding-top: var(--safe-top, 0px); border-radius: 0; } }
 
 @media (prefers-reduced-motion: reduce) {

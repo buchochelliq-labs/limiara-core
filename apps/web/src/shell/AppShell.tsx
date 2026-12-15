@@ -53,6 +53,7 @@ import {QueryConsole, queryRoute} from '../objects/QueryConsole';
 import {ReportsPage, reportsRoute} from '../objects/Reports';
 import {GlobalSearch, SearchResultsPage, searchRoute} from '../objects/GlobalSearch';
 import {GlobalNew} from '../objects/GlobalNew';
+import {GuidedCreatesContext} from '../objects/guidedContext';
 import {DraftsContext, createDraftRuntime, type DraftRuntime} from '../drafts/runtime';
 import {useDraftList} from '../drafts/lists';
 import {DraftsPage, draftsRoute} from '../drafts/DraftsPage';
@@ -511,6 +512,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   // switches a deep link makes for this visit. Only the host's apps are
   // offered; choices are kept on this device, per workspace and member.
   const apps = useMemo(() => shellApps(model.apps, model.navigation), [model.apps, model.navigation]);
+  const guidedCreates = useMemo(() => model.guidedCreates ?? [], [model.guidedCreates]);
   const memberId = model.user.id;
   const workspaceId = model.activeWorkspaceId;
   const [choices, setChoices] = useState<AppChoices>({});
@@ -550,7 +552,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
 
-  return <DraftsContext.Provider value={drafts}><div className="shell" aria-label={shellLabel}>
+  return <DraftsContext.Provider value={drafts}><GuidedCreatesContext.Provider value={guidedCreates}><div className="shell" aria-label={shellLabel}>
     <a className="skip-link" href="#main-content">{t('shell.skip_to_main')}</a>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{appAnnouncement}</div>
@@ -575,5 +577,5 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     <main ref={mainRef} id="main-content" className="shell-main">
       {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
-  </div></DraftsContext.Provider>;
+  </div></GuidedCreatesContext.Provider></DraftsContext.Provider>;
 }

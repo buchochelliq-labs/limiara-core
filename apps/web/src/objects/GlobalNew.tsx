@@ -1,20 +1,25 @@
-import {useEffect, useRef, useState} from 'react';
+import {useContext, useEffect, useRef, useState} from 'react';
 import {Plus} from '@phosphor-icons/react';
 import type {ObjectDescription, ObjectsClient, ObjectSummary} from './api';
 import {failed, recordRoute, RecordModal, type Load} from './ObjectPages';
 import {parseKey, useDraftList} from '../drafts/lists';
 import type {StoredDraft} from '../drafts/types';
 import {quote, useT} from '../i18n';
+import {guidedCreateFor, type GuidedCreate} from './guided';
+import {GuidedCreatesContext} from './guidedContext';
+import {GuidedCreateModal} from './GuidedCreate';
 
 type Navigate = (route: string) => void;
 
 /**
  * The objects the global New menu offers: engine objects in navigation the
- * member may create, by label. Plugin resources join through ADR 0011's
- * `global-new` slot instead (ADR 0032 §1).
+ * member may create, and objects with a guided create, by label. Other
+ * plugin resources join through ADR 0011's `global-new` slot instead
+ * (ADR 0032 §1).
  */
-export function creatable(objects: readonly ObjectSummary[]): ObjectSummary[] {
-  return objects.filter(object => object.inNavigation && object.access.create && object.origin !== 'plugin')
+export function creatable(objects: readonly ObjectSummary[], guided: readonly GuidedCreate[] = []): ObjectSummary[] {
+  // A plugin object joins when the member is served its guided create (ADR 0046 §1).
+  return objects.filter(object => object.access.create && (guidedCreateFor(guided, object.apiName) || (object.inNavigation && object.origin !== 'plugin')))
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
@@ -43,6 +48,8 @@ export function GlobalNew({client, onNavigate}: {client: ObjectsClient; onNaviga
   // Null until loaded; shown as loading while the menu is open.
   const [objects, setObjects] = useState<Load<ObjectSummary[]> | null>(null);
   const [chosen, setChosen] = useState<Load<ObjectDescription> | null>(null);
+  const guidedCreates = useContext(GuidedCreatesContext);
+  const [guiding, setGuiding] = useState<GuidedCreate | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   // Only the latest choice may open a form; a slower, older one is dropped.
   const request = useRef(0);
@@ -56,10 +63,10 @@ export function GlobalNew({client, onNavigate}: {client: ObjectsClient; onNaviga
     // No loading state is stored: it would re-run this effect and abort the request.
     const controller = new AbortController();
     client.listObjects(controller.signal)
-      .then(value => { if (!controller.signal.aborted) setObjects({status: 'ready', value: creatable(value.objects)}); })
+      .then(value => { if (!controller.signal.aborted) setObjects({status: 'ready', value: creatable(value.objects, guidedCreates)}); })
       .catch(reason => { if (!controller.signal.aborted) setObjects(failed(reason)); });
     return () => controller.abort();
-  }, [client, open, objects]);
+  }, [client, open, objects, guidedCreates]);
 
   useEffect(() => {
     if (!open) return;
@@ -80,8 +87,10 @@ export function GlobalNew({client, onNavigate}: {client: ObjectsClient; onNaviga
     };
   }, [open, objects]);
 
-  const choose = (apiName: string) => {
+  const choose = (apiName: string, full = false) => {
     setOpen(false);
+    const guided = full ? undefined : guidedCreateFor(guidedCreates, apiName);
+    if (guided) { request.current += 1; setChosen(null); setGuiding(guided); return; }
     setChosen({status: 'loading'});
     const mine = ++request.current;
     client.describe(apiName)
@@ -109,13 +118,14 @@ export function GlobalNew({client, onNavigate}: {client: ObjectsClient; onNaviga
       {objects?.status === 'ready' && continuable(objects.value, drafts.drafts).length > 0 && <>
         <p className="global-new__heading" id="global-new-drafts-heading">{t('new.drafts_heading')}</p>
         <ul className="global-new__list" aria-labelledby="global-new-drafts-heading">
-          {continuable(objects.value, drafts.drafts).map(({object, count}) => <li key={object.apiName}><button type="button" className="global-new__item" onClick={() => choose(object.apiName)}>{t.rich('new.continue_drafts', {object: quote(object.label), count})}</button></li>)}
+          {continuable(objects.value, drafts.drafts).map(({object, count}) => <li key={object.apiName}><button type="button" className="global-new__item" onClick={() => choose(object.apiName, true)}>{t.rich('new.continue_drafts', {object: quote(object.label), count})}</button></li>)}
         </ul>
       </>}
       {objects?.status === 'ready' && objects.value.length === 0 && <p className="global-new__note" role="status" tabIndex={-1}>{t('new.nothing')}</p>}
       {(!objects || objects.status === 'loading') && <p className="global-new__note" role="status" tabIndex={-1}>{t('new.loading')}</p>}
       {objects && objects.status !== 'ready' && objects.status !== 'loading' && <p className="global-new__note" role="status" tabIndex={-1}>{t('new.load_failed')}</p>}
     </div>}
+    {guiding && <GuidedCreateModal client={client} guided={guiding} onNavigate={onNavigate} onClose={() => { setGuiding(null); buttonRef.current?.focus(); }} onFullForm={() => { const object = guiding.object; setGuiding(null); choose(object, true); }} />}
     {chosen?.status === 'ready' && <RecordModal key={chosen.value.apiName} client={client} object={chosen.value} onNavigate={target => { setChosen(null); onNavigate(target); }} onClose={close} onSaved={(saved, next) => {
       if (next === 'close') { setChosen(null); onNavigate(recordRoute(chosen.value.apiName, saved.id)); }
     }} />}
