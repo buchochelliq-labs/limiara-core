@@ -1,0 +1,598 @@
+# 0046: Guided create
+
+## Status
+
+Proposed (2026-12-13). A design decision only: nothing in it is built yet.
+Builds on ADR 0045 (the customer model), ADR 0041 (field service: §2 the
+address field, §12 the map provider, §13 location privacy), ADR 0023
+(composite writes), ADR 0036 (record drafts), ADR 0038 (personal data
+protection), ADR 0028 (lookup filters), ADR 0032 (quick actions and
+global New), ADR 0033 (plugin-declared objects), ADR 0024 (Limiara on the
+device), ADR 0031 (device-assigned record ids) and ADR 0042 (languages).
+Tracked in issue #387, whose screen designs this ADR follows.
+
+Agreed in discussion (2026-12-13):
+
+- Guided create is a generic platform feature that plugins describe, not
+  a Field Service screen. Field Service's **New request** is the first.
+- Until a workspace's customer objects (ADR 0045) are in service, the
+  customer step fills the request's text fields instead.
+- The address step fills in as much as it can from the platform's own
+  address data: MapKit on the iPhone first, and the equivalent on other
+  platforms. Address lookup is a workspace opt-in.
+- On the work: reported by is fixed on the request, the client is on the
+  job, and the on-site contact is per visit (ADR 0045 §6).
+
+Decided in review (2026-12-13):
+
+- **Each platform uses its own maps provider:** Apple Maps on iPhone and
+  Mac, Google on Android, Microsoft on Windows, and Google everywhere
+  else (§4). Bing Maps, named in review for Windows, is retired for new
+  customers, so Windows uses Azure Maps, its successor (proposed).
+- **Duplicates follow matching rules** that administrators choose, and
+  the member picks from what they find (§5).
+- **Workspaces may reorder, turn off and add steps** (§9).
+- **Portuguese address data is supported** (§4.5).
+- What the providers' terms allow us to keep shapes what is stored
+  (§4.4).
+- **No server for now.** The first version is the one-person, offline
+  one (ADR 0041), so every lookup runs on the device and nothing in this
+  ADR needs a server until there is one. The server route (§4.1) and
+  the platforms that need it (web, Windows, Android suggestions) wait
+  for it.
+
+Decided in review (2026-12-14):
+
+- **Addresses are found postcode first**: postcode, then street, then
+  house number, so each address needs as few lookups as possible;
+  searching the whole address is the fallback (§4).
+- **Lookups are blocked from bulk use**: started only by a member in the
+  address step, paced, capped at 1,000 a member a day to start, and
+  suggestions are never written (§4.4). The cap, pause and rate are
+  configuration with workspace overrides up to a ceiling, never
+  constants in code (§4.3).
+- **An address the member accepts from a lookup is the workspace's own
+  record**, with no legal review before slice 3; the provider's
+  coordinates and unpicked suggestions are never kept (§4.4).
+- **iOS is built first, with MapKit.** Other platforms' providers come
+  with those platforms (slice 7); an open geocoder is not adopted now
+  (Alternatives considered).
+
+## Context
+
+Logging a request today means creating the client and their address
+first, then linking everything by hand. ADR 0045 adds accounts, contacts,
+properties and the relationships between them, which is the right model
+and more records to make. A one-person business on the phone needs to say
+"Ana Silva, leaking boiler, Rua das Flores 12, 3.º B" once and have the
+right records made and linked.
+
+Salesforce does this with screen flows and guided actions that an
+administrator builds. That is a large tool to build first. The need now is
+a small number of journeys that plugins ship and that follow the member's
+permissions exactly. Workspace-built journeys can follow on the same
+model.
+
+Addresses are the slowest part to type and the most often wrong. The
+phone platforms already offer address search and lookup: MapKit on iOS
+with no key, and the platform `Geocoder` on Android. Using them is the
+difference between typing seven address parts and picking one suggestion.
+Every lookup sends what the member types to the platform's provider, so
+it is personal data processing under ADR 0038, which ADR 0041 left as an
+open question. This ADR settles it.
+
+## Decision
+
+### 1. What a guided create is
+
+A plugin declares a guided create for one of its objects in its manifest:
+a label, the object it makes, its steps, and what to offer afterwards.
+
+- **It appears where New does.** In an app whose plugin declares one for
+  an object, New on that object, the app's New button and global New
+  (ADR 0032) open the guided create. **Use the full form** is always one
+  tap away, and members with the right to create the object but not the
+  related records go straight to the full form.
+- **It is one screen at a time on the phone** (full screen, 390 pt
+  design) and a side panel on the desktop, with Back, a step indicator,
+  and the step's title as the panel's heading.
+- **It creates everything at the end**, in one composite request (§6). No
+  record exists until the member confirms the review.
+- **It is a draft while it is open.** Progress is kept as a record draft
+  (ADR 0036), encrypted and expiring as drafts do, so a member interrupted
+  by a call comes back to it.
+
+### 2. Steps
+
+Steps are domain-neutral kinds. A plugin combines them; it cannot add new
+kinds or run code.
+
+| Kind | What it does |
+| --- | --- |
+| `pick_or_create` | Find an existing record of one or more objects, or make a new one from one of the step's **create options**. |
+| `place` | Find or make a record that holds an address field, with address lookup (§4) and matching (§5). |
+| `fields` | Ask for some fields of the record being made. |
+| `optional_record` | Offer to make one more record, such as a Sales opportunity, only when the object is in service (an optional dependency, ADR 0035 G18). |
+| `review` | Show what will be made and linked, with Change on each part. Always last; added if not declared. |
+
+- **Create options** are small templates: the records to make, the
+  fields to ask, values to set, and references between them
+  (`@{account.id}`), as composite operations already use. The member sees
+  one form; underneath, New individual makes an account and a contact
+  (ADR 0045 §5).
+- **Steps set the main record's fields** through a `sets` map, from what
+  a step picked or made (`account = "@{customer.account}"`).
+- **A step can depend on an earlier one.** The property step lists the
+  chosen account's properties first; the review describes what every step
+  will do.
+- **Fallbacks.** A step may name `fallback_fields` used when one of its
+  objects is not in service in the workspace. Field Service uses this to
+  fill `client_name`, `client_phone` and the request's address before
+  ADR 0045's objects are in service.
+- **Limits.** At most 8 steps, 4 create options per step, and 10 records
+  made in all, so a guided create always fits in one composite (25
+  operations).
+
+### 3. Field Service: New request
+
+1. **Who is the customer?** (`pick_or_create` over Account and Contact)
+   - Search by name, telephone or email; a contact result shows their
+     account ("Ana Silva · Ana & João Silva").
+   - **New individual**: first and last name, mobile, optional email.
+     Makes a Consumer account, the contact with it as their Account, and
+     their direct Account contact (ADR 0045 §5).
+   - **Don't know their name** (in New individual): the member picks a
+     role instead, and the property step makes the Property contact for
+     that person alone, named by the role ("Occupant"), with no household
+     account (ADR 0045 §5). The request's `account` stays empty until
+     someone names them.
+   - **New business**: business name, telephone, optional email, and the
+     person to deal with, if any.
+   - Duplicates are offered before anything new is made (§5).
+   - Sets the request's `account` and `reported_by`.
+2. **Where is the work?** (`place` over Property)
+   - The account's current properties come first ("Flat 3B, Rua das
+     Flores 12 · Tenant").
+   - Otherwise the address lookup (§4), **Use where I am now**, or **Type
+     it in myself**.
+   - A new property asks how the customer relates to it (Homeowner, Owner,
+     Tenant, Occupant, Managing agent) and makes the Property contact. If the
+     property has no primary contact, the customer becomes it, and the
+     review says so.
+   - Sets the request's `property`.
+3. **What's needed?** (`fields`) A title, a description, the preferred
+   dates and how they got in touch (the request's existing fields).
+4. **Also track it in Sales** (`optional_record`, when Sales is on): an
+   opportunity for the same account.
+5. **Check and create** (`review`): each part with Change, and a plain
+   list of what will be made ("a new customer, Ana Silva; a new
+   property, Flat 3B, Rua das Flores 12, with Ana as tenant and primary
+   contact; the request, linked to both").
+
+Afterwards: links to the request, the customer and the property, then
+**Book an assessment visit**, **Turn it into a job** and **Text the
+customer that we've got it** (the phone's Messages app, as ADR 0041 §9).
+
+### 4. Filling in from the address
+
+The `place` step fills in everything it can from as few lookups as
+possible. It narrows down first and searches last:
+
+1. **Postcode.** The member types the postcode, checked by its
+   country's format as they type (Portugal: the código postal,
+   `NNNN-NNN`). **It completes as they type**: from the first characters
+   it suggests the postcodes that start with them, each with its
+   locality and, in Portugal, its street ("1100-148 Lisboa · Rua das
+   Flores"), narrowing with every character, so the member can tap
+   one instead of typing the rest. The suggestions come from the
+   national data on the device (§4.5) with no lookup, and the dash is
+   added for them; without national data, suggestions come from the
+   provider under the same pacing and cap (§4.4) once enough characters
+   are typed to be useful (Portugal: the first four digits). Where national data is on the device (§4.5) it fills the
+   locality and lists the postcode's streets with no lookup at all;
+   otherwise one lookup turns the postcode into its locality and area.
+2. **Street.** The member picks the street from the postcode's streets,
+   or, without national data, types it and gets suggestions limited to
+   the postcode's area. In Portugal a postcode usually covers one street
+   or a stretch of one, so this is often a single choice.
+3. **House number**, then floor or flat. The member types or picks the
+   number, and one lookup confirms the whole address and places the pin.
+
+So a typical address takes one to three lookups, not one per keystroke
+across the whole country. **Search the whole address** stays available
+for a member who does not know the postcode, with the same pacing and
+cap (§4.4), and **Use where I am now** uses the phone's position (one
+lookup).
+
+**What is filled in from the result:**
+
+| Filled in | From |
+| --- | --- |
+| Line 1 (street and number) | the result's street and number |
+| Line 2 (floor, flat) | the result's sub-premise when the provider gives one; otherwise left for the member, with the cursor placed there |
+| Locality, region, postcode, country | the result's parts; country stored as its ISO code |
+| Latitude and longitude | shown from the result on the confirmation map; stored only from a source §4.4 allows |
+| The property's name | line 1, and line 2 when present ("Rua das Flores 12, 3.º B") |
+| The property's Type (ADR 0045 §2) | suggested, never assumed: Flat when there is a floor or flat, Commercial unit when the result is a business, otherwise none until the member picks |
+| Parent property | offered when there is a floor or flat and a Building property at the same street address exists (§5), or **Also add the building** |
+| An existing property | offered instead of a new one when one matches (§5) |
+| The new individual's billing address | **Same as the property** ticked for a new Consumer account |
+
+Every filled value is shown and editable on the step before the member
+goes on; a small map shows the pin, which the member may drag (the
+pin's coordinates follow; the address parts do not change). Nothing is saved
+until the review is confirmed.
+
+**Where the data comes from:**
+
+| Where | Provider | Suggestions while typing | Turning a pick into parts and coordinates | Use where I am now | Key |
+| --- | --- | --- | --- | --- | --- |
+| iPhone | Apple Maps | MapKit `MKLocalSearchCompleter` (iOS 9.3) | `MKLocalSearch` (iOS 6.1); parts from the map item's placemark | `MKReverseGeocodingRequest` (iOS 26), else `CLGeocoder` | none |
+| Mac (desktop app) | Apple Maps | MapKit `MKLocalSearchCompleter` (macOS 10.11.4) | `MKLocalSearch` | as on iPhone | none |
+| Android | Google | Google Places autocomplete through the server route (§4.1); none from the platform alone | `Geocoder.getFromLocationName` with a listener (API 33), else the blocking call off the main thread; parts from `Address` (including `getPremises` and `getSubThoroughfare`) | `Geocoder.getFromLocation` | the server's, for suggestions |
+| Windows (desktop app) | Microsoft (Azure Maps) | Azure Maps search through the server route | the same | Windows location, then the provider | the server's |
+| Web, Linux and anything else | Google | Google Places autocomplete through the server route | Google Places details through the server route | the browser's location, then the provider | the server's |
+
+- **The iPhone comes first.** The app's deployment target is iOS 14, so
+  every call is guarded by `#available` for the newer APIs, and the
+  minimum versions above are recorded in the device docs. The structured
+  parts (street, number, postcode, locality, region, ISO country) come
+  from the placemark, which Apple has deprecated in favour of `MKAddress`
+  and its representations (iOS 26). Those give full and short address
+  strings, city and region, but not yet a postcode or street number
+  separately. The app reads the placemark while it is available and the
+  newer types when it is not, and a result without separable parts fills
+  line 1 with the short address and leaves the rest for the member
+  (Consequences).
+- **Android** fills in after the member types the address and taps
+  **Find**, because the platform has no suggestions without a places
+  service and a key. Results depend on the device's geocoding backend.
+- **The Mac** uses MapKit through the desktop shell's native side, as
+  the iPhone does. **Windows, the web and other platforms** use the
+  server route (§4.1) with the provider named above; the keys stay on
+  the server. Without a configured provider, or with lookup turned off,
+  the address is typed.
+
+#### 4.1. The server's address lookup route
+
+On the web, lookups go through a new first-party route under the
+workspace, `GET .../maps/address-search` and `.../maps/address-details`,
+with the same protections as ADR 0041 §12's map proxy: signed-in members
+only, rate limits per member and workspace, operator-listed hosts only,
+the check made on the resolved address, no redirects, the key added on
+the server and never returned, and responses capped in size. The server
+returns only the neutral result shape below, never the provider's raw
+response. No provider script runs in the authenticated web origin.
+
+#### 4.2. Native code stays thin
+
+On the phone, a small native plugin in the device shell turns the
+platform's results into one neutral shape (suggestions as display text,
+and a result as address parts, coordinates and two signals: has a
+sub-premise, is a business). It holds no business logic, names no object
+and composes no messages; the shared guided-create code decides what to
+fill in. Only the shell's own guided create calls it: it is not a
+capability that plugins can declare or be granted.
+
+#### 4.3. Turning it on, and what leaves
+
+- **Off until an administrator turns it on**, per workspace and per
+  platform (iPhone, Android, web), with `maps.settings.manage`
+  (ADR 0041 §12). Each change is audited.
+- **Its limits are settings, not code.** The daily cap per member, the
+  pause before a lookup and the rate of lookups (§4.4) have platform
+  defaults and ceilings in the platform configuration (`config/`,
+  `address_lookup.*`), read at start-up, and each workspace's address
+  lookup settings may lower them, or raise them up to the ceiling,
+  audited like the rest. The values reach devices with the workspace's
+  settings, as other workspace settings do, so a change needs neither a
+  code change nor a new app release. Starting values: a cap of 1,000
+  lookups a member a day (ceiling 2,000), a pause of 300 ms, and at most
+  3 lookups a second. A value outside the ceiling is refused, and a
+  missing or unreadable one falls back to the default. While there is no
+  server, the device app carries the platform defaults in its own
+  configuration and the workspace's settings live on the device, so an
+  administrator's change applies at once; changing a default or a
+  ceiling is a configuration change in the next app build, not code.
+- **It is a purpose and the provider a processor** under ADR 0038:
+  "Find addresses", with Apple, Google or the configured map provider
+  named as processor. The settings page says what is sent and to whom.
+- **Only what the member types in the address box is sent**, or their
+  position for **Use where I am now**. Never names, telephone numbers,
+  notes or any other field. Lookups start after three characters and a
+  short pause, not on every key.
+- **The step says where suggestions come from** ("Suggestions from Apple
+  Maps"), and **Type it in myself** is always there.
+- **Use where I am now** asks for location permission "While Using" only
+  when the member taps it, and uses one position. Nothing is tracked or
+  stored beyond the coordinates the member confirms (ADR 0041 §13).
+- **Offline**, lookup is not offered and nothing is queued for later: the
+  member types the address, and the property's coordinates stay empty
+  until someone uses **Find on map** on the property.
+- **Results are untrusted data.** They are shown as text, cut to each
+  part's maximum length, coordinates checked to be in range, and
+  country codes checked against ISO 3166. A result never fills a field
+  the member cannot edit.
+
+#### 4.4. What the providers' terms allow us to keep
+
+The providers' terms limit what may be stored from a lookup, and the
+design must follow them. From the terms as read on 2026-12-13:
+
+- **Apple** (Apple Developer Program License Agreement, Attachment 6):
+  Map Data, which includes coordinates and any content provided through
+  the service, may not be cached or stored except temporarily as needed
+  to use the service, may not become part of a derived database, and an
+  address result must be shown with the corresponding Apple map.
+- **Google** (Maps Platform Service Specific Terms): coordinates from the
+  Places API may be cached for at most 30 days; Google ids such as
+  `place_id` may be kept; Geocoding API results may be kept longer only
+  for the one end user who asked, never shared across users; and Google
+  content may not be used with a non-Google map.
+- **Microsoft** (Azure Maps): not yet checked.
+
+So, with no server:
+
+- **Lookups help the member fill in the form.** The confirmation map
+  shows the result on the provider's own map (an Apple map on Apple
+  platforms).
+- **The property keeps the address; MapKit finds it again when needed.**
+  Coordinates are needed only for the map, ordering a day's visits and
+  the arrival prompt; Open in Maps and Directions work from the address
+  text (ADR 0041 §3). The device geocodes a property's address with
+  MapKit when one of these needs it, which costs nothing and needs no
+  key, and keeps the result only in a device cache, as Apple's terms
+  allow for using the service and for performance: for the properties of
+  the coming days' visits, so the map works offline, and deleted when
+  the visit is done or after 7 days. The cache is encrypted with the
+  replica and wiped with it (ADR 0024, ADR 0029).
+- **Coordinates stored on the property come only from sources that are
+  ours to keep:**
+  - **the phone's own position**, when the member uses **Use where I am
+    now** on site: a reading from Core Location, not Apple Maps data;
+  - **a pin the member places or moves** themselves;
+  - and when the member is on site, **Save this spot as a point** offers
+    to keep the phone's position as a Property point (ADR 0045 §2) of the
+    chosen type, such as the side gate, with its what3words if the
+    customer gave one;
+  - **national address data** whose licence allows storing it (§4.5).
+- **When there is a server**, a geocoder licensed for stored results can
+  give every confirmed address permanent coordinates; choosing one is an
+  open question for then.
+- **An address the member accepts and saves is the workspace's own
+  record**, as a typed one is. An address is a fact the customer gave;
+  the suggestion only saves typing it, and the member confirms and may
+  edit every part. What would make a database of the provider's results
+  is never done:
+  - the provider's coordinates are never stored (above);
+  - suggestions the member did not pick are never kept;
+  - there are no bulk or background lookups, and results are never
+    shared between workspaces or members beyond the record the member
+    saved.
+  Blocks enforce it rather than trust alone:
+  - lookups start only from a member typing or tapping in a `place`
+    step's address field, on screen; no API, automation, import or
+    assistant request can run one;
+  - suggestions are requested after a pause in typing, at most a few a
+    second, and a member's lookups per day are capped (1,000 to start),
+    after which the step falls back to typing the address;
+  - the cap, the pause and the rate are settings, not code (§4.3);
+  - suggestions live only in the open step's memory and are dropped
+    when it closes; only the one the member saves is written.
+  This is a judgement made in review without legal advice (2026-12-14);
+  a lawyer may revisit it, and the rules above keep that cheap.
+- **Google `place_id`** may be kept with an address to refresh it, where
+  Google is the provider (later, with a server).
+
+#### 4.5. National address data, Portugal first
+
+Countries publish postcode and address data that is often better than a
+global provider's and may be licensed for storage. The platform supports
+it per country, starting with Portugal:
+
+- **Postcodes are checked by their country's format** (Portugal
+  `NNNN-NNN`) as the member types, with or without lookup turned on.
+- **A known postcode fills in its locality and region**, and for
+  Portugal the street names of that postcode, offline from data the
+  device carries for the workspace's countries. This is the first step
+  of the address (§4), so in Portugal most addresses need a lookup only
+  to confirm the house number.
+- **The data's licence must allow the use**: CTT's postcode database is
+  licensed, and open alternatives exist with their own terms. The source
+  is chosen by the operator, recorded with its licence, and updated with
+  the app's data releases. It carries no personal data.
+
+### 5. Matching, before anything new is made
+
+- **Matching rules decide what counts as a possible duplicate**, as
+  Salesforce's matching and duplicate rules do. A rule names an object,
+  the fields to compare and how (exact, normalised, telephone digits,
+  email, name similarity, address and distance), and what happens on a
+  match: **offer** the matches, or **ask for a reason** before making a
+  new one anyway. Plugins ship starting rules; administrators with
+  `objects.manage` (or the object's `customise`) choose which rules are
+  active and add their own. Rules are domain-neutral engine metadata.
+- **The member picks.** Matches are offered with enough to tell them
+  apart ("Ana Silva · Ana & João Silva · 912 345 678"), and the member
+  uses one or makes a new record.
+- **People and accounts.** Contacts ships rules on email, telephone
+  (digits only) and name, offering up to three matches ("Is this Ana
+  Silva? Use her"). Matching runs as the member, so it never reveals a
+  record the member cannot read.
+- **Properties.** Before a new property is made, the step looks for one
+  with the same normalised line 1, postcode and country and the same
+  line 2, or, when both have coordinates (the property's own or from the device cache), within 25 metres and the
+  same line 2. A match is offered ("Flat 3B, Rua das Flores 12 already
+  exists. Use it"). A match on line 1 without line 2 offers the building
+  as the parent property instead. The search runs as the member.
+- Matching suggests; the member decides. **Make a new one anyway** is
+  always possible, with a reason when the rule asks for one, recorded in
+  the new record's history.
+
+### 6. Creating
+
+- **One composite, all or none** (ADR 0023): the records from create
+  options, the relationships, the main record with its `sets`, and any
+  optional record, with references between them. The usual audit,
+  events, validation rules and automations apply, exactly as if the
+  member had made each record by hand. If the composite fails, the step
+  that owns the failing record opens with the error.
+- **On a device** the composite runs on the replica with device-assigned
+  ids (ADR 0031) and syncs with the queue. A conflict found on sync (for
+  example a property created meanwhile by someone else) is shown as any
+  sync conflict is.
+- **Grants nothing.** Every step is checked as the member: a create option
+  needs create access to each object it makes; fields the member cannot
+  edit are not asked and fields they cannot read are not shown; lookups
+  and searches return only what they can see; required fields and
+  validation rules apply as on the record page. The manifest cannot set a
+  value the member could not set themselves.
+
+### 7. The manifest
+
+```toml
+[[guided_creates]]
+name = "new_request"
+label = "New request"
+object = "request"
+
+[[guided_creates.steps]]
+name = "customer"
+kind = "pick_or_create"
+title = "Who is the customer?"
+objects = ["platform.contacts:account", "platform.contacts:contact"]
+create_options = ["new_individual", "new_business"]
+sets = { account = "@{customer.account}", reported_by = "@{customer.contact}" }
+fallback_fields = ["client_name", "client_phone"]
+
+[[guided_creates.steps]]
+name = "property"
+kind = "place"
+title = "Where is the work?"
+object = "platform.contacts:property"
+address_field = "address"
+relationship = { object = "platform.contacts:property_contact", role_field = "roles", primary_field = "primary_contact" }
+sets = { property = "@{property.id}" }
+fallback_fields = ["address"]
+
+[[guided_creates.steps]]
+name = "work"
+kind = "fields"
+title = "What's needed?"
+fields = ["name", "description", "preferred_dates", "source"]
+
+[guided_creates.after]
+quick_actions = ["book_assessment", "convert_to_job", "text_customer"]
+```
+
+The three quick actions after creation are ones Field Service declares
+with this work (ADR 0032); it declares none today.
+
+Create options are declared beside it (`[[guided_creates.create_options]]`)
+with their records, asked fields and references. The manifest is checked
+when it is read: unknown objects or fields, a `sets` naming a field of
+the wrong type, a reference to a later step, or limits exceeded are
+manifest errors. Labels and titles are translated like other manifest
+labels (ADR 0042).
+
+### 8. Contributions
+
+Guided creates are served in the UI contributions with the apps, quick
+actions and cards, only to members who may create the main object, with
+steps and create options the member cannot use left out. A workspace
+revision covers them, as it covers app cards.
+
+### 9. Workspace changes
+
+Administrators with `objects.manage`, or `customise` on the main object,
+may change a plugin's guided create for their workspace, in a layer over
+the shipped one, as apps are (ADR 0041 §19):
+
+- **Reorder** steps (the review stays last).
+- **Turn off** a step. A step that sets a required field cannot be
+  turned off unless its fields are asked in another step.
+- **Add** steps of the same kinds: a `fields` step with fields of the
+  main object, or a `pick_or_create` step for one of its lookups, with
+  create options limited to the target's fields.
+- **Relabel** steps and create options, in each language.
+- **Reset to shipped** restores the plugin's version. A plugin upgrade
+  updates shipped steps the workspace has not changed, and lists the
+  ones it has, as the app layer does.
+
+Workspace changes are metadata, audited and versioned with the
+workspace's other metadata, and they cannot widen anything: every step
+still runs as the member (§6).
+
+### 10. Delivery slices
+
+1. **The engine contract and the web wizard**: the manifest, checks,
+   contributions, `pick_or_create`, `fields` and `review`, composite
+   creation and drafts, on both stores and the device bridge.
+2. **Field Service New request on the text fields** (fallbacks), usable
+   before ADR 0045's objects are in service. Typed addresses only.
+3. **iPhone address lookup**: the native plugin, the workspace setting,
+   the `place` step's filling-in and matching, the device's coordinate
+   cache, and stored coordinates from the phone's position or the
+   member's pin (§4.4).
+4. **On the customer model**, once ADR 0045's objects are in service:
+   the customer and property steps with their create options and
+   relationships, and the End action that ends a relationship and offers
+   to move open jobs (ADR 0045 §6).
+5. **Matching rules** (§5) and **workspace changes** (§9).
+6. **Portuguese address data** (§4.5).
+7. **Mac** through MapKit and **Android** through `Geocoder`, on the
+   device; then, once there is a server, the server route for Android
+   suggestions, **web and Windows**.
+8. **Sales New opportunity** (account, contact, opportunity) on the same
+   model.
+
+## Alternatives considered
+
+- **An open geocoder now** (OpenStreetMap data through Photon or
+  Nominatim, an address index for Portugal on the device, or a paid
+  service built on open data). Results could be stored with
+  attribution, but the public Photon and Nominatim servers are not for
+  search-as-you-type from apps, an index on the device needs Portuguese
+  coverage measured first, and a paid service puts an API key in the
+  app. Decided in review (2026-12-14): MapKit for now; an open geocoder
+  is the first candidate once there is a server (Open questions).
+
+- **A Field Service screen.** Faster for one journey, but Sales needs the
+  same shape, and a plugin-specific screen would sit outside the
+  permission checks the generic one gets for free.
+- **Administrator-built flows first** (Salesforce screen flows). The
+  right end point, but a flow builder is a large tool; plugin-declared
+  steps come first and can become the flows' first templates.
+- **A paid address provider everywhere** (national address files, places
+  APIs). Better suggestions on Android and the web, but a cost and a
+  processor before any workspace asks for it. The platform providers
+  cost nothing and need no key; a provider can be added on the web
+  through the map provider setting.
+- **Geocoding on the server for every address.** Would give every
+  property coordinates, but sends every address to a third party whether
+  or not the member wanted it. Lookup only when the member asks keeps
+  the member in control of what leaves.
+
+## Consequences
+
+- One journey replaces four or five forms for the most common job of the
+  day, and it makes the ADR 0045 model usable on a phone.
+- The kernel gains a declarative, domain-neutral step model and a
+  composite builder; plugins describe, they do not run code.
+- Address lookup becomes a workspace choice with a named processor, which
+  closes ADR 0041's geocoding question for lookups the member asks for.
+  Automatic background geocoding stays out.
+- The iPhone depends on Apple's deprecated placemark for separate
+  postcode and street number. If Apple removes it before `MKAddress`
+  offers the parts, the iPhone fills less and the member types more;
+  nothing is lost.
+- Android suggestions while typing need a places service and a key; this
+  ADR does not add one.
+
+## Open questions
+
+- **A geocoder licensed for stored results**, once there is a server
+  (§4.4): an open geocoder on OpenStreetMap data, run by us, is the first
+  candidate (Alternatives considered).
+- **Azure Maps' terms** on storing results, before Windows uses it.
+- **The Portuguese address data source** and its licence (§4.5).
