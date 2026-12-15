@@ -188,6 +188,7 @@
   "guided.search_failed": "A pesquisa falhou. Tente novamente.",
   "guided.search_label": "Pesquisar {objects}",
   "guided.searching": "A pesquisar…",
+  "guided.search_instead": "Procurar um existente",
   "new.button": "Novo",
   "new.continue_drafts": "Continuar: criar {object}, {count, plural, one {# rascunho} other {# rascunhos}}",
   "new.drafts_heading": "Rascunhos por guardar",

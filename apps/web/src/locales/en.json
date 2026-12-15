@@ -188,6 +188,7 @@
   "guided.search_failed": "The search did not work. Try again.",
   "guided.search_label": "Search {objects}",
   "guided.searching": "Searching…",
+  "guided.search_instead": "Find an existing one instead",
   "new.button": "New",
   "new.continue_drafts": "Continue: New {object}, {count, plural, one {# draft} other {# drafts}}",
   "new.drafts_heading": "Unsaved drafts",

@@ -113,6 +113,12 @@ describe('the composite a guided create sends (ADR 0046 §6)', () => {
     expect(alone.operations[0]?.values).not.toHaveProperty('example.service:account');
   });
 
+  it('keeps the name typed for an option record that does not list it, since the wizard asks for it', () => {
+    const guided = parsed({...served, steps: [{...served.steps[0], create_options: [{name: 'quick', label: 'Quick', records: [{name: 'account', object: 'example.people:account', values: {'example.people:kind': 'consumer'}}]}]}]});
+    const composite = guidedComposite(guided, {customer: {kind: 'create', option: 'quick', values: {account: {name: 'Silva'}}}}, {});
+    expect(composite.operations[0]?.values).toEqual({name: 'Silva', 'example.people:kind': 'consumer'});
+  });
+
   it('turns an option literal into the field value', () => {
     const composite = guidedComposite(parsed(), {customer: {kind: 'create', option: 'new_individual', values: {account: {name: 'A'}, contact: {name: 'B'}}}}, {}, (_object, field, value) => field === 'example.people:kind' ? value.toUpperCase() : value);
     expect(composite.operations[0]?.values['example.people:kind']).toBe('CONSUMER');

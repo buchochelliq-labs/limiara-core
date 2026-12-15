@@ -242,9 +242,10 @@ export function guidedComposite(guided: GuidedCreate, answers: Readonly<Record<s
       const references: Record<string, string> = {};
       for (const record of option.records) {
         const values: Record<string, unknown> = {};
-        // Only the fields the option asks for are taken from what the member typed.
+        // Only the fields the option asks for are taken from what the member typed, and the
+        // record's name, which the wizard asks for when the engine does not compose it.
         const typed = answer.values[record.name] ?? {};
-        for (const field of record.fields) if (Object.prototype.hasOwnProperty.call(typed, field)) values[field] = typed[field];
+        for (const field of [...record.fields, 'name']) if (Object.prototype.hasOwnProperty.call(typed, field)) values[field] = typed[field];
         for (const [field, value] of Object.entries(record.values)) {
           const source = optionReference(value);
           values[field] = source ? `@{${references[source]}.id}` : literal(record.object, field, value);

@@ -217,6 +217,29 @@ describe('guided create (ADR 0046)', () => {
     expect(close).not.toHaveBeenCalled();
   });
 
+  it('lets a required checkbox stay unticked, since false is a value', async () => {
+    const flagged = guidedCreatesFromApi([{id: 'ex.service:flag', plugin: 'ex.service', label: 'Flag', object: 'ex.service:request', steps: [{name: 'work', kind: 'fields', title: 'Flags', fields: ['ex.service:urgent']}]}])[0] as GuidedCreate;
+    objects[0]?.fields.push(field('ex.service:urgent', 'Urgent', 'boolean', {required: true}));
+    try {
+      await act(async () => {
+        root.render(<GuidedCreateModal client={client()} guided={flagged} onClose={() => undefined} onFullForm={() => undefined} onNavigate={() => undefined} />);
+      });
+      await flush();
+      await click(button('Next'));
+      expect(heading()).toBe('Check and create');
+    } finally {
+      objects[0]?.fields.pop();
+    }
+  });
+
+  it('goes back to the search from a create option', async () => {
+    await open();
+    await click(button('New individual'));
+    expect(document.querySelector('input[type="search"]')).toBeNull();
+    await click(button('Find an existing one instead'));
+    expect(document.querySelector('input[type="search"]')).not.toBeNull();
+  });
+
   it('offers the full form when the objects cannot be described', async () => {
     const full = vi.fn();
     await act(async () => {

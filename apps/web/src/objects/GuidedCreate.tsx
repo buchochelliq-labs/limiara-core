@@ -84,8 +84,9 @@ function emptyDraft(object: ObjectDescription | undefined, fields: readonly stri
   return draft;
 }
 
+/** Whether a required field has no value; an unticked checkbox is the value false. */
 function isEmpty(value: DraftValue | undefined): boolean {
-  return value === undefined || value === '' || value === false || (Array.isArray(value) && value.length === 0);
+  return value === undefined || (typeof value === 'string' && value.trim() === '') || (Array.isArray(value) && value.every(item => item.trim() === ''));
 }
 
 /**
@@ -327,6 +328,7 @@ function ChooseStep({client, step, described, state, errors, placeFields, names,
         {canMakePlace && <Button type="button" size="small" variant={state.mode === 'new' ? 'primary' : 'secondary'} aria-pressed={state.mode === 'new'} onClick={() => onChange({mode: 'new', draft: emptyDraft(described[step.object ?? ''], placeFields)})}>{t('guided.place.type')}</Button>}
       </div>
     </div>}
+    {(state.mode === 'create' || state.mode === 'new') && searched.length > 0 && <Button type="button" size="small" variant="quiet" onClick={() => onChange({mode: 'none'})}>{t('guided.search_instead')}</Button>}
     {state.mode === 'create' && (() => {
       const option = options.find(entry => entry.name === state.option);
       return option?.records.map(record => {
