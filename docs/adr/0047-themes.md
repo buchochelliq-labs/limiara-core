@@ -164,6 +164,8 @@ hover state that fails contrast.
   - The host scales every spacing step by one factor: 0.8, 1 or 1.25.
   - Touch targets, control heights and text sizes have their own tokens,
     which it never scales.
+  - The shell's frame keeps its spacing at every density: the top bar,
+    the rail, the phone menu and the page margins.
 - **Motion.** `none`, `minimal`, `gentle` or `expressive`. It picks a
   host-defined set of durations and whether ambient animation runs, such
   as the pulse on a visit that is on its way.

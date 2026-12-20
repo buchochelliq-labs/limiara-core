@@ -47,7 +47,7 @@ describe('plugin-aware application shell', () => {
   });
 
   it('labels every rail icon under it, hidden from assistive technology, and keeps the tooltip label', () => {
-    const rail = render('ready').split('<aside class="shell-rail">')[1]?.split('</aside>')[0] ?? '';
+    const rail = render('ready').split('<aside class="shell-rail density-fixed">')[1]?.split('</aside>')[0] ?? '';
     const links = rail.match(/class="shell-nav__link[^"]*"/g) ?? [];
     const captions = rail.match(/<span class="shell-nav__caption" aria-hidden="true">[^<]+<\/span><span class="shell-nav__label">/g) ?? [];
     expect(links.length).toBeGreaterThan(1);

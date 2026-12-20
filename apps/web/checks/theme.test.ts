@@ -224,3 +224,25 @@ describe('density', () => {
     }
   });
 });
+
+// The top bar, the rail and the page margins keep their spacing at every
+// density (decided on #421): they reset the scale, or use fixed values.
+describe('density leaves the shell’s frame alone', () => {
+  const shell = read('src/shell/app-shell.tsx'.replace('app-shell.tsx', 'AppShell.tsx'));
+  const css = read('src/shell/app-shell.css');
+
+  it('resets the scale inside an element marked density-fixed', () => {
+    expect(tokens).toMatch(/\.density-fixed\s*\{[^}]*--density-scale:\s*1;/);
+    expect(tokens).toMatch(/:root,\s*\.density-fixed\s*\{[^}]*--space-4:/);
+  });
+
+  it('marks the top bar, the rail and the phone menu', () => {
+    for (const part of ['shell-topbar', 'shell-rail', 'mobile-nav']) {
+      expect(shell, part).toMatch(new RegExp(`className=[{"'\`][^>]*\\b${part}\\b[^>]*density-fixed|className=[{"'\`][^>]*density-fixed[^>]*\\b${part}\\b`));
+    }
+  });
+
+  it('gives the page fixed margins', () => {
+    for (const rule of css.match(/\.content-canvas\s*\{[^}]*\}/g) ?? []) expect(rule).not.toMatch(/padding[^;]*var\(--space-/);
+  });
+});

@@ -193,13 +193,18 @@ test('density scales spacing, and never a touch target', async ({page}) => {
     const fieldset = document.querySelector('.appearance-settings fieldset');
     const radio = document.querySelector('.appearance__option');
     const text = document.querySelector('.appearance__name');
+    const topbar = document.querySelector('.shell-topbar');
+    const canvas = document.querySelector('.content-canvas');
     return {
+      // The top bar and the page margins keep their spacing at every density.
+      topbar: topbar ? getComputedStyle(topbar).paddingInlineStart + ' ' + getComputedStyle(topbar).columnGap : '',
+      margin: canvas ? getComputedStyle(canvas).paddingInlineStart + ' ' + getComputedStyle(canvas).paddingTop : '',
       padding: fieldset ? Number.parseFloat(getComputedStyle(fieldset).paddingTop) : NaN,
       target: radio ? radio.getBoundingClientRect().height : NaN,
       text: text ? Number.parseFloat(getComputedStyle(text).fontSize) : NaN,
     };
   });
-  const seen: Record<string, {padding: number; target: number; text: number}> = {};
+  const seen: Record<string, {topbar: string; margin: string; padding: number; target: number; text: number}> = {};
   for (const density of ['compact', 'comfortable', 'spacious']) {
     await page.getByRole('radio', {name: new RegExp(`^${density}`)}).check();
     await expect.poll(async () => (await measure()).padding).toBeGreaterThan(0);
@@ -212,6 +217,8 @@ test('density scales spacing, and never a touch target', async ({page}) => {
   expect(seen.spacious.padding).toBeCloseTo(20, 0);
   // Text keeps the host's size, and a target never goes below 44px.
   expect(new Set(Object.values(seen).map(value => value.text)).size).toBe(1);
+  expect(new Set(Object.values(seen).map(value => value.topbar)).size, JSON.stringify(seen)).toBe(1);
+  expect(new Set(Object.values(seen).map(value => value.margin)).size, JSON.stringify(seen)).toBe(1);
   for (const value of Object.values(seen)) expect(value.target).toBeGreaterThanOrEqual(44);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
