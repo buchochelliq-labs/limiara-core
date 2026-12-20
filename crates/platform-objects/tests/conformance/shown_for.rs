@@ -93,6 +93,21 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         );
     }
 
+    // A detail always has its master, so a master-detail field is shown
+    // always.
+    admin
+        .create_object(object("region", "Region"), context())
+        .await
+        .expect("region");
+    let mut master = field("region", FieldType::MasterDetail);
+    master.reference_object = Some("custom:region".into());
+    master.shown_for = shown_for("custom:kind", &["business"]);
+    let refused = admin
+        .create_field("custom:site", master, context())
+        .await
+        .expect_err("a master-detail field shown for some values");
+    assert_eq!(codes(&refused), ["objects.shown_for_invalid"]);
+
     // A required company name for businesses, kept in the picklist's order.
     let mut company = field("company", FieldType::Text);
     company.required = true;

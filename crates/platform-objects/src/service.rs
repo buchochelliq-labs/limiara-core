@@ -1116,7 +1116,7 @@ impl ObjectService {
         field.default_value = default_value(&field, input.default_value.as_ref())?;
         if let Some(shown_for) = &input.shown_for {
             field.shown_for = Some(
-                check_shown_for(object, &field.api_name, shown_for)
+                check_shown_for(object, &field.api_name, field.field_type, shown_for)
                     .map_err(|issue| ObjectError::Validation(vec![issue]))?,
             );
         }
@@ -1313,10 +1313,12 @@ impl ObjectService {
         if let Some(shown_for) = input.shown_for {
             match shown_for {
                 None => field.shown_for = None,
-                Some(shown_for) => match check_shown_for(object, &field.api_name, &shown_for) {
-                    Ok(checked) => field.shown_for = Some(checked),
-                    Err(issue) => issues.push(issue),
-                },
+                Some(shown_for) => {
+                    match check_shown_for(object, &field.api_name, field.field_type, &shown_for) {
+                        Ok(checked) => field.shown_for = Some(checked),
+                        Err(issue) => issues.push(issue),
+                    }
+                }
             }
         }
         if let Some(names) = input.reference_objects.as_deref() {
@@ -4544,15 +4546,22 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
 /// Checks a field's `shown_for` (ADR 0045 E5) against its object and gives
 /// it back with the values in the picklist's order. It must name another
 /// active picklist of the same object and some of its values, and must not
-/// lead back to the field through the picklists' own `shown_for`.
+/// lead back to the field through the picklists' own `shown_for`. A
+/// master-detail field is shown always: a detail always has its master.
 pub(crate) fn check_shown_for(
     object: &ObjectDefinition,
     field_api: &str,
+    field_type: FieldType,
     shown_for: &ShownFor,
 ) -> Result<ShownFor, ValidationIssue> {
     let invalid = |message: &str| {
         ValidationIssue::new("shown_for", "objects.shown_for_invalid", message.to_owned())
     };
+    if field_type == FieldType::MasterDetail {
+        return Err(invalid(
+            "a master-detail field is always shown, as a detail always has its master",
+        ));
+    }
     let picklist = object
         .field(&shown_for.field)
         .filter(|picklist| {
