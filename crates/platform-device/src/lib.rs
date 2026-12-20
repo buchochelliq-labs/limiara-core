@@ -149,7 +149,8 @@ pub const OWNER_ROLE: &str = "Owner";
 
 /// The system permissions a standalone workspace's owner holds: an
 /// owner's on a server. Only [`DeviceHost::standalone`] gives them.
-const OWNER_PERMISSIONS: [&str; 5] = [
+const OWNER_PERMISSIONS: [&str; 6] = [
+    platform_objects::WORKSPACE_SETTINGS_MANAGE_PERMISSION,
     platform_objects::OBJECTS_MANAGE_PERMISSION,
     platform_objects::RECORDS_VIEW_ALL_PERMISSION,
     platform_objects::RECORDS_MODIFY_ALL_PERMISSION,
@@ -498,7 +499,8 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         | ["search"]
         | ["query"] => get,
         ["objects"] => get || post,
-        // The workspace's time zone is its own to choose (ADR 0045 E2).
+        // The workspace's time zone (ADR 0045 E2) and default theme (ADR
+        // 0047 §8) are its own to choose.
         ["objects", "workspace-settings"] => get || *method == Method::PUT,
         ["objects", name] if object(name) => get || patch || delete,
         ["objects", name, "fields"] if object(name) => post,
@@ -538,7 +540,8 @@ fn server_only() -> Response {
 
 /// The engine's permissions for changes only the server makes; the device
 /// leaves them out of its contributions so the shell hides those actions.
-const SERVER_ONLY_PERMISSIONS: [&str; 2] = [
+const SERVER_ONLY_PERMISSIONS: [&str; 3] = [
+    platform_objects::WORKSPACE_SETTINGS_MANAGE_PERMISSION,
     platform_objects::OBJECTS_MANAGE_PERMISSION,
     platform_objects::REPORTS_MANAGE_PERMISSION,
 ];
@@ -723,7 +726,9 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
         Mode::Replica => Vec::new(),
     };
     let themed: Vec<&plugin_contract::Manifest> = enabled.iter().collect();
-    let themes = platform_objects_http::theme_contributions(&themed);
+    // The owner of a local workspace chooses its default (§8).
+    let default_theme = platform_objects_http::workspace_default_theme(&host, host.caller()).await;
+    let themes = platform_objects_http::theme_contributions(&themed, default_theme.as_deref());
     let revision = format!(
         "device.{:016x}",
         stable_hash(

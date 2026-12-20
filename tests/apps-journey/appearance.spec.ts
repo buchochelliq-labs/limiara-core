@@ -123,3 +123,55 @@ test('a theme with fully rounded controls rounds its buttons, not its panels', a
   // The search field in the top bar (desktop) or the menu button (phone) is a control.
   expect(await corner('.global-search:visible, .mobile-menu-button:visible')).toBe(999);
 });
+
+test('an administrator sets the workspace default, and members without the permission are not offered it', async ({page}) => {
+  // The workspace's settings and what its contributions say, as a server keeps them.
+  const kept = {defaultTheme: null as string | null, version: 2, permissions: [] as string[]};
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const settings = () => ({time_zone: null, effective_time_zone: 'UTC', default_theme: kept.defaultTheme, version: kept.version, updated_at: null, updated_by: null});
+    if (path.endsWith('/objects/workspace-settings')) {
+      if (route.request().method() !== 'PUT') return route.fulfill({json: settings()});
+      if (!kept.permissions.includes('workspace.settings.manage')) return route.fulfill({status: 403, json: {status: 403, code: 'auth.permission_denied', detail: 'permission denied'}});
+      const change = route.request().postDataJSON() as {default_theme: string | null; expected_version: number; time_zone?: unknown};
+      // The page changes the default theme only, never the time zone.
+      if ('time_zone' in change) return route.fulfill({status: 400, json: {status: 400, code: 'validation.failed'}});
+      if (change.expected_version !== kept.version) return route.fulfill({status: 409, json: {status: 409, code: 'records.version_conflict'}});
+      kept.defaultTheme = change.default_theme;
+      kept.version += 1;
+      return route.fulfill({json: settings()});
+    }
+    if (path.endsWith('/me/appearance')) return route.fulfill({json: {chosen: false, theme: null, mode: 'system'}});
+    if (path === '/api/v1/workspaces') return route.fulfill({json: {data: workspaces}});
+    if (path === '/api/v1/me') return route.fulfill({json: {user: {id: 'local-user', display_name: 'Hannah Carter'}}});
+    if (path.endsWith('/ui/contributions')) return route.fulfill({json: {permissions: kept.permissions, revision: `default-${kept.version}-${kept.permissions.length}`, navigation: [{id: 'reports', label: 'Reports', route: '/reports', icon: 'reports', order: 1}], apps: [], themes: {default: kept.defaultTheme ?? 'original', offered: [tuga]}}});
+    return route.fulfill({status: 404, json: {status: 404, code: 'resource.unavailable', detail: 'the requested resource is unavailable'}});
+  });
+
+  // A member: the page has no workspace default section.
+  await page.goto('/settings/appearance');
+  await expect(page.getByRole('heading', {level: 1, name: 'Appearance'})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Workspace default'})).toHaveCount(0);
+
+  // An administrator: Original is the default; they choose Tuga.
+  kept.permissions = ['workspace.settings.manage'];
+  await page.reload();
+  await expect(page.getByRole('heading', {level: 2, name: 'Workspace default'})).toBeVisible();
+  const field = page.getByLabel('Default theme');
+  await expect(field).toHaveValue('');
+  expect(await primary(page)).toBe('#0b4f3a');
+  await field.selectOption({label: 'Tuga'});
+  await page.getByRole('button', {name: 'Save'}).click();
+  await expect(page.getByRole('status').filter({hasText: 'is now the workspace default.'})).toContainText('Tuga');
+  expect(kept.defaultTheme).toBe('platform.themes:tuga');
+
+  // The shell reads its themes again: this member has not chosen, so they
+  // now see Tuga, and the first choice is Tuga as the workspace default.
+  await expect.poll(() => primary(page)).toBe('#006b3c');
+  await expect(page.getByRole('radio', {name: /Tuga.*Workspace default/})).toBeChecked();
+  // Reading them again rebuilds the page; it still says what was saved.
+  await expect(page.getByRole('status').filter({hasText: 'is now the workspace default.'})).toContainText('Tuga');
+  await expect(page.getByLabel('Default theme')).toHaveValue('platform.themes:tuga');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

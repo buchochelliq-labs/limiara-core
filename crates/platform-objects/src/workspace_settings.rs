@@ -23,6 +23,10 @@ const TIME_ZONE_MAX: usize = 64;
 pub struct WorkspaceSettings {
     /// An IANA time zone name (`Europe/Lisbon`); `None` uses the system's.
     pub time_zone: Option<String>,
+    /// The theme members see until they choose one (ADR 0047 §8): a theme
+    /// id; `None` is the built-in theme. It is kept when its plugin is
+    /// disabled, and the built-in theme shows until it comes back.
+    pub default_theme: Option<String>,
     pub version: i64,
     pub updated_at: Option<DateTime<Utc>>,
     pub updated_by: Option<Uuid>,
@@ -39,13 +43,28 @@ impl WorkspaceSettings {
 }
 
 /// A change to the workspace settings, against the version the
-/// administrator read (0 for the default).
-#[derive(Debug, Clone, Deserialize)]
+/// administrator read (0 for the default). A setting the change leaves
+/// out keeps its value; one given as `null` goes back to its default.
+/// Each setting given needs its own permission, and a change must give
+/// at least one.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateWorkspaceSettings {
-    /// `null` goes back to the system's time zone.
-    pub time_zone: Option<String>,
+    /// `null` goes back to the system's time zone. Needs `objects.manage`.
+    #[serde(default, deserialize_with = "given")]
+    pub time_zone: Option<Option<String>>,
+    /// `null` goes back to the built-in theme. Needs
+    /// `workspace.settings.manage`.
+    #[serde(default, deserialize_with = "given")]
+    pub default_theme: Option<Option<String>>,
     pub expected_version: i64,
+}
+
+/// A field that is present, even as `null`, is `Some`.
+fn given<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 /// The time zone of the machine this runs on, or UTC when it names none
@@ -114,32 +133,82 @@ impl ObjectService {
         Ok(settings)
     }
 
-    /// Sets the workspace's time zone. Needs `objects.manage`, which
-    /// governs workspace-wide engine settings; a name the time zone
-    /// database does not know is refused with
-    /// `settings.time_zone_invalid`, and a stale version with
-    /// `records.version_conflict`.
+    /// Changes the workspace's settings; one the change leaves out keeps
+    /// its value.
+    ///
+    /// - The time zone needs `objects.manage`, which governs
+    ///   workspace-wide engine settings; a name the time zone database
+    ///   does not know is refused with `settings.time_zone_invalid`.
+    /// - The default theme needs `workspace.settings.manage` (ADR 0047
+    ///   §9); anything but a theme id is refused with
+    ///   `settings.default_theme_invalid`.
+    /// - A change that gives no setting is refused with
+    ///   `settings.nothing_given`, and a stale version with
+    ///   `records.version_conflict`.
     pub async fn update_workspace_settings(
         &self,
         input: UpdateWorkspaceSettings,
         context: MutationContext,
     ) -> Result<WorkspaceSettings, ObjectError> {
-        self.caller().require_manage()?;
-        let time_zone = match input.time_zone.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(name) => Some(
-                Some(name)
-                    .filter(|name| name.len() <= TIME_ZONE_MAX)
-                    .and_then(|name| name.parse::<Tz>().ok())
-                    .map(|zone| zone.name().to_owned())
-                    .ok_or_else(|| {
-                        ObjectError::invalid(
-                            "time_zone",
-                            "settings.time_zone_invalid",
-                            "choose a time zone by its name, such as Europe/Lisbon",
-                        )
-                    })?,
-            ),
+        if input.time_zone.is_some() {
+            self.caller().require_manage()?;
+        }
+        if input.default_theme.is_some()
+            && !self
+                .caller()
+                .has(crate::WORKSPACE_SETTINGS_MANAGE_PERMISSION)
+        {
+            return Err(ObjectError::PermissionDenied);
+        }
+        if input.time_zone.is_none() && input.default_theme.is_none() {
+            // Nothing to permit or refuse yet, so say what is missing only
+            // to someone who could change a setting.
+            if !self.caller().can_manage()
+                && !self
+                    .caller()
+                    .has(crate::WORKSPACE_SETTINGS_MANAGE_PERMISSION)
+            {
+                return Err(ObjectError::PermissionDenied);
+            }
+            return Err(ObjectError::invalid(
+                "",
+                "settings.nothing_given",
+                "give at least one setting to change",
+            ));
+        }
+        let time_zone = match &input.time_zone {
+            None => None,
+            Some(zone) => Some(match zone.as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some(name) => Some(
+                    Some(name)
+                        .filter(|name| name.len() <= TIME_ZONE_MAX)
+                        .and_then(|name| name.parse::<Tz>().ok())
+                        .map(|zone| zone.name().to_owned())
+                        .ok_or_else(|| {
+                            ObjectError::invalid(
+                                "time_zone",
+                                "settings.time_zone_invalid",
+                                "choose a time zone by its name, such as Europe/Lisbon",
+                            )
+                        })?,
+                ),
+            }),
+        };
+        let default_theme = match &input.default_theme {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(id)) if plugin_contract::themes::valid_theme_id(id) => {
+                // The built-in theme is the default's default.
+                Some(Some(id.clone()).filter(|id| id != plugin_contract::themes::BUILT_IN_THEME))
+            }
+            Some(Some(_)) => {
+                return Err(ObjectError::invalid(
+                    "default_theme",
+                    "settings.default_theme_invalid",
+                    "choose a theme by its id, such as platform.themes:tuga",
+                ))
+            }
         };
         let mut tx = self.begin().await?;
         let previous = tx.workspace_settings().await?.unwrap_or_default();
@@ -147,7 +216,8 @@ impl ObjectService {
             return Err(ObjectError::VersionConflict);
         }
         let settings = WorkspaceSettings {
-            time_zone,
+            time_zone: time_zone.unwrap_or_else(|| previous.time_zone.clone()),
+            default_theme: default_theme.unwrap_or_else(|| previous.default_theme.clone()),
             version: previous.version + 1,
             // Microseconds, as both stores keep them.
             updated_at: Some(Utc::now().trunc_subsecs(6)),
@@ -239,5 +309,18 @@ mod tests {
             r#"{"time_zone": "Europe/Lisbon", "expected_version": 0, "x": 1}"#,
         );
         assert!(input.is_err());
+    }
+
+    #[test]
+    fn a_setting_left_out_is_kept_and_null_clears_it() {
+        let read = |body: &str| serde_json::from_str::<UpdateWorkspaceSettings>(body).expect(body);
+        let zone = read(r#"{"time_zone": "Europe/Lisbon", "expected_version": 1}"#);
+        assert_eq!(zone.time_zone, Some(Some("Europe/Lisbon".to_owned())));
+        assert_eq!(zone.default_theme, None);
+        let theme = read(r#"{"default_theme": null, "expected_version": 1}"#);
+        assert_eq!(theme.time_zone, None);
+        assert_eq!(theme.default_theme, Some(None));
+        let neither = read(r#"{"expected_version": 1}"#);
+        assert_eq!((neither.time_zone, neither.default_theme), (None, None));
     }
 }

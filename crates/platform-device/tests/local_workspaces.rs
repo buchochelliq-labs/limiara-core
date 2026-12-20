@@ -2014,12 +2014,63 @@ async fn the_themes_plugin_is_enabled_from_the_features_and_offers_its_themes() 
     let (_, ui) = call(&controller, "GET", &contributions, None).await;
     assert_eq!(offered(&ui).len(), 3, "{ui}");
 
+    // The owner chooses the workspace's default (ADR 0047 §8): they hold
+    // the permission, and the contributions name the theme as the default.
+    assert_eq!(ui["themes"]["default"], "original", "{ui}");
+    assert!(
+        ui["permissions"]
+            .as_array()
+            .is_some_and(|held| held.contains(&json!("workspace.settings.manage"))),
+        "{ui}"
+    );
+    let settings = format!(
+        "/api/v1/workspaces/{}/objects/workspace-settings",
+        created.id
+    );
+    let (status, read) = call(&controller, "GET", &settings, None).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read["default_theme"], Value::Null);
+    let (status, refused) = call(
+        &controller,
+        "PUT",
+        &settings,
+        Some(json!({"default_theme": "tuga;color:red", "expected_version": read["version"]})),
+    )
+    .await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(
+        refused["errors"][0]["code"], "settings.default_theme_invalid",
+        "{refused}"
+    );
+    let (status, chosen) = call(
+        &controller,
+        "PUT",
+        &settings,
+        Some(json!({"default_theme": "platform.themes:tuga", "expected_version": read["version"]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{chosen}");
+    assert_eq!(chosen["default_theme"], "platform.themes:tuga");
+    let (_, ui) = call(&controller, "GET", &contributions, None).await;
+    assert_eq!(ui["themes"]["default"], "platform.themes:tuga", "{ui}");
+
+    // With the plugin off its theme is not offered, so the default falls
+    // back to the built-in theme; the choice is kept, and comes back.
     controller
         .set_local_plugins(&[("platform.themes".to_owned(), false)])
         .await
         .expect("disabled");
     let (_, ui) = call(&controller, "GET", &contributions, None).await;
     assert!(offered(&ui).is_empty(), "{ui}");
+    assert_eq!(ui["themes"]["default"], "original", "{ui}");
+    let (_, kept) = call(&controller, "GET", &settings, None).await;
+    assert_eq!(kept["default_theme"], "platform.themes:tuga");
+    controller
+        .set_local_plugins(&[("platform.themes".to_owned(), true)])
+        .await
+        .expect("enabled again");
+    let (_, ui) = call(&controller, "GET", &contributions, None).await;
+    assert_eq!(ui["themes"]["default"], "platform.themes:tuga", "{ui}");
     controller.close_local().await;
     phone.shut_down().await;
 }

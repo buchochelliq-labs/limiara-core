@@ -12,7 +12,12 @@ use serde_json::{json, Value};
 
 /// The `themes` block of the UI contributions: the workspace's default and
 /// the themes it offers, each as `<plugin>:<name>` with its definition.
-pub fn theme_contributions(plugins: &[&Manifest]) -> Value {
+///
+/// `chosen` is the default the workspace's administrators chose, if any.
+/// It is the default only while the workspace offers it: one whose plugin
+/// was disabled, or that now fails the check, falls back to the built-in
+/// theme, and comes back if the theme does (§8).
+pub fn theme_contributions(plugins: &[&Manifest], chosen: Option<&str>) -> Value {
     let offered: Vec<Value> = plugins
         .iter()
         .flat_map(|manifest| {
@@ -32,9 +37,10 @@ pub fn theme_contributions(plugins: &[&Manifest]) -> Value {
                 })
         })
         .collect();
-    // Administrators choose the workspace's default in a later slice (ADR
-    // 0047 §8, slice 7); until then it is the built-in theme.
-    json!({"default": BUILT_IN_THEME, "offered": offered})
+    let default = chosen
+        .filter(|chosen| offered.iter().any(|theme| theme["id"] == *chosen))
+        .unwrap_or(BUILT_IN_THEME);
+    json!({"default": default, "offered": offered})
 }
 
 #[cfg(test)]
@@ -66,7 +72,7 @@ mod tests {
         let first = plugin("platform.themes", &[theme("tuga"), failing]);
         let second = plugin("example.more", &[theme("avo")]);
         let none = plugin("example.none", &[]);
-        let block = theme_contributions(&[&first, &second, &none]);
+        let block = theme_contributions(&[&first, &second, &none], None);
         assert_eq!(block["default"], "original");
         let offered = block["offered"].as_array().expect("a list");
         let ids: Vec<&str> = offered
@@ -78,14 +84,39 @@ mod tests {
         assert_eq!(offered[0]["plugin"], "platform.themes");
         assert_eq!(offered[0]["label"], "Original");
         assert_eq!(offered[0]["dark"]["primary"], "#f8e3b8");
-        assert_eq!(theme_contributions(&[])["offered"], serde_json::json!([]));
+        assert_eq!(
+            theme_contributions(&[], None)["offered"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn the_default_is_the_workspaces_choice_while_it_is_offered() {
+        let mut failing = theme("faint");
+        failing["light"]["line_strong"] = Value::String("#bac1c7".into());
+        let plugin = plugin("platform.themes", &[theme("tuga"), failing]);
+        let default =
+            |plugins: &[&Manifest], chosen| theme_contributions(plugins, chosen)["default"].clone();
+        assert_eq!(default(&[&plugin], None), "original");
+        assert_eq!(
+            default(&[&plugin], Some("platform.themes:tuga")),
+            "platform.themes:tuga"
+        );
+        assert_eq!(default(&[&plugin], Some("original")), "original");
+        // Its plugin is disabled, it is unknown, or it fails the check.
+        assert_eq!(default(&[], Some("platform.themes:tuga")), "original");
+        assert_eq!(default(&[&plugin], Some("platform.themes:mae")), "original");
+        assert_eq!(
+            default(&[&plugin], Some("platform.themes:faint")),
+            "original"
+        );
     }
 
     #[test]
     fn the_first_party_themes_plugin_offers_tuga_mae_and_avo() {
         let manifest = Manifest::parse_toml(include_str!("../../../plugins/themes/plugin.toml"))
             .expect("the themes plugin");
-        let block = theme_contributions(&[&manifest]);
+        let block = theme_contributions(&[&manifest], None);
         let ids: Vec<&str> = block["offered"]
             .as_array()
             .expect("a list")

@@ -589,7 +589,8 @@ async fn ui(
     // The themes it offers (ADR 0047 §8): the default and every theme the
     // enabled plugins declare. A theme grants nothing, so every member is
     // offered them all.
-    let themes = platform_objects_http::theme_contributions(&manifests);
+    let default_theme = platform_objects_http::workspace_default_theme(&state, &caller).await;
+    let themes = platform_objects_http::theme_contributions(&manifests, default_theme.as_deref());
     if caller
         .permissions
         .contains(users::MEMBERS_MANAGE_PERMISSION)
