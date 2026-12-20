@@ -18,6 +18,8 @@ import {useFormDraft, type Restored} from '../drafts/useFormDraft';
 import type {DraftDocument, DraftKey, DraftParent, StoredDraft} from '../drafts/types';
 import {editableFields, splitTextListDraft, TEXT_LIST_MAX_CHARS, TEXT_LIST_MAX_VALUES, textListDraft, toApiValue, toDraftValue, type DraftValue} from './formValues';
 import {AddressDisplay, AddressInput} from './AddressField';
+import {GuidedCreateModal} from './GuidedCreate';
+import {useGuidedCreate} from './guidedContext';
 import './objects.css';
 
 export {editableFields, toApiValue, toDraftValue, type DraftValue} from './formValues';
@@ -89,6 +91,9 @@ export function describeLookupRestore(lookups: LookupRestore | null): string {
 /** Object home: the record list for one engine object. */
 export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope, requestedView}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope; requestedView?: ObjectView}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
+  // New opens the object's guided create when the member is served one (ADR 0046 §1).
+  const guided = useGuidedCreate(apiName);
+  const [guiding, setGuiding] = useState(false);
   const [search, setSearch] = useState('');
   const [submitted, setSubmitted] = useState('');
   const [bin, setBin] = useState(false);
@@ -162,8 +167,9 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
 
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={bin ? `${object.pluralLabel} recycle bin` : object.pluralLabel} headingRef={headingRef}>
-      {object.access.create && !bin && <Button aria-haspopup="dialog" onClick={() => setCreating({})}>New {object.label.toLowerCase()}</Button>}
+      {object.access.create && !bin && <Button aria-haspopup="dialog" onClick={() => guided ? setGuiding(true) : setCreating({})}>{guided ? guided.label : `New ${object.label.toLowerCase()}`}</Button>}
     </PageHeader>
+    {guiding && guided && <GuidedCreateModal client={client} guided={guided} onNavigate={onNavigate} onClose={() => setGuiding(false)} onFullForm={() => { setGuiding(false); setCreating({}); }} />}
     {creating && <RecordModal client={client} object={object} presets={creating.presets} onNavigate={onNavigate} onClose={() => setCreating(false)} onSaved={(saved, next) => {
       if (next === 'close') onNavigate(recordRoute(object.apiName, saved.id));
       else setAttempt(value => value + 1);
@@ -923,37 +929,7 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
     {phase.kind === 'blocked' && <BlockedDraft onKeep={autosave.keepBlocked} onDiscard={() => void autosave.discard()} />}
     {error && <Alert variant="danger" title={error}>{issues.length > 0 && <ul>{issues.map(issue => <li key={`${issue.field}-${issue.code}-${issue.detail}`}>{issue.field === 'record' ? issue.detail : <>{object.fields.find(field => field.apiName === issue.field)?.label ?? (issue.field === 'name' ? object.nameLabel : issue.field)}: {issue.detail}</>}</li>)}</ul>}</Alert>}
     {showsName && <TextField label={object.nameLabel} required autoFocus={focusFirst} value={String(draft.name ?? '')} error={issueFor('name')} maxLength={255} onChange={event => set('name', event.target.value)} />}
-    {shown.map(field => {
-      const value = draft[field.apiName];
-      const fieldError = issueFor(field.apiName);
-      if (!canEditField(field)) return <TextField key={field.apiName} label={field.label} value={formatValue(field, toApiValue(field, value ?? ''), record?.related ?? {})} readOnly description="You can see this field but not change it." error={fieldError} />;
-      if (field.type === 'boolean') return <label key={field.apiName} className="object-checkbox"><input type="checkbox" checked={value === true} onChange={event => set(field.apiName, event.target.checked)} />{field.label}{fieldError && <span className="ui-field__error">{fieldError}</span>}</label>;
-      if (field.type === 'picklist') return <Select key={field.apiName} label={field.label} required={field.required} value={String(value ?? '')} error={fieldError} onChange={event => set(field.apiName, event.target.value)}>
-        <option value="">None</option>
-        {field.options.filter(option => option.active || option.value === value).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-      </Select>;
-      if (field.type === 'multi_picklist') return <fieldset key={field.apiName} className="object-multi"><legend>{field.label}</legend>
-        {field.options.filter(option => option.active).map(option => <label key={option.value} className="object-checkbox"><input type="checkbox" checked={Array.isArray(value) && value.includes(option.value)} onChange={event => set(field.apiName, event.target.checked ? [...(Array.isArray(value) ? value : []), option.value] : (Array.isArray(value) ? value : []).filter(item => item !== option.value))} />{option.label}</label>)}
-        {fieldError && <span className="ui-field__error">{fieldError}</span>}
-      </fieldset>;
-      const preset = record ? undefined : presets[field.apiName];
-      if (preset && holdsReference(field.type)) return <TextField key={field.apiName} label={field.label} value={preset.label} readOnly description={`Set to ${preset.label}.`} />;
-      if (field.type === 'master_detail' && base) return <TextField key={field.apiName} label={field.label} value={base.related[String(value ?? '')] ?? String(value ?? '')} readOnly description="A record stays with its master." />;
-      const currentName = lookupNames[field.apiName] ?? base?.related[String(value ?? '')];
-      if (field.type === 'related_to') return <RelatedToInput key={`${field.apiName}-${chosenObjects[field.apiName] ?? ''}`} client={client} objectApiName={object.apiName} field={field} value={String(value ?? '')} currentName={currentName} currentObject={chosenObjects[field.apiName] ?? base?.relatedObjects?.[String(value ?? '')]} error={fieldError} onChange={(next, name, chosen) => setReference(field.apiName, next, name, chosen)} />;
-      if (isReference(field.type)) return <LookupInput key={field.apiName} client={client} objectApiName={object.apiName} field={field} value={String(value ?? '')} currentName={currentName} error={fieldError} onChange={(next, name) => setReference(field.apiName, next, name)} />;
-      if (field.type === 'long_text') return <div key={field.apiName} className="ui-field">
-        <label className="ui-field__label" htmlFor={`field-${field.apiName}`}>{field.label}</label>
-        <textarea id={`field-${field.apiName}`} className="ui-field__control object-textarea" required={field.required} value={String(value ?? '')} aria-invalid={fieldError ? true : undefined} onChange={event => set(field.apiName, event.target.value)} />
-        {fieldError && <span className="ui-field__error">{fieldError}</span>}
-      </div>;
-      if (field.type === 'address') return <AddressInput key={field.apiName} label={field.label} required={field.required} value={value} error={fieldError} onChange={next => set(field.apiName, next)} />;
-      if (field.type === 'text_list') {
-        const tags = splitTextListDraft(value ?? []);
-        return <TagInput key={field.apiName} label={field.label} required={field.required} values={tags.values} text={tags.text} error={fieldError} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} description={`Press Enter after each value. Up to ${TEXT_LIST_MAX_VALUES}, of up to ${TEXT_LIST_MAX_CHARS} characters each.`} onChange={(next, text) => set(field.apiName, textListDraft(next, text))} />;
-      }
-      return <TextField key={field.apiName} label={field.label} type={inputTypes[field.type] ?? 'text'} step={field.type === 'currency' ? '0.01' : field.type === 'number' || field.type === 'percent' ? 'any' : undefined} required={field.required} value={String(value ?? '')} error={fieldError} description={field.unique ? 'Must be unique' : undefined} onChange={event => set(field.apiName, event.target.value)} />;
-    })}
+    {shown.map(field => <FieldControl key={field.apiName} client={client} object={object} field={field} value={draft[field.apiName]} error={issueFor(field.apiName)} related={record?.related ?? {}} preset={record ? undefined : presets[field.apiName]} base={base} currentName={lookupNames[field.apiName] ?? base?.related[String(draft[field.apiName] ?? '')]} currentObject={chosenObjects[field.apiName] ?? base?.relatedObjects?.[String(draft[field.apiName] ?? '')]} onSet={next => set(field.apiName, next)} onReference={(next, name, chosen) => setReference(field.apiName, next, name, chosen)} />)}
     {cancelling
       ? <CancelChoice onKeep={() => { setCancelling(false); onCancel(); }} onDiscard={() => void autosave.discard().then(() => { setCancelling(false); onCancel(); })} onBack={() => setCancelling(false)} />
       : <div className="object-page__actions">
@@ -965,6 +941,35 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
     {autosave.state.kind === 'failed' && autosave.state.reason === 'other_tab' && <Button type="button" size="small" variant="secondary" onClick={() => void autosave.takeOver()}>Take over here</Button>}
     {base && <p className="object-form__meta"><Badge variant="neutral">Version {base.version}</Badge></p>}
   </form>;
+}
+
+/** One field's input on a create or edit form, built from its metadata. */
+export function FieldControl({client, object, field, value, error, related = {}, preset, base, currentName, currentObject, onSet, onReference}: {client: ObjectsClient; object: ObjectDescription; field: ObjectField; value: Draft[string] | undefined; error?: string; related?: Record<string, string>; preset?: {value: string; label: string}; base?: ObjectRecord; currentName?: string; currentObject?: string; onSet: (value: Draft[string]) => void; onReference: (value: string, name?: string, object?: string) => void}) {
+  if (!canEditField(field)) return <TextField label={field.label} value={formatValue(field, toApiValue(field, value ?? ''), related)} readOnly description="You can see this field but not change it." error={error} />;
+  if (field.type === 'boolean') return <label className="object-checkbox"><input type="checkbox" checked={value === true} onChange={event => onSet(event.target.checked)} />{field.label}{error && <span className="ui-field__error">{error}</span>}</label>;
+  if (field.type === 'picklist') return <Select label={field.label} required={field.required} value={String(value ?? '')} error={error} onChange={event => onSet(event.target.value)}>
+    <option value="">None</option>
+    {field.options.filter(option => option.active || option.value === value).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+  </Select>;
+  if (field.type === 'multi_picklist') return <fieldset className="object-multi"><legend>{field.label}</legend>
+    {field.options.filter(option => option.active).map(option => <label key={option.value} className="object-checkbox"><input type="checkbox" checked={Array.isArray(value) && value.includes(option.value)} onChange={event => onSet(event.target.checked ? [...(Array.isArray(value) ? value : []), option.value] : (Array.isArray(value) ? value : []).filter(item => item !== option.value))} />{option.label}</label>)}
+    {error && <span className="ui-field__error">{error}</span>}
+  </fieldset>;
+  if (preset && holdsReference(field.type)) return <TextField label={field.label} value={preset.label} readOnly description={`Set to ${preset.label}.`} />;
+  if (field.type === 'master_detail' && base) return <TextField label={field.label} value={base.related[String(value ?? '')] ?? String(value ?? '')} readOnly description="A record stays with its master." />;
+  if (field.type === 'related_to') return <RelatedToInput key={`${field.apiName}-${currentObject ?? ''}`} client={client} objectApiName={object.apiName} field={field} value={String(value ?? '')} currentName={currentName} currentObject={currentObject} error={error} onChange={onReference} />;
+  if (isReference(field.type)) return <LookupInput client={client} objectApiName={object.apiName} field={field} value={String(value ?? '')} currentName={currentName} error={error} onChange={(next, name) => onReference(next, name)} />;
+  if (field.type === 'long_text') return <div className="ui-field">
+    <label className="ui-field__label" htmlFor={`field-${field.apiName}`}>{field.label}</label>
+    <textarea id={`field-${field.apiName}`} className="ui-field__control object-textarea" required={field.required} value={String(value ?? '')} aria-invalid={error ? true : undefined} onChange={event => onSet(event.target.value)} />
+    {error && <span className="ui-field__error">{error}</span>}
+  </div>;
+  if (field.type === 'address') return <AddressInput label={field.label} required={field.required} value={value} error={error} onChange={next => onSet(next)} />;
+  if (field.type === 'text_list') {
+    const tags = splitTextListDraft(value ?? []);
+    return <TagInput label={field.label} required={field.required} values={tags.values} text={tags.text} error={error} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} description={`Press Enter after each value. Up to ${TEXT_LIST_MAX_VALUES}, of up to ${TEXT_LIST_MAX_CHARS} characters each.`} onChange={(next, text) => onSet(textListDraft(next, text))} />;
+  }
+  return <TextField label={field.label} type={inputTypes[field.type] ?? 'text'} step={field.type === 'currency' ? '0.01' : field.type === 'number' || field.type === 'percent' ? 'any' : undefined} required={field.required} value={String(value ?? '')} error={error} description={field.unique ? 'Must be unique' : undefined} onChange={event => onSet(event.target.value)} />;
 }
 
 /** Why a path move was not saved, in words the member can act on. */

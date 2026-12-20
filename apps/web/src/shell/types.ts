@@ -1,4 +1,5 @@
 import type {DraftsContribution} from '../drafts/types';
+import type {GuidedCreate} from '../objects/guided';
 
 export type Workspace = {id: string; name: string};
 
@@ -94,6 +95,8 @@ export type ShellViewModel = {
   drafts?: DraftsContribution | null;
   /** The apps the member can use (ADR 0041 §6); empty or absent when the workspace's plugins declare none. */
   apps?: AppContribution[];
+  /** The guided creates the member is served (ADR 0046 §8); empty or absent when none. */
+  guidedCreates?: GuidedCreate[];
   /** Whether the host takes route messages (ADR 0034 §9). */
   routeContext?: boolean;
 };
