@@ -457,6 +457,16 @@ const ROUTES: &[(&str, &str, bool)] = &[
     ),
     (
         "GET",
+        "/api/v1/workspaces/:workspace_id/objects/workspace-settings",
+        true,
+    ),
+    (
+        "PUT",
+        "/api/v1/workspaces/:workspace_id/objects/workspace-settings",
+        true,
+    ),
+    (
+        "GET",
         "/api/v1/workspaces/:workspace_id/objects/:object",
         true,
     ),

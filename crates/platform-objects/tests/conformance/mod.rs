@@ -62,6 +62,7 @@ pub mod sources;
 pub mod sync;
 pub mod text_lists;
 pub mod timeline;
+pub mod workspace_settings;
 
 use platform_objects::service::ListRecords;
 use platform_objects::*;

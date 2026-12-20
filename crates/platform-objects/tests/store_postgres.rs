@@ -125,6 +125,115 @@ async fn postgres_store_passes_the_draft_settings_conformance_suite() {
 
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_passes_the_workspace_settings_conformance_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    let other = Uuid::now_v7();
+    for (id, name) in [
+        (tenant, "Workspace settings"),
+        (other, "Workspace settings, other"),
+    ] {
+        sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, $2)")
+            .bind(id)
+            .bind(name)
+            .execute(&migrator)
+            .await
+            .expect("tenant");
+    }
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let changes = conformance::workspace_settings::run(store, tenant).await;
+
+    // Each change left one event and one audit entry, in its transaction.
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox WHERE tenant_id = $1 \
+         AND event_type = 'platform.objects.workspace-settings-updated.v1' \
+         AND envelope->'payload' ? 'time_zone' AND envelope->'payload' ? 'previous_time_zone'",
+    )
+    .bind(tenant)
+    .fetch_one(&migrator)
+    .await
+    .expect("events");
+    assert_eq!(events, changes);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 \
+         AND action = 'objects.workspace_settings.updated' AND target = 'workspace_settings'",
+    )
+    .bind(tenant)
+    .fetch_one(&migrator)
+    .await
+    .expect("audit");
+    assert_eq!(audited, changes);
+
+    // Forced RLS with both policies: no rows without a workspace context,
+    // only its own inside one, and no writes into another workspace.
+    let forced: (bool, bool) = sqlx::query_as(
+        "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'workspace_settings'",
+    )
+    .fetch_one(&migrator)
+    .await
+    .expect("rls flags");
+    assert_eq!(forced, (true, true));
+    let policies: Vec<String> = sqlx::query_scalar(
+        "SELECT policyname::text FROM pg_policies WHERE tablename = 'workspace_settings' ORDER BY 1",
+    )
+    .fetch_all(&migrator)
+    .await
+    .expect("policies");
+    assert_eq!(
+        policies,
+        [
+            "workspace_settings_migrator_management",
+            "workspace_settings_tenant_isolation"
+        ]
+    );
+    let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_settings")
+        .fetch_one(&app)
+        .await
+        .expect("no context");
+    assert_eq!(visible, 0, "workspace_settings without app.tenant_id");
+    let mut tx = platform_db::begin_tenant_tx(&app, other)
+        .await
+        .expect("other");
+    let foreign: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM workspace_settings WHERE tenant_id = $1")
+            .bind(tenant)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("foreign");
+    assert_eq!(foreign, 0, "another workspace cannot read the setting");
+    let smuggled =
+        sqlx::query("INSERT INTO workspace_settings (tenant_id, time_zone) VALUES ($1, 'UTC')")
+            .bind(tenant)
+            .execute(&mut *tx)
+            .await;
+    assert!(
+        smuggled.is_err(),
+        "another workspace cannot write the setting"
+    );
+    drop(tx);
+    let mut tx = platform_db::begin_tenant_tx(&app, tenant)
+        .await
+        .expect("own");
+    let own: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_settings")
+        .fetch_one(&mut *tx)
+        .await
+        .expect("own");
+    assert_eq!(own, 1);
+    drop(tx);
+
+    // An overlong name is refused by the table too.
+    let refused = sqlx::query(
+        "UPDATE workspace_settings SET time_zone = repeat('A', 65) WHERE tenant_id = $1",
+    )
+    .bind(tenant)
+    .execute(&migrator)
+    .await;
+    assert!(refused.is_err(), "the check constraint holds 64 characters");
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_store_passes_the_formula_field_conformance_suite() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;

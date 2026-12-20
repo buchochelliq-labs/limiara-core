@@ -1145,6 +1145,21 @@ ALTER TABLE object_definitions ADD COLUMN name_sequence INTEGER NOT NULL DEFAULT
   CHECK (name_sequence >= 0);
 "#,
     },
+    // Workspace settings (ADR 0045 E2): the time zone TODAY is read in.
+    // No row, or no time zone, uses the system's.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0053_workspace_settings",
+        sql: r#"
+CREATE TABLE workspace_settings (
+  tenant_id TEXT NOT NULL PRIMARY KEY,
+  time_zone TEXT CHECK (time_zone IS NULL OR length(time_zone) BETWEEN 1 AND 64),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  updated_at TEXT NOT NULL,
+  updated_by TEXT
+);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -3332,6 +3347,62 @@ impl ObjectTx for SqliteObjectTx {
         .bind(expected_version)
         .execute(&mut *self.tx)
         .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn workspace_settings(
+        &mut self,
+    ) -> Result<Option<crate::WorkspaceSettings>, ObjectError> {
+        let row = sqlx::query(
+            "SELECT time_zone, version, updated_at, updated_by FROM workspace_settings \
+             WHERE tenant_id = ?1",
+        )
+        .bind(&self.tenant)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.map(|row| {
+            Ok(crate::WorkspaceSettings {
+                time_zone: row.try_get("time_zone")?,
+                version: row.try_get("version")?,
+                updated_at: Some(time(&row, "updated_at")?),
+                updated_by: optional_uuid(&row, "updated_by")?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn put_workspace_settings(
+        &mut self,
+        settings: &crate::WorkspaceSettings,
+        expected_version: i64,
+    ) -> Result<bool, ObjectError> {
+        let updated_at = settings.updated_at.ok_or(ObjectError::Invariant)?;
+        let result = if expected_version == 0 {
+            sqlx::query(
+                "INSERT INTO workspace_settings (tenant_id, time_zone, version, updated_at, updated_by) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (tenant_id) DO NOTHING",
+            )
+            .bind(&self.tenant)
+            .bind(settings.time_zone.as_deref())
+            .bind(settings.version)
+            .bind(timestamp(updated_at))
+            .bind(text(settings.updated_by))
+            .execute(&mut *self.tx)
+            .await?
+        } else {
+            sqlx::query(
+                "UPDATE workspace_settings SET time_zone = ?1, version = ?2, updated_at = ?3, \
+                 updated_by = ?4 WHERE tenant_id = ?5 AND version = ?6",
+            )
+            .bind(settings.time_zone.as_deref())
+            .bind(settings.version)
+            .bind(timestamp(updated_at))
+            .bind(text(settings.updated_by))
+            .bind(&self.tenant)
+            .bind(expected_version)
+            .execute(&mut *self.tx)
+            .await?
+        };
         Ok(result.rows_affected() == 1)
     }
 

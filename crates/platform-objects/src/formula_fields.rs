@@ -60,7 +60,7 @@ pub(crate) async fn check_formula(
 struct ReadEnv<'a> {
     record: &'a Record,
     related: &'a BTreeMap<Vec<String>, Option<Record>>,
-    now: DateTime<Utc>,
+    clock: crate::Clock,
 }
 
 impl Env for ReadEnv<'_> {
@@ -84,7 +84,11 @@ impl Env for ReadEnv<'_> {
     }
 
     fn now(&self) -> DateTime<Utc> {
-        self.now
+        self.clock.now
+    }
+
+    fn today(&self) -> chrono::NaiveDate {
+        self.clock.today()
     }
 }
 
@@ -170,7 +174,7 @@ impl ObjectService {
             .collect();
         chains.sort_by_key(Vec::len);
         chains.dedup();
-        let now = Utc::now();
+        let clock = self.clock(&mut *tx).await?;
         let mut visible: BTreeMap<String, Option<Record>> = BTreeMap::new();
         let mut definitions = BTreeMap::new();
         for record in records.iter_mut() {
@@ -189,7 +193,7 @@ impl ObjectService {
             let env = ReadEnv {
                 record,
                 related: &related,
-                now,
+                clock,
             };
             let values: Vec<(String, serde_json::Value)> = compiled
                 .iter()
@@ -367,7 +371,8 @@ pub(crate) fn index_formulas(
     let env = ReadEnv {
         record,
         related: &related,
-        now: Utc::now(),
+        // Stored formulas use neither TODAY nor NOW.
+        clock: crate::Clock::utc(),
     };
     for StoredFormula { field, formula } in stored {
         let Ok(value) = formula::evaluate(formula, &env) else {

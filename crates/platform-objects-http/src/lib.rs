@@ -170,6 +170,12 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
             "/api/v1/workspaces/:workspace_id/objects/draft-settings",
             get(handlers::get_draft_settings::<H>).put(handlers::update_draft_settings::<H>),
         )
+        // Workspace settings (ADR 0045 E2); no object has this name either.
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/workspace-settings",
+            get(handlers::get_workspace_settings::<H>)
+                .put(handlers::update_workspace_settings::<H>),
+        )
         .route(
             "/api/v1/workspaces/:workspace_id/objects/:object",
             get(handlers::describe_object::<H>)

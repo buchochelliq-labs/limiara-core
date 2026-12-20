@@ -218,7 +218,7 @@ pub(crate) struct RuleEnv<'a> {
     pub(crate) record: &'a Record,
     pub(crate) prior: Option<&'a Record>,
     pub(crate) related: &'a BTreeMap<Vec<String>, Option<Record>>,
-    pub(crate) now: DateTime<Utc>,
+    pub(crate) clock: crate::Clock,
 }
 
 impl Env for RuleEnv<'_> {
@@ -244,7 +244,11 @@ impl Env for RuleEnv<'_> {
     }
 
     fn now(&self) -> DateTime<Utc> {
-        self.now
+        self.clock.now
+    }
+
+    fn today(&self) -> chrono::NaiveDate {
+        self.clock.today()
     }
 }
 
@@ -319,7 +323,7 @@ impl ObjectService {
         }
         let objects = formula_objects(tx, object).await?;
         let mut related = BTreeMap::new();
-        let now = Utc::now();
+        let clock = self.clock(&mut *tx).await?;
         let mut issues = Vec::new();
         for rule in &rules {
             let field = rule.error_field.as_deref().unwrap_or("record");
@@ -350,7 +354,7 @@ impl ObjectService {
                 record,
                 prior,
                 related: &related,
-                now,
+                clock,
             };
             match formula::evaluate(&formula, &env) {
                 Ok(Value::Bool(true)) => issues.push(issue(

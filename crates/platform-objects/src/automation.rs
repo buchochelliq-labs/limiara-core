@@ -1101,7 +1101,7 @@ impl ObjectService {
             record,
             prior,
             related: &related,
-            now: Utc::now(),
+            clock: self.clock(&mut *tx).await?,
         };
         if let Some(condition) = compiled.condition.as_ref().filter(|_| check_condition) {
             match formula::evaluate(condition, &env) {

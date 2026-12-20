@@ -439,5 +439,21 @@
   "ui.tags.remove": "Remover {value}",
   "ui.tags.removed": "Removido: {value}.",
   "ui.tags.type_and_enter": "Escreva e prima Enter",
-  "ui.tags.values": "Valores de {label}"
+  "ui.tags.values": "Valores de {label}",
+  "settings.time_zone.description": "O fuso horário em que «hoje» é lido",
+  "settings.time_zone.title": "Fuso horário",
+  "time_zone.settings.conflict": "Alguém alterou esta definição desde que a abriu. Recarregue a página para ver a alteração.",
+  "time_zone.settings.denied": "Não tem permissão para alterar esta definição.",
+  "time_zone.settings.intro": "«Hoje» nas vistas de lista, nos filtros de pesquisa, nos relatórios e nas fórmulas é a data de hoje neste fuso horário.",
+  "time_zone.settings.invalid": "Escolha um fuso horário da lista.",
+  "time_zone.settings.load_failed": "Não foi possível carregar a definição de fuso horário. Tente novamente dentro de momentos.",
+  "time_zone.settings.loading": "A carregar a definição de fuso horário",
+  "time_zone.settings.permission": "Para alterar o fuso horário, é necessária a permissão Gerir objetos.",
+  "time_zone.settings.permission.title": "Permissão necessária",
+  "time_zone.settings.save_failed": "Não foi possível guardar a definição. Tente novamente dentro de momentos.",
+  "time_zone.settings.saved": "O espaço de trabalho usa agora {zone}.",
+  "time_zone.settings.saved_system": "O espaço de trabalho usa agora a predefinição do sistema, {zone}.",
+  "time_zone.settings.system": "Predefinição do sistema",
+  "time_zone.settings.zone": "Fuso horário",
+  "time_zone.settings.zone_hint": "Em uso agora: {zone}. A predefinição do sistema é o fuso horário do servidor ou, num espaço de trabalho mantido num dispositivo, o do dispositivo."
 }
