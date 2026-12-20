@@ -1628,6 +1628,7 @@ fn every_plugin() -> Vec<String> {
         "platform.fieldservice",
         "platform.contacts",
         "platform.activities",
+        "platform.themes",
     ]
     .map(str::to_owned)
     .to_vec()
@@ -1942,6 +1943,83 @@ async fn plugins_are_enabled_and_disabled_in_the_open_workspace() {
         .find(|plugin| plugin.id == "platform.sales")
         .expect("sales");
     assert!(sales.enabled);
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
+/// The themes plugin has no objects, so it is enabled from the workspace's
+/// features rather than by putting objects in service (ADR 0047 §10), and
+/// its themes are offered while it is.
+#[tokio::test]
+async fn the_themes_plugin_is_enabled_from_the_features_and_offers_its_themes() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Tuga", "Ada")
+        .await
+        .expect("created");
+    let offered = |ui: &Value| -> Vec<String> {
+        ui["themes"]["offered"]
+            .as_array()
+            .map(|themes| {
+                themes
+                    .iter()
+                    .filter_map(|theme| theme["id"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let contributions = format!("/api/v1/workspaces/{}/ui/contributions", created.id);
+    let enabled = |plugins: Vec<platform_device::plugins::LocalPlugin>| {
+        plugins
+            .into_iter()
+            .find(|plugin| plugin.id == "platform.themes")
+            .map(|plugin| plugin.enabled)
+    };
+    assert_eq!(
+        enabled(controller.local_plugins().await.expect("plugins")),
+        Some(false)
+    );
+    let (_, ui) = call(&controller, "GET", &contributions, None).await;
+    assert!(offered(&ui).is_empty(), "{ui}");
+
+    controller
+        .set_local_plugins(&[("platform.themes".to_owned(), true)])
+        .await
+        .expect("enabled");
+    assert_eq!(
+        enabled(controller.local_plugins().await.expect("plugins")),
+        Some(true)
+    );
+    let (_, ui) = call(&controller, "GET", &contributions, None).await;
+    assert_eq!(
+        offered(&ui),
+        [
+            "platform.themes:tuga",
+            "platform.themes:mae",
+            "platform.themes:avo"
+        ],
+        "{ui}"
+    );
+
+    // Kept with the workspace, also after a restart.
+    controller.close_local().await;
+    drop(controller);
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("opened");
+    assert_eq!(
+        enabled(controller.local_plugins().await.expect("plugins")),
+        Some(true)
+    );
+    let (_, ui) = call(&controller, "GET", &contributions, None).await;
+    assert_eq!(offered(&ui).len(), 3, "{ui}");
+
+    controller
+        .set_local_plugins(&[("platform.themes".to_owned(), false)])
+        .await
+        .expect("disabled");
+    let (_, ui) = call(&controller, "GET", &contributions, None).await;
+    assert!(offered(&ui).is_empty(), "{ui}");
     controller.close_local().await;
     phone.shut_down().await;
 }
