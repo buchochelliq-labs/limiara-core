@@ -202,6 +202,7 @@ pub async fn ui_contributions<H: ObjectsHost>(
         platform_objects::RECORDS_MODIFY_ALL_PERMISSION,
         platform_objects::RECORDS_TRANSFER_PERMISSION,
         platform_objects::REPORTS_MANAGE_PERMISSION,
+        platform_objects::WORKSPACE_SETTINGS_MANAGE_PERMISSION,
     ]
     .into_iter()
     .filter(|permission| caller.permissions.contains(*permission))
@@ -1296,9 +1297,27 @@ pub async fn update_draft_settings<H: ObjectsHost>(
 
 // --- Workspace settings (ADR 0045 E2) ----------------------------------------
 
+/// The default theme the workspace's administrators chose, for the
+/// `themes` block of a host's UI contributions (ADR 0047 §8); `None` when
+/// they chose none or the engine cannot answer, which gives the built-in
+/// theme.
+pub async fn workspace_default_theme<H: ObjectsHost>(state: &H, caller: &Caller) -> Option<String> {
+    let service = service(state, caller).await.ok()?;
+    match service.workspace_settings().await {
+        Ok(settings) => settings.default_theme,
+        Err(_) => {
+            tracing::warn!("workspace settings unavailable");
+            None
+        }
+    }
+}
+
 fn workspace_settings_json(settings: &platform_objects::WorkspaceSettings) -> Value {
     json!({
         "time_zone": settings.time_zone,
+        // The theme members see until they choose one; null is the
+        // built-in theme (ADR 0047 §8).
+        "default_theme": settings.default_theme,
         // What TODAY is read in: the chosen zone, or the system's.
         "effective_time_zone": settings.zone().name(),
         "version": settings.version,
@@ -1327,7 +1346,8 @@ pub async fn get_workspace_settings<H: ObjectsHost>(
     }
 }
 
-/// `PUT .../objects/workspace-settings`: needs `objects.manage`.
+/// `PUT .../objects/workspace-settings`: the time zone needs
+/// `objects.manage`, the default theme `workspace.settings.manage`.
 pub async fn update_workspace_settings<H: ObjectsHost>(
     State(state): State<H>,
     Path(_workspace): Path<Uuid>,

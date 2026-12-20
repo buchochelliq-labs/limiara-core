@@ -20,9 +20,162 @@ const CURRENT: &str = "(custom:start = null OR custom:start <= TODAY) \
 
 fn change(time_zone: Option<&str>, expected_version: i64) -> UpdateWorkspaceSettings {
     UpdateWorkspaceSettings {
-        time_zone: time_zone.map(str::to_owned),
+        time_zone: Some(time_zone.map(str::to_owned)),
+        default_theme: None,
         expected_version,
     }
+}
+
+fn theme(default_theme: Option<&str>, expected_version: i64) -> UpdateWorkspaceSettings {
+    UpdateWorkspaceSettings {
+        time_zone: None,
+        default_theme: Some(default_theme.map(str::to_owned)),
+        expected_version,
+    }
+}
+
+/// The workspace's default theme (ADR 0047 §8, §9): any member reads it,
+/// only a holder of `workspace.settings.manage` changes it, and it and the
+/// time zone change apart. Returns how many changes succeeded.
+async fn default_theme(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &ObjectService) -> i64 {
+    let member = service(
+        store,
+        caller(tenant, Uuid::now_v7(), &[], &[Uuid::now_v7()]),
+    );
+    let appearance = Uuid::now_v7();
+    let themer = service(
+        store,
+        caller(
+            tenant,
+            appearance,
+            &[WORKSPACE_SETTINGS_MANAGE_PERMISSION],
+            &[],
+        ),
+    );
+    let before = admin.workspace_settings().await.expect("read");
+    assert_eq!(before.default_theme, None);
+
+    // Each setting has its own permission: `objects.manage` does not set
+    // the theme, and `workspace.settings.manage` does not set the zone.
+    for refused in [
+        member
+            .update_workspace_settings(
+                theme(Some("platform.themes:tuga"), before.version),
+                context(),
+            )
+            .await,
+        admin
+            .update_workspace_settings(
+                theme(Some("platform.themes:tuga"), before.version),
+                context(),
+            )
+            .await,
+        themer
+            .update_workspace_settings(change(Some(AHEAD), before.version), context())
+            .await,
+    ] {
+        assert!(
+            matches!(refused, Err(ObjectError::PermissionDenied)),
+            "{refused:?}"
+        );
+    }
+    // A change that gives nothing is refused, and says so only to someone
+    // who could change a setting.
+    let nothing = || UpdateWorkspaceSettings {
+        expected_version: before.version,
+        ..UpdateWorkspaceSettings::default()
+    };
+    assert!(matches!(
+        member.update_workspace_settings(nothing(), context()).await,
+        Err(ObjectError::PermissionDenied)
+    ));
+    match themer.update_workspace_settings(nothing(), context()).await {
+        Err(error) => assert_eq!(codes(&error), ["settings.nothing_given"]),
+        Ok(settings) => panic!("{settings:?}"),
+    }
+    let long = format!("{}:tuga", "p".repeat(300));
+    for bad in [
+        "",
+        "tuga",
+        "platform.themes:Tuga",
+        "x:y;color:red",
+        "<script>:tuga",
+        long.as_str(),
+    ] {
+        match themer
+            .update_workspace_settings(theme(Some(bad), before.version), context())
+            .await
+        {
+            Err(ObjectError::Validation(issues)) => {
+                assert_eq!(issues.len(), 1, "{bad}");
+                assert_eq!(issues[0].field, "default_theme");
+                assert_eq!(issues[0].code, "settings.default_theme_invalid");
+            }
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        themer
+            .update_workspace_settings(
+                theme(Some("platform.themes:tuga"), before.version + 7),
+                context()
+            )
+            .await,
+        Err(ObjectError::VersionConflict)
+    ));
+
+    // The theme changes and the zone stays; then the zone changes and the
+    // theme stays.
+    let chosen = themer
+        .update_workspace_settings(
+            theme(Some("platform.themes:tuga"), before.version),
+            context(),
+        )
+        .await
+        .expect("default theme");
+    assert_eq!(
+        chosen.default_theme.as_deref(),
+        Some("platform.themes:tuga")
+    );
+    assert_eq!(chosen.time_zone, before.time_zone);
+    assert_eq!(chosen.version, before.version + 1);
+    assert_eq!(chosen.updated_by, Some(appearance));
+    assert_eq!(member.workspace_settings().await.expect("read"), chosen);
+    let zoned = admin
+        .update_workspace_settings(change(Some(BEHIND), chosen.version), context())
+        .await
+        .expect("zone");
+    assert_eq!(zoned.default_theme.as_deref(), Some("platform.themes:tuga"));
+    assert_eq!(zoned.time_zone.as_deref(), Some(BEHIND));
+
+    // The built-in theme is the default's default, however it is asked for.
+    let original = themer
+        .update_workspace_settings(theme(Some("original"), zoned.version), context())
+        .await
+        .expect("original");
+    assert_eq!(original.default_theme, None);
+    let again = themer
+        .update_workspace_settings(
+            theme(Some("platform.themes:mae"), original.version),
+            context(),
+        )
+        .await
+        .expect("mae");
+    let cleared = themer
+        .update_workspace_settings(theme(None, again.version), context())
+        .await
+        .expect("cleared");
+    assert_eq!(cleared.default_theme, None);
+    assert_eq!(cleared.time_zone.as_deref(), Some(BEHIND));
+    // Leave the zone as the suite found it.
+    admin
+        .update_workspace_settings(
+            change(before.time_zone.as_deref(), cleared.version),
+            context(),
+        )
+        .await
+        .expect("zone back");
+    6
 }
 
 async fn names(service: &ObjectService, q: &str) -> Vec<String> {
@@ -256,6 +409,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> i64 {
     // Back to the system's.
     set_zone(&admin, None).await;
     changes += 1;
+    changes += default_theme(&store, tenant, &admin).await;
     let cleared = admin.workspace_settings().await.expect("read");
     assert_eq!(cleared.time_zone, None);
     assert_eq!(cleared.zone(), system_time_zone());

@@ -6,6 +6,8 @@ import {COLOUR_MODES, type ColourMode} from '../themes/apply';
 import {resolveTheme, useAppearance} from '../themes/AppearanceProvider';
 import {ORIGINAL, ORIGINAL_ID} from '../themes/original';
 import {parseColour, type Theme} from '../themes/validate';
+import {WorkspaceDefaultTheme} from '../themes/WorkspaceDefaultTheme';
+import type {WorkspaceSettingsClient} from '../workspace/settings';
 
 export const appearanceSettingsRoute = '/settings/appearance';
 
@@ -27,10 +29,11 @@ function Swatches({theme}: {theme: Theme}) {
  * first, then each other theme it offers, and light or dark. A choice
  * applies at once and is kept for this browser or device and workspace;
  * in a browser the workspace keeps a copy too, and the page says whether
- * that copy was saved.
+ * that copy was saved. Holders of `workspace.settings.manage` also get
+ * the workspace's default (`workspaceDefault`).
  * Theme names and descriptions are plugin data, shown as text.
  */
-export function AppearanceSettingsPage({onNavigate, headingRef}: {onNavigate: (route: string) => void; headingRef?: RefObject<HTMLHeadingElement | null>}) {
+export function AppearanceSettingsPage({onNavigate, headingRef, workspaceDefault}: {onNavigate: (route: string) => void; headingRef?: RefObject<HTMLHeadingElement | null>; workspaceDefault?: {workspaceId: string; onChanged: () => void; client?: WorkspaceSettingsClient}}) {
   const t = useT();
   const {themes, appearance, active, setAppearance, inWorkspace, saved, retrySave} = useAppearance();
   const name = useId();
@@ -80,5 +83,6 @@ export function AppearanceSettingsPage({onNavigate, headingRef}: {onNavigate: (r
         <Button type="button" variant="secondary" onClick={retrySave}>{t('common.try_again')}</Button>
       </Alert> : null}
     </form>
+    {workspaceDefault ? <WorkspaceDefaultTheme workspaceId={workspaceDefault.workspaceId} themes={themes} client={workspaceDefault.client} onChanged={workspaceDefault.onChanged} /> : null}
   </div>;
 }

@@ -2128,19 +2128,29 @@ impl ObjectTx for PostgresObjectTx {
     async fn workspace_settings(
         &mut self,
     ) -> Result<Option<crate::WorkspaceSettings>, ObjectError> {
-        let row: Option<(Option<String>, i64, DateTime<Utc>, Option<Uuid>)> = sqlx::query_as(
-            "SELECT time_zone, version, updated_at, updated_by FROM workspace_settings \
-             WHERE tenant_id = $1",
+        type Row = (
+            Option<String>,
+            Option<String>,
+            i64,
+            DateTime<Utc>,
+            Option<Uuid>,
+        );
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT time_zone, default_theme, version, updated_at, updated_by \
+             FROM workspace_settings WHERE tenant_id = $1",
         )
         .bind(self.tenant_id)
         .fetch_optional(&mut *self.tx)
         .await?;
         Ok(row.map(
-            |(time_zone, version, updated_at, updated_by)| crate::WorkspaceSettings {
-                time_zone,
-                version,
-                updated_at: Some(updated_at),
-                updated_by,
+            |(time_zone, default_theme, version, updated_at, updated_by)| {
+                crate::WorkspaceSettings {
+                    time_zone,
+                    default_theme,
+                    version,
+                    updated_at: Some(updated_at),
+                    updated_by,
+                }
             },
         ))
     }
@@ -2153,11 +2163,13 @@ impl ObjectTx for PostgresObjectTx {
         let updated_at = settings.updated_at.ok_or(ObjectError::Invariant)?;
         let result = if expected_version == 0 {
             sqlx::query(
-                "INSERT INTO workspace_settings (tenant_id, time_zone, version, updated_at, updated_by) \
-                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id) DO NOTHING",
+                "INSERT INTO workspace_settings \
+                 (tenant_id, time_zone, default_theme, version, updated_at, updated_by) \
+                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (tenant_id) DO NOTHING",
             )
             .bind(self.tenant_id)
             .bind(settings.time_zone.as_deref())
+            .bind(settings.default_theme.as_deref())
             .bind(settings.version)
             .bind(updated_at)
             .bind(settings.updated_by)
@@ -2165,10 +2177,12 @@ impl ObjectTx for PostgresObjectTx {
             .await?
         } else {
             sqlx::query(
-                "UPDATE workspace_settings SET time_zone = $1, version = $2, updated_at = $3, \
-                 updated_by = $4 WHERE tenant_id = $5 AND version = $6",
+                "UPDATE workspace_settings SET time_zone = $1, default_theme = $2, \
+                 version = $3, updated_at = $4, updated_by = $5 \
+                 WHERE tenant_id = $6 AND version = $7",
             )
             .bind(settings.time_zone.as_deref())
+            .bind(settings.default_theme.as_deref())
             .bind(settings.version)
             .bind(updated_at)
             .bind(settings.updated_by)

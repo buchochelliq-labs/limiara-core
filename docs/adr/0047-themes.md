@@ -294,6 +294,15 @@ uses, with a shared table of test cases so the two cannot drift.
 - **The workspace default** is a workspace setting, changed by an
   administrator holding `workspace.settings.manage` (ADR 0042 §1), and
   audited. A standalone workspace starts on Original.
+  - It is `default_theme` in the workspace's settings, beside the time
+    zone (ADR 0045 E2), in both stores. A change names only the settings
+    it changes, and each needs its own permission: the time zone stays
+    under `objects.manage`.
+  - It is kept as a theme id whether or not the theme is offered. The
+    contributions name it as the default only while the workspace offers
+    it, and Original otherwise.
+  - The owner of a local workspace on a device holds the permission. A
+    synced device changes nothing: the server does.
 - **When a theme goes away** (its plugin is disabled or upgraded without
   it, or it now fails validation), members on it see the workspace
   default, and a workspace default that went away falls back to

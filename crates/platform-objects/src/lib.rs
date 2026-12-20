@@ -120,6 +120,9 @@ pub const ENGINE_CONTEXT: &str = "platform.objects";
 
 /// System permission to define objects, fields and object permissions.
 pub const OBJECTS_MANAGE_PERMISSION: &str = "objects.manage";
+/// System permission to change the workspace's own settings, such as its
+/// default theme (ADR 0047 §9, ADR 0042 §1).
+pub const WORKSPACE_SETTINGS_MANAGE_PERMISSION: &str = "workspace.settings.manage";
 /// System permission to read every record of every object.
 pub const RECORDS_VIEW_ALL_PERMISSION: &str = "records.view_all";
 /// System permission to read, change and delete every record.

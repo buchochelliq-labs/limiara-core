@@ -1207,13 +1207,15 @@ workspace's expiry and each browser's key.
 
 `GET /objects/workspace-settings` returns the workspace's settings to any
 member; `PUT /objects/workspace-settings` with `{"time_zone":
-"Europe/Lisbon", "expected_version": 0}` changes them and needs
-`objects.manage`.
+"Europe/Lisbon", "expected_version": 0}` changes them. Each setting has
+its own permission: the time zone needs `objects.manage`, and the default
+theme needs `workspace.settings.manage`.
 
 ```json
 {
   "time_zone": "Europe/Lisbon",
   "effective_time_zone": "Europe/Lisbon",
+  "default_theme": "platform.themes:tuga",
   "version": 1,
   "updated_at": "2026-12-20T09:30:00Z",
   "updated_by": {"id": "…", "name": "Hannah Okafor"}
@@ -1228,12 +1230,26 @@ member; `PUT /objects/workspace-settings` with `{"time_zone":
   time zone is used: the server's on the server, the device's on a device.
   `effective_time_zone` names the one in use. `"time_zone": null` goes back
   to it.
+- `default_theme` is the theme members see until they choose their own
+  ([ADR 0047](../adr/0047-themes.md) §8): a theme id, `<plugin>:<name>`.
+  Null is the built-in theme, and `"default_theme": "original"` is kept as
+  null. It need not be offered now: it is kept when its plugin is disabled,
+  and the `themes` block of the UI contributions names the built-in theme
+  as the default until it comes back. Anything but a theme id returns
+  `400 validation.failed` with `settings.default_theme_invalid` on
+  `default_theme`.
+- A change names only the settings it changes: one left out keeps its
+  value, and one given as null goes back to its default. The caller needs
+  the permission of each setting given, or gets `403`. A change that gives
+  none returns `400 validation.failed` with `settings.nothing_given`.
 - `expected_version` is the version read (0 for the default); a stale one
-  returns `409 records.version_conflict`. A name the time zone database
+  returns `409 records.version_conflict`. The settings share one version,
+  so a change to either moves it. A name the time zone database
   does not know returns `400 validation.failed` with
   `settings.time_zone_invalid` on `time_zone`; unknown fields are refused.
 - A change writes an audit record (`objects.workspace_settings.updated`,
-  target `workspace_settings`, with the old and new time zone) and
+  target `workspace_settings`, with the old and new time zone and default
+  theme) and
   `platform.objects.workspace-settings-updated.v1` in the same transaction,
   and moves the workspace `metadata_version`. It writes no change-log entry.
 - The setting is engine metadata in both stores (`workspace_settings`,
@@ -1242,8 +1258,10 @@ member; `PUT /objects/workspace-settings` with `{"time_zone":
   `GET` from its replica and refuses the `PUT` with `403 sync.server_only`;
   the server's choice does not reach the device yet, so a synced device
   reads `TODAY` in its own time zone and the server checks again on sync.
-- The web shell offers the setting as Settings → Time zone to holders of
-  `objects.manage`.
+- The web shell offers the time zone as Settings → Time zone to holders of
+  `objects.manage`, and the default theme in Settings → Appearance to
+  holders of `workspace.settings.manage`. The owner of a local workspace
+  on a device holds both.
 - `NOW()`, `DATEVALUE`, `YEAR`, `MONTH`, `DAY` and `WEEKDAY` of a date-time
   still read it in UTC.
 
