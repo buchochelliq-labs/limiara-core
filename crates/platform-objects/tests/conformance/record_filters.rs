@@ -2,7 +2,7 @@
 //! relationship object (ADR 0045 E1), on every backend: `$record.id` and
 //! `IN (SELECT ...)`, read as the member.
 
-use super::{body, caller, codes, context, field, object, service};
+use super::{body, caller, codes, context, field, object, option, service};
 use platform_objects::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -68,6 +68,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .await
             .expect("relationship lookup");
     }
+    // An indexed picklist compares exactly too, but holds no record ID.
+    let mut kind = field("kind", FieldType::Picklist);
+    kind.indexed = true;
+    kind.options = vec![option("person", true), option("company", false)];
+    admin
+        .create_field("custom:contact", kind, context())
+        .await
+        .expect("kind");
     let mut current = field("current", FieldType::Boolean);
     current.indexed = true;
     admin
@@ -134,6 +142,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             "query.operator_invalid",
         ),
         ("name = $record.id", "query.value_invalid"),
+        ("custom:kind != $record.id", "query.value_invalid"),
         (
             "id IN (SELECT id FROM custom:contact) OR id IN (SELECT id FROM custom:contact) \
              OR id IN (SELECT id FROM custom:contact)",

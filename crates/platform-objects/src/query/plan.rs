@@ -799,8 +799,11 @@ impl<'a> Catalog<'a> {
                 Param::Uuid(Uuid::parse_str(value.trim()).map_err(|_| mismatch())?)
             }
             (Category::User, Literal::Me) => Param::Uuid(self.me),
+            // A lookup, or the standard id: other exact text, such as a
+            // picklist, never holds a record ID.
             (Category::Reference, Literal::RecordId) | (Category::Exact, Literal::RecordId)
-                if matches!(leaf, Leaf::Field(_) | Leaf::Standard(Standard::Id)) =>
+                if category == Category::Reference
+                    || matches!(leaf, Leaf::Standard(Standard::Id)) =>
             {
                 match self.record {
                     // Public IDs are never empty, so a record not yet saved
