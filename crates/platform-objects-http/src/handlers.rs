@@ -439,6 +439,8 @@ fn field_json(field: &FieldDefinition) -> Value {
         "reference_objects": (field.field_type == FieldType::RelatedTo)
             .then_some(&field.reference_objects),
         "delete_behaviour": field.delete_behaviour,
+        // A lookup to its own object that forms a hierarchy (ADR 0045 E3).
+        "hierarchy": field.hierarchy,
         "lookup_filter": field.lookup_filter,
         "read_permission": field.read_permission,
         "write_permission": field.write_permission,

@@ -51,6 +51,7 @@ fn declared_field(name: &str, kind: ObjectFieldType) -> ObjectFieldDecl {
         reference_object: None,
         reference_objects: Vec::new(),
         delete_behaviour: None,
+        hierarchy: false,
         read_permission: None,
         write_permission: None,
         data_classification: None,

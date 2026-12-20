@@ -164,7 +164,7 @@ const OBJECT_COLUMNS: &str =
 const FIELD_COLUMNS: &str = "f.id, f.object_id, f.api_name, f.label, f.description, f.field_type, \
      f.origin, f.required, f.unique_value, f.indexed, f.searchable, f.max_length, f.scale, \
      f.options, f.default_value, f.reference_object_id, r.api_name AS reference_api, \
-     f.delete_behaviour, f.position, f.status, f.version, f.created_at, f.created_by, \
+     f.delete_behaviour, f.hierarchy, f.position, f.status, f.version, f.created_at, f.created_by, \
      f.updated_at, f.updated_by, f.track_history, f.formula, f.formula_type, f.lookup_filter, f.read_permission, f.write_permission, f.governance, f.read_only, f.plugin_settings, \
      f.rollup_function, f.rollup_relationship_id, f.rollup_field_id, \
      ro.api_name AS rollup_object, rr.api_name AS rollup_relationship, rf.api_name AS rollup_field, \
@@ -288,6 +288,7 @@ fn field_from_row(row: &PgRow) -> Result<FieldDefinition, ObjectError> {
         delete_behaviour: delete_behaviour
             .map(|value| parse(DeleteBehaviour::parse(&value)))
             .transpose()?,
+        hierarchy: row.try_get("hierarchy")?,
         lookup_filter: row.try_get("lookup_filter")?,
         read_permission: row.try_get("read_permission")?,
         write_permission: row.try_get("write_permission")?,
@@ -911,10 +912,10 @@ impl ObjectTx for PostgresObjectTx {
                options, default_value, reference_object_id, delete_behaviour, position, status, \
                version, created_at, created_by, updated_at, updated_by, track_history, formula, formula_type, \
                rollup_function, rollup_relationship_id, rollup_field_id, lookup_filter, \
-               read_permission, write_permission, governance, read_only, plugin_settings) \
+               read_permission, write_permission, governance, read_only, plugin_settings, hierarchy) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
                $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, \
-               $37)",
+               $37, $38)",
         )
         .bind(self.tenant_id)
         .bind(field.id)
@@ -953,6 +954,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(governance_column(&field.governance)?)
         .bind(field.read_only)
         .bind(&field.plugin_settings)
+        .bind(field.hierarchy)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "objects.duplicate_api_name"))?;
@@ -2857,6 +2859,45 @@ impl ObjectTx for PostgresObjectTx {
         .execute(&mut *self.tx)
         .await?;
         Ok(())
+    }
+
+    async fn lock_hierarchy(&mut self, field_id: Uuid) -> Result<(), ObjectError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "{ENGINE_CONTEXT}:hierarchy:{}:{field_id}",
+                self.tenant_id
+            ))
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    async fn hierarchy_height(
+        &mut self,
+        field_id: Uuid,
+        record_id: Uuid,
+        limit: usize,
+    ) -> Result<usize, ObjectError> {
+        let limit = i32::try_from(limit).map_err(|_| ObjectError::Invariant)?;
+        // Bounded by `limit`, so a cycle stored before the field formed a
+        // hierarchy still ends.
+        let height: i32 = sqlx::query_scalar(
+            "WITH RECURSIVE below (id, level) AS ( \
+               SELECT record_id, 1 FROM record_references \
+                WHERE tenant_id = $1 AND field_id = $2 AND target_id = $3 \
+               UNION ALL \
+               SELECT rr.record_id, below.level + 1 FROM record_references rr \
+                 JOIN below ON rr.target_id = below.id \
+                WHERE rr.tenant_id = $1 AND rr.field_id = $2 AND below.level < $4) \
+             SELECT coalesce(max(level), 0) FROM below",
+        )
+        .bind(self.tenant_id)
+        .bind(field_id)
+        .bind(record_id)
+        .bind(limit)
+        .fetch_one(&mut *self.tx)
+        .await?;
+        usize::try_from(height).map_err(|_| ObjectError::Invariant)
     }
 
     async fn lock_record(&mut self, record_id: Uuid, exclusive: bool) -> Result<(), ObjectError> {

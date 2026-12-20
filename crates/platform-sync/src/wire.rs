@@ -157,6 +157,8 @@ struct FieldBody {
     #[serde(default)]
     delete_behaviour: Option<DeleteBehaviour>,
     #[serde(default)]
+    hierarchy: bool,
+    #[serde(default)]
     lookup_filter: Option<String>,
     #[serde(default)]
     read_permission: Option<String>,
@@ -305,6 +307,7 @@ pub fn remote_object(
                 reference_object: field.reference_object,
                 reference_objects: field.reference_objects.unwrap_or_default(),
                 delete_behaviour: field.delete_behaviour,
+                hierarchy: field.hierarchy,
                 lookup_filter: field.lookup_filter,
                 read_permission: field.read_permission,
                 write_permission: field.write_permission,

@@ -85,8 +85,11 @@ to 320, for the longest addresses mail allows (255 by default; ADR 0035 G8);
 it can be raised later. An email's local part has at most 64 characters and
 its domain at most 255. Picklists take `options` with `value`, `label`,
 `active`, `default`, `outcome` and `weight` (see Paths below). Lookups take `reference_object` and a
-`delete_behaviour` of `clear` (the default) or `restrict`. A field's type,
-uniqueness and lookup target cannot change once it exists.
+`delete_behaviour` of `clear` (the default) or `restrict`, and a lookup to
+its own object may take `"hierarchy": true` ([Hierarchy
+lookups](#hierarchy-lookups)); anything else answers
+`objects.hierarchy_not_allowed`. A field's type, uniqueness, lookup target
+and `hierarchy` cannot change once it exists.
 
 A `text_list` field (ADR 0035 G7) holds free-form tags: a JSON array of up
 to 50 distinct values of up to 80 printable characters. Each value is
@@ -526,6 +529,22 @@ undeleting it puts the cleared values back where they were not changed since
 record in the recycle bin releases its unique values; undeleting it fails with
 `409 records.duplicate_value` if another record took one meanwhile.
 
+### Hierarchy lookups
+
+A lookup to its own object with `"hierarchy": true` (ADR 0045 E3), such as
+a parent account or the building a flat is in, forms a tree. A write that
+sets it is refused, on the field, with `records.hierarchy_cycle` when the
+target is the record itself or a record below it, and with
+`records.hierarchy_too_deep` when the record, or anything below it, would
+be more than ten levels down, the top record being the first. Records in
+the recycle bin count, and the chain is checked whole whoever can read it,
+so the refusal says only that the value would make a cycle or go too deep.
+The rule binds automations and the system as well as members. Changes to
+one field's values are made one at a time, so two at once cannot make a
+cycle between them. Undeleting a record skips a cleared value that would
+(`hierarchy`, see [Recycle bin](#recycle-bin)). Describe returns
+`"hierarchy": true` on such a field.
+
 Related-to values are record ids too, checked like lookups: the target must
 exist and be visible to the writer (`records.reference_not_found`), and be a
 record of an object the field allows now
@@ -722,7 +741,9 @@ field and a `record-updated` event; validation rules, lookup filters, field
 permissions and automations do not apply, as they do not to the clear. A
 cleared value is skipped when the referencing record changed the field
 (`changed`), is in the recycle bin (`deleted`), or the field or its object
-is no longer in service (`field_removed`); skipped values are named, with
+is no longer in service (`field_removed`), or when putting it back in a
+hierarchy lookup would make a cycle or a chain deeper than ten levels
+(`hierarchy`); skipped values are named, with
 their reason, in a `records.lookups.restore_skipped` audit entry. Details
 undeleted with their master get their cleared values back the same way:
 the master and every detail coming back with it are restored first, and the

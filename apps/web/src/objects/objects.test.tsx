@@ -740,6 +740,14 @@ describe('related lists and lookup filters (ADR 0028)', () => {
     expect(found.records).toEqual([{id: 'a1', name: 'Open Co'}]);
   });
 
+  it('reads whether a lookup forms a hierarchy (ADR 0045 E3)', async () => {
+    const parent = {api_name: 'custom:parent', label: 'Parent account', description: null, field_type: 'lookup', origin: 'workspace', required: false, unique: false, indexed: false, reference_object: 'custom:account', delete_behaviour: 'clear', version: 1};
+    const hierarchy = await createObjectsApiClient(workspace, respond(200, {...parent, hierarchy: true})).updateField('custom:account', 'custom:parent', 1, {label: 'Parent account'});
+    expect(hierarchy.hierarchy).toBe(true);
+    const plain = await createObjectsApiClient(workspace, respond(200, parent)).updateField('custom:account', 'custom:parent', 1, {label: 'Parent account'});
+    expect(plain.hierarchy).toBe(false);
+  });
+
   it('sends null to remove a filter and shows the current one', async () => {
     const update = respond(200, {api_name: 'custom:account', label: 'Account', description: null, field_type: 'lookup', origin: 'workspace', required: false, unique: false, indexed: false, reference_object: 'custom:account', delete_behaviour: 'clear', lookup_filter: null, version: 3});
     const field = await createObjectsApiClient(workspace, update).updateField('custom:contact', 'custom:account', 2, {lookup_filter: null});
