@@ -12,12 +12,16 @@ import {
  * the same in every country.
  *
  * `defaultCountry` is shown while nothing is typed and the member has not
- * chosen a country, and is kept with the first part they type. `position`
- * false leaves the map position out; a position already in the value stays.
+ * chosen a country, and is kept with the first part they type. Whether they
+ * chose one is kept by the input, or by its owner through `countryChosen`
+ * and `onCountryChosen` when the input may be unmounted and shown again.
+ * `position` false leaves the map position out; a position already in the
+ * value stays.
  */
-export function AddressInput({label, value, required = false, error, locale, defaultCountry, position = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; position?: boolean; onChange: (draft: string[]) => void}) {
+export function AddressInput({label, value, required = false, error, locale, defaultCountry, countryChosen: chosenByOwner, onCountryChosen, position = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; countryChosen?: boolean; onCountryChosen?: () => void; position?: boolean; onChange: (draft: string[]) => void}) {
   const id = useId();
-  const [countryChosen, setCountryChosen] = useState(false);
+  const [chosenHere, setChosenHere] = useState(false);
+  const countryChosen = chosenByOwner ?? chosenHere;
   const errorId = error ? `${id}-error` : undefined;
   const blank = ADDRESS_DRAFT_KEYS.every(key => draftPart(value, key).trim() === '');
   const fallback = !countryChosen && blank && defaultCountry && COUNTRY_CODES.includes(defaultCountry) ? defaultCountry : '';
@@ -50,7 +54,7 @@ export function AddressInput({label, value, required = false, error, locale, def
     <legend>{label}{required && <span aria-hidden="true"> *</span>}</legend>
     <div className="ui-field">
       <label className="ui-field__label" htmlFor={`${id}-country`}>{addressMessages.country}</label>
-      <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => { setCountryChosen(true); onChange(withDraftPart(value, 'country', event.target.value)); }}>
+      <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => { setChosenHere(true); onCountryChosen?.(); onChange(withDraftPart(value, 'country', event.target.value)); }}>
         <option value="">{addressMessages.noCountry}</option>
         {countryOptions(locale).map(option => <option key={option.code} value={option.code}>{option.name}</option>)}
       </select>

@@ -261,7 +261,7 @@ describe('guided create (ADR 0046)', () => {
     expect(sent[0]?.[0]?.values['ex.service:address']).toEqual({line1: '1 High Street', locality: 'Bath', country: 'GB'});
   });
 
-  it('keeps no country when the member chooses none', async () => {
+  it('keeps no country when the member chooses none, across steps', async () => {
     const where = guidedCreatesFromApi([{
       id: 'ex.service:new_request', plugin: 'ex.service', label: 'New request', object: 'ex.service:request',
       steps: [{name: 'property', kind: 'fields', title: 'Where is the work?', fields: ['name', 'ex.service:address'], fallback: true}],
@@ -274,7 +274,11 @@ describe('guided create (ADR 0046)', () => {
     if (!country) throw new Error('no country');
     await act(async () => { country.value = ''; country.dispatchEvent(new Event('change', {bubbles: true})); });
     expect(country.value).toBe('');
+    // The choice outlives leaving the step and coming back.
     await type('Request name', 'Boiler leaking');
+    await click(button('Next'));
+    await click(button('Back'));
+    expect(document.querySelector<HTMLSelectElement>('select[autocomplete="country"]')?.value).toBe('');
     await type('Address line 1', '1 High Street');
     await click(button('Next'));
     await click(button('Create'));

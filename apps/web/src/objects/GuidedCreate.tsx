@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
+import {createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Alert, Button, Modal, Skeleton, TextField} from '../components/ui';
 import {quote, useLanguage, useT} from '../i18n';
 import {canEditField, formatValue, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type ValidationIssue} from './api';
@@ -85,6 +85,13 @@ function emptyDraft(object: ObjectDescription | undefined, fields: readonly stri
   return draft;
 }
 
+/**
+ * The address fields whose country the member chose, by record and field,
+ * kept by the wizard so the choice outlives a step being left and shown
+ * again (an empty choice cannot be told from an untouched address).
+ */
+const CountriesChosen = createContext<{has: (key: string) => boolean; add: (key: string) => void}>({has: () => false, add: () => undefined});
+
 /** Whether a required field has no value; an unticked checkbox is the value false. */
 function isEmpty(value: DraftValue | undefined): boolean {
   return value === undefined || (typeof value === 'string' && value.trim() === '') || (Array.isArray(value) && value.every(item => item.trim() === ''));
@@ -105,6 +112,8 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
   const [main, setMain] = useState<Draft>({});
   const [names, setNames] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [countriesChosen, setCountriesChosen] = useState<ReadonlySet<string>>(() => new Set());
+  const chosen = useMemo(() => ({has: (key: string) => countriesChosen.has(key), add: (key: string) => setCountriesChosen(current => current.has(key) ? current : new Set(current).add(key))}), [countriesChosen]);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState<{main: ObjectRecord; made: Made[]} | null>(null);
@@ -265,7 +274,7 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
     <Button type="button" variant="quiet" onClick={onFullForm} disabled={saving}>{t('guided.full_form')}</Button>
   </div>;
 
-  return <Modal title={title} side onClose={requestClose} busy={saving}>
+  return <CountriesChosen.Provider value={chosen}><Modal title={title} side onClose={requestClose} busy={saving}>
     <div className="guided" aria-busy={saving || undefined}>
       {closing && <Alert variant="warning" title={t('guided.discard.title')}>
         <p>{t('guided.discard.detail')}</p>
@@ -293,7 +302,7 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
         {footer}
       </>}
     </div>
-  </Modal>;
+  </Modal></CountriesChosen.Provider>;
 }
 
 /** The inputs for some fields of one record, sharing the record form's controls. */
@@ -301,13 +310,14 @@ function Fields({client, object, fields, draft, errors, prefix, names, onNames, 
   // A typed address starts in the member's country, without the map
   // position: the step is for what they know.
   const {formatLocale} = useLanguage();
-  const address = {defaultCountry: countryFromLocale(formatLocale), position: false};
+  const countriesChosen = useContext(CountriesChosen);
+  const defaultCountry = countryFromLocale(formatLocale);
   return <>{fields.map(name => {
     const key = `${prefix}${name}`;
     if (name === 'name') return <TextField key={key} label={object.nameLabel} required value={String(draft.name ?? '')} error={errors[key]} maxLength={255} onChange={event => onChange('name', event.target.value)} />;
     const field = object.fields.find(item => item.apiName === name);
     if (!field) return null;
-    return <FieldControl key={key} client={client} object={object} field={field} value={draft[name]} error={errors[key]} currentName={names[`${object.apiName}:${key}`]} address={address} onSet={value => onChange(name, value)} onReference={(value, label) => { if (label) onNames(`${object.apiName}:${key}`, label); onChange(name, value); }} />;
+    return <FieldControl key={key} client={client} object={object} field={field} value={draft[name]} error={errors[key]} currentName={names[`${object.apiName}:${key}`]} address={{defaultCountry, position: false, countryChosen: countriesChosen.has(`${object.apiName}:${key}`), onCountryChosen: () => countriesChosen.add(`${object.apiName}:${key}`)}} onSet={value => onChange(name, value)} onReference={(value, label) => { if (label) onNames(`${object.apiName}:${key}`, label); onChange(name, value); }} />;
   })}</>;
 }
 
