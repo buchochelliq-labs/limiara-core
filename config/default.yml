@@ -50,6 +50,7 @@ platform:
       - plugins/activities/plugin.toml
       - plugins/sales/plugin.toml
       - plugins/field-service/plugin.toml
+      - plugins/themes/plugin.toml
     reserved_namespaces:
       - platform
     trusted_core_repositories:

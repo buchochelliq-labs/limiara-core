@@ -3341,4 +3341,26 @@ on_rail = "#ffffff"
             Err(ManifestError::Parse(_))
         ));
     }
+
+    /// The first-party themes (ADR 0047 §10): Tuga, Mãe and Avó, keeping
+    /// their Portuguese names, each passing the validator by day and at night.
+    #[test]
+    fn the_first_party_themes_plugin_declares_tuga_mae_and_avo() {
+        let manifest = Manifest::parse_toml(include_str!("../../../plugins/themes/plugin.toml"))
+            .expect("the themes plugin is valid");
+        assert_eq!(manifest.id, "platform.themes");
+        assert!(manifest.objects.is_empty());
+        let themes: Vec<(&str, &str)> = manifest
+            .themes
+            .iter()
+            .map(|theme| (theme.name.as_str(), theme.label.as_str()))
+            .collect();
+        assert_eq!(themes, [("tuga", "Tuga"), ("mae", "Mãe"), ("avo", "Avó")]);
+        let ornaments: Vec<&str> = manifest
+            .themes
+            .iter()
+            .map(|theme| theme.ornament.as_str())
+            .collect();
+        assert_eq!(ornaments, ["flag", "petals", "stitch"]);
+    }
 }

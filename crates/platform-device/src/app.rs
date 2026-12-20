@@ -185,6 +185,11 @@ pub struct LocalWorkspace {
     /// bookmark and how the last backup went. Never in a backup's manifest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_backup: Option<crate::auto_backup::AutoBackup>,
+    /// The carried plugins without objects it enabled, such as the themes
+    /// plugin (ADR 0047 §10); one with objects is enabled when they are in
+    /// service. Not in a backup, so a restored workspace starts without.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_plugins: Vec<String>,
 }
 
 /// The keychain entry that lists the device's local workspaces, apart
@@ -720,6 +725,9 @@ pub struct Controller {
     marks: std::sync::OnceLock<Arc<dyn crate::marks::ActionMarks>>,
     /// The open local workspace changed since its last automatic backup.
     changed_since_backup: std::sync::atomic::AtomicBool,
+    /// The open local workspace's enabled plugins without objects, shared
+    /// with its bridge (ADR 0047 §10).
+    local_objectless_plugins: Arc<std::sync::RwLock<Vec<String>>>,
     /// Held through each automatic backup, so two never write at once.
     /// Taken before `local_open`, never after it.
     backup_writing: tokio::sync::Mutex<()>,
@@ -909,6 +917,7 @@ impl Controller {
             sign_in_attempt: AtomicU64::new(0),
             marks: std::sync::OnceLock::new(),
             changed_since_backup: std::sync::atomic::AtomicBool::new(false),
+            local_objectless_plugins: Arc::default(),
             backup_writing: tokio::sync::Mutex::new(()),
             deliveries: Mutex::new(Vec::new()),
             backup_scratch,
@@ -2410,7 +2419,7 @@ impl Controller {
             id = Uuid::now_v7();
         }
         let now = Utc::now();
-        let workspace = LocalWorkspace {
+        let mut workspace = LocalWorkspace {
             id,
             name,
             owner_id: Uuid::now_v7(),
@@ -2419,6 +2428,7 @@ impl Controller {
             created_at: now,
             opened_at: Some(now),
             auto_backup: None,
+            enabled_plugins: Vec::new(),
         };
         // The key first: a workspace in the list always had one made.
         self.services
@@ -2439,7 +2449,14 @@ impl Controller {
                 .map(|plugin| (plugin.clone(), true))
                 .collect();
             if !matches!(
-                crate::plugins::set(&store, id, workspace.owner_id, &changes).await,
+                crate::plugins::set(
+                    &store,
+                    id,
+                    workspace.owner_id,
+                    &changes,
+                    &mut workspace.enabled_plugins
+                )
+                .await,
                 Ok(Some(()))
             ) {
                 let _ = files.wipe(id).await;
@@ -2460,7 +2477,12 @@ impl Controller {
     pub async fn local_plugins(&self) -> Result<Vec<crate::plugins::LocalPlugin>, LocalError> {
         let open = self.local_open.lock().await;
         let (store, workspace, owner) = self.open_local_store(&open).await?;
-        crate::plugins::list(&store, workspace, owner)
+        let objectless = self
+            .local_objectless_plugins
+            .read()
+            .map(|enabled| enabled.clone())
+            .unwrap_or_default();
+        crate::plugins::list(&store, workspace, owner, &objectless)
             .await
             .map_err(|_| LocalError::PluginRefused)
     }
@@ -2471,15 +2493,31 @@ impl Controller {
     pub async fn set_local_plugins(&self, changes: &[(String, bool)]) -> Result<(), LocalError> {
         let open = self.local_open.lock().await;
         let (store, workspace, owner) = self.open_local_store(&open).await?;
-        match crate::plugins::set(&store, workspace, owner, changes).await {
-            Ok(Some(())) => {
-                // A change for the next automatic backup, as a write is.
-                self.changed_since_backup.store(true, Ordering::SeqCst);
-                Ok(())
-            }
-            Ok(None) => Err(LocalError::UnknownPlugin),
-            Err(_) => Err(LocalError::PluginRefused),
+        let mut objectless = self
+            .local_objectless_plugins
+            .read()
+            .map(|enabled| enabled.clone())
+            .unwrap_or_default();
+        match crate::plugins::set(&store, workspace, owner, changes, &mut objectless).await {
+            Ok(Some(())) => {}
+            Ok(None) => return Err(LocalError::UnknownPlugin),
+            Err(_) => return Err(LocalError::PluginRefused),
         }
+        // A plugin without objects is enabled in the workspace's entry in
+        // the list, kept with it as its automatic backups are.
+        let mut workspaces = self.read_local_list().await?;
+        if let Some(entry) = workspaces.iter_mut().find(|local| local.id == workspace) {
+            if entry.enabled_plugins != objectless {
+                entry.enabled_plugins.clone_from(&objectless);
+                self.save_local_list(&workspaces).await?;
+            }
+        }
+        if let Ok(mut enabled) = self.local_objectless_plugins.write() {
+            *enabled = objectless;
+        }
+        // A change for the next automatic backup, as a write is.
+        self.changed_since_backup.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     /// The open local workspace's store, id and owner.
@@ -2601,6 +2639,10 @@ impl Controller {
         );
         *open = Some((workspace.id, files));
         self.changed_since_backup.store(false, Ordering::SeqCst);
+        if let Ok(mut enabled) = self.local_objectless_plugins.write() {
+            enabled.clone_from(&workspace.enabled_plugins);
+        }
+        let host = host.with_objectless_plugins(self.local_objectless_plugins.clone());
         // Not `Ready`, so the assistant stays signed out.
         self.set_bridge(Some(Bridge::new(host)));
         Ok(())
@@ -3006,6 +3048,7 @@ impl Controller {
             workspace: LocalWorkspace {
                 opened_at: None,
                 auto_backup: None,
+                enabled_plugins: Vec::new(),
                 ..workspace.clone()
             },
         };
