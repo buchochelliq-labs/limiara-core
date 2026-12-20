@@ -1,4 +1,5 @@
 import {FONTS} from './fonts';
+import {MODE_TOKENS} from './modeTokens';
 import {OPTIONAL_ROLES, parseColour, REQUIRED_ROLES, validateTheme, type Theme, type ThemeRoles} from './validate';
 
 /** Whether the app follows the device's light or dark setting, or keeps to one. */
@@ -7,6 +8,8 @@ export const COLOUR_MODES: readonly ColourMode[] = ['system', 'light', 'dark'];
 
 /** The shell's own document; the external host keeps its own schemes (tokens.css). */
 const SHELL = ':root:not([data-host="external"])';
+
+const modeDeclarations = (mode: 'light' | 'dark') => Object.entries(MODE_TOKENS[mode]).map(([name, value]) => `${name}: ${value};`);
 
 /** Durations for each motion level, used only where the device allows motion. */
 const MOTION: Record<Theme['motion'], [number, number]> = {none: [1, 1], minimal: [80, 120], gentle: [120, 180], expressive: [180, 280]};
@@ -52,10 +55,10 @@ export function themeStylesheet(theme: Theme, mode: ColourMode, {builtIn}: {buil
   const [fast, standard] = MOTION[theme.motion];
   const sheets = [];
   if (mode === 'system') {
-    sheets.push(block([...shared, ...roleDeclarations(theme.light, null)]));
-    sheets.push(`@media (prefers-color-scheme: dark) {\n${block(roleDeclarations(theme.dark, null))}\n}`);
+    sheets.push(block([...shared, ...roleDeclarations(theme.light, null), ...modeDeclarations('light')]));
+    sheets.push(`@media (prefers-color-scheme: dark) {\n${block([...roleDeclarations(theme.dark, null), ...modeDeclarations('dark')])}\n}`);
   } else {
-    sheets.push(block([...shared, ...roleDeclarations(mode === 'dark' ? theme.dark : theme.light, mode)]));
+    sheets.push(block([...shared, ...roleDeclarations(mode === 'dark' ? theme.dark : theme.light, mode), ...modeDeclarations(mode)]));
   }
   sheets.push(`@media (prefers-reduced-motion: no-preference) {\n${block([`--motion-fast: ${fast}ms;`, `--motion-standard: ${standard}ms;`])}\n}`);
   return sheets.join('\n');

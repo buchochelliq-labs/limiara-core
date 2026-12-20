@@ -157,3 +157,19 @@ describe('Original\'s shape and type in tokens.css', () => {
     expect(Number(token('font-display-weight'))).toBe(ORIGINAL.type.display_weight);
   });
 });
+
+// What tokens.css derives differently at night, apply.ts writes for a
+// chosen mode, so Light or Dark overrides the device fully (review on #408).
+describe('tokens that change with the mode', () => {
+  it('are all written when a member chooses Light or Dark', async () => {
+    const {MODE_TOKENS} = await import('../src/themes/modeTokens');
+    const match = /@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-host="external"\]\) \{([^}]*)\}/.exec(tokens);
+    const night = Object.fromEntries([...(match?.[1] ?? '').matchAll(/(--[a-z-]+):\s*([^;]+);/g)].filter(([, name]) => !name?.startsWith('--theme-')).map(([, name, value]) => [name, value?.trim()]));
+    expect(Object.keys(night).length).toBeGreaterThan(0);
+    expect(MODE_TOKENS.dark).toEqual(night);
+    for (const name of Object.keys(night)) {
+      const day = new RegExp(`^\\s*${name}:\\s*([^;]+);`, 'm').exec(tokens)?.[1]?.trim();
+      expect(MODE_TOKENS.light[name], name).toBe(day);
+    }
+  });
+});

@@ -50,6 +50,17 @@ describe('a theme as a stylesheet', () => {
     expect(light).toContain('--theme-primary: #0b4f3a;');
   });
 
+  // A chosen mode overrides the device fully, the tokens tokens.css derives
+  // differently at night included (review on #408).
+  it("writes the mode's own derived tokens when the member chooses one", () => {
+    const light = themeStylesheet(ORIGINAL, 'light', {builtIn: true});
+    expect(light).toContain('--rail-indicator: var(--theme-on-hero);');
+    expect(light).toContain('--shadow-overlay: 0 12px 32px rgb(0 0 0 / 18%);');
+    const dark = themeStylesheet(ORIGINAL, 'dark', {builtIn: true});
+    expect(dark).toContain('--rail-indicator: var(--theme-primary);');
+    expect(dark).toContain('--shadow-overlay: 0 12px 32px rgb(0 0 0 / 50%);');
+  });
+
   it('lets reduced motion win over the theme', () => {
     const css = themeStylesheet(tuga, 'system', {builtIn: false});
     expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*:root:not\(\[data-host="external"\]\) \{[^}]*--motion-standard: \d+ms;/);
