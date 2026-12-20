@@ -22,6 +22,14 @@ runtime = "native"
 [compatibility]
 platform = ">=0.1.0,<0.2.0"
 
+# Contacts' customers and properties, once they are engine objects (ADR
+# 0045), are what New request picks or makes. Until then its steps ask the
+# request's own fields instead (ADR 0046 §10, slice 2).
+[optional_dependencies."platform.contacts"]
+version = ">=0.1.0"
+reasons = ["composition"]
+description = "Customers and properties in New request"
+
 [supply_chain]
 distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
@@ -473,3 +481,40 @@ items = [
   { object = "visit", view = "calendar" },
 ]
 cards = ["next_visit", "done_today", "todays_visits", "requests_to_assess", "unscheduled_jobs"]
+
+# New request, step by step (ADR 0046 §3). Contacts' accounts, contacts and
+# properties are not engine objects yet, so the customer and place steps ask
+# the request's own name, phone and address fields instead (ADR 0046 §10,
+# slice 2). They set the request's account, reporter and property, and offer
+# their create options, once ADR 0045's objects and the request's lookups
+# to them arrive (slice 4).
+[[guided_creates]]
+name = "new_request"
+label = "New request"
+object = "request"
+
+[[guided_creates.steps]]
+name = "customer"
+kind = "pick_or_create"
+title = "Who is the customer?"
+objects = ["platform.contacts:account", "platform.contacts:contact"]
+fallback_fields = ["client_name", "client_phone"]
+
+[[guided_creates.steps]]
+name = "property"
+kind = "place"
+title = "Where is the work?"
+object = "platform.contacts:property"
+address_field = "address"
+fallback_fields = ["address"]
+
+[[guided_creates.steps]]
+name = "work"
+kind = "fields"
+title = "What's needed?"
+fields = ["name", "description", "preferred_dates", "source"]
+
+[[guided_creates.steps]]
+name = "review"
+kind = "review"
+title = "Check and create"

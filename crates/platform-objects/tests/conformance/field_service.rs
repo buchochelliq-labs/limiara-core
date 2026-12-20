@@ -610,6 +610,73 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(sources.rows.len(), 1, "{:?}", sources.rows);
     assert_eq!(sources.rows[0].get(&field("source")), Some(&json!("phone")));
 
+    // --- New request: a guided create on the request's own fields ----------
+    // (ADR 0046 §10 slice 2.) Contacts' customer objects are not in service,
+    // so the customer and place steps ask the request's fallback fields.
+    let manifest = field_service();
+    let guided = office
+        .resolve_guided_creates(&[&manifest])
+        .await
+        .expect("guided creates");
+    assert_eq!(guided.len(), 1, "{guided:?}");
+    let new_request = &guided[0];
+    assert_eq!(new_request.id, "platform.fieldservice:new_request");
+    assert_eq!(new_request.label, "New request");
+    assert_eq!(new_request.object, REQUEST);
+    let steps: Vec<_> = new_request
+        .steps
+        .iter()
+        .map(|step| {
+            (
+                step.name.as_str(),
+                step.kind,
+                step.fallback,
+                step.fields.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            (
+                "customer",
+                "fields",
+                true,
+                vec![field("client_name"), field("client_phone")]
+            ),
+            ("property", "fields", true, vec![field("address")]),
+            (
+                "work",
+                "fields",
+                false,
+                vec![
+                    "name".to_owned(),
+                    field("description"),
+                    field("preferred_dates"),
+                    field("source")
+                ]
+            ),
+            ("review", "review", false, vec![]),
+        ]
+    );
+    assert!(new_request.steps.iter().all(|step| step.sets.is_empty()));
+    // Enabling reports the Contacts objects the workspace lacks, and goes on.
+    let unresolved: Vec<_> = installer
+        .check_plugin_guided_creates(&manifest)
+        .await
+        .expect("checked")
+        .into_iter()
+        .map(|issue| issue.item)
+        .collect();
+    assert_eq!(
+        unresolved,
+        vec![
+            "platform.contacts:account",
+            "platform.contacts:contact",
+            "platform.contacts:property",
+        ]
+    );
+
     // --- Disabling hides everything; enabling brings it back ---------------
     installer
         .suspend_plugin_objects(PLUGIN, context())
