@@ -1002,6 +1002,18 @@ impl ObjectService {
             },
             None => None,
         };
+        if input.hierarchy
+            && input.field_type == FieldType::Lookup
+            && reference
+                .as_ref()
+                .is_some_and(|target| target.id != object.id)
+        {
+            issues.push(ValidationIssue::new(
+                "hierarchy",
+                "objects.hierarchy_not_allowed",
+                "only a lookup to its own object forms a hierarchy",
+            ));
+        }
         let allowed = match &shape {
             Some(shape) => {
                 match allowed_objects(tx, &shape.reference_objects, self.caller.installer()).await?
@@ -1063,6 +1075,7 @@ impl ObjectService {
             reference_object_ids: allowed.iter().map(|target| target.id).collect(),
             reference_objects: allowed.into_iter().map(|target| target.api_name).collect(),
             delete_behaviour: shape.delete_behaviour,
+            hierarchy: input.hierarchy,
             lookup_filter,
             read_permission,
             write_permission,
@@ -1727,11 +1740,13 @@ impl ObjectService {
     /// must point to a record they can see; one set by an automation
     /// (`trusted`), or any lookup when an automation writes (`access` is
     /// `None`), only to an existing record.
+    #[allow(clippy::too_many_arguments)]
     async fn resolve_references(
         &self,
         tx: &mut dyn ObjectTx,
         access: Option<&ObjectAccess>,
         object: &ObjectDefinition,
+        record_id: Uuid,
         values: &BTreeMap<String, Value>,
         previous: &BTreeMap<String, Value>,
         trusted: &BTreeSet<String>,
@@ -1837,6 +1852,14 @@ impl ObjectService {
                 }
                 _ => true,
             };
+            // A hierarchy binds automations too: no writer may make a cycle
+            // or a chain deeper than the limit (ADR 0045 E3).
+            let hierarchy = match &target {
+                Some(target) if visible && field.hierarchy => {
+                    Self::hierarchy_problem(tx, object, field, record_id, target.id).await?
+                }
+                _ => None,
+            };
             match target {
                 Some(_) if visible && !allowed => issues.push(ValidationIssue::new(
                     field.api_name.clone(),
@@ -1853,6 +1876,11 @@ impl ObjectService {
                     "records.master_read_only",
                     "you can add details only to a record you can edit",
                 )),
+                Some(_) if visible && hierarchy.is_some() => {
+                    if let Some((code, detail)) = hierarchy {
+                        issues.push(ValidationIssue::new(field.api_name.clone(), code, detail));
+                    }
+                }
                 Some(target) if visible => {
                     resolved.insert(field.id, target.id);
                 }
@@ -1868,6 +1896,57 @@ impl ObjectService {
         } else {
             Err(ObjectError::Validation(issues))
         }
+    }
+
+    /// Whether pointing `record_id`'s hierarchy lookup `field` at `target_id`
+    /// would make a cycle or a chain deeper than [`HIERARCHY_MAX_DEPTH`](crate::model::HIERARCHY_MAX_DEPTH)
+    /// levels, counting the records already below `record_id` (ADR 0045
+    /// E3). Runs as the system: the chain is checked whole, whoever can
+    /// read it. The recycle bin counts, so restoring a record cannot make
+    /// a cycle either.
+    pub(crate) async fn hierarchy_problem(
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        field: &FieldDefinition,
+        record_id: Uuid,
+        target_id: Uuid,
+    ) -> Result<Option<(&'static str, &'static str)>, ObjectError> {
+        const CYCLE: (&str, &str) = (
+            "records.hierarchy_cycle",
+            "choose a record that is not this one or below it",
+        );
+        const TOO_DEEP: (&str, &str) = (
+            "records.hierarchy_too_deep",
+            "a hierarchy has at most 10 levels",
+        );
+        tx.lock_hierarchy(field.id).await?;
+        // Read again under the lock, so a change committed meanwhile is seen.
+        let mut current = tx.record_by_id(target_id).await?;
+        let mut above = 0;
+        while let Some(record) = current {
+            if record.id == record_id {
+                return Ok(Some(CYCLE));
+            }
+            above += 1;
+            if above >= crate::model::HIERARCHY_MAX_DEPTH {
+                return Ok(Some(TOO_DEEP));
+            }
+            current = match record.values.get(&field.api_name).and_then(Value::as_str) {
+                Some(parent) => tx
+                    .record_by_public_id(parent)
+                    .await?
+                    .filter(|parent| parent.object_id == object.id),
+                None => None,
+            };
+        }
+        let below = tx
+            .hierarchy_height(
+                field.id,
+                record_id,
+                crate::model::HIERARCHY_MAX_DEPTH - above,
+            )
+            .await?;
+        Ok((above + 1 + below > crate::model::HIERARCHY_MAX_DEPTH).then_some(TOO_DEEP))
     }
 
     pub async fn create_record(
@@ -2088,6 +2167,7 @@ impl ObjectService {
                 tx,
                 access,
                 object,
+                record.id,
                 &record.values,
                 &BTreeMap::new(),
                 &trusted,
@@ -2410,6 +2490,7 @@ impl ObjectService {
                 tx,
                 access,
                 object,
+                record.id,
                 &record.values,
                 &current.values,
                 &trusted,
@@ -3637,7 +3718,15 @@ impl ObjectService {
         }
         if !changed.is_empty() {
             let references = self
-                .resolve_references(tx, None, &object, &record.values, &before.values, &trusted)
+                .resolve_references(
+                    tx,
+                    None,
+                    &object,
+                    record.id,
+                    &record.values,
+                    &before.values,
+                    &trusted,
+                )
                 .await?;
             tx.replace_index(
                 record.id,

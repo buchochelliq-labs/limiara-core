@@ -92,6 +92,9 @@ pub enum SkipReason {
     Deleted,
     /// The field, or the referencing object, is no longer in service.
     FieldRemoved,
+    /// Putting it back would make a cycle, or a chain deeper than the
+    /// limit, in a hierarchy lookup (ADR 0045 E3).
+    Hierarchy,
 }
 
 impl SkipReason {
@@ -100,6 +103,7 @@ impl SkipReason {
             Self::Changed => "changed",
             Self::Deleted => "deleted",
             Self::FieldRemoved => "field_removed",
+            Self::Hierarchy => "hierarchy",
         }
     }
 }
@@ -240,6 +244,15 @@ impl ObjectService {
                 Some(SkipReason::Changed)
             } else {
                 None
+            };
+            // The tree may have changed while the record was in the bin.
+            let reason = match reason {
+                None if field.hierarchy => {
+                    Self::hierarchy_problem(tx, &owner, &field, child.id, restored.id)
+                        .await?
+                        .map(|_| SkipReason::Hierarchy)
+                }
+                reason => reason,
             };
             if let Some(reason) = reason {
                 skipped.push((child.public_id.clone(), Some(field.api_name), reason));

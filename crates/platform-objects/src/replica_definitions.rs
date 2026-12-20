@@ -138,6 +138,7 @@ impl RemoteObject {
                     reference_object: field.reference_object.clone(),
                     reference_objects: field.reference_objects.clone(),
                     delete_behaviour: field.delete_behaviour,
+                    hierarchy: field.hierarchy,
                     lookup_filter: field.lookup_filter.clone(),
                     read_permission: field.read_permission.clone(),
                     write_permission: field.write_permission.clone(),
@@ -232,6 +233,9 @@ pub struct RemoteField {
     /// A related-to field's allowlist, by API name.
     pub reference_objects: Vec<String>,
     pub delete_behaviour: Option<DeleteBehaviour>,
+    /// Whether the lookup forms a hierarchy (ADR 0045 E3): the replica
+    /// checks writes for cycles and depth as the server does.
+    pub hierarchy: bool,
     pub lookup_filter: Option<String>,
     pub formula: Option<String>,
     pub formula_type: Option<FieldType>,
@@ -665,6 +669,7 @@ async fn put_field(
                 reference_object_ids,
                 reference_objects,
                 delete_behaviour: remote.delete_behaviour,
+                hierarchy: remote.hierarchy,
                 lookup_filter: remote.lookup_filter.clone(),
                 read_permission: remote.read_permission.clone(),
                 write_permission: remote.write_permission.clone(),

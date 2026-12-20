@@ -488,6 +488,19 @@ pub trait ObjectTx: Send {
     /// Locks a record's row until the transaction ends: shared while a new
     /// detail points to it, exclusive while it is deleted (ADR 0025).
     async fn lock_record(&mut self, record_id: Uuid, exclusive: bool) -> Result<(), ObjectError>;
+    /// Serialises changes to one hierarchy lookup's values until the
+    /// transaction ends, so two changes cannot make a cycle between them
+    /// (ADR 0045 E3).
+    async fn lock_hierarchy(&mut self, field_id: Uuid) -> Result<(), ObjectError>;
+    /// How many levels of records hang below `record_id` through the
+    /// hierarchy lookup `field_id`, recycle bin included, counting at most
+    /// `limit` levels.
+    async fn hierarchy_height(
+        &mut self,
+        field_id: Uuid,
+        record_id: Uuid,
+        limit: usize,
+    ) -> Result<usize, ObjectError>;
     /// The number of active master-detail and roll-up summary fields on an
     /// object: the fields a record insert must not miss (ADR 0025, 0026).
     async fn guarded_field_count(&mut self, object_id: Uuid) -> Result<usize, ObjectError>;

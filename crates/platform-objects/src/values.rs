@@ -320,6 +320,14 @@ pub fn field_shape_for(
         }
         (_, None) => None,
     };
+    // Whether the target is the field's own object is the service's to check.
+    if input.hierarchy && kind != FieldType::Lookup {
+        issues.push(ValidationIssue::new(
+            "hierarchy",
+            "objects.hierarchy_not_allowed",
+            "only a lookup to its own object forms a hierarchy",
+        ));
+    }
     if kind.is_reference() != input.reference_object.is_some() {
         issues.push(ValidationIssue::new(
             "reference_object",
@@ -1228,6 +1236,7 @@ mod tests {
             reference_object_ids: Vec::new(),
             reference_objects: Vec::new(),
             delete_behaviour: None,
+            hierarchy: false,
             formula: None,
             formula_type: None,
             rollup: None,

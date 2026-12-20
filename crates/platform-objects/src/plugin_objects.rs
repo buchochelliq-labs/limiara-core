@@ -957,6 +957,7 @@ fn extension_field(declared: &plugin_contract::ExtensionFieldDecl) -> ObjectFiel
         reference_object: None,
         reference_objects: Vec::new(),
         delete_behaviour: None,
+        hierarchy: false,
         read_permission: Some(declared.read_permission.clone()),
         write_permission: Some(declared.write_permission.clone()),
         data_classification: None,
@@ -1005,6 +1006,7 @@ fn create_input(declared: &ObjectFieldDecl) -> Result<CreateField, ObjectError> 
         delete_behaviour: declared
             .delete_behaviour
             .and_then(|behaviour| DeleteBehaviour::parse(behaviour.as_str())),
+        hierarchy: declared.hierarchy,
         lookup_filter: None,
         read_permission: declared.read_permission.clone(),
         write_permission: declared.write_permission.clone(),
@@ -1043,6 +1045,7 @@ fn field_update(
     if shape.unique != existing.unique
         || shape.scale != existing.scale
         || shape.delete_behaviour != existing.delete_behaviour
+        || declared.hierarchy != existing.hierarchy
         || reference_changed
     {
         return Err(ObjectError::Conflict(PLUGIN_FIELD_INCOMPATIBLE));
