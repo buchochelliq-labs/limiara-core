@@ -748,7 +748,7 @@ The example shortens both modes: each must give every role in the table below, a
 | `label` | Its name as people see it, 1 to 32 characters. A proper noun, never translated. |
 | `description` | Optional, up to 160 characters, translated like other labels. |
 | `type` | `display` and `text`: `archivo`, `dm_sans`, `figtree`, `fraunces`, `manrope`, `nunito`, `plus_jakarta_sans`, `rubik` or `young_serif`. `display_weight` from 400 to 900, and an optional `display_width` from 75 to 100. |
-| `shape` | Corner radii from 0 to 32 pixels for `control`, `card` and `hero`; `control` may be `"full"` for pill buttons. |
+| `shape` | Corner radii from 0 to 32 pixels for `control`, `card` and `hero`; `control` may be `"full"` for pill buttons and one-line fields; panels and fields of several lines then take the `card` radius. |
 | `density` | `compact`, `comfortable` or `spacious`. |
 | `motion` | `none`, `minimal`, `gentle` or `expressive`. Reduced motion on the device always wins. |
 | `ornament` | `none`, `stripes`, `tiles`, `rings`, `flag`, `petals`, `stitch` or `elephant`. |

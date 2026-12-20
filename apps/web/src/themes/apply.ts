@@ -48,7 +48,10 @@ export function themeStylesheet(theme: Theme, mode: ColourMode, {builtIn}: {buil
     `--font-display: ${FONTS[theme.type.display].stack};`,
     `--font-display-weight: ${Math.round(theme.type.display_weight)};`,
     `--font-display-stretch: ${Math.round(theme.type.display_width ?? 100)}%;`,
-    `--radius-md: ${radius(theme.shape.control)};`,
+    `--radius-control: ${radius(theme.shape.control)};`,
+    // Panels share the control's corner unless controls are pills: a tall
+    // panel with a pill's corner is an oval, so it takes the card's.
+    `--radius-md: ${radius(theme.shape.control === 'full' ? theme.shape.card : theme.shape.control)};`,
     `--radius-lg: ${radius(theme.shape.card)};`,
     `--radius-hero: ${radius(theme.shape.hero)};`,
   ];
