@@ -822,6 +822,36 @@ pub fn normalise_governance(mut governance: crate::FieldGovernance) -> crate::Fi
     governance
 }
 
+/// Checks an auto-numbered name's declaration (ADR 0045 E4): a short
+/// printable prefix and one to ten digits, on an object whose name is not
+/// composed from fields.
+pub fn check_name_auto(
+    object: &ObjectDefinition,
+    name_auto: &crate::NameAuto,
+) -> Result<(), ValidationIssue> {
+    let issue = |detail: &str| {
+        ValidationIssue::new("name_auto", "objects.name_auto_invalid", detail.to_owned())
+    };
+    if object.name_from.is_some() {
+        return Err(issue(
+            "the name is made from other fields; a name is numbered or composed, not both",
+        ));
+    }
+    if name_auto.prefix.chars().count() > crate::NAME_AUTO_PREFIX_MAX
+        || name_auto.prefix.chars().any(char::is_control)
+        || name_auto.prefix.contains(crate::NAME_AUTO_PROVISIONAL)
+        || name_auto.prefix != name_auto.prefix.trim_start()
+    {
+        return Err(issue(
+            "the prefix has at most 10 printable characters, without `~` or leading spaces",
+        ));
+    }
+    if !(1..=crate::NAME_AUTO_DIGITS_MAX).contains(&name_auto.digits) {
+        return Err(issue("digits is between 1 and 10"));
+    }
+    Ok(())
+}
+
 pub fn check_name_from(
     object: &ObjectDefinition,
     name_from: &crate::NameFrom,
@@ -865,6 +895,25 @@ pub fn apply_values(
     body: &serde_json::Map<String, Value>,
     creating: bool,
 ) -> Result<ValueChange, Vec<ValidationIssue>> {
+    apply(object, existing, body, creating, false)
+}
+
+/// As [`apply_values`] for a record brought in from elsewhere (ADR 0035
+/// G4), which keeps the number its name was given there (ADR 0045 E4).
+pub fn apply_imported_values(
+    object: &ObjectDefinition,
+    body: &serde_json::Map<String, Value>,
+) -> Result<ValueChange, Vec<ValidationIssue>> {
+    apply(object, &BTreeMap::new(), body, true, true)
+}
+
+fn apply(
+    object: &ObjectDefinition,
+    existing: &BTreeMap<String, Value>,
+    body: &serde_json::Map<String, Value>,
+    creating: bool,
+    imported: bool,
+) -> Result<ValueChange, Vec<ValidationIssue>> {
     let mut issues = Vec::new();
     // Values of fields out of service with their plugin (ADR 0035 G6) are
     // kept, unseen, for when it comes back; deleted fields' are dropped.
@@ -881,6 +930,14 @@ pub fn apply_values(
                 "name",
                 "objects.name_composed",
                 "the name is made from other fields; change those instead",
+            ));
+            continue;
+        }
+        if key == "name" && object.name_auto.is_some() && !imported {
+            issues.push(ValidationIssue::new(
+                "name",
+                "objects.name_numbered",
+                "the name is a number the platform gives; it cannot be changed",
             ));
             continue;
         }
@@ -915,7 +972,9 @@ pub fn apply_values(
         }
     }
     if creating {
-        if name.is_none() && object.name_from.is_none() {
+        // The engine numbers the name after the values are checked.
+        let numbered = object.name_auto.is_some() && !imported;
+        if name.is_none() && object.name_from.is_none() && !numbered {
             issues.push(ValidationIssue::new(
                 "name",
                 "records.name_required",
@@ -1260,6 +1319,7 @@ mod tests {
         ObjectDefinition {
             path_field: None,
             name_from: None,
+            name_auto: None,
             id: Uuid::nil(),
             api_name: "custom:project".into(),
             label: "Project".into(),

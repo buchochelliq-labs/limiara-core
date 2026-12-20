@@ -236,6 +236,12 @@ fn assignable(target: &ObjectDefinition, field: &str) -> Result<(Type, Option<i3
                 target.api_name
             ));
         }
+        if target.name_auto.is_some() {
+            return Err(format!(
+                "the name of {} is a number the platform gives",
+                target.api_name
+            ));
+        }
         return Ok((Type::Text, None));
     }
     let definition = target
@@ -348,6 +354,16 @@ fn check_compose(
                 "automations.field_invalid",
                 format!(
                     "the name of {} is made from its fields; set those instead",
+                    target.api_name
+                ),
+            ));
+        }
+        if target.name_auto.is_some() {
+            issues.push(issue(
+                format!("{path}.field"),
+                "automations.field_invalid",
+                format!(
+                    "the name of {} is a number the platform gives",
                     target.api_name
                 ),
             ));
@@ -956,7 +972,7 @@ fn check_automation(
                 .any(|field| set.contains(field.as_str()))
         }) {
             missing.insert(0, "one of the fields the name is made from");
-        } else if composed.is_none() && !set.contains("name") {
+        } else if composed.is_none() && target.name_auto.is_none() && !set.contains("name") {
             missing.insert(0, "name");
         }
         if !missing.is_empty() {

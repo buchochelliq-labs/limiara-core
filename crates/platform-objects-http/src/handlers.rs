@@ -473,6 +473,7 @@ fn object_json(object: &ObjectDefinition, access: Option<AccessFlags>, with_fiel
         "in_navigation": object.in_navigation,
         "path_field": object.path_field,
         "name_from": object.name_from,
+        "name_auto": object.name_auto,
         "version": object.version,
         "created_at": object.created_at,
         "updated_at": object.updated_at,

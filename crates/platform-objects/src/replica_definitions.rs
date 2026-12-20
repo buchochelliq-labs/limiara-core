@@ -38,6 +38,9 @@ pub struct RemoteObject {
     /// The fields the record name is composed from (ADR 0035 G17), so the
     /// device composes names offline as the server does.
     pub name_from: Option<NameFrom>,
+    /// How names are numbered (ADR 0045 E4), so the device gives offline
+    /// records a provisional name and leaves the number to the server.
+    pub name_auto: Option<crate::NameAuto>,
     pub version: i64,
     pub access: AccessFlags,
     /// Active fields in display order.
@@ -114,6 +117,7 @@ impl RemoteObject {
             in_navigation: object.in_navigation,
             path_field: object.path_field.clone(),
             name_from: object.name_from.clone(),
+            name_auto: object.name_auto.clone(),
             version: object.version,
             access,
             fields: object
@@ -543,6 +547,7 @@ async fn put_object(
                 in_navigation: remote.in_navigation,
                 path_field: remote.path_field.clone(),
                 name_from: remote.name_from.clone(),
+                name_auto: remote.name_auto.clone(),
                 status: DefinitionStatus::Active,
                 suspended: false,
                 dormant: false,
@@ -579,6 +584,7 @@ async fn put_object(
             // The server renames its records when this changes; the
             // renamed records reach the device through sync.
             object.name_from = remote.name_from.clone();
+            object.name_auto = remote.name_auto.clone();
             object.status = DefinitionStatus::Active;
             object.version = remote.version.max(1);
             if object == local {

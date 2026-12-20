@@ -1133,6 +1133,18 @@ ALTER TABLE field_definitions ADD COLUMN hierarchy INTEGER NOT NULL DEFAULT 0
   CHECK (hierarchy = 0 OR (hierarchy = 1 AND field_type = 'lookup' AND reference_object_id = object_id));
 "#,
     },
+    // Auto-numbered record names (ADR 0045 E4): the declaration as JSON,
+    // and the last number given, apart from the public-id sequence.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0052_object_name_auto",
+        sql: r#"
+ALTER TABLE object_definitions ADD COLUMN name_auto TEXT
+  CHECK (name_auto IS NULL OR (json_valid(name_auto) AND length(name_auto) <= 200));
+ALTER TABLE object_definitions ADD COLUMN name_sequence INTEGER NOT NULL DEFAULT 0
+  CHECK (name_sequence >= 0);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -1245,11 +1257,25 @@ fn name_from_json(object: &ObjectDefinition) -> Option<String> {
         .and_then(|name_from| serde_json::to_string(name_from).ok())
 }
 
+/// An object's auto-numbered name (ADR 0045 E4), stored as JSON text.
+fn name_auto(value: Option<String>) -> Result<Option<crate::NameAuto>, ObjectError> {
+    value
+        .map(|value| serde_json::from_str(&value).map_err(|_| ObjectError::Invariant))
+        .transpose()
+}
+
+fn name_auto_json(object: &ObjectDefinition) -> Option<String> {
+    object
+        .name_auto
+        .as_ref()
+        .and_then(|name_auto| serde_json::to_string(name_auto).ok())
+}
+
 const OBJECT_COLUMNS: &str =
     "id, api_name, label, plural_label, description, origin, owner_plugin, \
      key_prefix, name_label, sharing_model, searchable, in_navigation, status, version, \
      created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, suspended, \
-     path_field, dormant, name_from, resource";
+     path_field, dormant, name_from, resource, name_auto";
 const FIELD_COLUMNS: &str = "f.id, f.object_id, f.api_name, f.label, f.description, f.field_type, \
      f.origin, f.required, f.unique_value, f.indexed, f.searchable, f.max_length, f.scale, \
      f.options, f.default_value, f.reference_object_id, r.api_name AS reference_api, \
@@ -1336,6 +1362,7 @@ fn object_from_row(row: &SqliteRow) -> Result<ObjectDefinition, ObjectError> {
         in_navigation: flag(row, "in_navigation")?,
         path_field: row.try_get("path_field")?,
         name_from: name_from(row.try_get("name_from")?)?,
+        name_auto: name_auto(row.try_get("name_auto")?)?,
         dormant: flag(row, "dormant")?,
         resource: row.try_get("resource")?,
         suspended_fields: Default::default(),
@@ -1976,8 +2003,8 @@ impl ObjectTx for SqliteObjectTx {
             "INSERT INTO object_definitions (tenant_id, id, api_name, label, plural_label, description, \
                origin, owner_plugin, key_prefix, name_label, sharing_model, searchable, in_navigation, \
                status, version, created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, \
-               suspended, path_field, dormant, name_from, resource) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+               suspended, path_field, dormant, name_from, resource, name_auto) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
         )
         .bind(&self.tenant)
         .bind(object.id.to_string())
@@ -2005,6 +2032,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(object.dormant)
         .bind(name_from_json(object))
         .bind(&object.resource)
+        .bind(name_auto_json(object))
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "objects.duplicate_api_name"))?;
@@ -2020,7 +2048,7 @@ impl ObjectTx for SqliteObjectTx {
             "UPDATE object_definitions SET label = ?4, plural_label = ?5, description = ?6, \
                name_label = ?7, sharing_model = ?8, searchable = ?9, in_navigation = ?10, \
                status = ?11, version = ?12, updated_at = ?13, updated_by = ?14, \
-               grant_hierarchy = ?15, track_history = ?16, suspended = ?17, path_field = ?18, dormant = ?19, name_from = ?20, resource = ?21, \
+               grant_hierarchy = ?15, track_history = ?16, suspended = ?17, path_field = ?18, dormant = ?19, name_from = ?20, resource = ?21, name_auto = ?22, \
                deleted_at = CASE WHEN ?11 = 'deleted' THEN coalesce(deleted_at, ?13) END \
              WHERE tenant_id = ?1 AND id = ?2 AND version = ?3",
         )
@@ -2045,6 +2073,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(object.dormant)
         .bind(name_from_json(object))
         .bind(&object.resource)
+        .bind(name_auto_json(object))
         .execute(&mut *self.tx)
         .await?
         .rows_affected();
@@ -2293,6 +2322,35 @@ impl ObjectTx for SqliteObjectTx {
         .fetch_one(&mut *self.tx)
         .await?;
         u64::try_from(sequence).map_err(|_| ObjectError::Invariant)
+    }
+
+    async fn next_name_sequence(&mut self, object_id: Uuid) -> Result<u64, ObjectError> {
+        let sequence: i64 = sqlx::query_scalar(
+            "UPDATE object_definitions SET name_sequence = name_sequence + 1 \
+             WHERE tenant_id = ?1 AND id = ?2 RETURNING name_sequence",
+        )
+        .bind(&self.tenant)
+        .bind(object_id.to_string())
+        .fetch_one(&mut *self.tx)
+        .await?;
+        u64::try_from(sequence).map_err(|_| ObjectError::Invariant)
+    }
+
+    async fn raise_name_sequence(
+        &mut self,
+        object_id: Uuid,
+        at_least: u64,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "UPDATE object_definitions SET name_sequence = max(name_sequence, ?3) \
+             WHERE tenant_id = ?1 AND id = ?2",
+        )
+        .bind(&self.tenant)
+        .bind(object_id.to_string())
+        .bind(i64::try_from(at_least).map_err(|_| ObjectError::Invariant)?)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
     }
 
     async fn raise_record_sequence(

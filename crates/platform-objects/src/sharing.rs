@@ -213,6 +213,7 @@ mod tests {
         ObjectDefinition {
             path_field: None,
             name_from: None,
+            name_auto: None,
             id: Uuid::nil(),
             api_name: "custom:deal".into(),
             label: "Deal".into(),

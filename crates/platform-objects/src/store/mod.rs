@@ -133,6 +133,17 @@ pub trait ObjectTx: Send {
 
     /// The next public-ID sequence number for an object's records.
     async fn next_record_sequence(&mut self, object_id: Uuid) -> Result<u64, ObjectError>;
+    /// The next number for an object's auto-numbered names (ADR 0045 E4),
+    /// counted apart from the public-id sequence, which device-made and
+    /// imported records pass by.
+    async fn next_name_sequence(&mut self, object_id: Uuid) -> Result<u64, ObjectError>;
+    /// Raises the object's name sequence to at least `at_least`, so a
+    /// number an imported name carries is not given again. Never lowers it.
+    async fn raise_name_sequence(
+        &mut self,
+        object_id: Uuid,
+        at_least: u64,
+    ) -> Result<(), ObjectError>;
     /// Raises the object's record sequence to at least `at_least`, so the
     /// next server-assigned public id follows every imported one (ADR 0035
     /// G4). It never lowers it, and returns the sequence it ends at.

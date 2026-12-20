@@ -65,7 +65,7 @@ can read returns `403 auth.permission_denied`.
 | `GET /objects` | Objects the caller can read, with their effective `access`, plus `can_manage` |
 | `POST /objects` | Create an object: `name`, `label`, `plural_label`, optional `description`, `name_label`, `sharing_model` (`private`, `read`, `read_write`), `grant_hierarchy`, `searchable`, `in_navigation` |
 | `GET /objects/{api_name}` | Describe an object with its active fields in order |
-| `PATCH /objects/{api_name}` | Change labels and settings, including `path_field` and `name_from`; send `expected_version` |
+| `PATCH /objects/{api_name}` | Change labels and settings, including `path_field`, `name_from` and `name_auto`; send `expected_version` |
 | `DELETE /objects/{api_name}?expected_version=` | Delete an object; refused with `409 objects.object_referenced` while lookups, or related-to fields that allow nothing else, point to it, and `409 objects.object_in_use` while an automation creates its records |
 | `POST /objects/{api_name}/fields` | Create a field |
 | `PATCH /objects/{api_name}/fields/{field}` | Change a field; send `expected_version` |
@@ -363,6 +363,38 @@ record's name from two or three of the object's own active text fields:
   (`409 objects.field_in_use`). Describing an object returns `name_from`,
   and device replicas compose names offline the same way.
 
+### Auto-numbered names
+
+An object's `name_auto` (ADR 0045 E4) makes the engine name every new
+record with a prefix and the object's next number:
+
+```json
+{"expected_version": 4, "name_auto": {"prefix": "PC-", "digits": 6}}
+```
+
+- The name is `prefix` and the number padded with zeros to `digits`:
+  `PC-000001`, `PC-000002`. A number with more digits is written in full.
+  `prefix` has at most 10 printable characters, without `~` or leading
+  spaces, and may be empty; `digits` is 1 to 10. Anything else, or an
+  object that also has `name_from`, answers
+  `400 objects.name_auto_invalid`; `null` clears it.
+- A body that sends `name`, on create or update, answers
+  `400 objects.name_numbered`. Automations cannot set the name either
+  (`400 automations.field_invalid`).
+- Numbers count per object and workspace, apart from record ids, and are
+  given in the order records are created. A create that fails leaves no
+  gap; a deleted record's number is not given again.
+- Setting it leaves existing records' names as they are. Clearing it
+  keeps every name and lets members write names again; setting it again
+  carries on from the last number given.
+- Imported records (`import_records`) keep the names they come with, and
+  the next number follows the highest one an imported name carries.
+- A device replica gives a record made offline a provisional name with
+  `~` before its own count (`PC-~000001`) and does not push it. The
+  server numbers the record when it syncs, and the device takes the
+  server's name with the answer. Describing an object returns
+  `name_auto`.
+
 ### Plugin objects
 
 Plugins declare objects and fields in their manifest (`[[objects]]`, see
@@ -380,8 +412,8 @@ administrators add.
   related-to field that sends only `expected_version` and
   `reference_objects` changes its allowlist (see Related-to fields).
 - `PATCH /objects/{api_name}` on a plugin object may change only
-  `sharing_model` and `grant_hierarchy`; any other setting, `path_field`
-  and `name_from` included, answers `409 objects.plugin_owned`.
+  `sharing_model` and `grant_hierarchy`; any other setting, `path_field`,
+  `name_from` and `name_auto` included, answers `409 objects.plugin_owned`.
 - Custom fields, validation rules, automations, quick actions and object
   permissions on plugin objects work as on any object. Role permissions
   start empty, as for a new workspace object.

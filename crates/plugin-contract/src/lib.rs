@@ -2106,6 +2106,43 @@ delete_behaviour = "restrict""#,
     }
 
     #[test]
+    fn numbered_names_are_validated_when_the_manifest_is_read() {
+        let manifest = |name_auto: &str| {
+            objects_manifest("example.work", &format!("{TASK}name_auto = {name_auto}\n"))
+        };
+        let parsed = manifest("{ prefix = \"T-\", digits = 6 }").expect("valid");
+        let declared = parsed.objects[0].name_auto.as_ref().expect("name_auto");
+        assert_eq!((declared.prefix.as_str(), declared.digits), ("T-", 6));
+        assert!(
+            manifest("{ digits = 4 }").is_ok(),
+            "the prefix may be left out"
+        );
+        for refused in [
+            "{ prefix = \"T-\", digits = 0 }",
+            "{ prefix = \"T-\", digits = 11 }",
+            "{ prefix = \"ELEVEN-CHAR\", digits = 4 }",
+            "{ prefix = \"T~\", digits = 4 }",
+            "{ prefix = \" T\", digits = 4 }",
+        ] {
+            assert!(
+                object_reason(manifest(refused)).contains("name_auto"),
+                "{refused}"
+            );
+        }
+        assert!(
+            manifest("{ prefix = \"T-\" }").is_err(),
+            "digits is required"
+        );
+        let both = objects_manifest(
+            "example.work",
+            &format!(
+                "{TASK}name_auto = {{ digits = 4 }}\nname_from = {{ fields = [\"first\", \"last\"] }}\n\n[[objects.fields]]\nname = \"first\"\nlabel = \"First\"\nfield_type = \"text\"\n\n[[objects.fields]]\nname = \"last\"\nlabel = \"Last\"\nfield_type = \"text\"\n"
+            ),
+        );
+        assert!(object_reason(both).contains("not both"));
+    }
+
+    #[test]
     fn reports_are_validated_when_the_manifest_is_read() {
         let manifest = |report: &str| {
             objects_manifest("example.work", &format!("{TASK}\n[[reports]]\n{report}\n"))
