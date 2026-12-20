@@ -32,6 +32,15 @@ describe('a theme as a stylesheet', () => {
     expect(css).toContain('--radius-lg: 14px;');
   });
 
+  it('writes the density as one scale on spacing, never on targets or text (ADR 0047 §3)', () => {
+    const scale = (density: Theme['density']) => /--density-scale: ([^;]+);/.exec(themeStylesheet({...tuga, density}, 'system', {builtIn: false}))?.[1];
+    expect(scale('compact')).toBe('0.8');
+    expect(scale('comfortable')).toBe('1');
+    expect(scale('spacious')).toBe('1.25');
+    const css = themeStylesheet({...tuga, density: 'compact'}, 'system', {builtIn: false});
+    expect(css).not.toMatch(/--(target-min|control-height-[a-z]+|text-[a-z0-9]+):/);
+  });
+
   it('rounds only controls fully: a panel that shares their corner takes the card’s', () => {
     // Tuga here has fully rounded controls and 14px cards.
     const css = themeStylesheet(tuga, 'system', {builtIn: false});

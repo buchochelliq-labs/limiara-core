@@ -20,17 +20,9 @@
   --leading-body: 1.5;
   --leading-relaxed: 1.65;
 
-  --space-0: 0;
-  --space-1: 0.25rem;
-  --space-2: 0.5rem;
-  --space-3: 0.75rem;
-  --space-4: 1rem;
-  --space-5: 1.25rem;
-  --space-6: 1.5rem;
-  --space-8: 2rem;
-  --space-10: 2.5rem;
-  --space-12: 3rem;
-  --space-16: 4rem;
+  /* Density (ADR 0047 §3): a theme scales spacing, never touch targets,
+     control heights or text, which have their own tokens. */
+  --density-scale: 1;
 
   --radius-sm: 0.25rem;
   /* Original's corners (ADR 0047 §3): controls, cards and the emphasised card. */
@@ -217,3 +209,22 @@
     --focus-offset: Canvas;
   }
 }
+
+/* The spacing steps, scaled by the density (ADR 0047 §3). They are worked
+   out again inside an element marked density-fixed, whose scale is 1: the
+   shell's frame (the top bar, the rail and the phone menu) keeps its
+   spacing at every density (decided on #421). */
+:root, .density-fixed {
+  --space-0: 0;
+  --space-1: calc(0.25rem * var(--density-scale));
+  --space-2: calc(0.5rem * var(--density-scale));
+  --space-3: calc(0.75rem * var(--density-scale));
+  --space-4: calc(1rem * var(--density-scale));
+  --space-5: calc(1.25rem * var(--density-scale));
+  --space-6: calc(1.5rem * var(--density-scale));
+  --space-8: calc(2rem * var(--density-scale));
+  --space-10: calc(2.5rem * var(--density-scale));
+  --space-12: calc(3rem * var(--density-scale));
+  --space-16: calc(4rem * var(--density-scale));
+}
+.density-fixed { --density-scale: 1; }

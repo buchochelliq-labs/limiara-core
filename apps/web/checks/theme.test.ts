@@ -200,3 +200,49 @@ describe('the control corner', () => {
     expect(rule(primitives, '.ui-modal__panel')).toContain('border-radius: var(--radius-md)');
   });
 });
+
+// Density (ADR 0047 §3) scales padding and row spacing only: every spacing
+// step follows one scale a theme sets, and touch targets, control heights
+// and text sizes do not.
+describe('density', () => {
+  const declared = (name: string) => new RegExp(`^\\s*--${name}:\\s*([^;]+);`, 'm').exec(tokens)?.[1]?.trim();
+
+  it('is one scale, 1 until a theme sets it', () => {
+    expect(declared('density-scale')).toBe('1');
+  });
+
+  it('scales every spacing step', () => {
+    for (const step of [1, 2, 3, 4, 5, 6, 8, 10, 12, 16]) {
+      expect(declared(`space-${step}`), `space-${step}`).toMatch(/^calc\([0-9.]+rem \* var\(--density-scale\)\)$/);
+    }
+    expect(declared('space-0')).toBe('0');
+  });
+
+  it('never scales a touch target, a control height or text', () => {
+    for (const token of ['target-min', 'control-height-sm', 'control-height-md', 'text-xs', 'text-sm', 'text-md']) {
+      expect(declared(token) ?? '', token).not.toContain('density');
+    }
+  });
+});
+
+// The top bar, the rail and the page margins keep their spacing at every
+// density (decided on #421): they reset the scale, or use fixed values.
+describe('density leaves the shell’s frame alone', () => {
+  const shell = read('src/shell/app-shell.tsx'.replace('app-shell.tsx', 'AppShell.tsx'));
+  const css = read('src/shell/app-shell.css');
+
+  it('resets the scale inside an element marked density-fixed', () => {
+    expect(tokens).toMatch(/\.density-fixed\s*\{[^}]*--density-scale:\s*1;/);
+    expect(tokens).toMatch(/:root,\s*\.density-fixed\s*\{[^}]*--space-4:/);
+  });
+
+  it('marks the top bar, the rail and the phone menu', () => {
+    for (const part of ['shell-topbar', 'shell-rail', 'mobile-nav']) {
+      expect(shell, part).toMatch(new RegExp(`className=[{"'\`][^>]*\\b${part}\\b[^>]*density-fixed|className=[{"'\`][^>]*density-fixed[^>]*\\b${part}\\b`));
+    }
+  });
+
+  it('gives the page fixed margins', () => {
+    for (const rule of css.match(/\.content-canvas\s*\{[^}]*\}/g) ?? []) expect(rule).not.toMatch(/padding[^;]*var\(--space-/);
+  });
+});
