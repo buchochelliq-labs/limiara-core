@@ -9,6 +9,7 @@ import {DeviceGate, FEATURES_CHANGED_EVENT} from './device/DeviceGate';
 import {inDeviceShell} from './device/session';
 import {prepareBrowserDrafts, signOut} from './drafts/runtime';
 import {RouteReporter} from './shell/route-context';
+import {revalidated} from './shell/revalidation';
 import {LanguageProvider, prepareLanguage, useT} from './i18n';
 // Original's type (ADR 0047 §3), bundled and served from the app's own origin.
 import '@fontsource-variable/plus-jakarta-sans/wght.css';
@@ -61,7 +62,11 @@ function LimiaraApp() {
       const {navigation, permissions, revision, routeContext, drafts, apps, guidedCreates, themes} = await loadWorkspaceNavigation(workspaceId);
       if (!requestSequence.current.isCurrent(sequence)) return;
       const latest = modelRef.current;
-      if (latest.activeWorkspaceId !== workspaceId || latest.activationRevision === revision) return;
+      if (latest.activeWorkspaceId !== workspaceId) return;
+      const change = revalidated(latest, {revision, themes});
+      if (change === 'same') return;
+      // Only the default theme: the page stays, and so does what is in it.
+      if (change === 'themes') { commitModel({...latest, themes}); return; }
       const workspace = latest.workspaces.find(item => item.id === workspaceId);
       commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: latest.user, message: navigation.length ? undefined : 'no-features', routeContext, drafts, apps, guidedCreates, themes});
       setAnnouncement(tRef.current('shell.announce.workspace_refreshed', {workspace: workspace?.name ?? tRef.current('shell.breadcrumb.workspace')}));
