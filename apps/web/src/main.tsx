@@ -10,6 +10,8 @@ import {inDeviceShell} from './device/session';
 import {prepareBrowserDrafts, signOut} from './drafts/runtime';
 import {RouteReporter} from './shell/route-context';
 import {LanguageProvider, prepareLanguage, useT} from './i18n';
+// Original's type (ADR 0047 §3), bundled and served from the app's own origin.
+import '@fontsource-variable/plus-jakarta-sans/wght.css';
 import './styles/global.css';
 
 const debugStatus = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('shell-state') as ShellStatus | null : null;

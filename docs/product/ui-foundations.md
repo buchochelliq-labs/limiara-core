@@ -1,6 +1,6 @@
 # Limiara UI foundations
 
-**Status:** Initial light-theme foundation for archived issue 96
+**Status:** Original, the built-in theme, by day and at night ([ADR 0047](../adr/0047-themes.md), slice 2)
 
 **Visual source:** [Selected People workspace direction](./assets/contacts-people-workspace-direction.png)
 
@@ -8,21 +8,18 @@ These foundations translate the selected warm editorial direction into a small s
 
 ## Token model
 
-Tokens live in `apps/web/src/styles/tokens.css`. Components consume semantic tokens such as `--surface-canvas`, `--text-secondary`, `--border-selected`, `--action-primary-hover`, and `--focus-ring`; feature code should not use palette values directly.
+Tokens live in `apps/web/src/styles/tokens.css`, in two layers:
 
-The current light theme covers:
+- **Theme roles** (`--theme-canvas`, `--theme-text`, `--theme-primary`, `--theme-line-strong` and the rest of ADR 0047 §2) are the only colours a theme sets. Original sets them by day in `:root` and at night under `prefers-color-scheme: dark`.
+- **Host tokens** (`--surface-canvas`, `--text-secondary`, `--border-control`, `--action-primary-hover`, `--rail-surface`, `--focus-ring` and the like) are derived from the roles with fixed rules, mostly `color-mix()`. Components read host tokens only.
 
-- canvas, subtle, raised, selected, disabled, success, warning, and danger surfaces;
-- primary, secondary, muted, disabled, link, warning, danger, and on-accent text;
-- subtle, default, strong, selected, and danger borders;
-- primary, hover, active, secondary-hover, and destructive action states;
-- typography, spacing, radii, borders, elevation, control sizing, focus, and motion.
+No stylesheet in the shell writes a colour of its own or reads a palette value; `apps/web/checks/theme.test.ts` fails if one does, and checks every role pair in ADR 0047 §6 against WCAG 2.1 AA in both modes. The external host keeps its own colour schemes, because it is a separate public origin.
 
-The palette uses warm chalk surfaces, deep ink text, forest actions, sage selection, and restrained amber/red feedback. Semantic aliases form the theming contract for the later user-selectable colour schemes tracked in #52.
+Original takes its colours from the Limiara mark: the forest-green tile for actions and the rail, the warm glow of the bulb for the night's primary, and the violet of the elephant filament for links. Under `prefers-contrast: more`, lines and secondary text take the text colour.
 
 ## Typography
 
-Display headings use a platform serif stack to retain the selected direction’s editorial hierarchy without adding a render-blocking font request. Product UI, controls, and body copy use the platform sans-serif stack. No screen should introduce a third product type family.
+Display headings and product text use Plus Jakarta Sans, bundled with the app (`@fontsource-variable/plus-jakarta-sans`) and served from its own origin; only the Latin subsets a page needs are downloaded. Headings use the theme's display weight and tracking (`--font-display-weight`, `--font-display-tracking`). No screen should introduce another type family.
 
 ## Primitive contract
 
@@ -40,7 +37,7 @@ Product icons come from `@phosphor-icons/react`. Use the regular outline family 
 
 ## Accessibility rules
 
-- Keyboard focus uses a high-contrast amber ring with an offset that remains visible on light and forest surfaces.
+- Keyboard focus is the host's, not the theme's: a canvas-coloured ring, then a ring in the theme's primary, so it stays visible on every surface (ADR 0047 §5).
 - Interactive targets are at least 44px for standard and icon controls; the explicitly compact button remains 36px for secondary inline use.
 - Disabled state changes text, surface, border, and cursor rather than opacity alone.
 - Errors and statuses include text and icon cues; colour is never the only signal.

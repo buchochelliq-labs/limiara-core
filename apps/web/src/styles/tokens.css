@@ -1,8 +1,11 @@
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
 
-  --font-sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-display: Georgia, "Times New Roman", serif;
+  /* Original's families (ADR 0047 §3), bundled with the app and served from its own origin. */
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans Variable", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display-weight: 800;
+  --font-display-tracking: -0.025em;
   --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 
   --text-xs: 0.75rem;
@@ -36,72 +39,108 @@
   --border-width: 1px;
   --border-strong-width: 2px;
 
-  --color-ink-950: #071c2b;
-  --color-ink-900: #10283a;
-  --color-ink-800: #263a49;
-  --color-ink-700: #3e4f5d;
-  --color-ink-600: #596875;
-  --color-ink-500: #75818b;
-  --color-ink-300: #bac1c7;
-  --color-ink-200: #d7dbde;
-  --color-ink-100: #e8eaeb;
-  --color-chalk-50: #fdfcf9;
-  --color-chalk-100: #f7f5ef;
-  --color-chalk-200: #efede5;
-  --color-forest-900: #073c2c;
-  --color-forest-800: #0b4f3a;
-  --color-forest-700: #176147;
-  --color-forest-100: #dce8dc;
-  --color-sage-200: #d7dec9;
-  --color-sage-100: #e9eddf;
-  --color-amber-800: #74470b;
-  --color-amber-100: #f8e3b8;
-  --color-red-800: #842929;
-  --color-red-100: #f9dede;
+  /*
+   * The theme's roles (ADR 0047 §2): Original, by day. The only colours a
+   * theme sets. Everything below them is the host's, derived from the roles
+   * with fixed rules, so a theme cannot produce a state that fails contrast.
+   */
+  --theme-canvas: #ffffff;
+  --theme-surface: #f6f8f6;
+  --theme-surface-muted: #e4ece7;
+  --theme-text: #0f1f19;
+  --theme-text-muted: #4b5b54;
+  --theme-line: #d6e0da;
+  --theme-line-strong: #6e7f77;
+  --theme-primary: #0b4f3a;
+  --theme-on-primary: #ffffff;
+  --theme-hero: #0b4f3a;
+  --theme-on-hero: #fff6dc;
+  --theme-link: #5b3fb0;
+  --theme-positive: #1a7a4f;
+  --theme-positive-text: #136641;
+  --theme-caution: #c98a1a;
+  --theme-caution-text: #7a5200;
+  --theme-danger: #b42318;
+  --theme-danger-text: #9b1c14;
+  --theme-rail: #0b4f3a;
+  --theme-on-rail: #ffffff;
 
-  --surface-canvas: var(--color-chalk-50);
-  --surface-subtle: var(--color-chalk-100);
-  --surface-raised: #ffffff;
-  --surface-selected: var(--color-sage-100);
-  --surface-disabled: var(--color-ink-100);
-  --surface-success: #e0eee4;
-  --surface-warning: var(--color-amber-100);
-  --surface-danger: var(--color-red-100);
+  --surface-canvas: var(--theme-canvas);
+  --surface-subtle: color-mix(in srgb, var(--theme-surface-muted) 55%, var(--theme-surface));
+  --surface-raised: var(--theme-surface);
+  --surface-selected: color-mix(in srgb, var(--theme-primary) 12%, var(--theme-surface));
+  --surface-disabled: var(--theme-surface-muted);
+  --surface-muted: var(--theme-surface-muted);
+  --surface-success: color-mix(in srgb, var(--theme-positive) 14%, var(--theme-surface));
+  --surface-warning: color-mix(in srgb, var(--theme-caution) 18%, var(--theme-surface));
+  --surface-danger: color-mix(in srgb, var(--theme-danger) 12%, var(--theme-surface));
+  --surface-topbar: color-mix(in srgb, var(--theme-canvas) 96%, transparent);
+  --surface-avatar: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
+  --surface-avatar-1: color-mix(in srgb, var(--theme-caution) 35%, var(--theme-surface));
+  --surface-avatar-2: color-mix(in srgb, var(--theme-link) 22%, var(--theme-surface));
+  --surface-avatar-3: color-mix(in srgb, var(--theme-danger) 18%, var(--theme-surface));
+  --surface-highlight: color-mix(in srgb, var(--theme-primary) 22%, var(--theme-surface));
+  --scrim: rgb(0 0 0 / 45%);
 
-  --object-app: var(--color-ink-700);
-  --object-people: var(--color-forest-700);
+  /* Object colours stay host-owned (ADR 0047 §2); white icons sit on them. */
+  --object-app: #3e4f5d;
+  --object-people: #176147;
   --object-organisations: #5b4b8a;
   --object-activity: #1f4a6b;
-  --object-tasks: var(--color-amber-800);
+  --object-tasks: #74470b;
   --object-cases: #1f4a6b;
   --object-calendar: #5b4b8a;
-  --text-primary: var(--color-ink-950);
-  --text-secondary: var(--color-ink-700);
-  --text-muted: var(--color-ink-600);
-  --text-disabled: var(--color-ink-500);
-  --text-on-accent: #ffffff;
-  --text-link: var(--color-forest-800);
-  --text-danger: var(--color-red-800);
-  --text-warning: var(--color-amber-800);
+  --text-on-object: #ffffff;
 
-  --border-subtle: var(--color-ink-200);
-  --border-default: var(--color-ink-300);
-  --border-strong: var(--color-ink-700);
-  --border-selected: #819269;
-  --border-danger: #b65353;
+  --text-primary: var(--theme-text);
+  --text-secondary: color-mix(in srgb, var(--theme-text) 45%, var(--theme-text-muted));
+  --text-muted: var(--theme-text-muted);
+  --text-disabled: color-mix(in srgb, var(--theme-text-muted) 75%, var(--theme-surface-muted));
+  --text-on-accent: var(--theme-on-primary);
+  --text-on-danger: var(--theme-canvas);
+  --text-link: var(--theme-link);
+  /* Buttons, icons, tabs and eyebrows: the primary's ink, kept apart from links. */
+  --text-action: var(--text-selected);
+  --text-selected: color-mix(in srgb, var(--theme-primary) 70%, var(--theme-text));
+  --text-success: var(--theme-positive-text);
+  --text-danger: var(--theme-danger-text);
+  --text-warning: var(--theme-caution-text);
 
-  --action-primary: var(--color-forest-800);
-  --action-primary-hover: var(--color-forest-900);
-  --action-primary-active: #052e22;
-  --action-secondary-hover: var(--color-chalk-200);
-  --action-danger: var(--color-red-800);
-  --action-danger-hover: #6e2020;
+  --border-subtle: var(--theme-line);
+  --border-default: color-mix(in srgb, var(--theme-line) 60%, var(--theme-line-strong));
+  --border-control: var(--theme-line-strong);
+  --border-strong: var(--theme-text-muted);
+  --border-selected: var(--theme-primary);
+  --border-success: color-mix(in srgb, var(--theme-positive) 55%, var(--theme-surface));
+  --border-warning: color-mix(in srgb, var(--theme-caution) 70%, var(--theme-surface));
+  --border-danger: var(--theme-danger);
+  --border-danger-subtle: color-mix(in srgb, var(--theme-danger) 45%, var(--theme-surface));
 
-  --focus-ring: #8b5e0a;
+  --action-primary: var(--theme-primary);
+  --action-primary-hover: color-mix(in srgb, var(--theme-primary) 86%, var(--theme-text));
+  --action-primary-active: color-mix(in srgb, var(--theme-primary) 74%, var(--theme-text));
+  --action-secondary-hover: color-mix(in srgb, var(--theme-surface-muted) 70%, var(--theme-surface));
+  --action-danger: var(--theme-danger);
+  --action-danger-hover: color-mix(in srgb, var(--theme-danger) 86%, var(--theme-text));
+
+  /* The navigation rail and the phone drawer, on the theme's rail colour. */
+  --rail-surface: var(--theme-rail);
+  --rail-text: var(--theme-on-rail);
+  --rail-text-muted: color-mix(in srgb, var(--theme-on-rail) 80%, var(--theme-rail));
+  --rail-hover: color-mix(in srgb, var(--theme-on-rail) 10%, var(--theme-rail));
+  --rail-active: color-mix(in srgb, var(--theme-on-rail) 16%, var(--theme-rail));
+  --rail-indicator: var(--theme-on-hero);
+  --rail-border: color-mix(in srgb, var(--theme-on-rail) 22%, var(--theme-rail));
+  --rail-tooltip: color-mix(in srgb, var(--theme-rail) 80%, var(--theme-text));
+
+  /* Focus is the host's (ADR 0047 §5): a canvas ring, then the primary. */
+  --focus-ring: var(--theme-primary);
   --focus-offset: var(--surface-canvas);
+  --focus-width: 2px;
   --focus-shadow: 0 0 0 2px var(--focus-offset), 0 0 0 4px var(--focus-ring);
-  --shadow-sm: 0 1px 2px rgb(7 28 43 / 8%);
-  --shadow-md: 0 8px 24px rgb(7 28 43 / 10%);
+  --shadow-sm: 0 1px 2px color-mix(in srgb, var(--theme-text) 8%, transparent);
+  --shadow-md: 0 8px 24px color-mix(in srgb, var(--theme-text) 10%, transparent);
+  --shadow-overlay: 0 12px 32px rgb(0 0 0 / 18%);
 
   --control-height-sm: 2.25rem;
   --control-height-md: 2.75rem;
@@ -110,6 +149,48 @@
   --motion-fast: 120ms;
   --motion-standard: 180ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Original at night, following the device until a member chooses (ADR 0047 §8). */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --theme-canvas: #0b1612;
+    --theme-surface: #12211b;
+    --theme-surface-muted: #1b2e26;
+    --theme-text: #eef5f1;
+    --theme-text-muted: #a7bab1;
+    --theme-line: #26392f;
+    --theme-line-strong: #6f8679;
+    --theme-primary: #f8e3b8;
+    --theme-on-primary: #0b1612;
+    --theme-hero: #0b4f3a;
+    --theme-on-hero: #fff6dc;
+    --theme-link: #b8a4f0;
+    --theme-positive: #4fd39a;
+    --theme-positive-text: #79e0b3;
+    --theme-caution: #f8c46b;
+    --theme-caution-text: #f9d28e;
+    --theme-danger: #ff8a80;
+    --theme-danger-text: #ffb4ab;
+    --theme-rail: #06100c;
+    --theme-on-rail: #ffffff;
+
+    --rail-indicator: var(--theme-primary);
+    --shadow-overlay: 0 12px 32px rgb(0 0 0 / 50%);
+  }
+}
+
+/* More contrast (ADR 0047 §5): lines and secondary text take the text colour. */
+@media (prefers-contrast: more) {
+  :root {
+    --border-subtle: var(--theme-text);
+    --border-default: var(--theme-text);
+    --border-control: var(--theme-text);
+    --text-secondary: var(--theme-text);
+    --text-muted: var(--theme-text);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
