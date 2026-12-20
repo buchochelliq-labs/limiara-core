@@ -39,10 +39,10 @@ function LimiaraApp() {
     const sequence = requestSequence.current.begin();
     commitModel({status: 'loading', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: baseModel.user});
     try {
-      const {navigation, permissions, revision, routeContext, drafts, apps, guidedCreates} = await loadWorkspaceNavigation(workspaceId);
+      const {navigation, permissions, revision, routeContext, drafts, apps, guidedCreates, themes} = await loadWorkspaceNavigation(workspaceId);
       if (!requestSequence.current.isCurrent(sequence)) return;
       const workspace = baseModel.workspaces.find(item => item.id === workspaceId);
-      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: baseModel.user, message: navigation.length ? undefined : 'no-features', routeContext, drafts, apps, guidedCreates});
+      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: baseModel.user, message: navigation.length ? undefined : 'no-features', routeContext, drafts, apps, guidedCreates, themes});
       if (announce) setAnnouncement(tRef.current('shell.announce.workspace_loaded', {workspace: workspace?.name ?? tRef.current('shell.breadcrumb.workspace'), count: navigation.length}));
     } catch (reason) {
       if (!requestSequence.current.isCurrent(sequence)) return;
@@ -58,12 +58,12 @@ function LimiaraApp() {
     const sequence = requestSequence.current.begin();
     revalidationInFlight.current = true;
     try {
-      const {navigation, permissions, revision, routeContext, drafts, apps, guidedCreates} = await loadWorkspaceNavigation(workspaceId);
+      const {navigation, permissions, revision, routeContext, drafts, apps, guidedCreates, themes} = await loadWorkspaceNavigation(workspaceId);
       if (!requestSequence.current.isCurrent(sequence)) return;
       const latest = modelRef.current;
       if (latest.activeWorkspaceId !== workspaceId || latest.activationRevision === revision) return;
       const workspace = latest.workspaces.find(item => item.id === workspaceId);
-      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: latest.user, message: navigation.length ? undefined : 'no-features', routeContext, drafts, apps, guidedCreates});
+      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: latest.user, message: navigation.length ? undefined : 'no-features', routeContext, drafts, apps, guidedCreates, themes});
       setAnnouncement(tRef.current('shell.announce.workspace_refreshed', {workspace: workspace?.name ?? tRef.current('shell.breadcrumb.workspace')}));
     } catch (reason) {
       if (!requestSequence.current.isCurrent(sequence)) return;

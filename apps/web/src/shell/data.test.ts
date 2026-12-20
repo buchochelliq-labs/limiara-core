@@ -37,6 +37,8 @@ describe('workspace activation navigation', () => {
       drafts: null,
       apps: [],
       guidedCreates: [],
+      // No themes block: Original is the default and nothing else is offered (ADR 0047 §8).
+      themes: {default: 'original', offered: []},
     });
   });
 

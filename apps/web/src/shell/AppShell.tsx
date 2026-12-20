@@ -34,6 +34,9 @@ import {ObjectGlyph, ObjectTile} from './ObjectIcon';
 import type {AppCardContribution, NavigationContribution, ShellMessage, ShellViewModel} from './types';
 import {quote, useT, type MessageId} from '../i18n';
 import {LanguageSettingsPage, languageSettingsRoute} from './LanguageSettings';
+import {AppearanceSettingsPage, appearanceSettingsRoute} from './AppearanceSettings';
+import {AppearanceProvider} from '../themes/AppearanceProvider';
+import {themesFromApi} from '../themes/contributions';
 import './app-shell.css';
 import {resolveUsersClient, type UsersClient} from '../users/api';
 import {resolveDevicesClient, type DevicesClient} from '../devices/api';
@@ -344,6 +347,7 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
       <SettingsLink route={queryRoute} title={t('settings.query.title')} description={t('settings.query.description')} onNavigate={onNavigate} />
       {canManageObjects && <SettingsLink route={draftSettingsRoute} title={t('settings.record_drafts.title')} description={t('settings.record_drafts.description')} onNavigate={onNavigate} />}
       <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t('settings.language.description')} onNavigate={onNavigate} />
+      <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t('settings.appearance.description')} onNavigate={onNavigate} />
     </ul>
   </div>;
 }
@@ -395,7 +399,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   const detailPersonName = detailPersonId ? detailPersonId.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') : '';
   const organisationName = (editOrganisationId ?? detailOrganisationId)?.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') ?? '';
   const draftId = new URLSearchParams(search).get('draft') ?? undefined;
-  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
+  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
   const subtitle = activeContribution ? t.rich('shell.page.manage_feature', {feature: quote(activeContribution.label)}) : t('shell.page.route_unavailable_here');
   const headingRef = useRef<HTMLHeadingElement>(null);
   const hasMounted = useRef(false);
@@ -408,6 +412,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
 
   if (route === '/settings') return <SettingsHome onNavigate={onNavigate} headingRef={headingRef} canManageObjects={callerPermissions.has('objects.manage')} canReadDeviceEnergy={callerPermissions.has(energyReadPermission)} />;
   if (route === languageSettingsRoute) return <LanguageSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
+  if (route === appearanceSettingsRoute) return <AppearanceSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === draftSettingsRoute) return <DraftSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;
   if (route === membersRoute) return <MembersPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
@@ -513,6 +518,8 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   // offered; choices are kept on this device, per workspace and member.
   const apps = useMemo(() => shellApps(model.apps, model.navigation), [model.apps, model.navigation]);
   const guidedCreates = useMemo(() => model.guidedCreates ?? [], [model.guidedCreates]);
+  const themes = useMemo(() => model.themes ?? themesFromApi(undefined), [model.themes]);
+  const appearanceScope = useMemo(() => ({workspaceId: model.activeWorkspaceId, userId: model.user.id}), [model.activeWorkspaceId, model.user.id]);
   const memberId = model.user.id;
   const workspaceId = model.activeWorkspaceId;
   const [choices, setChoices] = useState<AppChoices>({});
@@ -552,7 +559,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
 
-  return <DraftsContext.Provider value={drafts}><GuidedCreatesContext.Provider value={guidedCreates}><div className="shell" aria-label={shellLabel}>
+  return <AppearanceProvider scope={appearanceScope} themes={themes}><DraftsContext.Provider value={drafts}><GuidedCreatesContext.Provider value={guidedCreates}><div className="shell" aria-label={shellLabel}>
     <a className="skip-link" href="#main-content">{t('shell.skip_to_main')}</a>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{appAnnouncement}</div>
@@ -577,5 +584,5 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     <main ref={mainRef} id="main-content" className="shell-main">
       {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
-  </div></GuidedCreatesContext.Provider></DraftsContext.Provider>;
+  </div></GuidedCreatesContext.Provider></DraftsContext.Provider></AppearanceProvider>;
 }

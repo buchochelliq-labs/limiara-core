@@ -134,3 +134,42 @@ describe('Original in tokens.css and as a definition', () => {
     expect(validateTheme(definition)).toBeNull();
   });
 });
+
+describe('Original in the shell', () => {
+  it('is the same definition as fixtures/themes/original.json', async () => {
+    const {ORIGINAL} = await import('../src/themes/original');
+    const definition = JSON.parse(readFileSync(join(root, '../../fixtures/themes/original.json'), 'utf8')) as unknown;
+    expect(ORIGINAL).toEqual(definition);
+  });
+});
+
+// Original looks the same whichever mode is chosen: the tokens it falls back
+// to when it follows the device are its own definition (review on #408).
+describe('Original\'s shape and type in tokens.css', () => {
+  const token = (name: string) => new RegExp(`^\\s*--${name}:\\s*([^;]+);`, 'm').exec(tokens)?.[1]?.trim();
+  const pixels = (value: string | undefined) => value?.endsWith('rem') ? Number.parseFloat(value) * 16 : Number.parseFloat(value ?? 'NaN');
+
+  it('matches the definition', async () => {
+    const {ORIGINAL} = await import('../src/themes/original');
+    expect(pixels(token('radius-md'))).toBe(ORIGINAL.shape.control);
+    expect(pixels(token('radius-lg'))).toBe(ORIGINAL.shape.card);
+    expect(pixels(token('radius-hero'))).toBe(ORIGINAL.shape.hero);
+    expect(Number(token('font-display-weight'))).toBe(ORIGINAL.type.display_weight);
+  });
+});
+
+// What tokens.css derives differently at night, apply.ts writes for a
+// chosen mode, so Light or Dark overrides the device fully (review on #408).
+describe('tokens that change with the mode', () => {
+  it('are all written when a member chooses Light or Dark', async () => {
+    const {MODE_TOKENS} = await import('../src/themes/modeTokens');
+    const match = /@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-host="external"\]\) \{([^}]*)\}/.exec(tokens);
+    const night = Object.fromEntries([...(match?.[1] ?? '').matchAll(/(--[a-z-]+):\s*([^;]+);/g)].filter(([, name]) => !name?.startsWith('--theme-')).map(([, name, value]) => [name, value?.trim()]));
+    expect(Object.keys(night).length).toBeGreaterThan(0);
+    expect(MODE_TOKENS.dark).toEqual(night);
+    for (const name of Object.keys(night)) {
+      const day = new RegExp(`^\\s*${name}:\\s*([^;]+);`, 'm').exec(tokens)?.[1]?.trim();
+      expect(MODE_TOKENS.light[name], name).toBe(day);
+    }
+  });
+});

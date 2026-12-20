@@ -1,0 +1,86 @@
+// @vitest-environment happy-dom
+import {afterEach, describe, expect, it} from 'vitest';
+import {applyTheme, themeStylesheet} from './apply';
+import {ORIGINAL} from './original';
+import type {Theme} from './validate';
+
+// A plugin theme, as the contributions carry it once checked (ADR 0047 §7).
+const tuga: Theme = {
+  ...ORIGINAL,
+  name: 'tuga',
+  label: 'Tuga',
+  type: {display: 'rubik', text: 'rubik', display_weight: 800},
+  shape: {control: 'full', card: 14, hero: 20},
+  motion: 'expressive',
+  light: {...ORIGINAL.light, canvas: '#FFFFFF', primary: '#006b3c'},
+};
+
+const shell = ':root:not([data-host="external"])';
+
+describe('a theme as a stylesheet', () => {
+  it('adds nothing for Original when it follows the device: tokens.css already holds it', () => {
+    expect(themeStylesheet(ORIGINAL, 'system', {builtIn: true})).toBe('');
+  });
+
+  it('writes a plugin theme by day, and at night when the device is dark', () => {
+    const css = themeStylesheet(tuga, 'system', {builtIn: false});
+    expect(css.startsWith(`${shell} {`)).toBe(true);
+    expect(css).toContain('--theme-primary: #006b3c;');
+    expect(css).toMatch(/@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-host="external"\]\) \{[^}]*--theme-primary: #f8e3b8;/);
+    expect(css).toContain('--font-sans: "Rubik Variable"');
+    expect(css).toContain('--font-display-weight: 800;');
+    expect(css).toContain('--radius-md: 999px;');
+    expect(css).toContain('--radius-lg: 14px;');
+  });
+
+  it('writes colours from parsed values, never the text it was given', () => {
+    const css = themeStylesheet(tuga, 'system', {builtIn: false});
+    expect(css).toContain('--theme-canvas: #ffffff;');
+    expect(css).not.toContain('#FFFFFF');
+  });
+
+  it('keeps to one mode when the member chooses one', () => {
+    const dark = themeStylesheet(tuga, 'dark', {builtIn: false});
+    expect(dark).toContain('color-scheme: dark;');
+    expect(dark).toContain('--theme-primary: #f8e3b8;');
+    expect(dark).not.toContain('#006b3c');
+    expect(dark).not.toContain('prefers-color-scheme');
+    const light = themeStylesheet(ORIGINAL, 'light', {builtIn: true});
+    expect(light).toContain('color-scheme: light;');
+    expect(light).toContain('--theme-primary: #0b4f3a;');
+  });
+
+  // A chosen mode overrides the device fully, the tokens tokens.css derives
+  // differently at night included (review on #408).
+  it("writes the mode's own derived tokens when the member chooses one", () => {
+    const light = themeStylesheet(ORIGINAL, 'light', {builtIn: true});
+    expect(light).toContain('--rail-indicator: var(--theme-on-hero);');
+    expect(light).toContain('--shadow-overlay: 0 12px 32px rgb(0 0 0 / 18%);');
+    const dark = themeStylesheet(ORIGINAL, 'dark', {builtIn: true});
+    expect(dark).toContain('--rail-indicator: var(--theme-primary);');
+    expect(dark).toContain('--shadow-overlay: 0 12px 32px rgb(0 0 0 / 50%);');
+  });
+
+  it('lets reduced motion win over the theme', () => {
+    const css = themeStylesheet(tuga, 'system', {builtIn: false});
+    expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*:root:not\(\[data-host="external"\]\) \{[^}]*--motion-standard: \d+ms;/);
+    expect(css.replace(/@media \(prefers-reduced-motion: no-preference\)[\s\S]*?\}\s*\}/, '')).not.toContain('--motion-');
+  });
+
+  it('refuses a theme that does not pass the validator', () => {
+    const faint = {...tuga, light: {...tuga.light, line_strong: '#bac1c7'}};
+    expect(themeStylesheet(faint, 'system', {builtIn: false})).toBe('');
+  });
+});
+
+describe('applying a theme', () => {
+  afterEach(() => applyTheme(null, 'system'));
+
+  it('puts the stylesheet in the document, and takes it out again', () => {
+    applyTheme({theme: tuga, builtIn: false}, 'system');
+    const sheet = document.querySelector('style[data-limiara-theme]');
+    expect(sheet?.textContent).toContain('--theme-primary: #006b3c;');
+    applyTheme(null, 'system');
+    expect(document.querySelector('style[data-limiara-theme]')).toBeNull();
+  });
+});

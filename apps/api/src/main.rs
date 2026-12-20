@@ -580,6 +580,10 @@ async fn ui(
     // who may create their objects, with only the steps they may use.
     let guided_creates =
         platform_objects_http::guided_create_contributions(&state, &caller, &manifests).await;
+    // The themes it offers (ADR 0047 §8): the default and every theme the
+    // enabled plugins declare. A theme grants nothing, so every member is
+    // offered them all.
+    let themes = platform_objects_http::theme_contributions(&manifests);
     if caller
         .permissions
         .contains(users::MEMBERS_MANAGE_PERMISSION)
@@ -601,6 +605,7 @@ async fn ui(
         && drafts.is_none()
         && apps.is_empty()
         && guided_creates.is_empty()
+        && themes["offered"].as_array().is_none_or(Vec::is_empty)
     {
         principal.activation.revision().to_owned()
     } else {
@@ -608,7 +613,15 @@ async fn ui(
             "{}.{:016x}",
             principal.activation.revision(),
             stable_hash(
-                &json!([objects, object_permissions, drafts, apps, guided_creates]).to_string()
+                &json!([
+                    objects,
+                    object_permissions,
+                    drafts,
+                    apps,
+                    guided_creates,
+                    themes
+                ])
+                .to_string()
             )
         )
     };
@@ -630,6 +643,7 @@ async fn ui(
             "drafts": drafts,
             "apps": apps,
             "guided_creates": guided_creates,
+            "themes": themes,
         })),
     )
 }
