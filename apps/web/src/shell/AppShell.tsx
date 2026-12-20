@@ -175,7 +175,7 @@ function ShellNavigation({model, route, search = '', app, onNavigate, mobile = f
   const items = useAppNavigation(app, model.navigation);
   const inApp = app !== undefined && !app.allFeatures;
   const activeId = inApp ? activeAppItem(app, route, search)?.id : activeContributionFor(model.navigation, route)?.id;
-  return <nav className={mobile ? 'mobile-nav' : 'shell-nav'} aria-label={t('shell.nav.primary')}>
+  return <nav className={mobile ? 'mobile-nav density-fixed' : 'shell-nav'} aria-label={t('shell.nav.primary')}>
     {!mobile && !inApp && <AppLauncher apps={model.navigation} route={route} onNavigate={onNavigate} />}
     {mobile && app && inApp && <p className="mobile-nav__app" id="mobile-nav-app">{text.label(app)}</p>}
     <NavLink label={t('shell.nav.home')} route="/" active={route === '/'} icon={<House aria-hidden="true" />} onNavigate={onNavigate} />
@@ -573,12 +573,12 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     <div className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{appAnnouncement}</div>
 
-    <aside className="shell-rail">
+    <aside className="shell-rail density-fixed">
       <a className="brand" href="/" aria-label={t('shell.brand_home')} onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a>
       <ShellNavigation model={model} route={route} search={search} app={currentApp} onNavigate={navigate} />
     </aside>
 
-    <header className="shell-topbar">
+    <header className="shell-topbar density-fixed">
       <button ref={menuButtonRef} className="mobile-menu-button" aria-label={t('shell.nav.open')} aria-expanded={drawerOpen} aria-controls="mobile-navigation" onClick={() => setDrawerOpen(true)}><List aria-hidden="true" /></button>
       <div className="topbar-context">
         <WorkspaceControl model={model} onWorkspaceChange={onWorkspaceChange} />

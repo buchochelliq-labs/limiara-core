@@ -31,6 +31,8 @@ function roleDeclarations(roles: ThemeRoles, scheme: 'light' | 'dark' | null): s
 }
 
 const block = (declarations: string[]) => `${SHELL} {\n  ${declarations.join('\n  ')}\n}`;
+/** How much a density scales spacing (ADR 0047 §3). */
+const DENSITY_SCALE = {compact: 0.8, comfortable: 1, spacious: 1.25} as const;
 const radius = (value: number | 'full') => value === 'full' ? '999px' : `${Math.round(value)}px`;
 
 /**
@@ -54,6 +56,7 @@ export function themeStylesheet(theme: Theme, mode: ColourMode, {builtIn}: {buil
     `--radius-md: ${radius(theme.shape.control === 'full' ? theme.shape.card : theme.shape.control)};`,
     `--radius-lg: ${radius(theme.shape.card)};`,
     `--radius-hero: ${radius(theme.shape.hero)};`,
+    `--density-scale: ${DENSITY_SCALE[theme.density]};`,
   ];
   const [fast, standard] = MOTION[theme.motion];
   const sheets = [];
