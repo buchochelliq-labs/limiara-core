@@ -7,7 +7,7 @@
 use super::limits;
 use super::parse::{
     Aggregate, AggregateCall, Comparison, Condition, Expr, Literal, Operator, OrderTarget, Path,
-    Query, RelativeDate, SelectItem,
+    Query, RelativeDate, SelectItem, Subquery,
 };
 use crate::address::AddressPart;
 use crate::values::name_key;
@@ -103,8 +103,43 @@ pub enum Predicate {
     And(Vec<Predicate>),
     Or(Vec<Predicate>),
     Not(Box<Predicate>),
-    Test { hops: Vec<Hop>, test: Test },
+    Test {
+        hops: Vec<Hop>,
+        test: Test,
+    },
+    /// The value of `source`, after `hops`, is one that `semi` selects
+    /// (ADR 0045 E1). `source` is the public ID or a lookup.
+    Semi {
+        hops: Vec<Hop>,
+        source: Source,
+        semi: Box<Semi>,
+    },
 }
+
+/// `IN (SELECT ...)`: the values of one field of another object's records
+/// that the caller sees, in service and neither deleted nor archived.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Semi {
+    pub object_id: Uuid,
+    /// `None` when every record of the object is visible.
+    pub visibility: Option<Visibility>,
+    /// The public ID, or a lookup compared by its target's public ID.
+    pub select: Source,
+    pub predicate: Option<Predicate>,
+}
+
+/// What `$record.id` stands for in a lookup filter (ADR 0045 E1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordParam {
+    /// A record not yet saved: `$record.id` matches nothing.
+    Unsaved,
+    /// The public ID of the record being edited.
+    Saved(String),
+}
+
+/// The objects a query's subqueries read, by API name, as the caller sees
+/// them, with their visibility.
+pub type SubqueryObjects = BTreeMap<String, (ObjectDefinition, Option<Visibility>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SortKey {
@@ -412,6 +447,14 @@ pub struct Catalog<'a> {
     /// Formula fields of the base object and targets whose values are
     /// stored, so they can be filtered, sorted and grouped (ADR 0021 §6).
     pub stored_formulas: &'a BTreeSet<Uuid>,
+    /// What `$record.id` stands for; `None` outside lookup filters, where
+    /// it is refused.
+    pub record: Option<&'a RecordParam>,
+    /// The objects subqueries may read.
+    pub subqueries: &'a SubqueryObjects,
+    /// Resolving a subquery: its paths name its own object's fields, and it
+    /// holds no subquery of its own.
+    pub nested: bool,
 }
 
 pub(crate) fn error(
@@ -440,6 +483,12 @@ struct ResolvedPath<'c> {
 
 impl<'a> Catalog<'a> {
     fn path(&self, path: &Path) -> Result<ResolvedPath<'_>, ObjectError> {
+        if self.nested && path.segments.len() > 1 {
+            return Err(too_complex(
+                path.position,
+                "a subquery names fields of its own object, without following lookups",
+            ));
+        }
         if path.segments.len() > limits::RELATIONSHIP_HOPS + 1 {
             return Err(too_complex(
                 path.position,
@@ -750,6 +799,24 @@ impl<'a> Catalog<'a> {
                 Param::Uuid(Uuid::parse_str(value.trim()).map_err(|_| mismatch())?)
             }
             (Category::User, Literal::Me) => Param::Uuid(self.me),
+            // A lookup, or the standard id: other exact text, such as a
+            // picklist, never holds a record ID.
+            (Category::Reference, Literal::RecordId) | (Category::Exact, Literal::RecordId)
+                if category == Category::Reference
+                    || matches!(leaf, Leaf::Standard(Standard::Id)) =>
+            {
+                match self.record {
+                    // Public IDs are never empty, so a record not yet saved
+                    // matches nothing.
+                    Some(RecordParam::Unsaved) => Param::Text(String::new()),
+                    Some(RecordParam::Saved(id)) => Param::Text(id.trim().to_ascii_lowercase()),
+                    None => return Err(error(
+                        "query.value_invalid",
+                        position,
+                        "$record.id is the record being edited, so only a lookup filter can use it",
+                    )),
+                }
+            }
             (Category::Time, Literal::DateTime(time)) => Param::Time(*time),
             (Category::Time, Literal::Date(date)) => {
                 let start = start_of(*date);
@@ -914,6 +981,35 @@ impl<'a> Catalog<'a> {
                     positive
                 }
             }
+            Operator::InSubquery { negated, query } => {
+                let outer_id = matches!(leaf, Leaf::Standard(Standard::Id));
+                if !outer_id && category != Category::Reference {
+                    return Err(operator_invalid(
+                        "IN (SELECT ...), which needs id or a lookup",
+                    ));
+                }
+                // The object whose records the outer value names.
+                let outer_object = match leaf {
+                    Leaf::Field(field) => field.reference_object_id,
+                    Leaf::Standard(_) => Some(
+                        resolved
+                            .hops
+                            .last()
+                            .map_or(self.base.id, |(_, object, _)| object.id),
+                    ),
+                };
+                let semi = self.subquery(query, outer_object, count)?;
+                let positive = Predicate::Semi {
+                    hops: hops.clone(),
+                    source,
+                    semi: Box::new(semi),
+                };
+                if *negated {
+                    not(positive)
+                } else {
+                    positive
+                }
+            }
             Operator::Like { negated, pattern } => {
                 if category != Category::Text {
                     return Err(operator_invalid("LIKE, which needs a text field"));
@@ -1069,6 +1165,90 @@ impl<'a> Catalog<'a> {
                     "INCLUDES or EXCLUDES, which need a multi-select picklist or a text list",
                 ))
             }
+            Operator::InSubquery { .. } => {
+                return Err(operator_invalid(
+                    "IN (SELECT ...), which needs id or a lookup",
+                ))
+            }
+        })
+    }
+
+    /// `IN (SELECT field FROM object WHERE ...)`, read as the caller: only
+    /// records of the object they see count, and only fields they read can
+    /// be named. `outer_object` is the object the outer value's records
+    /// belong to, when known, which the selected field must name too.
+    fn subquery(
+        &self,
+        query: &Subquery,
+        outer_object: Option<Uuid>,
+        count: &mut usize,
+    ) -> Result<Semi, ObjectError> {
+        if self.nested {
+            return Err(too_complex(
+                query.position,
+                "a subquery cannot hold another subquery",
+            ));
+        }
+        let unknown = || {
+            error(
+                "query.object_unknown",
+                query.from.position,
+                format!("there is no object {} you can read", query.from.text()),
+            )
+        };
+        if query.from.segments.len() != 1 {
+            return Err(unknown());
+        }
+        let (object, visibility) = self
+            .subqueries
+            .get(&query.from.segments[0])
+            .ok_or_else(unknown)?;
+        let no_targets = BTreeMap::new();
+        let inner = Catalog {
+            base: object,
+            base_visibility: visibility.clone(),
+            targets: &no_targets,
+            now: self.now,
+            me: self.me,
+            include_deleted: false,
+            include_archived: false,
+            stored_formulas: self.stored_formulas,
+            record: self.record,
+            subqueries: self.subqueries,
+            nested: true,
+        };
+        let position = query.select.position;
+        let select_invalid = |detail: String| error("query.subquery_invalid", position, detail);
+        let (select, selected_object) = match inner.base_path(&query.select, "a subquery")? {
+            Leaf::Standard(Standard::Id) => (Source::Column(Column::PublicId), Some(object.id)),
+            Leaf::Field(field) if field.field_type.holds_reference() => (
+                Source::Reference { field_id: field.id },
+                field.reference_object_id,
+            ),
+            other => {
+                return Err(select_invalid(format!(
+                    "a subquery selects id or a lookup, not {}",
+                    leaf_name(&other)
+                )))
+            }
+        };
+        if let (Some(outer), Some(selected)) = (outer_object, selected_object) {
+            if outer != selected {
+                return Err(select_invalid(format!(
+                    "{} names records of another object than the field before IN",
+                    query.select.text()
+                )));
+            }
+        }
+        let predicate = match &query.filter {
+            Some(filter) => Some(inner.expr(filter, count)?),
+            None => None,
+        };
+        Ok(Semi {
+            object_id: object.id,
+            visibility: visibility.clone(),
+            select,
+            predicate,
         })
     }
 
@@ -1664,6 +1844,9 @@ mod tests {
             include_deleted: false,
             include_archived: false,
             stored_formulas: &BTreeSet::new(),
+            record: None,
+            subqueries: &BTreeMap::new(),
+            nested: false,
         };
         resolve(&parse(text).expect("parses"), &catalog)
     }

@@ -19,7 +19,8 @@ use base64::Engine;
 use chrono::{DateTime, SecondsFormat, Utc};
 use plan::{
     error, AggregateColumn, Catalog, Cell, CellKind, Column, Keyset, Leaf, OutputRef, Param,
-    Predicate, RecordPlan, Resolved, Scope, SelectHop, Selection, SortKey, Source, Standard, Test,
+    Predicate, RecordParam, RecordPlan, Resolved, Scope, SelectHop, Selection, SortKey, Source,
+    Standard, SubqueryObjects, Test,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -36,6 +37,8 @@ pub mod limits {
     pub const IN_VALUES: usize = 200;
     pub const RELATIONSHIP_HOPS: usize = 3;
     pub const RELATIONSHIP_PATHS: usize = 10;
+    /// `IN (SELECT ...)` subqueries in one query (ADR 0045 E1).
+    pub const SUBQUERIES: usize = 2;
     pub const ORDER_KEYS: usize = 3;
     pub const GROUP_KEYS: usize = 3;
     pub const RECORD_LIMIT: u64 = 50_000;
@@ -235,6 +238,31 @@ fn cell_json(cell: Cell, leaf: Option<&Leaf>) -> Value {
         Cell::Time(time) => time_json(time),
         Cell::Uuid(id) => Value::String(id.to_string()),
     }
+}
+
+/// Every subquery in a query's condition, outermost first.
+pub(crate) fn subqueries(query: &parse::Query) -> Vec<&parse::Subquery> {
+    fn walk<'q>(expr: &'q parse::Expr, out: &mut Vec<&'q parse::Subquery>) {
+        match expr {
+            parse::Expr::And(terms) | parse::Expr::Or(terms) => {
+                terms.iter().for_each(|term| walk(term, out))
+            }
+            parse::Expr::Not(inner) => walk(inner, out),
+            parse::Expr::Condition(condition) => {
+                if let parse::Operator::InSubquery { query, .. } = &condition.operator {
+                    out.push(query);
+                    if let Some(filter) = &query.filter {
+                        walk(filter, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(filter) = &query.filter {
+        walk(filter, &mut out);
+    }
+    out
 }
 
 /// Every path a query names, for loading relationship targets.
@@ -443,6 +471,18 @@ impl ObjectService {
         access: &ObjectAccess,
         request: &QueryRequest,
     ) -> Result<QueryResult, ObjectError> {
+        self.query_for_record(tx, access, request, None).await
+    }
+
+    /// [`Self::query_in`] for a lookup filter, where `$record.id` stands
+    /// for `record` (ADR 0045 E1).
+    pub(crate) async fn query_for_record(
+        &self,
+        tx: &mut dyn ObjectTx,
+        access: &ObjectAccess,
+        request: &QueryRequest,
+        record: Option<&RecordParam>,
+    ) -> Result<QueryResult, ObjectError> {
         if request.q.chars().count() > limits::QUERY_LENGTH {
             return Err(error(
                 "query.too_complex",
@@ -460,7 +500,9 @@ impl ObjectService {
         }
         let query = parse::parse(&request.q)
             .map_err(|problem| error("query.syntax", problem.position, problem.message))?;
-        let prepared = self.prepare_query(tx, access, request, &query).await?;
+        let prepared = self
+            .prepare_query(tx, access, request, &query, record)
+            .await?;
         self.run_prepared(tx, access, request, page_size, prepared)
             .await
     }
@@ -475,6 +517,7 @@ impl ObjectService {
         access: &ObjectAccess,
         request: &QueryRequest,
         query: &parse::Query,
+        record: Option<&RecordParam>,
     ) -> Result<PreparedQuery, ObjectError> {
         let unknown_object = || {
             error(
@@ -525,13 +568,49 @@ impl ObjectService {
                 object = targets[&target_id].0.clone();
             }
         }
+        // Load every object a subquery reads, as the caller sees it. One the
+        // caller cannot read is left out, and the planner reports it unknown.
+        let nested = subqueries(query);
+        if let Some(extra) = nested.get(limits::SUBQUERIES) {
+            return Err(error(
+                "query.too_complex",
+                extra.position,
+                format!("use at most {} subqueries", limits::SUBQUERIES),
+            ));
+        }
+        let mut inner = BTreeMap::new();
+        for subquery in nested {
+            let [name] = subquery.from.segments.as_slice() else {
+                continue;
+            };
+            if inner.contains_key(name) {
+                continue;
+            }
+            let Some(object) = tx
+                .object_by_api_name(name)
+                .await?
+                .filter(ObjectDefinition::is_active)
+            else {
+                continue;
+            };
+            if !access.for_object(object.id).read {
+                continue;
+            }
+            let visibility = self.visibility_of(&mut *tx, access, &object).await?;
+            inner.insert(name.clone(), (object, visibility));
+        }
         let mut stored_formulas = crate::formula_fields::stored_formula_ids(&base);
-        for (target, _) in targets.values() {
+        for (target, _) in targets.values().chain(inner.values()) {
             stored_formulas.extend(crate::formula_fields::stored_formula_ids(target));
         }
         // Formula fields created before their values were stored have no
         // index rows yet: build them once, before the query relies on them.
-        for object in std::iter::once(&base).chain(targets.values().map(|(target, _)| target)) {
+        for object in std::iter::once(&base).chain(
+            targets
+                .values()
+                .chain(inner.values())
+                .map(|(target, _)| target),
+        ) {
             if !crate::formula_fields::stored_formula_ids(object).is_empty()
                 && !tx.formulas_indexed(object.id).await?
             {
@@ -555,6 +634,14 @@ impl ObjectService {
             );
         }
         let targets = projected;
+        let mut subquery_objects = SubqueryObjects::new();
+        for (name, (object, visibility)) in inner {
+            let hidden = self.hidden_fields(&mut *tx, access, &object).await?;
+            subquery_objects.insert(
+                name,
+                (crate::field_security::visible(&object, &hidden), visibility),
+            );
+        }
         let catalog = Catalog {
             base: &base,
             base_visibility,
@@ -564,6 +651,9 @@ impl ObjectService {
             include_deleted: request.include_deleted,
             include_archived: request.include_archived,
             stored_formulas: &stored_formulas,
+            record,
+            subqueries: &subquery_objects,
+            nested: false,
         };
         let resolved = plan::resolve(query, &catalog)?;
         Ok(PreparedQuery {

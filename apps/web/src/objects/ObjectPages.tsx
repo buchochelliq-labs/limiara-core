@@ -728,7 +728,7 @@ function initialDraft(object: ObjectDescription, record?: ObjectRecord, presets:
 export const inputTypes: Partial<Record<ObjectField['type'], string>> = {email: 'email', phone: 'tel', url: 'url', number: 'number', currency: 'number', percent: 'number', date: 'date', date_time: 'datetime-local'};
 
 /** A lookup picker over the records the field may point at: those the member sees that meet its filter (ADR 0028). */
-function LookupInput({client, objectApiName, field, target, value, currentName, error, onChange}: {client: ObjectsClient; objectApiName: string; field: ObjectField; target?: string; value: string; currentName?: string; error?: string; onChange: (value: string, name?: string) => void}) {
+function LookupInput({client, objectApiName, field, target, recordId, value, currentName, error, onChange}: {client: ObjectsClient; objectApiName: string; field: ObjectField; target?: string; recordId?: string; value: string; currentName?: string; error?: string; onChange: (value: string, name?: string) => void}) {
   const [options, setOptions] = useState<Load<RecordLink[]>>({status: 'loading'});
   const [search, setSearch] = useState('');
   const [more, setMore] = useState(false);
@@ -736,12 +736,12 @@ function LookupInput({client, objectApiName, field, target, value, currentName, 
     const controller = new AbortController();
     // Waits for typing to pause before asking again.
     const timer = setTimeout(() => {
-      client.lookupCandidates(objectApiName, field.apiName, search, controller.signal, target)
+      client.lookupCandidates(objectApiName, field.apiName, search, controller.signal, target, recordId)
         .then(page => { if (!controller.signal.aborted) { setOptions({status: 'ready', value: page.records}); setMore(page.nextCursor !== null); } })
         .catch(reason => { if (!controller.signal.aborted) setOptions(failed(reason)); });
     }, search ? 250 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [client, objectApiName, field.apiName, search, target]);
+  }, [client, objectApiName, field.apiName, search, target, recordId]);
   if (options.status !== 'ready' && options.status !== 'loading') {
     return <TextField label={field.label} required={field.required} value={value} error={error} description="Enter the record ID; the related records could not be listed." onChange={event => onChange(event.target.value)} />;
   }
@@ -763,7 +763,7 @@ function LookupInput({client, objectApiName, field, target, value, currentName, 
  * then one of its records the member sees. Changing the object clears the
  * value, since a record belongs to one object.
  */
-function RelatedToInput({client, objectApiName, field, value, currentName, currentObject, error, onChange}: {client: ObjectsClient; objectApiName: string; field: ObjectField; value: string; currentName?: string; currentObject?: string; error?: string; onChange: (value: string, name?: string, object?: string) => void}) {
+function RelatedToInput({client, objectApiName, field, recordId, value, currentName, currentObject, error, onChange}: {client: ObjectsClient; objectApiName: string; field: ObjectField; recordId?: string; value: string; currentName?: string; currentObject?: string; error?: string; onChange: (value: string, name?: string, object?: string) => void}) {
   const allowed = field.referenceObjects ?? [];
   // A value to an object taken out of the allowlist is kept and shown as is.
   const [target, setTarget] = useState(() => currentObject ?? allowed[0] ?? '');
@@ -783,7 +783,7 @@ function RelatedToInput({client, objectApiName, field, value, currentName, curre
     <Select label={`${field.label}: object`} value={target} onChange={event => { setTarget(event.target.value); if (value) onChange(''); }}>
       {choices.map(apiName => <option key={apiName} value={apiName}>{objectLabel(apiName)}</option>)}
     </Select>
-    {target && <LookupInput key={target} client={client} objectApiName={objectApiName} field={{...field, label: `${field.label}: ${objectLabel(target)}`}} target={target} value={value} currentName={target === currentObject ? currentName : undefined} error={error} onChange={(next, name) => onChange(next, name, target)} />}
+    {target && <LookupInput key={target} client={client} objectApiName={objectApiName} field={{...field, label: `${field.label}: ${objectLabel(target)}`}} target={target} recordId={recordId} value={value} currentName={target === currentObject ? currentName : undefined} error={error} onChange={(next, name) => onChange(next, name, target)} />}
   </fieldset>;
 }
 
@@ -963,8 +963,8 @@ export function FieldControl({client, object, field, value, error, related = {},
   </fieldset>;
   if (preset && holdsReference(field.type)) return <TextField label={field.label} value={preset.label} readOnly description={`Set to ${preset.label}.`} />;
   if (field.type === 'master_detail' && base) return <TextField label={field.label} value={base.related[String(value ?? '')] ?? String(value ?? '')} readOnly description="A record stays with its master." />;
-  if (field.type === 'related_to') return <RelatedToInput key={`${field.apiName}-${currentObject ?? ''}`} client={client} objectApiName={object.apiName} field={field} value={String(value ?? '')} currentName={currentName} currentObject={currentObject} error={error} onChange={onReference} />;
-  if (isReference(field.type)) return <LookupInput client={client} objectApiName={object.apiName} field={field} value={String(value ?? '')} currentName={currentName} error={error} onChange={(next, name) => onReference(next, name)} />;
+  if (field.type === 'related_to') return <RelatedToInput key={`${field.apiName}-${currentObject ?? ''}`} client={client} objectApiName={object.apiName} field={field} recordId={base?.id} value={String(value ?? '')} currentName={currentName} currentObject={currentObject} error={error} onChange={onReference} />;
+  if (isReference(field.type)) return <LookupInput client={client} objectApiName={object.apiName} field={field} recordId={base?.id} value={String(value ?? '')} currentName={currentName} error={error} onChange={(next, name) => onReference(next, name)} />;
   if (field.type === 'long_text') return <div className="ui-field">
     <label className="ui-field__label" htmlFor={`field-${field.apiName}`}>{field.label}</label>
     <textarea id={`field-${field.apiName}`} className="ui-field__control object-textarea" required={field.required} value={String(value ?? '')} aria-invalid={error ? true : undefined} onChange={event => onSet(event.target.value)} />

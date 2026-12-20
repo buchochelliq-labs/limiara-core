@@ -2,6 +2,7 @@
 //! through the query language as the caller, so sharing, object
 //! permissions and the recycle bin apply exactly as they do to a query.
 
+use crate::query::plan::RecordParam;
 use crate::service::ObjectService;
 use crate::{
     FieldDefinition, FieldType, ObjectAccess, ObjectDefinition, ObjectError, ObjectTx,
@@ -154,7 +155,12 @@ impl ObjectService {
             include_deleted: false,
             include_archived: false,
         };
-        match self.query_in(tx, &access, &request).await {
+        // `$record.id` resolves as for a record not yet saved; the filter
+        // only has to run.
+        match self
+            .query_for_record(tx, &access, &request, Some(&RecordParam::Unsaved))
+            .await
+        {
             Ok(_) => Ok(()),
             Err(ObjectError::Validation(found)) => Err(ObjectError::Validation(
                 found
@@ -179,6 +185,7 @@ impl ObjectService {
         field: &FieldDefinition,
         filter: &str,
         public_id: &str,
+        record: &RecordParam,
     ) -> Result<bool, ObjectError> {
         let target = field
             .reference_object
@@ -199,7 +206,7 @@ impl ObjectService {
         // The filter is the administrator's condition: it reads every field,
         // and only whether the target meets it reaches the caller (G5).
         match self
-            .query_in(tx, &access.with_system_fields(), &request)
+            .query_for_record(tx, &access.with_system_fields(), &request, Some(record))
             .await
         {
             Ok(result) => Ok(!result.rows.is_empty()),
@@ -234,6 +241,30 @@ impl ObjectService {
         api_name: &str,
         field_api_name: &str,
         target_object: Option<&str>,
+        search: Option<&str>,
+        cursor: Option<String>,
+    ) -> Result<QueryResult, ObjectError> {
+        self.reference_candidates_for(
+            api_name,
+            field_api_name,
+            target_object,
+            None,
+            search,
+            cursor,
+        )
+        .await
+    }
+
+    /// [`Self::reference_candidates`] while editing `record`, a record of
+    /// the object the caller sees, which the field's filter names as
+    /// `$record.id` (ADR 0045 E1). Without one, the record is new and
+    /// `$record.id` matches nothing.
+    pub async fn reference_candidates_for(
+        &self,
+        api_name: &str,
+        field_api_name: &str,
+        target_object: Option<&str>,
+        record: Option<&str>,
         search: Option<&str>,
         cursor: Option<String>,
     ) -> Result<QueryResult, ObjectError> {
@@ -275,6 +306,24 @@ impl ObjectService {
                 own
             }
         };
+        let record_param = match record {
+            Some(public_id) => {
+                let found = tx
+                    .record_by_public_id(public_id.trim())
+                    .await?
+                    .filter(|found| found.object_id == object.id && found.deleted_at.is_none())
+                    .ok_or(ObjectError::NotFound)?;
+                let mut objects = std::collections::BTreeMap::new();
+                if !self
+                    .can_see(tx.as_mut(), &access, &mut objects, &found)
+                    .await?
+                {
+                    return Err(ObjectError::NotFound);
+                }
+                RecordParam::Saved(found.public_id)
+            }
+            None => RecordParam::Unsaved,
+        };
         let mut conditions = Vec::new();
         if let Some(filter) = &field.lookup_filter {
             conditions.push(format!("({filter})"));
@@ -304,7 +353,12 @@ impl ObjectService {
         // Candidates are named only; the field's filter reads every field,
         // as when a value is saved (G5).
         let result = match self
-            .query_in(tx.as_mut(), &access.with_system_fields(), &request)
+            .query_for_record(
+                tx.as_mut(),
+                &access.with_system_fields(),
+                &request,
+                Some(&record_param),
+            )
             .await
         {
             Err(ObjectError::Validation(issues))

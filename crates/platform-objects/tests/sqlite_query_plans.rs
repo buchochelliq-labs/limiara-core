@@ -5,7 +5,7 @@
 //! than every record of the object being read and probed.
 
 use platform_objects::query::plan::{
-    Column, Keyset, Op, Param, PivotKind, Predicate, RecordPlan, Scope, SortKey, Source, Test,
+    Column, Keyset, Op, Param, PivotKind, Predicate, RecordPlan, Scope, Semi, SortKey, Source, Test,
 };
 use platform_objects::query::sql::{self, Dialect, Rendered};
 use platform_objects::search::SearchPlan;
@@ -178,6 +178,40 @@ async fn a_condition_on_an_indexed_field_is_read_once() {
     assert!(
         steps.iter().any(|step| step
             .contains("record_index_text_idx (tenant_id=? AND field_id=? AND text_value=?)")),
+        "{text}"
+    );
+}
+
+/// `id IN (SELECT lookup FROM relationship WHERE ...)` (ADR 0045 E1) is a
+/// list read once, through the relationship's own condition, not a probe
+/// correlated with every record.
+#[tokio::test]
+async fn a_subquery_is_read_once() {
+    let pool = database().await;
+    let semi = Predicate::Semi {
+        hops: Vec::new(),
+        source: Source::Column(Column::PublicId),
+        semi: Box::new(Semi {
+            object_id: Uuid::from_u128(5),
+            visibility: None,
+            select: Source::Reference {
+                field_id: Uuid::from_u128(6),
+            },
+            predicate: Some(stage_is("current")),
+        }),
+    };
+    let mut plan_by_name = by_value(None);
+    plan_by_name.sort.remove(0);
+    plan_by_name.scope = scope(Some(semi));
+    let rendered = sql::records(Dialect::Sqlite, TENANT, &plan_by_name);
+    let steps = plan(&pool, &rendered).await;
+    let text = steps.join("\n");
+    assert!(
+        steps.iter().any(|step| step.contains("LIST SUBQUERY")),
+        "{text}"
+    );
+    assert!(
+        !steps.iter().any(|step| step.contains("CORRELATED")),
         "{text}"
     );
 }

@@ -14,7 +14,7 @@
 use super::parse::Aggregate;
 use super::plan::{
     AggregatePlan, Column, Hop, Keyset, Op, OutputRef, Param, PivotKind, Predicate, RecordPlan,
-    Scope, Source, Test,
+    Scope, Semi, Source, Test,
 };
 use crate::Visibility;
 use uuid::Uuid;
@@ -270,9 +270,91 @@ fn test(writer: &mut Writer, alias: &str, test: &Test) {
     }
 }
 
-fn hops(writer: &mut Writer, alias: &str, through: &[Hop], leaf: &Test) {
+/// What a predicate tests on the record its hops reach.
+#[derive(Clone, Copy)]
+enum Leaf<'p> {
+    Test(&'p Test),
+    Semi(Source, &'p Semi),
+}
+
+/// The public IDs a subquery selects: of its records, or of the records
+/// their lookup points to (ADR 0045 E1). Records of the object the caller
+/// sees, neither deleted nor archived; the tenant is bound, so the list is
+/// not correlated with the outer record.
+fn semi_select(writer: &mut Writer, semi: &Semi) {
+    let inner = writer.alias("q");
+    match semi.select {
+        Source::Reference { field_id } => {
+            let reference = writer.alias("qf");
+            let target = writer.alias("qt");
+            writer.push(&format!(
+                "SELECT {target}.public_id FROM records {inner} \
+                 JOIN record_references {reference} ON {reference}.tenant_id = {inner}.tenant_id \
+                 AND {reference}.record_id = {inner}.id AND {reference}.field_id = "
+            ));
+            writer.bind(Param::Uuid(field_id));
+            writer.push(&format!(
+                " JOIN records {target} ON {target}.tenant_id = {reference}.tenant_id \
+                 AND {target}.id = {reference}.target_id"
+            ));
+        }
+        // The planner selects only the public ID or a lookup.
+        Source::Column(_) | Source::Pivot { .. } => {
+            writer.push(&format!("SELECT {inner}.public_id FROM records {inner}"));
+        }
+    }
+    let tenant_id = writer.tenant_id;
+    writer.push(&format!(" WHERE {inner}.tenant_id = "));
+    writer.bind(Param::Uuid(tenant_id));
+    writer.push(&format!(" AND {inner}.object_id = "));
+    writer.bind(Param::Uuid(semi.object_id));
+    writer.push(&format!(
+        " AND {inner}.deleted_at IS NULL AND {inner}.archived_at IS NULL"
+    ));
+    if let Some(rule) = &semi.visibility {
+        writer.push(" AND ");
+        visibility(writer, &inner, rule);
+    }
+    if let Some(filter) = &semi.predicate {
+        writer.push(" AND ");
+        predicate_at(writer, &inner, filter);
+    }
+}
+
+fn semi_test(writer: &mut Writer, alias: &str, source: Source, semi: &Semi) {
+    match source {
+        Source::Reference { field_id } => {
+            let reference = writer.alias("f");
+            let target = writer.alias("t");
+            writer.push(&format!(
+                "EXISTS (SELECT 1 FROM record_references {reference} JOIN records {target} \
+                 ON {target}.tenant_id = {reference}.tenant_id AND {target}.id = {reference}.target_id \
+                 WHERE {reference}.tenant_id = {alias}.tenant_id AND {reference}.record_id = {alias}.id \
+                 AND {reference}.field_id = "
+            ));
+            writer.bind(Param::Uuid(field_id));
+            writer.push(&format!(" AND {target}.public_id IN ("));
+            semi_select(writer, semi);
+            writer.push("))");
+        }
+        Source::Column(Column::PublicId) => {
+            writer.push(&format!("{alias}.public_id IN ("));
+            semi_select(writer, semi);
+            writer.push(")");
+        }
+        // The planner compares only the public ID or a lookup.
+        Source::Column(_) | Source::Pivot { .. } => {
+            writer.push("1 = 0");
+        }
+    }
+}
+
+fn hops(writer: &mut Writer, alias: &str, through: &[Hop], leaf: Leaf<'_>) {
     let Some((hop, rest)) = through.split_first() else {
-        test(writer, alias, leaf);
+        match leaf {
+            Leaf::Test(leaf) => test(writer, alias, leaf),
+            Leaf::Semi(source, semi) => semi_test(writer, alias, source, semi),
+        }
         return;
     };
     let reference = writer.alias("f");
@@ -297,6 +379,11 @@ fn hops(writer: &mut Writer, alias: &str, through: &[Hop], leaf: &Test) {
 }
 
 fn predicate(writer: &mut Writer, predicate: &Predicate) {
+    predicate_at(writer, "r", predicate);
+}
+
+/// A predicate on the record `alias` names.
+fn predicate_at(writer: &mut Writer, alias: &str, predicate: &Predicate) {
     match predicate {
         Predicate::And(terms) | Predicate::Or(terms) => {
             let joiner = if matches!(predicate, Predicate::And(_)) {
@@ -309,19 +396,24 @@ fn predicate(writer: &mut Writer, predicate: &Predicate) {
                 if index > 0 {
                     writer.push(joiner);
                 }
-                self::predicate(writer, term);
+                predicate_at(writer, alias, term);
             }
             writer.push(")");
         }
         Predicate::Not(inner) => {
             writer.push("NOT (");
-            self::predicate(writer, inner);
+            predicate_at(writer, alias, inner);
             writer.push(")");
         }
         Predicate::Test {
             hops: through,
             test,
-        } => hops(writer, "r", through, test),
+        } => hops(writer, alias, through, Leaf::Test(test)),
+        Predicate::Semi {
+            hops: through,
+            source,
+            semi,
+        } => hops(writer, alias, through, Leaf::Semi(*source, semi)),
     }
 }
 

@@ -237,6 +237,14 @@ impl ObjectService {
         let Some(base) = tx.object_by_api_name(base).await? else {
             return Ok(Err("query.object_unknown"));
         };
+        // A subquery's object counts too (ADR 0045 E1); its paths name only
+        // its own fields.
+        if crate::query::subqueries(&query)
+            .iter()
+            .any(|subquery| subquery.from.segments.iter().any(|name| !allowed(name)))
+        {
+            return Ok(Err(PLUGIN_REPORT_FOREIGN));
+        }
         for path in crate::query::every_path(&query) {
             let mut object = base.clone();
             for segment in &path.segments[..path.segments.len().saturating_sub(1)] {
