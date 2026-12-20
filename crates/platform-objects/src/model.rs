@@ -1661,6 +1661,9 @@ pub struct Assignment {
     pub formula: String,
 }
 
+/// The most related records a `compose_text` action reads (ADR 0045 E10).
+pub const COMPOSE_RECORDS_MAX: usize = 10;
+
 /// What an automation does (ADR 0022).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -1693,6 +1696,42 @@ pub enum AutomationAction {
         object: String,
         values: Vec<Assignment>,
     },
+    /// Sets a text field from two fields of related records (ADR 0045 E10):
+    /// the records of `related_object` whose `related_lookup` points at the
+    /// record being set and that meet `filter`, in `order_by` order, at most
+    /// [`COMPOSE_RECORDS_MAX`]. Records sharing the `shared` value are
+    /// grouped: "Ana & João Silva", "Ana Silva & João Costa". It reads them
+    /// as the system, and sets the field only while the boolean field
+    /// `only_while` on that record is on and some record has a value.
+    ComposeText {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        when: Option<String>,
+        /// The record to set: the record a lookup on the saved record points
+        /// to, after saving, or the record itself when absent (before
+        /// saving, or the record a background automation ran for).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lookup: Option<String>,
+        /// As on `update_related` (ADR 0045 E8).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        previous: bool,
+        /// `name` or a text field on the record being set.
+        field: String,
+        /// A boolean field on the record being set.
+        only_while: String,
+        related_object: String,
+        /// A lookup on `related_object` to the record being set's object.
+        related_lookup: String,
+        /// One condition of the query language (ADR 0019), as after WHERE.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<String>,
+        /// A field of `related_object` the records are taken in, ascending.
+        order_by: String,
+        /// The text each record contributes, which may follow a lookup
+        /// (`contacts:contact.contacts:first_name`).
+        first: String,
+        /// The text records are grouped by, which may follow a lookup.
+        shared: String,
+    },
     /// After save: publishes a workspace-defined platform event whose fields
     /// are the values of formulas (ADR 0022 §7).
     PublishEvent {
@@ -1712,7 +1751,17 @@ impl AutomationAction {
             | Self::UpdateRelated { values, .. }
             | Self::CreateRecord { values, .. }
             | Self::PublishEvent { values, .. } => values,
+            Self::ComposeText { .. } => &[],
         }
+    }
+
+    /// Whether it sets fields on the record the automation runs for, which
+    /// only happens before saving or in the background.
+    pub fn updates_own_record(&self) -> bool {
+        matches!(
+            self,
+            Self::UpdateRecord { .. } | Self::ComposeText { lookup: None, .. }
+        )
     }
 
     pub fn when(&self) -> Option<&str> {
@@ -1720,7 +1769,8 @@ impl AutomationAction {
             Self::UpdateRecord { when, .. }
             | Self::UpdateRelated { when, .. }
             | Self::CreateRecord { when, .. }
-            | Self::PublishEvent { when, .. } => when.as_deref(),
+            | Self::PublishEvent { when, .. }
+            | Self::ComposeText { when, .. } => when.as_deref(),
         }
     }
 }

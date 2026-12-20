@@ -14,6 +14,7 @@ pub mod automations;
 pub mod bulk;
 pub mod catch_up;
 pub mod client_ids;
+pub mod composed_text;
 pub mod composite;
 pub mod conflicts;
 pub mod contacts;

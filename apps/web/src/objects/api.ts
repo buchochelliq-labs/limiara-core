@@ -356,7 +356,9 @@ export type AutomationAction =
   | {type: 'update_record'; when?: string; values: Assignment[]}
   | {type: 'update_related'; when?: string; lookup: string; previous?: boolean; values: Assignment[]}
   | {type: 'create_record'; when?: string; object: string; values: Assignment[]}
-  | {type: 'publish_event'; when?: string; event: string; values: Assignment[]};
+  | {type: 'publish_event'; when?: string; event: string; values: Assignment[]}
+  /** Text composed from related records (ADR 0045 E10); without `lookup`, on the record itself. */
+  | {type: 'compose_text'; when?: string; lookup?: string; previous?: boolean; field: string; only_while: string; related_object: string; related_lookup: string; filter?: string; order_by: string; first: string; shared: string};
 export type Automation = {name: string; description: string | null; trigger: AutomationTrigger; timing: AutomationTiming; condition: string | null; actions: AutomationAction[]; schedule: Schedule | null; active: boolean; version: number};
 export type NewAutomation = {name: string; description?: string; trigger: AutomationTrigger; timing: AutomationTiming; condition?: string; actions: AutomationAction[]; schedule?: Schedule; active?: boolean};
 /** Empty text clears the description or condition. */
