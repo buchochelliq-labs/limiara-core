@@ -11,14 +11,15 @@
 use crate::events::Change;
 use crate::formula::check::{field_type, Catalog, Purpose};
 use crate::formula::{self, Formula, Type, Value};
+use crate::query::QueryRequest;
 use crate::rules::{formula_objects, related_records, RuleEnv};
 use crate::service::{MutationContext, ObjectService};
 use crate::values::apply_values;
 use crate::{
     Assignment, Automation, AutomationAction, AutomationJob, AutomationRun, AutomationTiming,
-    AutomationTrigger, CreateAutomation, FieldType, JobStatus, ObjectCaller, ObjectDefinition,
-    ObjectError, ObjectStore, ObjectTx, Record, RunOutcome, SaveEvent, Schedule, UpdateAutomation,
-    ValidationIssue,
+    AutomationTrigger, CreateAutomation, FieldType, JobStatus, ObjectAccess, ObjectCaller,
+    ObjectDefinition, ObjectError, ObjectStore, ObjectTx, Record, RunOutcome, SaveEvent, Schedule,
+    UpdateAutomation, ValidationIssue,
 };
 use chrono::Utc;
 use plugin_contract::objects::ObjectAutomationTrigger;
@@ -130,10 +131,14 @@ pub(crate) async fn action_targets(
     for action in actions {
         let target = match action {
             // Events are about the saved record; their fields are free names.
-            AutomationAction::UpdateRecord { .. } | AutomationAction::PublishEvent { .. } => {
-                Some(base.clone())
-            }
-            AutomationAction::UpdateRelated { lookup, .. } => {
+            AutomationAction::UpdateRecord { .. }
+            | AutomationAction::PublishEvent { .. }
+            | AutomationAction::ComposeText { lookup: None, .. } => Some(base.clone()),
+            AutomationAction::UpdateRelated { lookup, .. }
+            | AutomationAction::ComposeText {
+                lookup: Some(lookup),
+                ..
+            } => {
                 match base
                     .field(lookup)
                     .filter(|field| field.field_type.is_reference())
@@ -169,6 +174,8 @@ pub(crate) struct CompiledAction {
     target: ObjectDefinition,
     when: Option<Formula>,
     values: Vec<CompiledAssignment>,
+    /// The longest text a `compose_text` action may set.
+    compose_max: Option<usize>,
 }
 
 /// An automation with every formula compiled.
@@ -246,6 +253,345 @@ fn assignable(target: &ObjectDefinition, field: &str) -> Result<(Type, Option<i3
         return Err(format!("{field} is read-only; its values never change"));
     }
     Ok((field_type(definition.field_type), definition.scale))
+}
+
+/// The parts of a `compose_text` action (ADR 0045 E10).
+#[derive(Clone, Copy)]
+pub(crate) struct ComposeSpec<'a> {
+    pub(crate) field: &'a str,
+    pub(crate) only_while: &'a str,
+    pub(crate) related_object: &'a str,
+    pub(crate) related_lookup: &'a str,
+    pub(crate) filter: Option<&'a str>,
+    pub(crate) order_by: &'a str,
+    pub(crate) first: &'a str,
+    pub(crate) shared: &'a str,
+}
+
+impl<'a> ComposeSpec<'a> {
+    pub(crate) fn of(action: &'a AutomationAction) -> Option<Self> {
+        match action {
+            AutomationAction::ComposeText {
+                field,
+                only_while,
+                related_object,
+                related_lookup,
+                filter,
+                order_by,
+                first,
+                shared,
+                ..
+            } => Some(Self {
+                field,
+                only_while,
+                related_object,
+                related_lookup,
+                filter: filter.as_deref(),
+                order_by,
+                first,
+                shared,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The query that reads the related records of the record `public_id`.
+    /// Every name in it was checked to be a name, and the filter to be one
+    /// condition, so nothing in them changes the query's shape.
+    pub(crate) fn query(&self, public_id: &str) -> String {
+        let filter = self
+            .filter
+            .map(|filter| format!(" AND ({filter})"))
+            .unwrap_or_default();
+        format!(
+            "SELECT {}, {} FROM {} WHERE {} = {}{filter} ORDER BY {} LIMIT {}",
+            self.first,
+            self.shared,
+            self.related_object,
+            self.related_lookup,
+            crate::related::literal(public_id),
+            self.order_by,
+            crate::COMPOSE_RECORDS_MAX,
+        )
+    }
+}
+
+/// Whether text is a field name, or a path of names through lookups, and
+/// nothing else.
+fn is_path(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 400
+        && text.split('.').all(|segment| {
+            segment.split(':').count() <= 2
+                && segment.split(':').all(|part| {
+                    part.starts_with(|c: char| c.is_ascii_lowercase())
+                        && part
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                })
+        })
+}
+
+/// What can be checked of a `compose_text` action without the related
+/// object: the longest text it may set, or what is wrong.
+fn check_compose(
+    target: &ObjectDefinition,
+    path: &str,
+    spec: ComposeSpec<'_>,
+) -> Result<usize, Vec<ValidationIssue>> {
+    let mut issues = Vec::new();
+    let mut max = 0;
+    if spec.field == "name" {
+        if target.name_from.is_some() {
+            issues.push(issue(
+                format!("{path}.field"),
+                "automations.field_invalid",
+                format!(
+                    "the name of {} is made from its fields; set those instead",
+                    target.api_name
+                ),
+            ));
+        }
+        max = crate::values::NAME_MAX;
+    } else {
+        match assignable(target, spec.field) {
+            Err(detail) => issues.push(issue(
+                format!("{path}.field"),
+                "automations.field_invalid",
+                detail,
+            )),
+            Ok(_) => match target.field(spec.field) {
+                Some(field) if field.field_type == FieldType::Text => {
+                    max = crate::values::stored_max_length(field.field_type, field.max_length)
+                        .and_then(|length| usize::try_from(length).ok())
+                        .unwrap_or(0);
+                }
+                _ => issues.push(issue(
+                    format!("{path}.field"),
+                    "automations.field_invalid",
+                    format!("{} is not a text field", spec.field),
+                )),
+            },
+        }
+    }
+    if !target
+        .field(spec.only_while)
+        .is_some_and(|field| field.is_active() && field.field_type == FieldType::Boolean)
+    {
+        issues.push(issue(
+            format!("{path}.only_while"),
+            "automations.field_invalid",
+            format!("{} has no checkbox {}", target.api_name, spec.only_while),
+        ));
+    }
+    for (key, text) in [
+        ("related_object", spec.related_object),
+        ("related_lookup", spec.related_lookup),
+        ("order_by", spec.order_by),
+        ("first", spec.first),
+        ("shared", spec.shared),
+    ] {
+        let whole = key == "related_object" || key == "related_lookup";
+        if !is_path(text) || (whole && text.contains('.')) {
+            issues.push(issue(
+                format!("{path}.{key}"),
+                "automations.compose_invalid",
+                "name a field",
+            ));
+        }
+    }
+    if spec.first == spec.shared {
+        issues.push(issue(
+            format!("{path}.shared"),
+            "automations.compose_invalid",
+            "group by a field other than the one each record contributes",
+        ));
+    }
+    if let Some(filter) = spec.filter {
+        if !crate::query::is_condition(filter) {
+            issues.push(issue(
+                format!("{path}.filter"),
+                "automations.compose_invalid",
+                "write one condition, as after WHERE, without ORDER BY, GROUP BY or LIMIT",
+            ));
+        }
+    }
+    if issues.is_empty() {
+        Ok(max)
+    } else {
+        Err(issues)
+    }
+}
+
+/// Whether every field a `compose_text` action reads still exists (ADR
+/// 0045 E10): the related object, its lookup back to `target`, and each
+/// path its query names, through the lookups it follows. Deleting one of
+/// them is refused while an active automation needs it.
+async fn compose_resolves(
+    tx: &mut dyn ObjectTx,
+    spec: ComposeSpec<'_>,
+    target: &ObjectDefinition,
+) -> Result<bool, ObjectError> {
+    let Some(related) = tx
+        .object_by_api_name(spec.related_object)
+        .await?
+        .filter(ObjectDefinition::is_active)
+    else {
+        return Ok(false);
+    };
+    if !related.field(spec.related_lookup).is_some_and(|field| {
+        field.is_active()
+            && field.field_type.is_reference()
+            && field.reference_object_id == Some(target.id)
+    }) {
+        return Ok(false);
+    }
+    let Ok(query) = crate::query::parse::parse(&spec.query("0")) else {
+        return Ok(false);
+    };
+    for path in crate::query::every_path(&query) {
+        if !path_resolves(tx, &related, path).await? {
+            return Ok(false);
+        }
+    }
+    // A subquery in the filter (ADR 0045 E1) names fields of its own object.
+    for subquery in crate::query::subqueries(&query) {
+        let [from] = subquery.from.segments.as_slice() else {
+            return Ok(false);
+        };
+        let Some(object) = tx
+            .object_by_api_name(from)
+            .await?
+            .filter(ObjectDefinition::is_active)
+        else {
+            return Ok(false);
+        };
+        let mut paths = vec![&subquery.select];
+        if let Some(filter) = &subquery.filter {
+            condition_paths(filter, &mut paths);
+        }
+        for path in paths {
+            if !path_resolves(tx, &object, path).await? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The paths a filter's conditions name, without those inside subqueries.
+fn condition_paths<'q>(
+    expr: &'q crate::query::parse::Expr,
+    out: &mut Vec<&'q crate::query::parse::Path>,
+) {
+    use crate::query::parse::Expr;
+    match expr {
+        Expr::And(terms) | Expr::Or(terms) => {
+            terms.iter().for_each(|term| condition_paths(term, out));
+        }
+        Expr::Not(inner) => condition_paths(inner, out),
+        Expr::Condition(condition) => out.push(&condition.path),
+    }
+}
+
+/// Whether a path from `base` still names an active field, through active
+/// lookups to active objects.
+async fn path_resolves(
+    tx: &mut dyn ObjectTx,
+    base: &ObjectDefinition,
+    path: &crate::query::parse::Path,
+) -> Result<bool, ObjectError> {
+    let mut object = base.clone();
+    let mut segments = path.segments.iter().peekable();
+    while let Some(segment) = segments.next() {
+        let last = segments.peek().is_none();
+        if last && crate::query::plan::Standard::parse(segment).is_some() {
+            break;
+        }
+        let Some(field) = object.field(segment).filter(|field| field.is_active()) else {
+            return Ok(false);
+        };
+        if last || field.field_type == FieldType::Address {
+            break;
+        }
+        let next = match field.reference_object_id {
+            Some(id) if field.field_type.is_reference() => tx
+                .object_by_id(id)
+                .await?
+                .filter(ObjectDefinition::is_active),
+            _ => None,
+        };
+        let Some(next) = next else {
+            return Ok(false);
+        };
+        object = next;
+    }
+    Ok(true)
+}
+
+/// Whether a boolean field holds `true`.
+fn switched_on(values: &BTreeMap<String, serde_json::Value>, field: &str) -> bool {
+    values.get(field) == Some(&serde_json::Value::Bool(true))
+}
+
+/// Joins words as a list is read: "Ana", "Ana & João", "Ana, João & Rita".
+fn joined(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [rest @ .., last] => format!("{} & {last}", rest.join(", ")),
+    }
+}
+
+/// Composes text from related records' `(first, shared)` values, in order
+/// (ADR 0045 E10): records sharing a value are grouped under it in the
+/// order the group first appears, "Ana & João Silva", "Ana Silva & João
+/// Costa". Records with neither value are left out, and the last records
+/// are dropped until it fits in `max` characters. `None` when no record
+/// has a value.
+pub(crate) fn compose(rows: &[(String, String)], max: usize) -> Option<String> {
+    let rows: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|(first, shared)| (first.trim(), shared.trim()))
+        .filter(|(first, shared)| !first.is_empty() || !shared.is_empty())
+        .collect();
+    for count in (1..=rows.len()).rev() {
+        let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+        for (first, shared) in &rows[..count] {
+            let at = match groups.iter().position(|(name, _)| name == shared) {
+                Some(at) => at,
+                None => {
+                    groups.push((shared, Vec::new()));
+                    groups.len() - 1
+                }
+            };
+            if !first.is_empty() {
+                groups[at].1.push(first);
+            }
+        }
+        let parts: Vec<String> = groups
+            .iter()
+            .map(|(shared, firsts)| {
+                let firsts = joined(firsts);
+                match (firsts.is_empty(), shared.is_empty()) {
+                    (true, _) => (*shared).to_owned(),
+                    (false, true) => firsts,
+                    (false, false) => format!("{firsts} {shared}"),
+                }
+            })
+            .collect();
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        let text = joined(&parts);
+        if text.chars().count() <= max {
+            return Some(text);
+        }
+        if count == 1 {
+            // One record alone too long: as much of it as fits.
+            let text: String = text.chars().take(max).collect();
+            return (!text.trim().is_empty()).then(|| text.trim_end().to_owned());
+        }
+    }
+    None
 }
 
 /// Compiles an automation against current metadata. Every problem is
@@ -327,8 +673,7 @@ pub(crate) fn compile_automation(
     let count = automation.actions.len();
     match automation.timing {
         AutomationTiming::BeforeSave => {
-            if count != 1 || !matches!(automation.actions[0], AutomationAction::UpdateRecord { .. })
-            {
+            if count != 1 || !automation.actions[0].updates_own_record() {
                 issues.push(issue(
                     "actions",
                     "automations.actions_invalid",
@@ -356,7 +701,7 @@ pub(crate) fn compile_automation(
             if automation
                 .actions
                 .iter()
-                .any(|action| matches!(action, AutomationAction::UpdateRecord { .. }))
+                .any(AutomationAction::updates_own_record)
             {
                 issues.push(issue(
                     "actions",
@@ -375,6 +720,7 @@ pub(crate) fn compile_automation(
         if matches!(
             action,
             AutomationAction::UpdateRelated { previous: true, .. }
+                | AutomationAction::ComposeText { previous: true, .. }
         ) && automation.timing != AutomationTiming::AfterSave
         {
             issues.push(issue(
@@ -385,7 +731,11 @@ pub(crate) fn compile_automation(
         }
         let Some(target) = target else {
             issues.push(match action {
-                AutomationAction::UpdateRelated { lookup, .. } => issue(
+                AutomationAction::UpdateRelated { lookup, .. }
+                | AutomationAction::ComposeText {
+                    lookup: Some(lookup),
+                    ..
+                } => issue(
                     format!("{path}.lookup"),
                     "automations.lookup_invalid",
                     format!("{} has no lookup {lookup}", base.api_name),
@@ -395,7 +745,9 @@ pub(crate) fn compile_automation(
                     "automations.object_unknown",
                     format!("there is no object {object}"),
                 ),
-                AutomationAction::UpdateRecord { .. } | AutomationAction::PublishEvent { .. } => {
+                AutomationAction::UpdateRecord { .. }
+                | AutomationAction::PublishEvent { .. }
+                | AutomationAction::ComposeText { lookup: None, .. } => {
                     issue(path, "automations.object_unknown", "the object is missing")
                 }
             });
@@ -428,8 +780,46 @@ pub(crate) fn compile_automation(
             }
             _ => false,
         };
+        let compose_max = match action {
+            AutomationAction::ComposeText {
+                field,
+                only_while,
+                related_object,
+                related_lookup,
+                filter,
+                order_by,
+                first,
+                shared,
+                ..
+            } => {
+                let found = check_compose(
+                    target,
+                    &path,
+                    ComposeSpec {
+                        field,
+                        only_while,
+                        related_object,
+                        related_lookup,
+                        filter: filter.as_deref(),
+                        order_by,
+                        first,
+                        shared,
+                    },
+                );
+                match found {
+                    Ok(max) => Some(max),
+                    Err(found) => {
+                        issues.extend(found);
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         let values = action.values();
-        if values.is_empty() || values.len() > ASSIGNMENTS_MAX {
+        if !matches!(action, AutomationAction::ComposeText { .. })
+            && (values.is_empty() || values.len() > ASSIGNMENTS_MAX)
+        {
             issues.push(issue(
                 format!("{path}.values"),
                 "automations.values_invalid",
@@ -498,6 +888,7 @@ pub(crate) fn compile_automation(
             target: target.clone(),
             when,
             values: compiled,
+            compose_max,
         });
     }
     if issues.is_empty() {
@@ -605,7 +996,18 @@ pub(crate) async fn working_automations(
         };
         let object = &objects[&automation.object_id];
         let targets = action_targets(tx, object, &automation.actions).await?;
-        if compile_automation(automation, object, objects, &targets).is_ok() {
+        if compile_automation(automation, object, objects, &targets).is_err() {
+            continue;
+        }
+        let mut reads = true;
+        for (action, target) in automation.actions.iter().zip(&targets) {
+            if let (Some(spec), Some(target)) = (ComposeSpec::of(action), target) {
+                // Boxed: this runs inside every metadata change's checks,
+                // whose futures are already large.
+                reads = reads && Box::pin(compose_resolves(tx, spec, target)).await?;
+            }
+        }
+        if reads {
             working.insert(automation.id, automation.object_id);
         }
     }
@@ -843,7 +1245,22 @@ impl ObjectService {
         else {
             return Ok(None);
         };
-        for body in bodies.into_iter().flatten() {
+        for ((action, compiled), body) in
+            automation.actions.iter().zip(&compiled.actions).zip(bodies)
+        {
+            let Some(mut body) = body else {
+                continue;
+            };
+            if let (Some(spec), Some(max)) = (ComposeSpec::of(action), compiled.compose_max) {
+                if !switched_on(&record.values, spec.only_while) {
+                    continue;
+                }
+                // Boxed: the query's future is large, and saves nest.
+                match Box::pin(self.composed(tx, automation, spec, max, &record.public_id)).await? {
+                    Some(text) => body.insert(spec.field.to_owned(), text.into()),
+                    None => continue,
+                };
+            }
             let change = apply_values(object, &record.values, &body, false).map_err(|issues| {
                 failed(
                     automation,
@@ -1070,7 +1487,7 @@ impl ObjectService {
         for ((action, compiled), body) in
             automation.actions.iter().zip(&compiled.actions).zip(bodies)
         {
-            let Some(body) = body else {
+            let Some(mut body) = body else {
                 continue;
             };
             let target = &compiled.target;
@@ -1083,6 +1500,11 @@ impl ObjectService {
                 match action {
                     AutomationAction::UpdateRelated {
                         lookup, previous, ..
+                    }
+                    | AutomationAction::ComposeText {
+                        lookup: Some(lookup),
+                        previous,
+                        ..
                     } => {
                         let now = record
                             .values
@@ -1113,7 +1535,8 @@ impl ObjectService {
                     | AutomationAction::PublishEvent { .. } => None,
                     // Background automations update the record they ran
                     // for, as it is now.
-                    AutomationAction::UpdateRecord { .. } => match tx
+                    AutomationAction::UpdateRecord { .. }
+                    | AutomationAction::ComposeText { lookup: None, .. } => match tx
                         .record_by_id(record.id)
                         .await?
                         .filter(|found| found.deleted_at.is_none())
@@ -1122,6 +1545,21 @@ impl ObjectService {
                         None => continue,
                     },
                 };
+            if let (Some(spec), Some(max), Some(current)) = (
+                ComposeSpec::of(action),
+                compiled.compose_max,
+                current.as_ref(),
+            ) {
+                if !switched_on(&current.values, spec.only_while) {
+                    continue;
+                }
+                // Boxed: the query's future is large, and saves nest.
+                match Box::pin(self.composed(tx, automation, spec, max, &current.public_id)).await?
+                {
+                    Some(text) => body.insert(spec.field.to_owned(), text.into()),
+                    None => continue,
+                };
+            }
             run.saves += 1;
             if run.saves > SAVES_MAX {
                 return Err(failed(
@@ -1524,13 +1962,136 @@ impl ObjectService {
         let reaches_elsewhere = automation.actions.iter().any(|action| {
             matches!(
                 action,
-                AutomationAction::UpdateRelated { .. } | AutomationAction::CreateRecord { .. }
+                AutomationAction::UpdateRelated { .. }
+                    | AutomationAction::CreateRecord { .. }
+                    // Reads other records as the system (ADR 0045 E10).
+                    | AutomationAction::ComposeText { .. }
             )
         });
         if reaches_elsewhere && !self.caller().can_manage() {
             return Err(ObjectError::PermissionDenied);
         }
         Ok(())
+    }
+
+    /// Checks each `compose_text` action's query (ADR 0045 E10) as its
+    /// author: the related object, the lookup back to the record being set,
+    /// and fields the author reads, so the text never copies a value they
+    /// could not see. Nothing is read.
+    async fn check_compose_queries(
+        &self,
+        tx: &mut dyn ObjectTx,
+        automation: &Automation,
+        targets: &[Option<ObjectDefinition>],
+    ) -> Result<Vec<ValidationIssue>, ObjectError> {
+        let mut issues = Vec::new();
+        let access = self.access(tx).await?;
+        for (index, (action, target)) in automation.actions.iter().zip(targets).enumerate() {
+            let (Some(spec), Some(target)) = (ComposeSpec::of(action), target) else {
+                continue;
+            };
+            let path = format!("actions[{index}]");
+            let related = tx
+                .object_by_api_name(spec.related_object)
+                .await?
+                .filter(|object| object.is_active() && access.for_object(object.id).read);
+            let Some(related) = related else {
+                issues.push(issue(
+                    format!("{path}.related_object"),
+                    "automations.object_unknown",
+                    format!("there is no object {} you can read", spec.related_object),
+                ));
+                continue;
+            };
+            if !related.field(spec.related_lookup).is_some_and(|field| {
+                field.field_type.is_reference() && field.reference_object_id == Some(target.id)
+            }) {
+                issues.push(issue(
+                    format!("{path}.related_lookup"),
+                    "automations.lookup_invalid",
+                    format!(
+                        "{} has no lookup {} to {}",
+                        related.api_name, spec.related_lookup, target.api_name
+                    ),
+                ));
+                continue;
+            }
+            let request = QueryRequest {
+                q: spec.query("0"),
+                cursor: None,
+                page_size: Some(1),
+                include_deleted: false,
+                include_archived: false,
+            };
+            let prepared = match crate::query::parse::parse(&request.q) {
+                Ok(query) => {
+                    self.prepare_query(tx, &access, &request, &query, None)
+                        .await
+                }
+                Err(problem) => Err(ObjectError::invalid("q", "query.syntax", problem.message)),
+            };
+            match prepared {
+                Ok(prepared) => {
+                    if prepared.column_types() != ["text", "text"] {
+                        issues.push(issue(
+                            format!("{path}.first"),
+                            "automations.compose_invalid",
+                            "compose from text fields",
+                        ));
+                    }
+                }
+                Err(ObjectError::Validation(found)) => {
+                    issues.push(issue(path, "automations.compose_invalid", describe(&found)))
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(issues)
+    }
+
+    /// The text a `compose_text` action sets on the record `public_id`, read
+    /// as the system (ADR 0045 E10); `None` when no related record has a
+    /// value.
+    async fn composed(
+        &self,
+        tx: &mut dyn ObjectTx,
+        automation: &Automation,
+        spec: ComposeSpec<'_>,
+        max: usize,
+        public_id: &str,
+    ) -> Result<Option<String>, ObjectError> {
+        let request = QueryRequest {
+            q: spec.query(public_id),
+            cursor: None,
+            page_size: Some(u16::try_from(crate::COMPOSE_RECORDS_MAX).unwrap_or(u16::MAX)),
+            include_deleted: false,
+            include_archived: false,
+        };
+        let result = self
+            .query_in(tx, &ObjectAccess::reading_everything(), &request)
+            .await
+            .map_err(|error| match error {
+                ObjectError::Validation(found) => failed(
+                    automation,
+                    format!("could not read the related records: {}", describe(&found)),
+                ),
+                other => other,
+            })?;
+        let [first, shared] = result.columns.as_slice() else {
+            return Err(ObjectError::Invariant);
+        };
+        let text = |row: &Map<String, serde_json::Value>, key: &str| {
+            row.get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let rows: Vec<(String, String)> = result
+            .rows
+            .iter()
+            .map(|row| (text(row, &first.key), text(row, &shared.key)))
+            .collect();
+        Ok(compose(&rows, max))
     }
 
     async fn checked(
@@ -1555,7 +2116,10 @@ impl ObjectService {
                 None => None,
             });
         }
-        let issues = check_automation(automation, &base, &objects, &targets);
+        let mut issues = check_automation(automation, &base, &objects, &targets);
+        if issues.is_empty() {
+            issues = self.check_compose_queries(tx, automation, &targets).await?;
+        }
         if issues.is_empty() {
             Ok(())
         } else {
@@ -1912,7 +2476,7 @@ fn clean(text: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{assigned, describe, valid_name};
+    use super::{assigned, compose, describe, is_path, valid_name, ComposeSpec};
     use crate::formula::Value;
     use crate::ValidationIssue;
     use serde_json::json;
@@ -1930,6 +2494,102 @@ mod tests {
         assert_eq!(assigned(Value::Number(1.23456), Some(2)), json!(1.23));
         assert_eq!(assigned(Value::Number(2.5), None), json!(2.5));
         assert_eq!(assigned(Value::Null, Some(2)), json!(null));
+    }
+
+    fn rows(names: &[(&str, &str)]) -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|(first, shared)| ((*first).to_owned(), (*shared).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn composed_text_groups_records_sharing_a_value() {
+        type Case<'a> = (&'a [(&'a str, &'a str)], Option<&'a str>);
+        let cases: [Case<'_>; 9] = [
+            (&[("Ana", "Silva")], Some("Ana Silva")),
+            (
+                &[("Ana", "Silva"), ("João", "Silva")],
+                Some("Ana & João Silva"),
+            ),
+            (
+                &[("Ana", "Silva"), ("João", "Costa")],
+                Some("Ana Silva & João Costa"),
+            ),
+            (
+                &[("Ana", "Silva"), ("João", "Silva"), ("Rita", "Silva")],
+                Some("Ana, João & Rita Silva"),
+            ),
+            // Groups keep the order of their first record.
+            (
+                &[("Ana", "Silva"), ("João", "Costa"), ("Rita", "Silva")],
+                Some("Ana & Rita Silva & João Costa"),
+            ),
+            // A record with one value still reads; one with neither is left out.
+            (
+                &[("Ana", ""), (" ", " "), ("", "Costa")],
+                Some("Ana & Costa"),
+            ),
+            (&[(" Ana ", " Silva ")], Some("Ana Silva")),
+            (&[("", "")], None),
+            (&[], None),
+        ];
+        for (names, expected) in cases {
+            assert_eq!(compose(&rows(names), 255).as_deref(), expected, "{names:?}");
+        }
+    }
+
+    #[test]
+    fn composed_text_drops_the_last_records_to_fit() {
+        let names = rows(&[("Ana", "Silva"), ("João", "Costa")]);
+        assert_eq!(
+            compose(&names, 22).as_deref(),
+            Some("Ana Silva & João Costa")
+        );
+        assert_eq!(compose(&names, 21).as_deref(), Some("Ana Silva"));
+        assert_eq!(compose(&names, 5).as_deref(), Some("Ana S"));
+        assert_eq!(compose(&names, 4).as_deref(), Some("Ana"));
+    }
+
+    #[test]
+    fn composing_reads_names_only() {
+        for path in [
+            "name",
+            "custom:first",
+            "custom:contact.custom:first",
+            "a.b.c",
+        ] {
+            assert!(is_path(path), "{path}");
+        }
+        for path in [
+            "",
+            "Name",
+            "custom:first)",
+            "custom:first, name",
+            "a b",
+            "a..b",
+            "a:b:c",
+            ":a",
+            "a.",
+        ] {
+            assert!(!is_path(path), "{path}");
+        }
+        let spec = ComposeSpec {
+            field: "name",
+            only_while: "custom:follows",
+            related_object: "custom:member",
+            related_lookup: "custom:household",
+            filter: Some("custom:current = true"),
+            order_by: "created_at",
+            first: "custom:first",
+            shared: "custom:last",
+        };
+        assert_eq!(
+            spec.query("abc'd"),
+            "SELECT custom:first, custom:last FROM custom:member \
+             WHERE custom:household = 'abc\\'d' AND (custom:current = true) \
+             ORDER BY created_at LIMIT 10"
+        );
     }
 
     #[test]

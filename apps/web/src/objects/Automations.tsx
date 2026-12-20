@@ -40,6 +40,7 @@ export function automationDoes(automation: Pick<Automation, 'actions'>, object: 
       case 'update_related': return action.previous ? `Updates the record ${fieldLabel(action.lookup)} pointed to before` : `Updates the ${fieldLabel(action.lookup)} record`;
       case 'create_record': return `Creates a ${objects.find(item => item.apiName === action.object)?.label ?? action.object} record`;
       case 'publish_event': return `Publishes the ${action.event} event`;
+      case 'compose_text': return `Composes ${action.lookup ? `the ${fieldLabel(action.lookup)} record's` : 'its'} ${action.field === 'name' && !action.lookup ? object.nameLabel : action.field} from ${objects.find(item => item.apiName === action.related_object)?.label ?? action.related_object} records`;
     }
   }).map((words, index) => automation.actions[index]?.when ? `${words} (when it applies)` : words);
 }
@@ -230,29 +231,34 @@ function ActionEditor({client, object, objects, timing, action, index, count, is
   const t = useT();
   const lookups = object.fields.filter(field => isReference(field.type));
   const event = action.type === 'publish_event';
-  const targetApiName = action.type === 'update_record' || event ? object.apiName
-    : action.type === 'update_related' ? lookups.find(field => field.apiName === action.lookup)?.referenceObject ?? ''
+  const targetApiName = action.type === 'update_record' || event || (action.type === 'compose_text' && !action.lookup) ? object.apiName
+    : action.type === 'update_related' || action.type === 'compose_text' ? lookups.find(field => field.apiName === action.lookup)?.referenceObject ?? ''
       : action.object;
   const target = useTarget(client, targetApiName, object);
   const path = `actions[${index}]`;
-  const setValues = (values: Assignment[]) => onChange({...action, values});
-  const setValue = (position: number, changes: Partial<Assignment>) => setValues(action.values.map((value, at) => at === position ? {...value, ...changes} : value));
   const setType = (type: string) => {
-    if (type === 'update_related') onChange({type: 'update_related', lookup: '', values: [emptyAssignment()]});
+    if (type === 'compose_text') onChange({type: 'compose_text', lookup: timing === 'after_save' ? '' : undefined, field: 'name', only_while: '', related_object: '', related_lookup: '', order_by: 'created_at', first: '', shared: ''});
+    else if (type === 'update_related') onChange({type: 'update_related', lookup: '', values: [emptyAssignment()]});
     else if (type === 'update_record') onChange({type: 'update_record', values: [emptyAssignment()]});
     else if (type === 'publish_event') onChange({type: 'publish_event', event: '', values: [emptyAssignment()]});
     else onChange({type: 'create_record', object: '', values: [{field: 'name', formula: ''}]});
   };
   const legend = timing === 'before_save' ? 'Set fields on the record' : `Action ${index + 1}`;
+  const values = action.type === 'compose_text' ? null : action.values;
+  const setValues = (next: Assignment[]) => { if (action.type !== 'compose_text') onChange({...action, values: next}); };
+  const setValue = (position: number, changes: Partial<Assignment>) => setValues((values ?? []).map((value, at) => at === position ? {...value, ...changes} : value));
   return <fieldset className="object-fieldset">
     <legend>{legend}</legend>
-    {timing !== 'before_save' && <>
-      <Select label="Do this" value={action.type} onChange={event => setType(event.target.value)}>
-        {background(timing) && <option value="update_record">Update this record</option>}
+    <Select label="Do this" value={action.type} onChange={event => setType(event.target.value)}>
+      {(timing === 'before_save' || background(timing)) && <option value="update_record">Update this record</option>}
+      {timing !== 'before_save' && <>
         <option value="create_record">Create a record</option>
         <option value="update_related">Update a related record</option>
         <option value="publish_event">Publish an event</option>
-      </Select>
+      </>}
+      <option value="compose_text">{t('automations.compose')}</option>
+    </Select>
+    {timing !== 'before_save' && <>
       {action.type === 'publish_event' && <TextField label="Event name" description="Lowercase letters, digits and underscores, such as order_placed. Subscribers receive it with the fields below." className="object-formula" value={action.event} error={issueFor(`${path}.event`)} onChange={event => onChange({...action, event: event.target.value})} />}
       <TextField label={`Only when (action ${index + 1})`} description="Optional. A formula that must also be true for this action to run, so one automation can branch." className="object-formula" spellCheck={false} value={action.when ?? ''} error={issueFor(`${path}.when`)} onChange={event => onChange({...action, when: event.target.value || undefined})} />
       {action.type === 'create_record' && <Select label="Object" value={action.object} error={issueFor(`${path}.object`)} onChange={event => onChange({...action, object: event.target.value})}>
@@ -268,8 +274,9 @@ function ActionEditor({client, object, objects, timing, action, index, count, is
         <option value="previous">{t('automations.record_before')}</option>
       </Select>}
     </>}
+    {action.type === 'compose_text' && <ComposeEditor client={client} object={object} objects={objects} timing={timing} action={action} target={target} lookups={lookups} path={path} issueFor={issueFor} onChange={onChange} />}
     {issueFor(`${path}.values`) && <p className="ui-field__error">{issueFor(`${path}.values`)}</p>}
-    {action.values.map((value, position) => {
+    {values?.map((value, position) => {
       const at = `${path}.values[${position}]`;
       return <div className="object-assignment" key={position}>
         {event
@@ -280,14 +287,53 @@ function ActionEditor({client, object, objects, timing, action, index, count, is
             {target?.fields.filter(field => field.type !== 'formula' && field.type !== 'rollup').map(field => <option key={field.apiName} value={field.apiName}>{field.label}</option>)}
           </Select>}
         <TextField label={`Formula for field ${position + 1}`} description="Evaluated on the saved record, such as custom:amount * 0.1 or 'Follow up ' & name." className="object-formula" spellCheck={false} value={value.formula} error={issueFor(`${at}.formula`)} onChange={event => setValue(position, {formula: event.target.value})} />
-        {action.values.length > 1 && <Button type="button" size="small" variant="quiet" aria-label={`Remove field ${position + 1}`} onClick={() => setValues(action.values.filter((_, at) => at !== position))}>Remove</Button>}
+        {values.length > 1 && <Button type="button" size="small" variant="quiet" aria-label={`Remove field ${position + 1}`} onClick={() => setValues(values.filter((_, at) => at !== position))}>Remove</Button>}
       </div>;
     })}
     <div className="object-page__actions">
-      <Button type="button" size="small" variant="secondary" onClick={() => setValues([...action.values, emptyAssignment()])}>Set another field</Button>
+      {values && <Button type="button" size="small" variant="secondary" onClick={() => setValues([...values, emptyAssignment()])}>Set another field</Button>}
       {count > 1 && <Button type="button" size="small" variant="quiet" onClick={onRemove}>Remove action {index + 1}</Button>}
     </div>
   </fieldset>;
+}
+
+/** A `compose_text` action (ADR 0045 E10): the record to set, then the related records its text comes from. */
+function ComposeEditor({client, object, objects, timing, action, target, lookups, path, issueFor, onChange}: {client: Pick<ObjectsClient, 'describe'>; object: ObjectDescription; objects: ObjectSummary[]; timing: AutomationTiming; action: Extract<AutomationAction, {type: 'compose_text'}>; target: ObjectDescription | null; lookups: ObjectDescription['fields']; path: string; issueFor: (path: string) => string | undefined; onChange: (action: AutomationAction) => void}) {
+  const t = useT();
+  const related = useTarget(client, action.related_object, object);
+  const set = (changes: Partial<Extract<AutomationAction, {type: 'compose_text'}>>) => onChange({...action, ...changes});
+  const backLookups = related?.fields.filter(field => isReference(field.type) && field.referenceObject === target?.apiName) ?? [];
+  return <>
+    <Select label={t('automations.compose_record')} value={action.lookup ?? ''} error={issueFor(`${path}.lookup`) ?? issueFor(path)} onChange={event => set({lookup: event.target.value || undefined, previous: undefined, field: 'name', only_while: '', related_lookup: ''})}>
+      {timing === 'after_save' ? <option value="">{t('automations.choose_lookup')}</option> : <option value="">{t('automations.compose_this_record')}</option>}
+      {timing !== 'before_save' && lookups.map(field => <option key={field.apiName} value={field.apiName}>{field.label}</option>)}
+    </Select>
+    {action.lookup !== undefined && (timing === 'after_save' || action.previous) && <Select label={t('automations.which_record')} description={t('automations.which_record_help')} value={action.previous ? 'previous' : 'current'} error={issueFor(`${path}.previous`)} onChange={event => set({previous: event.target.value === 'previous' || undefined})}>
+      <option value="current">{t('automations.record_now')}</option>
+      <option value="previous">{t('automations.record_before')}</option>
+    </Select>}
+    <Select label={t('automations.compose_field')} description={t('automations.compose_field_help')} value={action.field} error={issueFor(`${path}.field`)} disabled={!target} onChange={event => set({field: event.target.value})}>
+      <option value="">{target ? t('automations.choose_field') : t('automations.choose_record_first')}</option>
+      {target && <option value="name">{target.nameLabel}</option>}
+      {target?.fields.filter(field => field.type === 'text').map(field => <option key={field.apiName} value={field.apiName}>{field.label}</option>)}
+    </Select>
+    <Select label={t('automations.compose_only_while')} description={t('automations.compose_only_while_help')} value={action.only_while} error={issueFor(`${path}.only_while`)} disabled={!target} onChange={event => set({only_while: event.target.value})}>
+      <option value="">{target ? t('automations.choose_field') : t('automations.choose_record_first')}</option>
+      {target?.fields.filter(field => field.type === 'boolean').map(field => <option key={field.apiName} value={field.apiName}>{field.label}</option>)}
+    </Select>
+    <Select label={t('automations.compose_related_object')} value={action.related_object} error={issueFor(`${path}.related_object`)} onChange={event => set({related_object: event.target.value, related_lookup: ''})}>
+      <option value="">{t('automations.choose_object')}</option>
+      {objects.map(item => <option key={item.apiName} value={item.apiName}>{item.label}</option>)}
+    </Select>
+    <Select label={t('automations.compose_related_lookup')} value={action.related_lookup} error={issueFor(`${path}.related_lookup`)} disabled={!related || !target} onChange={event => set({related_lookup: event.target.value})}>
+      <option value="">{t('automations.choose_lookup')}</option>
+      {backLookups.map(field => <option key={field.apiName} value={field.apiName}>{field.label}</option>)}
+    </Select>
+    <TextField label={t('automations.compose_filter')} description={t('automations.compose_filter_help')} className="object-formula" spellCheck={false} value={action.filter ?? ''} error={issueFor(`${path}.filter`)} onChange={event => set({filter: event.target.value || undefined})} />
+    <TextField label={t('automations.compose_order_by')} description={t('automations.compose_order_by_help')} className="object-formula" spellCheck={false} value={action.order_by} error={issueFor(`${path}.order_by`)} onChange={event => set({order_by: event.target.value})} />
+    <TextField label={t('automations.compose_first')} description={t('automations.compose_first_help')} className="object-formula" spellCheck={false} value={action.first} error={issueFor(`${path}.first`)} onChange={event => set({first: event.target.value})} />
+    <TextField label={t('automations.compose_shared')} description={t('automations.compose_shared_help')} className="object-formula" spellCheck={false} value={action.shared} error={issueFor(`${path}.shared`)} onChange={event => set({shared: event.target.value})} />
+  </>;
 }
 
 export function AutomationForm({client, object, objects, automation, onCancel, onSaved}: {client: Client; object: ObjectDescription; objects: ObjectSummary[]; automation: Automation | null; onCancel: () => void; onSaved: (message: string) => void}) {
@@ -316,10 +362,11 @@ export function AutomationForm({client, object, objects, automation, onCancel, o
     event.preventDefault();
     setSaving(true);
     setError(null);
-    const cleaned = actions.map(action => {
+    const cleaned = actions.map((action): AutomationAction => {
+      const when = action.when?.trim() || undefined;
+      if (action.type === 'compose_text') return {...action, when, filter: action.filter?.trim() || undefined, order_by: action.order_by.trim(), first: action.first.trim(), shared: action.shared.trim()};
       const values = action.values.filter(value => value.field || value.formula.trim()).map(value => ({field: value.field.trim(), formula: value.formula.trim()}));
-      const when = action.when?.trim();
-      return {...action, values, when: when || undefined};
+      return {...action, values, when};
     });
     try {
       const schedule = timing === 'scheduled' ? {offset_minutes: Math.round(Number(offsetHours) * 60) || 0, from: scheduleFrom || null} : undefined;

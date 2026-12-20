@@ -1474,6 +1474,35 @@ change or remove one with `expected_version`.
   `automations.previous_not_allowed` at `actions[n].previous`: a
   background job runs on the record as it is then and has no previous
   value. Left out, it is `false`.
+- `compose_text` sets a text field from two fields of related records
+  (ADR 0045 E10), such as a household named after its current members:
+
+  ```json
+  {"type": "compose_text", "lookup": "custom:household",
+   "field": "name", "only_while": "custom:follows",
+   "related_object": "custom:member", "related_lookup": "custom:household",
+   "filter": "custom:current = true", "order_by": "created_at",
+   "first": "custom:contact.custom:first", "shared": "custom:contact.custom:last"}
+  ```
+
+  It reads the records of `related_object` whose `related_lookup` points
+  at the record being set and that meet `filter`, in `order_by` order, at
+  most 10. Records sharing the `shared` value are grouped under it in the
+  order the group first appears, and lists read "Ana", "Ana & João",
+  "Ana, João & Rita": "Ana & João Silva", "Ana Silva & João Costa". A
+  record with neither value is left out, and the last records are dropped
+  until the text fits the field. It sets the field only while the
+  checkbox `only_while` is on, and leaves it as it is when no record has a
+  value. The record being set is the one `lookup` points to after saving
+  (with `previous`, as on `update_related`), or, without `lookup`, the
+  record itself before saving or in the background; after saving that is
+  `automations.actions_invalid`. `field` is `name` or a text field;
+  `filter` is one condition of the query language, `order_by` a standard
+  or indexed field, and `first` and `shared` text fields that may follow
+  lookups. It reads the related records as the system, whatever the
+  member who saved may see, so it needs `objects.manage`, and it is
+  checked when saved against the fields its author reads. Problems
+  include `automations.compose_invalid`.
 - Each value is a formula evaluated on the saved record, in the language of
   validation rules, including `ISNEW`, `ISCHANGED` and `PRIORVALUE`. It is
   type-checked against the field it sets. `condition` is an optional
@@ -1482,6 +1511,7 @@ change or remove one with `expected_version`.
   codes `automations.formula_invalid`, `automations.condition_invalid`,
   `automations.field_invalid`, `automations.lookup_invalid`,
   `automations.object_unknown`, `automations.actions_invalid`,
+  `automations.compose_invalid`,
   `automations.value_required` and `automations.limit_reached`, plus
   `409 automations.duplicate_name`.
 - Automations run in system context in the save transaction. When one
