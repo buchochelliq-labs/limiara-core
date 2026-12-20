@@ -626,7 +626,7 @@ async fn ui(
                     drafts,
                     apps,
                     guided_creates,
-                    themes
+                    platform_objects_http::themes_revision_part(&themes)
                 ])
                 .to_string()
             )

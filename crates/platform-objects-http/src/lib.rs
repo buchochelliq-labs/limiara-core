@@ -25,7 +25,7 @@ pub use handlers::{
     guided_create_contributions, remove_app_card, ui_contributions, workspace_default_theme,
     AddAppCard,
 };
-pub use themes::theme_contributions;
+pub use themes::{theme_contributions, themes_revision_part};
 
 /// The verified member a request runs as, which the host inserts as a request
 /// extension once it has authenticated the request and checked membership.

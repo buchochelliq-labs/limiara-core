@@ -2042,6 +2042,7 @@ async fn the_themes_plugin_is_enabled_from_the_features_and_offers_its_themes() 
         refused["errors"][0]["code"], "settings.default_theme_invalid",
         "{refused}"
     );
+    let before = ui["revision"].clone();
     let (status, chosen) = call(
         &controller,
         "PUT",
@@ -2053,6 +2054,9 @@ async fn the_themes_plugin_is_enabled_from_the_features_and_offers_its_themes() 
     assert_eq!(chosen["default_theme"], "platform.themes:tuga");
     let (_, ui) = call(&controller, "GET", &contributions, None).await;
     assert_eq!(ui["themes"]["default"], "platform.themes:tuga", "{ui}");
+    // A new default changes no page: the revision the shell rebuilds its
+    // pages on stays the same (review on #417).
+    assert_eq!(ui["revision"], before, "{ui}");
 
     // With the plugin off its theme is not offered, so the default falls
     // back to the built-in theme; the choice is kept, and comes back.

@@ -43,6 +43,15 @@ pub fn theme_contributions(plugins: &[&Manifest], chosen: Option<&str>) -> Value
     json!({"default": default, "offered": offered})
 }
 
+/// What of a `themes` block goes into a host's contributions revision: the
+/// themes offered, not the default. The shell rebuilds its pages when the
+/// revision changes, so a new default must not change it, or a member's
+/// unsaved form would be lost when an administrator chose one. The shell
+/// takes a new default without a new revision (review on #417).
+pub fn themes_revision_part(themes: &Value) -> Value {
+    themes.get("offered").cloned().unwrap_or(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +96,20 @@ mod tests {
         assert_eq!(
             theme_contributions(&[], None)["offered"],
             serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn a_new_default_leaves_the_revision_part_as_it_was() {
+        let plugin = plugin("platform.themes", &[theme("tuga")]);
+        let original = theme_contributions(&[&plugin], None);
+        let tuga = theme_contributions(&[&plugin], Some("platform.themes:tuga"));
+        assert_ne!(original, tuga);
+        assert_eq!(themes_revision_part(&original), themes_revision_part(&tuga));
+        // What is offered is part of it.
+        assert_ne!(
+            themes_revision_part(&original),
+            themes_revision_part(&theme_contributions(&[], None))
         );
     }
 

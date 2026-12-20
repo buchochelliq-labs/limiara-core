@@ -737,7 +737,7 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
                 permissions,
                 apps,
                 guided_creates,
-                themes,
+                platform_objects_http::themes_revision_part(&themes),
                 host.0.mode.as_str()
             ])
             .to_string()
