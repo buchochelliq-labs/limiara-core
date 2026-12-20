@@ -6,6 +6,13 @@ import {guidedComposite, isCause, MAIN_REFERENCE, type GuidedCreate, type Guided
 import {FieldControl, recordRoute, type DraftValue} from './ObjectPages';
 import {toApiValue, toDraftValue} from './formValues';
 import {countryFromLocale} from './address';
+import {changedFields} from '../drafts/model';
+import {createDraftsFor, useDraftList} from '../drafts/lists';
+import {useDrafts} from '../drafts/runtime';
+import {useFormDraft, type Restored} from '../drafts/useFormDraft';
+import {BlockedDraft, CreateDraftChooser, DraftMessages} from '../drafts/components';
+import type {DraftDocument, DraftKey, StoredDraft} from '../drafts/types';
+import {guidedDraftStep, readGuidedDraft, restoreGuidedSteps} from './guidedDraft';
 
 type Navigate = (route: string) => void;
 type Draft = Record<string, DraftValue>;
@@ -103,7 +110,29 @@ function isEmpty(value: DraftValue | undefined): boolean {
  * confirms the review. Everything is then made in one composite, all or
  * none, as the member. "Use the full form" is always one tap away.
  */
-export function GuidedCreateModal({client, guided, onClose, onFullForm, onNavigate}: {client: ObjectsClient; guided: GuidedCreate; onClose: () => void; onFullForm: () => void; onNavigate: Navigate}) {
+export function GuidedCreateModal({client, guided, onClose, onFullForm, onNavigate, resume}: {client: ObjectsClient; guided: GuidedCreate; onClose: () => void; onFullForm: () => void; onNavigate: Navigate; resume?: StoredDraft}) {
+  // Opening offers this guided create's unsaved drafts first (ADR 0036 §8), above a fresh start.
+  const runtime = useDrafts();
+  const list = useDraftList();
+  const [choice, setChoice] = useState<'pending' | 'new' | StoredDraft>(resume ?? 'pending');
+  const drafts = runtime?.status === 'ready' ? createDraftsFor(list.drafts, guided.object, undefined, undefined, guided.id) : [];
+  const offering = choice === 'pending' && runtime?.status === 'ready' && list.loaded && drafts.length > 0;
+  const chosen = typeof choice === 'object' ? choice : undefined;
+  const offer = offering ? <CreateDraftChooser drafts={drafts} expiryDays={runtime.contribution.expiryDays} onContinue={draft => setChoice(draft)} onStartNew={() => setChoice('new')} /> : null;
+  return <GuidedWizard key={chosen?.meta.id ?? 'new'} client={client} guided={guided} onClose={onClose} onFullForm={onFullForm} onNavigate={onNavigate} resume={chosen} offer={offer} />;
+}
+
+/** A pending value that a later step resolves: the objects a restore waits for. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (reason: unknown) => void = () => undefined;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  // A restore that never asks must not report an unhandled rejection.
+  promise.catch(() => undefined);
+  return {promise, resolve, reject};
+}
+
+function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, offer}: {client: ObjectsClient; guided: GuidedCreate; onClose: () => void; onFullForm: () => void; onNavigate: Navigate; resume?: StoredDraft; offer: ReactNode}) {
   const t = useT();
   const [objects, setObjects] = useState<Record<string, ObjectDescription> | 'loading' | 'failed'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -113,16 +142,20 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
   const [names, setNames] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [countriesChosen, setCountriesChosen] = useState<ReadonlySet<string>>(() => new Set());
-  const chosen = useMemo(() => ({has: (key: string) => countriesChosen.has(key), add: (key: string) => setCountriesChosen(current => current.has(key) ? current : new Set(current).add(key))}), [countriesChosen]);
+  const chosen = useMemo(() => ({has: (key: string) => countriesChosen.has(key), add: (key: string) => { change(); setCountriesChosen(current => current.has(key) ? current : new Set(current).add(key)); }}), [countriesChosen]); // A country chosen is kept in the draft too.
   const [problem, setProblem] = useState<Problem | null>(null);
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState<{main: ObjectRecord; made: Made[]} | null>(null);
-  const [closing, setClosing] = useState(false);
+  const [closing, setClosing] = useState<false | 'discard' | 'draft'>(false);
   const touched = useRef(false);
+  // Where the record's fields started, with defaults: a draft keeps only what differs (ADR 0036 §3).
+  const start = useRef<Draft>({});
+  const loaded = useRef(deferred<Record<string, ObjectDescription>>());
 
   useEffect(() => {
     const controller = new AbortController();
     setObjects('loading');
+    if (attempt > 0) loaded.current = deferred();
     // The main object must describe; one around it that fails is treated as unusable, as the full form would be.
     Promise.allSettled(namedObjects(guided).map(name => client.describe(name, controller.signal))).then(results => {
       if (controller.signal.aborted) return;
@@ -132,10 +165,14 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
       if (mainDescribed) {
         const asked = guided.steps.filter(entry => entry.kind === 'fields').flatMap(entry => entry.fields);
         // Fields start with their defaults, as on the full form.
-        setMain(current => ({...emptyDraft(mainDescribed, asked), ...current}));
+        start.current = emptyDraft(mainDescribed, asked);
+        setMain(current => ({...start.current, ...current}));
+        loaded.current.resolve(described);
+      } else {
+        loaded.current.reject(new ObjectsApiError('unavailable'));
       }
       setObjects(mainDescribed ? described : 'failed');
-    }).catch(() => { if (!controller.signal.aborted) setObjects('failed'); });
+    }).catch(() => { if (!controller.signal.aborted) { loaded.current.reject(new ObjectsApiError('unavailable')); setObjects('failed'); } });
     return () => controller.abort();
   }, [client, guided, attempt]);
 
@@ -146,7 +183,6 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
   const reviewTitle = (target: GuidedStep) => target.kind === 'review' && !target.title ? t('guided.review.title') : target.title;
   const title = done ? guided.label : step ? reviewTitle(step) : guided.label;
 
-  const change = () => { touched.current = true; };
   const setState = (name: string, next: StepState) => { change(); setStates(current => ({...current, [name]: next})); };
   const setMainField = (field: string, value: DraftValue) => { change(); setMain(current => ({...current, [field]: value})); };
 
@@ -154,6 +190,66 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
   const mainFields = (target: GuidedStep) => askedFields(mainObject, target.fields).filter(field => field !== 'name' || target.fields.includes('name'));
   const placeFields = (target: GuidedStep) => target.object && target.addressField ? askedFields(described?.[target.object], [target.addressField]) : [];
   const optionalFields = (target: GuidedStep) => target.object ? askedFields(described?.[target.object], target.fields) : [];
+
+  // The draft (ADR 0046 §1, ADR 0036): one per guided create opened, or the one being continued.
+  const draftKey = useMemo<DraftKey>(() => resume?.document.key ?? {kind: 'create', object: guided.object, draft: crypto.randomUUID(), guided: guided.id}, [resume, guided]);
+  const startedAt = useRef(resume?.document.startedAt ?? Date.now());
+  const [stepsDropped, setStepsDropped] = useState<string[]>([]);
+  const latest = useRef({main, states, names, index, countriesChosen, mainObject});
+  latest.current = {main, states, names, index, countriesChosen, mainObject};
+  const build = (): DraftDocument | null => {
+    const current = latest.current;
+    const object = current.mainObject;
+    if (!object) return null;
+    const types = {name: 'text', ...Object.fromEntries(object.fields.map(field => [field.apiName, field.type]))};
+    const answered: Record<string, ReturnType<typeof guidedDraftStep>> = {};
+    for (const [name, state] of Object.entries(current.states)) if (state.mode !== 'none') answered[name] = guidedDraftStep(state);
+    return {
+      format: 1,
+      key: draftKey,
+      object: guided.object,
+      objectLabel: object.label,
+      fields: changedFields(start.current, current.main, types),
+      guided: {id: guided.id, step: steps[current.index]?.name ?? '', steps: answered, names: current.names, countries: [...current.countriesChosen]},
+      startedAt: startedAt.current,
+      changedAt: Date.now(),
+    };
+  };
+  const apply = async (restored: Restored, draft: StoredDraft) => {
+    // The record's fields were checked by the drafts' own restore; the steps are checked here, once the objects are known.
+    const known = await loaded.current.promise;
+    const object = known[guided.object];
+    const saved = readGuidedDraft(draft.document.guided);
+    const result = saved && saved.id === guided.id ? await restoreGuidedSteps({
+      client,
+      guided,
+      described: known,
+      saved,
+      asked: (target, record) => {
+        const made = target.createOptions.flatMap(option => option.records).find(entry => entry.name === record);
+        if (made) return askedFields(known[made.object], made.fields, made.values);
+        if (!target.object) return [];
+        return target.kind === 'place' ? (target.addressField ? askedFields(known[target.object], [target.addressField]) : []) : askedFields(known[target.object], target.fields);
+      },
+    }) : null;
+    setMain(current => ({...current, ...restored.values}));
+    const lookups = Object.fromEntries(Object.entries(restored.lookupNames).map(([field, name]) => [`${object?.apiName ?? guided.object}:${field}`, name]));
+    setNames({...(result?.names ?? {}), ...lookups});
+    if (result) {
+      setStates(result.states);
+      setCountriesChosen(new Set(result.countries));
+      setIndex(result.index);
+      setStepsDropped([
+        ...(result.dropped.unnamed > 0 ? [t('guided.draft.dropped_some')] : []),
+        ...result.dropped.named.map(label => t('guided.draft.not_restored', {label})),
+      ]);
+    }
+    touched.current = true;
+  };
+  const autosave = useFormDraft({client, draftKey, resume, build, apply});
+  function change() { touched.current = true; autosave.changed(); }
+  // Moving between steps is kept too, so a continued draft opens where the member was.
+  useEffect(() => { if (touched.current) autosave.changed(); }, [index]);
 
   /** Field errors for the step, before moving on; the server checks everything again. */
   const check = (target: GuidedStep): Record<string, string> => {
@@ -212,6 +308,11 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
 
   const create = async () => {
     if (!mainObject || saving) return;
+    // A continued draft can open past a step whose answer was dropped; go back to it first.
+    for (const [position, target] of steps.entries()) {
+      const found = check(target);
+      if (Object.keys(found).length > 0) { setErrors(found); setIndex(position); return; }
+    }
     const asked = [...new Set(steps.filter(entry => entry.kind === 'fields').flatMap(mainFields))];
     const composite = guidedComposite(guided, answers(), apiValues(mainObject, asked, main), (object, field, value) => literalValue(described?.[object]?.fields.find(item => item.apiName === field), value));
     setSaving(true);
@@ -228,6 +329,8 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
           return record ? [{object: operation.object, id: record.id, name: record.name}] : [];
         });
         const picked = Object.values(states).flatMap(state => state.mode === 'pick' ? [{object: state.record.object, id: state.record.id, name: state.record.name}] : []);
+        // Made: the draft goes (ADR 0036 §4).
+        await autosave.clear();
         setDone({main: created, made: [...made, ...picked]});
         return;
       }
@@ -263,29 +366,45 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
   const requestClose = () => {
     if (saving) return;
     if (done || !touched.current) { onClose(); return; }
-    setClosing(true);
+    void (async () => {
+      // With a draft kept, closing asks whether to keep it; without one, whether to lose what was entered (ADR 0036 §8).
+      if (autosave.phase.kind === 'active') {
+        await autosave.flush();
+        if (autosave.saved) { setClosing('draft'); return; }
+      }
+      setClosing('discard');
+    })();
   };
+  const fullForm = () => { void autosave.flush().then(onFullForm); };
 
   const footer = !done && step && <div className="guided__actions">
     {index > 0 && <Button type="button" variant="secondary" onClick={back} disabled={saving}>{t('guided.back')}</Button>}
     {step.kind === 'review'
       ? <Button type="button" loading={saving} onClick={() => void create()}>{t('guided.create')}</Button>
       : <Button type="button" onClick={next}>{t('guided.next')}</Button>}
-    <Button type="button" variant="quiet" onClick={onFullForm} disabled={saving}>{t('guided.full_form')}</Button>
+    <Button type="button" variant="quiet" onClick={fullForm} disabled={saving}>{t('guided.full_form')}</Button>
   </div>;
 
   return <CountriesChosen.Provider value={chosen}><Modal title={title} side onClose={requestClose} busy={saving}>
     <div className="guided" aria-busy={saving || undefined}>
-      {closing && <Alert variant="warning" title={t('guided.discard.title')}>
+      {closing === 'discard' && <Alert variant="warning" title={t('guided.discard.title')}>
         <p>{t('guided.discard.detail')}</p>
         <div className="guided__actions"><Button type="button" size="small" onClick={() => setClosing(false)}>{t('guided.discard.keep')}</Button><Button type="button" size="small" variant="secondary" onClick={onClose}>{t('guided.discard.close')}</Button></div>
       </Alert>}
+      {closing === 'draft' && <Alert variant="info" title={t('guided.draft.title')}>
+        <p>{t('guided.draft.detail')}</p>
+        <div className="guided__actions"><Button type="button" size="small" onClick={onClose}>{t('guided.draft.keep')}</Button><Button type="button" size="small" variant="secondary" onClick={() => void autosave.discard().then(onClose)}>{t('guided.draft.discard')}</Button><Button type="button" size="small" variant="quiet" onClick={() => setClosing(false)}>{t('guided.draft.back')}</Button></div>
+      </Alert>}
+      {!done && offer}
+      {autosave.phase.kind === 'restoring' && <Skeleton label={t('guided.restoring')} lines={3} />}
+      {autosave.phase.kind === 'blocked' && <BlockedDraft onKeep={autosave.keepBlocked} onDiscard={() => void autosave.discard()} />}
+      <DraftMessages message={autosave.message} dropped={[...autosave.dropped, ...stepsDropped]} />
       {objects === 'loading' && <Skeleton label={t('guided.loading')} lines={3} />}
       {objects === 'failed' && <Alert variant="danger" title={t('guided.load_failed')}>
         <div className="guided__actions"><Button type="button" size="small" variant="secondary" onClick={() => setAttempt(value => value + 1)}>{t('guided.retry')}</Button><Button type="button" size="small" variant="quiet" onClick={onFullForm}>{t('guided.full_form')}</Button></div>
       </Alert>}
       {done && <Done done={done} guided={guided} described={described ?? {}} onNavigate={target => { onClose(); onNavigate(target); }} onClose={onClose} />}
-      {!done && described && step && <>
+      {!done && described && step && autosave.phase.kind !== 'restoring' && <>
         <p className="guided__progress">{t('guided.progress', {current: index + 1, total: steps.length, label: guided.label})}</p>
         <div className="guided__bar" aria-hidden="true">{steps.map((entry, position) => <span key={entry.name} className={position <= index ? 'guided__bar-step guided__bar-step--done' : 'guided__bar-step'} />)}</div>
         {problem?.step === step.name && <Alert variant="danger" title={problem.message}>

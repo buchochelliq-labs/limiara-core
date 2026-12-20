@@ -241,7 +241,7 @@ describe('taking over another tab’s draft (review P3)', () => {
     const mine = await twoTabs(editDraft('AP-other'));
     const apply = vi.fn();
     expect(await takeOverDraft(store, mine, createFixtureObjectsClient(), undefined, apply)).toBe('taken');
-    expect(apply).toHaveBeenCalledWith(expect.objectContaining({status: 'ready', values: {'custom:code': 'AP-other'}}));
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({status: 'ready', values: {'custom:code': 'AP-other'}}), expect.objectContaining({meta: expect.objectContaining({id: mine.id})}));
     expect(mine.currentRevision).toBe(2);
   });
 

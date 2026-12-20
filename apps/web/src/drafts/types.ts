@@ -44,7 +44,8 @@ export type DraftParent = {object: string; id: string; field: string};
 export type DraftKey =
   | {kind: 'edit'; object: string; record: string}
   | {kind: 'action'; object: string; record: string; action: string}
-  | {kind: 'create'; object: string; draft: string; parent?: DraftParent; action?: string};
+  /** `guided`: the guided create the draft belongs to (ADR 0046 §1), whose wizard continues it. */
+  | {kind: 'create'; object: string; draft: string; parent?: DraftParent; action?: string; guided?: string};
 
 /** One changed field: where the member started and what they typed. */
 export type DraftField = {
@@ -72,8 +73,32 @@ export type DraftDocument = {
   action?: {name: string; label: string};
   /** Only the fields the member changed, keyed by API name; the record name is `name`. */
   fields: Record<string, DraftField>;
+  /** A guided create's answers besides the record's own fields (ADR 0046 §1). */
+  guided?: GuidedDraft;
   startedAt: number;
   changedAt: number;
+};
+
+/** What one step of a guided create was answered with, as typed. Values are re-checked on restore. */
+export type GuidedDraftStep =
+  /** A record the member picked; it is read again on restore. */
+  | {mode: 'pick'; record: {object: string; id: string; name: string}}
+  /** A create option, with what was typed for each record it makes, by record name and field. */
+  | {mode: 'create'; option: string; records: Record<string, Record<string, DraftInput>>}
+  /** A new place or optional record, by field. */
+  | {mode: 'new'; values: Record<string, DraftInput>};
+
+/** A guided create in progress (ADR 0046 §1): where the member was, and each step's answer. */
+export type GuidedDraft = {
+  /** The guided create's id, `<plugin>:<name>`. */
+  id: string;
+  /** The step the member was on. */
+  step: string;
+  steps: Record<string, GuidedDraftStep>;
+  /** Names the pickers showed for chosen records, by the wizard's field keys. */
+  names: Record<string, string>;
+  /** Address fields whose country the member chose, by the wizard's field keys. */
+  countries: string[];
 };
 
 /** What stays plain beside the payload, so expiry and clearing work without the key. */
@@ -138,6 +163,10 @@ export function serialiseKey(key: DraftKey): string {
   switch (key.kind) {
     case 'edit': return JSON.stringify(['edit', key.object, key.record]);
     case 'action': return JSON.stringify(['action', key.object, key.record, key.action]);
-    case 'create': return JSON.stringify(['create', key.object, key.draft, key.parent?.object ?? null, key.parent?.id ?? null, key.parent?.field ?? null, key.action ?? null]);
+    case 'create': {
+      const parts = ['create', key.object, key.draft, key.parent?.object ?? null, key.parent?.id ?? null, key.parent?.field ?? null, key.action ?? null];
+      // Only a guided draft has the eighth part, so every other key reads as it always has.
+      return JSON.stringify(key.guided ? [...parts, key.guided] : parts);
+    }
   }
 }

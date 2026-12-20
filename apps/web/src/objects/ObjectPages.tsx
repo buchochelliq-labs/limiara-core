@@ -638,14 +638,20 @@ export function NewRecordPage({client, apiName, onNavigate, headingRef, draftId}
   const sequence = useSaveAndNew();
   const object = objectLoad.status === 'ready' ? objectLoad.value : undefined;
   const opened = useOpenedDraft(client, draftId);
+  // A guided create's draft continues in its wizard while the member is served it (ADR 0046 §1); otherwise the full form takes its fields.
+  const guided = useGuidedCreate(apiName);
+  const [fullForm, setFullForm] = useState(false);
+  const openedKey = opened.status === 'ready' ? opened.draft.document.key : undefined;
+  const guidedDraft = !fullForm && guided && openedKey?.kind === 'create' && openedKey.guided === guided.id && opened.status === 'ready' ? opened.draft : undefined;
   useEffect(() => { if (object) document.title = `New ${object.label.toLowerCase()} - Limiara`; }, [object]);
   if (!object || opened.status === 'loading') return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="New record" headingRef={headingRef} /><LoadState load={object ? {status: 'loading'} : objectLoad} noun="object" onRetry={retryObject} /></div>;
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={`New ${object.label.toLowerCase()}`} headingRef={headingRef} />
     {sequence.created && <Created object={object} record={sequence.created} onNavigate={onNavigate} />}
     {opened.status === 'gone' && <Alert variant="info" title="That draft is no longer here. It may have been saved, discarded or expired." />}
+    {guidedDraft && guided && <GuidedCreateModal client={client} guided={guided} resume={guidedDraft} onNavigate={onNavigate} onClose={() => onNavigate(objectRoute(object.apiName))} onFullForm={() => setFullForm(true)} />}
     {object.access.create
-      ? <NewRecordForm key={sequence.form} client={client} object={object} first={sequence.form === 0} resume={sequence.form === 0 && opened.status === 'ready' ? opened.draft : undefined} presets={sequence.form === 0 && opened.status === 'ready' ? opened.presets : undefined} context={sequence.form === 0 && opened.status === 'ready' ? opened.context : {}} onCancel={() => onNavigate(objectRoute(object.apiName))} onSaved={(saved, next) => next === 'new' ? sequence.next(saved) : onNavigate(recordRoute(object.apiName, saved.id))} />
+      ? !guidedDraft && <NewRecordForm key={sequence.form} client={client} object={object} first={sequence.form === 0} resume={sequence.form === 0 && opened.status === 'ready' && !(openedKey?.kind === 'create' && openedKey.guided) ? opened.draft : undefined} presets={sequence.form === 0 && opened.status === 'ready' ? opened.presets : undefined} context={sequence.form === 0 && opened.status === 'ready' ? opened.context : {}} onCancel={() => onNavigate(objectRoute(object.apiName))} onSaved={(saved, next) => next === 'new' ? sequence.next(saved) : onNavigate(recordRoute(object.apiName, saved.id))} />
       : <Alert variant="warning" title="Permission needed">You do not have permission to create {object.pluralLabel.toLowerCase()}.</Alert>}
   </div>;
 }

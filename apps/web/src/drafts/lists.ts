@@ -11,23 +11,29 @@ export function parseKey(text: string): DraftKey | null {
     return null;
   }
   if (!Array.isArray(value)) return null;
-  const [kind, object, second, third, fourth, fifth, sixth] = value as unknown[];
+  const [kind, object, second, third, fourth, fifth, sixth, seventh] = value as unknown[];
   if (typeof object !== 'string' || typeof second !== 'string') return null;
   if (kind === 'edit') return {kind, object, record: second};
   if (kind === 'action' && typeof third === 'string') return {kind, object, record: second, action: third};
   if (kind === 'create') {
     const parent: DraftParent | undefined = typeof third === 'string' && typeof fourth === 'string' && typeof fifth === 'string' ? {object: third, id: fourth, field: fifth} : undefined;
-    return {kind, object, draft: second, parent, action: typeof sixth === 'string' ? sixth : undefined};
+    const key: DraftKey = {kind, object, draft: second, parent, action: typeof sixth === 'string' ? sixth : undefined};
+    if (typeof seventh === 'string') key.guided = seventh;
+    return key;
   }
   return null;
 }
 
-/** The new-record drafts a New form for this object (and parent and action) may continue. */
-export function createDraftsFor(drafts: readonly StoredDraft[], object: string, parent?: DraftParent, action?: string): StoredDraft[] {
+/**
+ * The new-record drafts a New form for this object (and parent and action)
+ * may continue: the full form's, or with `guided` one guided create's.
+ */
+export function createDraftsFor(drafts: readonly StoredDraft[], object: string, parent?: DraftParent, action?: string, guided?: string): StoredDraft[] {
   return drafts.filter(draft => {
     const key = parseKey(draft.meta.key);
     if (!key || key.kind !== 'create' || key.object !== object) return false;
     if ((key.action ?? null) !== (action ?? null)) return false;
+    if ((key.guided ?? null) !== (guided ?? null)) return false;
     if (!parent) return !key.parent;
     return key.parent?.object === parent.object && key.parent.id === parent.id && key.parent.field === parent.field;
   });
