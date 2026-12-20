@@ -22,7 +22,8 @@ use uuid::Uuid;
 
 pub use handlers::{
     add_app_card, app_contributions, dashboard_card, draft_expiry_days,
-    guided_create_contributions, remove_app_card, ui_contributions, AddAppCard,
+    guided_create_contributions, remove_app_card, ui_contributions, workspace_default_theme,
+    AddAppCard,
 };
 pub use themes::theme_contributions;
 

@@ -210,6 +210,27 @@ fn issue(reason: ThemeIssueReason, field: impl Into<String>) -> ThemeIssue {
     }
 }
 
+/// The longest theme id kept.
+pub const MAX_THEME_ID: usize = 300;
+
+/// A theme id: the built-in theme's name, or `<plugin>:<name>`. It says
+/// nothing about whether the theme is offered now: a choice is kept when
+/// its theme goes away.
+pub fn valid_theme_id(id: &str) -> bool {
+    if id == BUILT_IN_THEME {
+        return true;
+    }
+    let Some((plugin, name)) = id.rsplit_once(':') else {
+        return false;
+    };
+    id.len() <= MAX_THEME_ID
+        && !plugin.is_empty()
+        && plugin
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'))
+        && valid_theme_name(name)
+}
+
 /// `[a-z][a-z0-9_]{0,31}`.
 pub fn valid_theme_name(name: &str) -> bool {
     let mut chars = name.chars();

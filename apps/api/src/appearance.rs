@@ -11,8 +11,8 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
-use platform_db::{MemberAppearance, APPEARANCE_MODES, MAX_THEME_ID};
-use plugin_contract::themes::{valid_theme_name, BUILT_IN_THEME};
+use platform_db::{MemberAppearance, APPEARANCE_MODES};
+use plugin_contract::themes::valid_theme_id;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -25,24 +25,6 @@ pub(crate) struct AppearanceChange {
     /// A theme id, or `null` for the workspace's default.
     theme: Option<String>,
     mode: String,
-}
-
-/// A theme id is the built-in theme's name or `<plugin>:<name>`. It need
-/// not be offered now: a choice is kept when its theme goes away, and the
-/// shell shows the workspace's default until it comes back.
-fn valid_theme_id(id: &str) -> bool {
-    if id == BUILT_IN_THEME {
-        return true;
-    }
-    let Some((plugin, name)) = id.rsplit_once(':') else {
-        return false;
-    };
-    id.len() <= MAX_THEME_ID
-        && !plugin.is_empty()
-        && plugin
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'))
-        && valid_theme_name(name)
 }
 
 fn body(appearance: Option<MemberAppearance>) -> Value {

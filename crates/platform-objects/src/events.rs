@@ -491,10 +491,12 @@ impl Change<'_> {
                 WORKSPACE_SETTINGS_UPDATED_V1,
                 "objects.workspace_settings.updated",
                 "workspace_settings".to_owned(),
-                // Configuration, not personal data: old and new zone.
+                // Configuration, not personal data: old and new values.
                 json!({
                     "time_zone": settings.time_zone,
                     "previous_time_zone": previous.time_zone,
+                    "default_theme": settings.default_theme,
+                    "previous_default_theme": previous.default_theme,
                     "version": settings.version,
                 }),
             ),

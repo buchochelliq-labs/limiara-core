@@ -363,4 +363,7 @@
 .appearance__name { font-weight: 600; }
 .appearance__note, .appearance__note-line { color: var(--text-muted); font-size: var(--text-sm); }
 .appearance__note-line, .appearance__saved { margin: 0; }
+.appearance-default { display: grid; gap: var(--space-3); max-width: 40rem; margin-top: var(--space-8); padding-top: var(--space-6); border-top: 1px solid var(--border-subtle); }
+.appearance-default h2, .appearance-default p { margin: 0; }
+.appearance-default form { display: grid; gap: var(--space-3); }
 .appearance__saved { color: var(--text-muted); font-size: var(--text-sm); min-height: 1.5em; }

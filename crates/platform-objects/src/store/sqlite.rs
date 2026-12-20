@@ -1160,6 +1160,16 @@ CREATE TABLE workspace_settings (
 );
 "#,
     },
+    // The workspace's default theme (ADR 0047 §8): a theme id, or NULL for
+    // the built-in theme.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0054_workspace_default_theme",
+        sql: r#"
+ALTER TABLE workspace_settings ADD COLUMN default_theme TEXT
+  CHECK (default_theme IS NULL OR length(default_theme) BETWEEN 1 AND 300);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -3354,8 +3364,8 @@ impl ObjectTx for SqliteObjectTx {
         &mut self,
     ) -> Result<Option<crate::WorkspaceSettings>, ObjectError> {
         let row = sqlx::query(
-            "SELECT time_zone, version, updated_at, updated_by FROM workspace_settings \
-             WHERE tenant_id = ?1",
+            "SELECT time_zone, default_theme, version, updated_at, updated_by \
+             FROM workspace_settings WHERE tenant_id = ?1",
         )
         .bind(&self.tenant)
         .fetch_optional(&mut *self.tx)
@@ -3363,6 +3373,7 @@ impl ObjectTx for SqliteObjectTx {
         row.map(|row| {
             Ok(crate::WorkspaceSettings {
                 time_zone: row.try_get("time_zone")?,
+                default_theme: row.try_get("default_theme")?,
                 version: row.try_get("version")?,
                 updated_at: Some(time(&row, "updated_at")?),
                 updated_by: optional_uuid(&row, "updated_by")?,
@@ -3379,11 +3390,13 @@ impl ObjectTx for SqliteObjectTx {
         let updated_at = settings.updated_at.ok_or(ObjectError::Invariant)?;
         let result = if expected_version == 0 {
             sqlx::query(
-                "INSERT INTO workspace_settings (tenant_id, time_zone, version, updated_at, updated_by) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (tenant_id) DO NOTHING",
+                "INSERT INTO workspace_settings \
+                 (tenant_id, time_zone, default_theme, version, updated_at, updated_by) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (tenant_id) DO NOTHING",
             )
             .bind(&self.tenant)
             .bind(settings.time_zone.as_deref())
+            .bind(settings.default_theme.as_deref())
             .bind(settings.version)
             .bind(timestamp(updated_at))
             .bind(text(settings.updated_by))
@@ -3391,10 +3404,12 @@ impl ObjectTx for SqliteObjectTx {
             .await?
         } else {
             sqlx::query(
-                "UPDATE workspace_settings SET time_zone = ?1, version = ?2, updated_at = ?3, \
-                 updated_by = ?4 WHERE tenant_id = ?5 AND version = ?6",
+                "UPDATE workspace_settings SET time_zone = ?1, default_theme = ?2, \
+                 version = ?3, updated_at = ?4, updated_by = ?5 \
+                 WHERE tenant_id = ?6 AND version = ?7",
             )
             .bind(settings.time_zone.as_deref())
+            .bind(settings.default_theme.as_deref())
             .bind(settings.version)
             .bind(timestamp(updated_at))
             .bind(text(settings.updated_by))

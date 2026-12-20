@@ -213,6 +213,8 @@ const noCards: readonly AppCardContribution[] = [];
 
 /** Asks the shell to read the workspace's navigation, and so its apps' cards, again. */
 const readCardsAgain = () => window.dispatchEvent(new Event(FEATURES_CHANGED_EVENT));
+/** The workspace's default theme changed: the contributions carry it, so read them again. */
+const readThemesAgain = readCardsAgain;
 
 /** The workspace home: an app's Today, or the features the workspace has enabled, each opening its own destination. */
 function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShellProps, 'model' | 'onNavigate'> & {app?: ShellApp; headingRef: React.RefObject<HTMLHeadingElement | null>; today: TodaySources}) {
@@ -415,7 +417,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
 
   if (route === '/settings') return <SettingsHome onNavigate={onNavigate} headingRef={headingRef} canManageObjects={callerPermissions.has('objects.manage')} canReadDeviceEnergy={callerPermissions.has(energyReadPermission)} />;
   if (route === languageSettingsRoute) return <LanguageSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
-  if (route === appearanceSettingsRoute) return <AppearanceSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
+  if (route === appearanceSettingsRoute) return <AppearanceSettingsPage onNavigate={onNavigate} headingRef={headingRef} workspaceDefault={callerPermissions.has('workspace.settings.manage') ? {workspaceId: model.activeWorkspaceId, onChanged: readThemesAgain} : undefined} />;
   if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === draftSettingsRoute) return <DraftSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;
   if (route === timeZoneSettingsRoute) return <TimeZoneSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;
