@@ -1747,10 +1747,17 @@ impl ObjectService {
         access: Option<&ObjectAccess>,
         object: &ObjectDefinition,
         record_id: Uuid,
+        saved: Option<&str>,
         values: &BTreeMap<String, Value>,
         previous: &BTreeMap<String, Value>,
         trusted: &BTreeSet<String>,
     ) -> Result<BTreeMap<Uuid, Uuid>, ObjectError> {
+        // What `$record.id` stands for in lookup filters (ADR 0045 E1): a
+        // record not yet saved has none.
+        let record_param = match saved {
+            Some(public_id) => crate::query::plan::RecordParam::Saved(public_id.to_owned()),
+            None => crate::query::plan::RecordParam::Unsaved,
+        };
         let mut resolved = BTreeMap::new();
         let mut issues = Vec::new();
         let mut objects = BTreeMap::new();
@@ -1822,8 +1829,15 @@ impl ObjectService {
                 (Some(target), Some(access), Some(filter))
                     if visible && !trusted.contains(&field.api_name) =>
                 {
-                    self.meets_lookup_filter(tx, access, field, filter, &target.public_id)
-                        .await?
+                    self.meets_lookup_filter(
+                        tx,
+                        access,
+                        field,
+                        filter,
+                        &target.public_id,
+                        &record_param,
+                    )
+                    .await?
                 }
                 _ => true,
             };
@@ -2168,6 +2182,7 @@ impl ObjectService {
                 access,
                 object,
                 record.id,
+                None,
                 &record.values,
                 &BTreeMap::new(),
                 &trusted,
@@ -2491,6 +2506,7 @@ impl ObjectService {
                 access,
                 object,
                 record.id,
+                Some(&current.public_id),
                 &record.values,
                 &current.values,
                 &trusted,
@@ -3723,6 +3739,7 @@ impl ObjectService {
                     None,
                     &object,
                     record.id,
+                    Some(&before.public_id),
                     &record.values,
                     &before.values,
                     &trusted,

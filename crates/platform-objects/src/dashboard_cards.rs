@@ -321,7 +321,7 @@ impl ObjectService {
             ..QueryRequest::default()
         };
         match self
-            .prepare_query(tx, &context.access, &request, &query)
+            .prepare_query(tx, &context.access, &request, &query, None)
             .await
         {
             Ok(_) => Ok(true),
@@ -438,7 +438,7 @@ impl ObjectService {
             ..QueryRequest::default()
         };
         let prepared = match self
-            .prepare_query(tx, &context.access, &request, &query)
+            .prepare_query(tx, &context.access, &request, &query, None)
             .await
         {
             Ok(prepared) => prepared,
@@ -488,7 +488,7 @@ impl ObjectService {
             ..QueryRequest::default()
         };
         match self
-            .prepare_query(tx, &context.access, &request, &query)
+            .prepare_query(tx, &context.access, &request, &query, None)
             .await
         {
             Ok(prepared) => Ok(Some(Comparison {

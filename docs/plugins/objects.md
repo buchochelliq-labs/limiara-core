@@ -359,7 +359,7 @@ What the engine does with them:
   checked against the workspace's objects as an administrator's report is:
   it must run, and its chart's columns must exist.
 - **Skipped, not fatal.** A report whose query reads another plugin's
-  objects, directly or through a lookup, or that the engine refuses, is skipped and audited as
+  objects, directly, through a lookup or in a subquery, or that the engine refuses, is skipped and audited as
   `reports.plugin_report.skipped` with the reason. Enabling the plugin
   goes ahead.
 - **The workspace's to change.** Members who may edit it can change or

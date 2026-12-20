@@ -450,31 +450,81 @@ async fn compose_resolves(
         return Ok(false);
     };
     for path in crate::query::every_path(&query) {
-        let mut object = related.clone();
-        let mut segments = path.segments.iter().peekable();
-        while let Some(segment) = segments.next() {
-            let last = segments.peek().is_none();
-            if last && crate::query::plan::Standard::parse(segment).is_some() {
-                break;
-            }
-            let Some(field) = object.field(segment).filter(|field| field.is_active()) else {
-                return Ok(false);
-            };
-            if last || field.field_type == FieldType::Address {
-                break;
-            }
-            let next = match field.reference_object_id {
-                Some(id) if field.field_type.is_reference() => tx
-                    .object_by_id(id)
-                    .await?
-                    .filter(ObjectDefinition::is_active),
-                _ => None,
-            };
-            let Some(next) = next else {
-                return Ok(false);
-            };
-            object = next;
+        if !path_resolves(tx, &related, path).await? {
+            return Ok(false);
         }
+    }
+    // A subquery in the filter (ADR 0045 E1) names fields of its own object.
+    for subquery in crate::query::subqueries(&query) {
+        let [from] = subquery.from.segments.as_slice() else {
+            return Ok(false);
+        };
+        let Some(object) = tx
+            .object_by_api_name(from)
+            .await?
+            .filter(ObjectDefinition::is_active)
+        else {
+            return Ok(false);
+        };
+        let mut paths = vec![&subquery.select];
+        if let Some(filter) = &subquery.filter {
+            condition_paths(filter, &mut paths);
+        }
+        for path in paths {
+            if !path_resolves(tx, &object, path).await? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The paths a filter's conditions name, without those inside subqueries.
+fn condition_paths<'q>(
+    expr: &'q crate::query::parse::Expr,
+    out: &mut Vec<&'q crate::query::parse::Path>,
+) {
+    use crate::query::parse::Expr;
+    match expr {
+        Expr::And(terms) | Expr::Or(terms) => {
+            terms.iter().for_each(|term| condition_paths(term, out));
+        }
+        Expr::Not(inner) => condition_paths(inner, out),
+        Expr::Condition(condition) => out.push(&condition.path),
+    }
+}
+
+/// Whether a path from `base` still names an active field, through active
+/// lookups to active objects.
+async fn path_resolves(
+    tx: &mut dyn ObjectTx,
+    base: &ObjectDefinition,
+    path: &crate::query::parse::Path,
+) -> Result<bool, ObjectError> {
+    let mut object = base.clone();
+    let mut segments = path.segments.iter().peekable();
+    while let Some(segment) = segments.next() {
+        let last = segments.peek().is_none();
+        if last && crate::query::plan::Standard::parse(segment).is_some() {
+            break;
+        }
+        let Some(field) = object.field(segment).filter(|field| field.is_active()) else {
+            return Ok(false);
+        };
+        if last || field.field_type == FieldType::Address {
+            break;
+        }
+        let next = match field.reference_object_id {
+            Some(id) if field.field_type.is_reference() => tx
+                .object_by_id(id)
+                .await?
+                .filter(ObjectDefinition::is_active),
+            _ => None,
+        };
+        let Some(next) = next else {
+            return Ok(false);
+        };
+        object = next;
     }
     Ok(true)
 }
@@ -1974,7 +2024,10 @@ impl ObjectService {
                 include_archived: false,
             };
             let prepared = match crate::query::parse::parse(&request.q) {
-                Ok(query) => self.prepare_query(tx, &access, &request, &query).await,
+                Ok(query) => {
+                    self.prepare_query(tx, &access, &request, &query, None)
+                        .await
+                }
                 Err(problem) => Err(ObjectError::invalid("q", "query.syntax", problem.message)),
             };
             match prepared {

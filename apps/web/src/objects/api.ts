@@ -450,7 +450,8 @@ export type ObjectsClient = {
   /** A record's Activity timeline (ADR 0033 §4); `cursor` asks for the next page of past records. */
   timeline(apiName: string, id: string, cursor?: string, signal?: AbortSignal): Promise<Timeline>;
   /** The records a lookup may point at, within its filter; a related-to field names the `target` object to list. */
-  lookupCandidates(apiName: string, field: string, search: string, signal?: AbortSignal, target?: string): Promise<{records: RecordLink[]; nextCursor: string | null}>;
+  /** `record` is the record being edited, which a filter's `$record.id` names (ADR 0045 E1); left out for a new record. */
+  lookupCandidates(apiName: string, field: string, search: string, signal?: AbortSignal, target?: string, record?: string): Promise<{records: RecordLink[]; nextCursor: string | null}>;
   share(apiName: string, id: string, kind: 'user' | 'role', granteeId: string, access: 'read' | 'edit'): Promise<void>;
   unshare(apiName: string, id: string, kind: 'user' | 'role', granteeId: string): Promise<void>;
   changeOwner(apiName: string, id: string, ownerId: string, version: number): Promise<ObjectRecord>;
@@ -728,9 +729,10 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
       const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
       return timelineFromApi(await request<Parameters<typeof timelineFromApi>[0]>(`${object(apiName)}/records/${encodeURIComponent(id)}/timeline${query}`, {signal}));
     },
-    async lookupCandidates(apiName, field, search, signal, target) {
+    async lookupCandidates(apiName, field, search, signal, target, record) {
       const params = new URLSearchParams();
       if (target) params.set('object', target);
+      if (record) params.set('record', record);
       if (search.trim()) params.set('search', search.trim());
       const query = params.toString() ? `?${params.toString()}` : '';
       const body = await request<{data: unknown[]; next_cursor: string | null}>(`${object(apiName)}/fields/${encodeURIComponent(field)}/candidates${query}`, {signal});

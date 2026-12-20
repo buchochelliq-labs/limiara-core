@@ -45,6 +45,7 @@ pub mod query;
 pub mod quick_action_replicas;
 pub mod quick_actions;
 pub mod read_only;
+pub mod record_filters;
 pub mod recycle_bin;
 pub mod related;
 pub mod related_actions;

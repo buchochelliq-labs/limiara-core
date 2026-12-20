@@ -548,6 +548,26 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("marta joins");
     assert_eq!(name(&admin, &silva).await, "Ana Sousa & João & Marta Silva");
 
+    // A filter's subquery reads fields too (ADR 0045 E1).
+    let mut vip = field("vip", FieldType::Boolean);
+    vip.indexed = true;
+    admin
+        .create_field("custom:contact", vip, context())
+        .await
+        .expect("vip");
+    admin
+        .create_automation(
+            "custom:member",
+            automation(json!({
+                "name": "household_name_vip", "trigger": "create_or_update",
+                "timing": "after_save",
+                "actions": [compose(json!({
+                    "filter": "custom:contact IN (SELECT id FROM custom:contact WHERE custom:vip = true)"}))]})),
+            context(),
+        )
+        .await
+        .expect("subquery automation");
+
     // Fields an active action reads cannot be deleted: the related
     // records' lookups, filter and text, wherever a path reaches them.
     for (api_name, field_name) in [
@@ -557,6 +577,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         ("custom:member", "custom:household"),
         ("custom:member", "custom:current"),
         ("custom:household", "custom:follows"),
+        ("custom:contact", "custom:vip"),
     ] {
         let definition = admin
             .describe(api_name)

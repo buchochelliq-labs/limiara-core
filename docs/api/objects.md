@@ -592,7 +592,24 @@ no longer runs, for example after a field it names was deleted, refuses new
 values with `records.lookup_filter_invalid` until it is fixed. A filter may
 use `$me`: it is the member making the change when a value is checked, and
 the member picking when candidates are listed, so `owner = $me` limits each
-member to their own targets. Candidates are
+member to their own targets. A filter may also name the record being
+edited as `$record.id` and look through a relationship object with
+`IN (SELECT …)` (see Query, ADR 0045 E1):
+
+```text
+id IN (SELECT custom:contact FROM custom:property_contact
+       WHERE custom:property = $record.id AND custom:current = true)
+```
+
+limits a property's primary contact to its current contacts. On a record
+not yet saved `$record.id` matches nothing, so such a value is set once
+the record exists. The subquery reads as the member, so it finds only the
+relationships they may see; a member who cannot read the relationship
+object at all cannot set the field (`records.lookup_filter_invalid`). The
+picker names the record being edited with
+`record` (`…/candidates?record={id}`), which must be a record of the
+object that the caller sees (`404` otherwise); without it, the record is
+new. Candidates are
 the target records the caller sees that meet the filter, by name, 50 to a
 page. `search` matches text the name contains, at most 80 characters. A
 related-to field's candidates are those of the object named by `object`;
@@ -852,14 +869,27 @@ LIMIT 500
   `THIS_YEAR`, `LAST_N_DAYS:n` and `NEXT_N_DAYS:n`, in UTC. A date means
   the whole day or period.
 - `$me` is the member running the query, as a user ID, wherever a user ID
-  compares: `owner = $me`, `created_by IN ($me, '…')`. It is the only
-  parameter, and the engine supplies it from the signed-in member, never
+  compares: `owner = $me`, `created_by IN ($me, '…')`. The engine
+  supplies it from the signed-in member, never
   from the request: a saved report or a dashboard card with `$me` shows
   each member their own records, whoever wrote or installed it. A caller
   that is no member (the platform, a plugin installer) owns nothing, so
   `owner = $me` matches no record for it. In a lookup filter it is the
   member writing or picking (see Related lists and lookup filters). Elsewhere `$me` is
   `query.value_invalid`; any other `$name` is `query.syntax`.
+- `$record.id` is the record being edited, in a lookup filter only
+  (ADR 0045 E1); anywhere else it is `query.value_invalid`. It compares
+  with `id` or a lookup.
+- `id IN (SELECT field FROM object WHERE …)`, or `NOT IN`, keeps the
+  records named by one field of another object's records (ADR 0045 E1).
+  The field before `IN` is `id` or a lookup, and the subquery selects
+  `id` or a lookup that names records of the same object. The subquery
+  reads its object as the caller: only records they see count, deleted
+  and archived ones never do, and it names only fields of its own object
+  that they read, without following lookups. A subquery holds no
+  subquery, and a query holds at most two. Problems are
+  `query.subquery_invalid` for what it selects, `query.object_unknown` for
+  an object the caller cannot read, and `query.too_complex`.
 - `WHERE`, `ORDER BY` and `GROUP BY` take standard fields, lookups and
   indexed fields only (`query.field_not_indexed` otherwise); any field can
   be selected.
@@ -880,7 +910,7 @@ default 200); a cursor only works with the same query. Problems are
 `400 validation.failed` with `field: "q"`, a stable code
 (`query.syntax`, `query.object_unknown`, `query.field_unknown`,
 `query.field_not_indexed`, `query.formula_not_filterable`,
-`query.relationship_unknown`,
+`query.relationship_unknown`, `query.subquery_invalid`,
 `query.operator_invalid`, `query.value_invalid`, `query.too_complex`,
 `query.too_many_groups`, `query.cursor_invalid`) and a detail naming the
 position; a query that runs past its time limit returns
