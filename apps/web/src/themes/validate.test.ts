@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
-import original from '../../../../crates/plugin-contract/fixtures/themes/original.json';
-import shared from '../../../../crates/plugin-contract/fixtures/themes/cases.json';
+import original from '../../../../fixtures/themes/original.json';
+import shared from '../../../../fixtures/themes/cases.json';
 import {validateTheme} from './validate';
 
 // The same cases the Rust validator runs (plugin-contract's themes module),

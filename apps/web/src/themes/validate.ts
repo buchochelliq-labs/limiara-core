@@ -4,7 +4,7 @@
  * The shell reads themes from the contributions and refuses any that fail,
  * with the same reason the registry gives: the Rust validator in
  * `crates/plugin-contract/src/themes.rs` runs the same rules, in the same
- * order, against the same cases (`crates/plugin-contract/fixtures/themes`).
+ * order, against the same cases (`fixtures/themes`).
  * Its first failure is reported: the theme's own fields, then each mode's
  * roles (unknown, missing, invalid colour), light then dark, then
  * contrast, light then dark.

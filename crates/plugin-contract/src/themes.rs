@@ -10,7 +10,7 @@
 //!
 //! The web shell runs the same checks (`apps/web/src/themes/validate.ts`)
 //! on what it reads from the contributions, against the same cases
-//! (`fixtures/themes/cases.json`), so the two cannot drift. Both report
+//! (`fixtures/themes/cases.json`, at the repository root), so the two cannot drift. Both report
 //! the first failure, in the same order: the theme's own fields, then
 //! each mode's roles (unknown, missing, invalid colour), light then
 //! dark, then contrast, light then dark.
@@ -376,8 +376,8 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    const ORIGINAL: &str = include_str!("../fixtures/themes/original.json");
-    const CASES: &str = include_str!("../fixtures/themes/cases.json");
+    const ORIGINAL: &str = include_str!("../../../fixtures/themes/original.json");
+    const CASES: &str = include_str!("../../../fixtures/themes/cases.json");
 
     /// Original with one case's changes: `set` replaces or adds a value at
     /// a dotted path, `remove` deletes one.

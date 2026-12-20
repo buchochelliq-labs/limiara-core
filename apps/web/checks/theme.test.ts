@@ -118,9 +118,9 @@ describe('what the audit found (2026-12-20)', () => {
 });
 
 // Original is written twice: as the tokens the shell reads, and as the
-// definition the validators check (crates/plugin-contract/fixtures/themes).
+// definition the validators check (fixtures/themes).
 describe('Original in tokens.css and as a definition', () => {
-  const definition = JSON.parse(readFileSync(join(root, '../../crates/plugin-contract/fixtures/themes/original.json'), 'utf8')) as {light: Record<string, string>; dark: Record<string, string>};
+  const definition = JSON.parse(readFileSync(join(root, '../../fixtures/themes/original.json'), 'utf8')) as {light: Record<string, string>; dark: Record<string, string>};
 
   it('has the same colours in both', () => {
     for (const [mode, values] of Object.entries(modes)) {
