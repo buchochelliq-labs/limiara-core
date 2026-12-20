@@ -789,7 +789,8 @@ engine and host are built, and cannot change afterwards:
    formula fields and validation rules, through the Object manager the
    web shell already has.
 3. **Records:** create, edit, delete and undelete, list views, record
-   pages, history and search.
+   pages, history and search. Composite requests too, which a guided
+   create (ADR 0046) sends to make its records together, all or none.
 
 Everything else answers `local.unavailable` and is hidden, with a "not
 available in a local workspace" state where a page would otherwise be
