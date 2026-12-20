@@ -328,8 +328,13 @@ uses, with a shared table of test cases so the two cannot drift.
   plugins and on a device before the first sync.
 - **The others ship in a first-party plugin** that declares them with
   `[[themes]]`, like any other plugin would. It is the first test of the
-  manifest contract. Tuga, Mãe and Avó go first. Whether Hi-vis, Azulejo
-  and Night shift ship too is an open question.
+  manifest contract. Tuga, Mãe and Avó went first. Hi-vis, Azulejo and
+  Night shift ship in it too (decided 2026-12-20).
+  - They keep the comparison page's colours, type, corners, density and
+    motion, with danger colours added.
+  - Hi-vis's button orange is a shade deeper by day (`#e85500` for
+    `#ff6a13`), the nearest that passes 3:1 against its canvas. The
+    brighter orange stays on its hero card.
 
 ### 11. Slices
 
@@ -403,6 +408,4 @@ Names this ADR invents, to agree before they are built:
 
 And to decide:
 
-- whether Hi-vis, Azulejo and Night shift ship alongside Tuga, Mãe and
-  Avó;
 - whether a theme may later set object colours (`--object-*`).

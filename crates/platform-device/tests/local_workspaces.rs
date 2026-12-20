@@ -1997,7 +1997,10 @@ async fn the_themes_plugin_is_enabled_from_the_features_and_offers_its_themes() 
         [
             "platform.themes:tuga",
             "platform.themes:mae",
-            "platform.themes:avo"
+            "platform.themes:avo",
+            "platform.themes:hi_vis",
+            "platform.themes:azulejo",
+            "platform.themes:night_shift"
         ],
         "{ui}"
     );
@@ -2012,7 +2015,7 @@ async fn the_themes_plugin_is_enabled_from_the_features_and_offers_its_themes() 
         Some(true)
     );
     let (_, ui) = call(&controller, "GET", &contributions, None).await;
-    assert_eq!(offered(&ui).len(), 3, "{ui}");
+    assert_eq!(offered(&ui).len(), 6, "{ui}");
 
     // The owner chooses the workspace's default (ADR 0047 §8): they hold
     // the permission, and the contributions name the theme as the default.
