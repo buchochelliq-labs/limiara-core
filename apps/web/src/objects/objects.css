@@ -253,6 +253,8 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 
 /* Guided create (ADR 0046): one step at a time, in a side panel or full screen on a phone. */
 .guided { display: grid; gap: var(--space-4); }
+/* On a phone, keep the steps clear of a handle on the screen's right edge. */
+@media (max-width: 40rem) { .guided { padding-right: var(--space-4); } }
 .guided__progress { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
 .guided__bar { display: flex; gap: var(--space-1); }
 .guided__bar-step { flex: 1; height: 4px; border-radius: 2px; background: var(--border-subtle); }
