@@ -7,6 +7,7 @@
 //! request extension after its own authentication.
 
 mod handlers;
+mod themes;
 
 use async_trait::async_trait;
 use axum::extract::DefaultBodyLimit;
@@ -23,6 +24,7 @@ pub use handlers::{
     add_app_card, app_contributions, dashboard_card, draft_expiry_days,
     guided_create_contributions, remove_app_card, ui_contributions, AddAppCard,
 };
+pub use themes::theme_contributions;
 
 /// The verified member a request runs as, which the host inserts as a request
 /// extension once it has authenticated the request and checked membership.

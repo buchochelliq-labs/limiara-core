@@ -28,6 +28,10 @@ validator built in slice 3 gives (`invalid_name`, `invalid_text`, and
 `malformed` in the shell) and the danger button's pair, `canvas` on
 `danger`.
 
+Amended with the delivery slice (2026-12-20): §7 says how the shell
+applies a theme, as one stylesheet it writes from typed values, rather
+than through the CSS object model.
+
 ## Context
 
 The web shell has one light palette in `apps/web/src/styles/tokens.css`.
@@ -241,10 +245,12 @@ uses, with a shared table of test cases so the two cannot drift.
 ### 7. How tokens reach each surface
 
 - **Web.** The shell turns the validated theme into CSS custom
-  properties, from typed values only, never by copying a string, and sets
-  them on the root element through the CSS object model. The light and
-  dark sets follow `prefers-color-scheme` unless the member chose one
-  (§8). Component CSS reads only roles and host tokens; the hard-coded
+  properties, from typed values only, never by copying a string, and
+  writes them as one stylesheet for the shell's own document (the
+  external host keeps its own schemes). The light and dark sets follow
+  `prefers-color-scheme` unless the member chose one (§8), and motion
+  sits under `prefers-reduced-motion: no-preference`. Original following
+  the device needs no stylesheet: `tokens.css` holds it. Component CSS reads only roles and host tokens; the hard-coded
   colours the audit found move onto roles first (§11, slice 2).
 - **Device shell.** The Tauri shell serves the same web build from its own
   origin, so it needs nothing more. Its content security policy is

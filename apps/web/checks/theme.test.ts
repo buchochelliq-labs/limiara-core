@@ -134,3 +134,11 @@ describe('Original in tokens.css and as a definition', () => {
     expect(validateTheme(definition)).toBeNull();
   });
 });
+
+describe('Original in the shell', () => {
+  it('is the same definition as fixtures/themes/original.json', async () => {
+    const {ORIGINAL} = await import('../src/themes/original');
+    const definition = JSON.parse(readFileSync(join(root, '../../fixtures/themes/original.json'), 'utf8')) as unknown;
+    expect(ORIGINAL).toEqual(definition);
+  });
+});

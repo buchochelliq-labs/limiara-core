@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
+/// The theme the host builds in (ADR 0047 §10): Original, the default
+/// wherever no other is chosen. Plugin themes are `<plugin>:<name>`.
+pub const BUILT_IN_THEME: &str = "original";
+
 /// Characters in a theme's name: `[a-z][a-z0-9_]{0,31}`.
 pub const MAX_THEME_NAME: usize = 32;
 /// Characters in a theme's label, which is never translated.

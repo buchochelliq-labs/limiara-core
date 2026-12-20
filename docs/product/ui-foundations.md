@@ -17,6 +17,8 @@ No stylesheet in the shell writes a colour of its own or reads a palette value; 
 
 Original takes its colours from the Limiara mark: the forest-green tile for actions and the rail, the warm glow of the bulb for the night's primary, and the violet of the elephant filament for links. Under `prefers-contrast: more`, lines and secondary text take the text colour.
 
+Members choose a theme and Use device setting, Light or Dark in **Settings → Appearance**; the choice is kept on the device, per workspace. A plugin's theme reaches the shell through the UI contributions, is checked by `apps/web/src/themes/validate.ts`, and is written as one stylesheet from typed values (`apps/web/src/themes/apply.ts`).
+
 ## Typography
 
 Display headings and product text use Plus Jakarta Sans, bundled with the app (`@fontsource-variable/plus-jakarta-sans`) and served from its own origin; only the Latin subsets a page needs are downloaded. Headings use the theme's display weight and tracking (`--font-display-weight`, `--font-display-tracking`). No screen should introduce another type family.

@@ -1,3 +1,4 @@
+import type {ThemesContribution} from '../themes/contributions';
 import type {DraftsContribution} from '../drafts/types';
 import type {GuidedCreate} from '../objects/guided';
 
@@ -97,6 +98,8 @@ export type ShellViewModel = {
   apps?: AppContribution[];
   /** The guided creates the member is served (ADR 0046 §8); empty or absent when none. */
   guidedCreates?: GuidedCreate[];
+  /** The themes the workspace offers and its default (ADR 0047 §8); absent until the contributions load. */
+  themes?: ThemesContribution;
   /** Whether the host takes route messages (ADR 0034 §9). */
   routeContext?: boolean;
 };

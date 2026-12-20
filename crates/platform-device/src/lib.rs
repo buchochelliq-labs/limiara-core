@@ -692,6 +692,10 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     // server.
     let guided_creates =
         platform_objects_http::guided_create_contributions(&host, host.caller(), &manifests).await;
+    // The themes it offers (ADR 0047 §8): the built-in default. No carried
+    // plugin declares a theme yet; a themes-only plugin has no objects to
+    // put in service, so how one is enabled here comes with it (slice 6).
+    let themes = platform_objects_http::theme_contributions(&[]);
     let revision = format!(
         "device.{:016x}",
         stable_hash(
@@ -700,6 +704,7 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
                 permissions,
                 apps,
                 guided_creates,
+                themes,
                 host.0.mode.as_str()
             ])
             .to_string()
@@ -710,6 +715,7 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
         "permissions": permissions,
         "apps": apps,
         "guided_creates": guided_creates,
+        "themes": themes,
         "revision": revision,
         "mode": host.0.mode.as_str(),
     });

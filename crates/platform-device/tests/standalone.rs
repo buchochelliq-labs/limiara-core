@@ -168,6 +168,13 @@ async fn the_owner_defines_objects_and_works_with_records() {
     assert_eq!(routes, ["/o/custom:ticket"], "{ui}");
     // No plugin is enabled, so no app is offered (ADR 0041 §6).
     assert_eq!(ui["apps"], json!([]), "{ui}");
+    // The built-in theme is the default; no carried plugin offers a theme
+    // yet (ADR 0047 §8).
+    assert_eq!(
+        ui["themes"],
+        json!({"default": "original", "offered": []}),
+        "{ui}"
+    );
 
     // Records, with the rule and the formula applied by the engine.
     let (status, refused) = world
