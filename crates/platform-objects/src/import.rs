@@ -17,7 +17,7 @@
 //! record the engine numbers cannot take one.
 
 use crate::service::{stored_index, MutationContext, ObjectService};
-use crate::values::apply_values;
+use crate::values::apply_imported_values;
 use crate::{
     ActivityKind, ChangeKind, CreateField, FieldDefinition, FieldType, HistoryEntry, HistoryKind,
     ObjectDefinition, ObjectError, ObjectTx, Record, RecordActivity, RecordChange, ValidationIssue,
@@ -782,17 +782,14 @@ impl ObjectService {
         };
         // Values are checked as a write checks them; rules and automations,
         // which judge new edits, do not run.
-        let change =
-            apply_values(object, &BTreeMap::new(), &imported.values, true).map_err(|issues| {
-                ObjectError::Validation(
-                    issues
-                        .into_iter()
-                        .map(|issue| {
-                            ValidationIssue::new(at(&issue.field), issue.code, issue.detail)
-                        })
-                        .collect(),
-                )
-            })?;
+        let change = apply_imported_values(object, &imported.values).map_err(|issues| {
+            ObjectError::Validation(
+                issues
+                    .into_iter()
+                    .map(|issue| ValidationIssue::new(at(&issue.field), issue.code, issue.detail))
+                    .collect(),
+            )
+        })?;
         let record = Record {
             id: imported.id,
             object_id: object.id,
@@ -813,6 +810,14 @@ impl ObjectService {
             archived_at: imported.archived_at,
             deleted_at: imported.deleted_at,
         };
+        // A number an imported name carries is not given again (ADR 0045 E4).
+        if let Some(number) = object
+            .name_auto
+            .as_ref()
+            .and_then(|name_auto| name_auto.number(&record.name))
+        {
+            tx.raise_name_sequence(object.id, number).await?;
+        }
         let references = imported_references(tx, object, &record, position).await?;
         let kind = match &replacing {
             None => {

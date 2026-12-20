@@ -424,12 +424,45 @@ async fn related_values(
 /// more: a lookup filter (ADR 0028) is wrapped into a query, so it must not
 /// carry its own ordering, grouping or limit.
 pub(crate) fn is_condition(condition: &str) -> bool {
-    parse::parse(&format!("SELECT id FROM custom:x WHERE ({condition})")).is_ok_and(|query| {
-        query.filter.is_some()
-            && query.group_by.is_empty()
-            && query.order_by.is_empty()
-            && query.limit.is_none()
-    })
+    // Its parentheses close only what it opens: `a) OR (b` parses once
+    // wrapped, but would escape the condition it is joined to.
+    balanced(condition)
+        && parse::parse(&format!("SELECT id FROM custom:x WHERE ({condition})")).is_ok_and(
+            |query| {
+                query.filter.is_some()
+                    && query.group_by.is_empty()
+                    && query.order_by.is_empty()
+                    && query.limit.is_none()
+            },
+        )
+}
+
+/// Whether every parenthesis outside a text literal closes one opened
+/// before it, and all are closed.
+fn balanced(text: &str) -> bool {
+    let mut depth = 0_usize;
+    let mut chars = text.chars();
+    while let Some(character) = chars.next() {
+        match character {
+            '\'' => loop {
+                match chars.next() {
+                    Some('\'') => break,
+                    Some('\\') => {
+                        chars.next();
+                    }
+                    Some(_) => {}
+                    None => return false,
+                }
+            },
+            '(' => depth += 1,
+            ')' => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// A query resolved for the caller, ready to run.
@@ -438,6 +471,20 @@ pub(crate) struct PreparedQuery {
     pub(crate) base: ObjectDefinition,
     targets: BTreeMap<Uuid, (ObjectDefinition, Option<crate::Visibility>)>,
     resolved: Resolved,
+}
+
+impl PreparedQuery {
+    /// The type of each selected column, as reported to clients; none for
+    /// an aggregate.
+    pub(crate) fn column_types(&self) -> Vec<&'static str> {
+        match &self.resolved {
+            Resolved::Records { selections, .. } => selections
+                .iter()
+                .map(|selection| selection.leaf.column_type())
+                .collect(),
+            Resolved::Aggregate { .. } => Vec::new(),
+        }
+    }
 }
 
 impl ObjectService {
@@ -871,5 +918,31 @@ fn aggregate_result(
             .collect(),
         rows,
         next_cursor: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_condition;
+
+    #[test]
+    fn a_condition_cannot_escape_the_parentheses_it_is_wrapped_in() {
+        for condition in [
+            "name = 'a'",
+            "(name = 'a') OR (name = 'b')",
+            "name = 'a)' OR name = '(b'",
+            "name = 'it\\'s (here'",
+        ] {
+            assert!(is_condition(condition), "{condition}");
+        }
+        for condition in [
+            "name = 'a') OR (name = 'b'",
+            "name = 'a')) OR ((name = 'b'",
+            "(name = 'a'",
+            "name = 'a' ORDER BY name",
+            "name = 'a",
+        ] {
+            assert!(!is_condition(condition), "{condition}");
+        }
     }
 }

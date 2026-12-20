@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from 'vitest';
 import {AppShell} from '../shell/AppShell';
 import {shellFixture} from '../shell/data';
 import {sourceText} from '../i18n';
-import {createFixtureObjectsClient, createObjectsApiClient, formatValue, sourceFromApi, ObjectsApiError, quickActionFromApi, recordFromApi, type ObjectDescription, type QuickAction} from './api';
+import {createFixtureObjectsClient, createObjectsApiClient, formatValue, sourceFromApi, ObjectsApiError, quickActionFromApi, recordFromApi, type ObjectDescription, type ObjectSummary, type QuickAction} from './api';
 import {AllowlistForm, allowlistChoices, AssistantAccess, AssistantPolicyForm, AssistantSwitch, indexFields, LookupFilterForm, suggestName, ValidationRules} from './ObjectManager';
 import {ArchivedNotice, archiveProblem, describeLookupRestore, failed, LocalUnavailable, RecordForm, RecordModal, RecycleBinNotice, RelatedLists, valuesToSend} from './ObjectPages';
 import {creatable, GlobalNew} from './GlobalNew';
@@ -630,6 +630,20 @@ describe('automations (ADR 0022)', () => {
     expect(previous).toMatch(/<option value="previous" selected="">/);
     const background = renderToStaticMarkup(<AutomationForm client={createFixtureObjectsClient()} object={project} objects={[]} automation={{...before, timing: 'async', actions: [related]}} onCancel={noop} onSaved={noop} />);
     expect(background).not.toContain('Which record');
+  });
+
+  it('composes text from related records without formulas (ADR 0045 E10)', () => {
+    const compose = {type: 'compose_text' as const, lookup: undefined, field: 'name', only_while: '', related_object: 'custom:member', related_lookup: '', filter: 'custom:current = true', order_by: 'created_at', first: 'custom:contact.custom:first', shared: 'custom:contact.custom:last'};
+    const own = renderToStaticMarkup(<AutomationForm client={createFixtureObjectsClient()} object={project} objects={[]} automation={{...before, actions: [compose]}} onCancel={noop} onSaved={noop} />);
+    expect(own).toMatch(/<option value="compose_text" selected="">Compose text from related records<\/option>/);
+    expect(own).toContain('This record');
+    expect(own).toContain('custom:contact.custom:first');
+    expect(own).not.toContain('Set another field');
+    expect(own).not.toContain('Formula for field');
+    const after = renderToStaticMarkup(<AutomationForm client={createFixtureObjectsClient()} object={project} objects={[]} automation={{...before, timing: 'after_save', actions: [{...compose, lookup: '', previous: true}]}} onCancel={noop} onSaved={noop} />);
+    expect(after).not.toContain('This record');
+    expect(after).toMatch(/<option value="previous" selected="">/);
+    expect(automationDoes({actions: [compose]}, project, [{apiName: 'custom:member', label: 'Member'} as ObjectSummary])).toEqual([`Composes its ${project.nameLabel} from Member records`]);
   });
 });
 

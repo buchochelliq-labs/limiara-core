@@ -1,7 +1,7 @@
 import React, {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Modal, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
-import {formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, canEditField, canReadField, canSetField, readableFields} from './api';
+import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, canEditField, canReadField, canSetField, readableFields} from './api';
 import {SharingPanel} from './SharingPanel';
 import {HistoryPanel} from './HistoryPanel';
 import {ActivityTimeline} from './ActivityTimeline';
@@ -837,8 +837,8 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
   const initial = useMemo(() => initialDraft(object, base), [object, base]);
   const issueFor = (field: string) => issues.find(issue => issue.field === field)?.detail;
   // A quick action (ADR 0032) asks only for its fields; a parent preset stays visible, read-only.
-  // A composed name (ADR 0035 G17) is the engine's to write.
-  const showsName = (!only || only.includes('name')) && !object.nameFrom;
+  // A composed name (ADR 0035 G17) or a numbered one (ADR 0045 E4) is the engine's to write.
+  const showsName = (!only || only.includes('name')) && !engineNamed(object);
   const shown = editableFields(object).filter(field => !only || only.includes(field.apiName) || (!record && presets[field.apiName] !== undefined && holdsReference(field.type)));
 
   const latest = useRef({draft, base, lookupNames, chosenObjects});

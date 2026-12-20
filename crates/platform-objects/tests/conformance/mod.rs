@@ -14,6 +14,7 @@ pub mod automations;
 pub mod bulk;
 pub mod catch_up;
 pub mod client_ids;
+pub mod composed_text;
 pub mod composite;
 pub mod conflicts;
 pub mod contacts;
@@ -34,6 +35,7 @@ pub mod import;
 pub mod jobs;
 pub mod lease;
 pub mod names;
+pub mod numbered_names;
 pub mod optional_dependencies;
 pub mod paths;
 pub mod plugin_objects;
@@ -1191,6 +1193,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant_a: Uuid, tenant_b: Uuid) ->
             UpdateObject {
                 path_field: None,
                 name_from: None,
+                name_auto: None,
                 expected_version: deal_definition.version,
                 label: None,
                 plural_label: None,

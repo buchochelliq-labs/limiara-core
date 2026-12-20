@@ -500,6 +500,10 @@ pub struct ObjectDefinition {
     /// The fields the record name is composed from (ADR 0035 G17); the
     /// engine then writes the name itself.
     pub name_from: Option<NameFrom>,
+    /// How the engine numbers record names (ADR 0045 E4); it then writes
+    /// every new record's name itself.
+    #[serde(default)]
+    pub name_auto: Option<NameAuto>,
     pub status: DefinitionStatus,
     /// Whether the object is out of service because its owning plugin is
     /// not enabled in the workspace (ADR 0033 §2). A suspended object is
@@ -621,6 +625,60 @@ pub struct UpdateObject {
     /// it again (ADR 0035 G17).
     #[serde(default, deserialize_with = "crate::model::present")]
     pub name_from: Option<Option<NameFrom>>,
+    /// How new records' names are numbered, or `null` to let members write
+    /// names again (ADR 0045 E4).
+    #[serde(default, deserialize_with = "crate::model::present")]
+    pub name_auto: Option<Option<NameAuto>>,
+}
+
+/// Characters in an auto-numbered name's prefix.
+pub const NAME_AUTO_PREFIX_MAX: usize = 10;
+/// The most digits an auto-numbered name is padded to.
+pub const NAME_AUTO_DIGITS_MAX: u8 = 10;
+/// Marks a name a device gave offline, between the prefix and the number,
+/// until the server numbers the record (ADR 0045 E4).
+pub const NAME_AUTO_PROVISIONAL: char = '~';
+
+/// Record names numbered by the engine (ADR 0045 E4): `prefix` then the
+/// object's next number, padded with zeros to `digits`. A number with more
+/// digits is written in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameAuto {
+    #[serde(default)]
+    pub prefix: String,
+    pub digits: u8,
+}
+
+impl NameAuto {
+    /// The name of the object's `number`th record.
+    pub fn name(&self, number: u64) -> String {
+        format!(
+            "{}{number:0width$}",
+            self.prefix,
+            width = usize::from(self.digits)
+        )
+    }
+
+    /// The name a device gives its `number`th offline record. The server
+    /// gives the record its number when it syncs.
+    pub fn provisional(&self, number: u64) -> String {
+        format!(
+            "{}{NAME_AUTO_PROVISIONAL}{number:0width$}",
+            self.prefix,
+            width = usize::from(self.digits)
+        )
+    }
+
+    /// The number in a name this declaration made, so imported records'
+    /// numbers are not handed out again.
+    pub fn number(&self, name: &str) -> Option<u64> {
+        let digits = name.strip_prefix(self.prefix.as_str())?;
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok()
+    }
 }
 
 /// A record name composed from two or three of the object's own text fields
@@ -1661,6 +1719,9 @@ pub struct Assignment {
     pub formula: String,
 }
 
+/// The most related records a `compose_text` action reads (ADR 0045 E10).
+pub const COMPOSE_RECORDS_MAX: usize = 10;
+
 /// What an automation does (ADR 0022).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -1693,6 +1754,42 @@ pub enum AutomationAction {
         object: String,
         values: Vec<Assignment>,
     },
+    /// Sets a text field from two fields of related records (ADR 0045 E10):
+    /// the records of `related_object` whose `related_lookup` points at the
+    /// record being set and that meet `filter`, in `order_by` order, at most
+    /// [`COMPOSE_RECORDS_MAX`]. Records sharing the `shared` value are
+    /// grouped: "Ana & João Silva", "Ana Silva & João Costa". It reads them
+    /// as the system, and sets the field only while the boolean field
+    /// `only_while` on that record is on and some record has a value.
+    ComposeText {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        when: Option<String>,
+        /// The record to set: the record a lookup on the saved record points
+        /// to, after saving, or the record itself when absent (before
+        /// saving, or the record a background automation ran for).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lookup: Option<String>,
+        /// As on `update_related` (ADR 0045 E8).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        previous: bool,
+        /// `name` or a text field on the record being set.
+        field: String,
+        /// A boolean field on the record being set.
+        only_while: String,
+        related_object: String,
+        /// A lookup on `related_object` to the record being set's object.
+        related_lookup: String,
+        /// One condition of the query language (ADR 0019), as after WHERE.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<String>,
+        /// A field of `related_object` the records are taken in, ascending.
+        order_by: String,
+        /// The text each record contributes, which may follow a lookup
+        /// (`contacts:contact.contacts:first_name`).
+        first: String,
+        /// The text records are grouped by, which may follow a lookup.
+        shared: String,
+    },
     /// After save: publishes a workspace-defined platform event whose fields
     /// are the values of formulas (ADR 0022 §7).
     PublishEvent {
@@ -1712,7 +1809,17 @@ impl AutomationAction {
             | Self::UpdateRelated { values, .. }
             | Self::CreateRecord { values, .. }
             | Self::PublishEvent { values, .. } => values,
+            Self::ComposeText { .. } => &[],
         }
+    }
+
+    /// Whether it sets fields on the record the automation runs for, which
+    /// only happens before saving or in the background.
+    pub fn updates_own_record(&self) -> bool {
+        matches!(
+            self,
+            Self::UpdateRecord { .. } | Self::ComposeText { lookup: None, .. }
+        )
     }
 
     pub fn when(&self) -> Option<&str> {
@@ -1720,7 +1827,8 @@ impl AutomationAction {
             Self::UpdateRecord { when, .. }
             | Self::UpdateRelated { when, .. }
             | Self::CreateRecord { when, .. }
-            | Self::PublishEvent { when, .. } => when.as_deref(),
+            | Self::PublishEvent { when, .. }
+            | Self::ComposeText { when, .. } => when.as_deref(),
         }
     }
 }
@@ -2018,4 +2126,28 @@ pub struct BulkRow {
     pub record: Option<String>,
     /// The problem, as the single-record route would report it.
     pub errors: Option<Value>,
+}
+
+#[cfg(test)]
+mod name_auto_tests {
+    use super::NameAuto;
+
+    #[test]
+    fn numbered_names_pad_and_grow() {
+        let auto = NameAuto {
+            prefix: "PC-".into(),
+            digits: 3,
+        };
+        assert_eq!(auto.name(7), "PC-007");
+        assert_eq!(auto.name(1234), "PC-1234");
+        assert_eq!(auto.provisional(7), "PC-~007");
+        assert_eq!(auto.number("PC-007"), Some(7));
+        assert_eq!(auto.number("PC-1234"), Some(1234));
+        // A provisional name, another prefix and free text carry no number.
+        assert_eq!(auto.number("PC-~007"), None);
+        assert_eq!(auto.number("V-007"), None);
+        assert_eq!(auto.number("PC-"), None);
+        assert_eq!(auto.number("PC-7a"), None);
+        assert_eq!(auto.number("PC-99999999999999999999999"), None);
+    }
 }

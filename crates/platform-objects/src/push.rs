@@ -616,8 +616,9 @@ fn record_values(
     };
     let mut values = Map::new();
     // A composed name (ADR 0035 G17) is the server's to write from the
-    // fields it is made of, which go below.
-    if wanted("name") && object.name_from.is_none() {
+    // fields it is made of, which go below; so is a numbered one (ADR 0045
+    // E4), which the server numbers.
+    if wanted("name") && object.name_from.is_none() && object.name_auto.is_none() {
         values.insert("name".into(), Value::String(record.name.clone()));
     }
     for field in object.fields.iter().filter(|field| {

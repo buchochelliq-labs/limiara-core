@@ -156,11 +156,25 @@ fn name_from_json(object: &ObjectDefinition) -> Option<Value> {
         .and_then(|name_from| serde_json::to_value(name_from).ok())
 }
 
+/// An object's auto-numbered name (ADR 0045 E4), stored as JSON.
+fn name_auto(value: Option<Value>) -> Result<Option<crate::NameAuto>, ObjectError> {
+    value
+        .map(|value| serde_json::from_value(value).map_err(|_| ObjectError::Invariant))
+        .transpose()
+}
+
+fn name_auto_json(object: &ObjectDefinition) -> Option<Value> {
+    object
+        .name_auto
+        .as_ref()
+        .and_then(|name_auto| serde_json::to_value(name_auto).ok())
+}
+
 const OBJECT_COLUMNS: &str =
     "id, api_name, label, plural_label, description, origin, owner_plugin, \
      key_prefix, name_label, sharing_model, searchable, in_navigation, status, version, \
      created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, suspended, \
-     path_field, dormant, name_from, resource";
+     path_field, dormant, name_from, resource, name_auto";
 const FIELD_COLUMNS: &str = "f.id, f.object_id, f.api_name, f.label, f.description, f.field_type, \
      f.origin, f.required, f.unique_value, f.indexed, f.searchable, f.max_length, f.scale, \
      f.options, f.default_value, f.reference_object_id, r.api_name AS reference_api, \
@@ -204,6 +218,7 @@ fn object_from_row(row: &PgRow) -> Result<ObjectDefinition, ObjectError> {
         in_navigation: row.try_get("in_navigation")?,
         path_field: row.try_get("path_field")?,
         name_from: name_from(row.try_get("name_from")?)?,
+        name_auto: name_auto(row.try_get("name_auto")?)?,
         dormant: row.try_get("dormant")?,
         resource: row.try_get("resource")?,
         suspended_fields: Default::default(),
@@ -830,8 +845,8 @@ impl ObjectTx for PostgresObjectTx {
             "INSERT INTO object_definitions (tenant_id, id, api_name, label, plural_label, description, \
                origin, owner_plugin, key_prefix, name_label, sharing_model, searchable, in_navigation, \
                status, version, created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, \
-               suspended, path_field, dormant, name_from, resource) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)",
+               suspended, path_field, dormant, name_from, resource, name_auto) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)",
         )
         .bind(self.tenant_id)
         .bind(object.id)
@@ -859,6 +874,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(object.dormant)
         .bind(name_from_json(object))
         .bind(&object.resource)
+        .bind(name_auto_json(object))
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "objects.duplicate_api_name"))?;
@@ -874,7 +890,7 @@ impl ObjectTx for PostgresObjectTx {
             "UPDATE object_definitions SET label = $4, plural_label = $5, description = $6, \
                name_label = $7, sharing_model = $8, searchable = $9, in_navigation = $10, \
                status = $11, version = $12, updated_at = $13, updated_by = $14, \
-               grant_hierarchy = $15, track_history = $16, suspended = $17, path_field = $18, dormant = $19, name_from = $20, resource = $21, \
+               grant_hierarchy = $15, track_history = $16, suspended = $17, path_field = $18, dormant = $19, name_from = $20, resource = $21, name_auto = $22, \
                deleted_at = CASE WHEN $11 = 'deleted' THEN coalesce(deleted_at, $13) END \
              WHERE tenant_id = $1 AND id = $2 AND version = $3",
         )
@@ -899,6 +915,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(object.dormant)
         .bind(name_from_json(object))
         .bind(&object.resource)
+        .bind(name_auto_json(object))
         .execute(&mut *self.tx)
         .await?
         .rows_affected();
@@ -1143,6 +1160,35 @@ impl ObjectTx for PostgresObjectTx {
         .fetch_one(&mut *self.tx)
         .await?;
         u64::try_from(sequence).map_err(|_| ObjectError::Invariant)
+    }
+
+    async fn next_name_sequence(&mut self, object_id: Uuid) -> Result<u64, ObjectError> {
+        let sequence: i64 = sqlx::query_scalar(
+            "UPDATE object_definitions SET name_sequence = name_sequence + 1 \
+             WHERE tenant_id = $1 AND id = $2 RETURNING name_sequence",
+        )
+        .bind(self.tenant_id)
+        .bind(object_id)
+        .fetch_one(&mut *self.tx)
+        .await?;
+        u64::try_from(sequence).map_err(|_| ObjectError::Invariant)
+    }
+
+    async fn raise_name_sequence(
+        &mut self,
+        object_id: Uuid,
+        at_least: u64,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "UPDATE object_definitions SET name_sequence = GREATEST(name_sequence, $3) \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(self.tenant_id)
+        .bind(object_id)
+        .bind(i64::try_from(at_least).map_err(|_| ObjectError::Invariant)?)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
     }
 
     async fn raise_record_sequence(
