@@ -1992,11 +1992,13 @@ request answers `403 local.unavailable`:
   delete;
 - records: list, create, read, change, delete and undelete, with their
   related lists, timeline, history and activity;
+- composite requests, which create, change and delete several records all
+  or none, as the guided create wizard does (ADR 0046);
 - `search` and `query`.
 
 Quick actions, automations, object and field permissions, sharing, owner
-changes, archiving, reports, bulk jobs, composite requests, draft settings,
-the assistant policy and the change log are not served.
+changes, archiving, reports, bulk jobs, draft settings, the assistant policy
+and the change log are not served.
 
 The app's controller creates, lists, opens, closes and deletes local
 workspaces. This is not part of the server's HTTP API: the app shell serves

@@ -499,6 +499,9 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         | ["search"]
         | ["query"] => get,
         ["objects"] => get || post,
+        // Several record changes at once, all or none: how a guided create
+        // makes its records (ADR 0046).
+        ["composite"] => post,
         // The workspace's time zone (ADR 0045 E2) and default theme (ADR
         // 0047 §8) are its own to choose.
         ["objects", "workspace-settings"] => get || *method == Method::PUT,

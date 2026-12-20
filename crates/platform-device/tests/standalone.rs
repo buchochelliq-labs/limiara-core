@@ -100,6 +100,76 @@ impl World {
     }
 }
 
+/// A guided create makes its records in one composite request, all or
+/// none (ADR 0046), so a standalone workspace serves it: without it the
+/// wizard's Create was refused as a permission problem.
+#[tokio::test]
+async fn the_owner_makes_linked_records_in_one_composite() {
+    let world = World::new();
+    for (name, label) in [("site", "Site"), ("job", "Job")] {
+        world
+            .ok(
+                "POST",
+                "/objects",
+                Some(json!({"name": name, "label": label, "plural_label": format!("{label}s")})),
+            )
+            .await;
+    }
+    world
+        .ok(
+            "POST",
+            "/objects/custom:job/fields",
+            Some(json!({
+                "name": "site", "label": "Site", "field_type": "lookup",
+                "reference_object": "custom:site",
+            })),
+        )
+        .await;
+    let made = world
+        .ok(
+            "POST",
+            "/composite",
+            Some(json!({"all_or_none": true, "operations": [
+                {"method": "create", "reference": "r1", "object": "custom:site", "values": {"name": "89 Nursery Road"}},
+                {"method": "create", "reference": "main", "object": "custom:job", "values": {"name": "Drainage", "custom:site": "@{r1.id}"}},
+            ]})),
+        )
+        .await;
+    let site = made["results"][0]["body"]["id"]
+        .as_str()
+        .expect("site id")
+        .to_owned();
+    let job = made["results"][1]["body"]["id"]
+        .as_str()
+        .expect("job id")
+        .to_owned();
+    let stored = world
+        .ok("GET", &format!("/objects/custom:job/records/{job}"), None)
+        .await;
+    assert_eq!(stored["custom:site"], json!(site), "{stored}");
+
+    // All or none: a failing operation leaves nothing made.
+    let (status, body) = world
+        .call(
+            "POST",
+            &world.path("/composite"),
+            Some(json!({"all_or_none": true, "operations": [
+                {"method": "create", "reference": "r1", "object": "custom:site", "values": {"name": "Kept out"}},
+                {"method": "create", "reference": "main", "object": "custom:job", "values": {"custom:site": "@{r1.id}"}},
+            ]})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["results"][0]["body"]["code"], "composite.rolled_back",
+        "{body}"
+    );
+    assert_eq!(body["results"][1]["status"], 400, "{body}");
+    let sites = world.ok("GET", "/objects/custom:site/records", None).await;
+    assert_eq!(sites["data"].as_array().map(Vec::len), Some(1), "{sites}");
+    world.finish().await;
+}
+
 #[tokio::test]
 async fn the_owner_defines_objects_and_works_with_records() {
     let world = World::new();
@@ -577,7 +647,7 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/reports/:report",
         false,
     ),
-    ("POST", "/api/v1/workspaces/:workspace_id/composite", false),
+    ("POST", "/api/v1/workspaces/:workspace_id/composite", true),
     (
         "POST",
         "/api/v1/workspaces/:workspace_id/sync/revocations",
