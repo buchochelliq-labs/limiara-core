@@ -37,6 +37,7 @@ import {LanguageSettingsPage, languageSettingsRoute} from './LanguageSettings';
 import {AppearanceSettingsPage, appearanceSettingsRoute} from './AppearanceSettings';
 import {AppearanceProvider} from '../themes/AppearanceProvider';
 import {themesFromApi} from '../themes/contributions';
+import {createAppearanceClient} from '../themes/server';
 import './app-shell.css';
 import {resolveUsersClient, type UsersClient} from '../users/api';
 import {resolveDevicesClient, type DevicesClient} from '../devices/api';
@@ -520,6 +521,9 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const guidedCreates = useMemo(() => model.guidedCreates ?? [], [model.guidedCreates]);
   const themes = useMemo(() => model.themes ?? themesFromApi(undefined), [model.themes]);
   const appearanceScope = useMemo(() => ({workspaceId: model.activeWorkspaceId, userId: model.user.id}), [model.activeWorkspaceId, model.user.id]);
+  // The workspace keeps a copy of the choice for browsers (ADR 0047 §8);
+  // the device's bridge keeps none yet, so a device keeps its own only.
+  const appearanceClient = useMemo(() => inDeviceShell() ? null : createAppearanceClient(model.activeWorkspaceId), [model.activeWorkspaceId]);
   const memberId = model.user.id;
   const workspaceId = model.activeWorkspaceId;
   const [choices, setChoices] = useState<AppChoices>({});
@@ -559,7 +563,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
 
-  return <AppearanceProvider scope={appearanceScope} themes={themes}><DraftsContext.Provider value={drafts}><GuidedCreatesContext.Provider value={guidedCreates}><div className="shell" aria-label={shellLabel}>
+  return <AppearanceProvider scope={appearanceScope} themes={themes} client={appearanceClient}><DraftsContext.Provider value={drafts}><GuidedCreatesContext.Provider value={guidedCreates}><div className="shell" aria-label={shellLabel}>
     <a className="skip-link" href="#main-content">{t('shell.skip_to_main')}</a>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{appAnnouncement}</div>

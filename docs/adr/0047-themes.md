@@ -280,6 +280,14 @@ uses, with a shared table of test cases so the two cannot drift.
   so the choice follows them to their other devices. A member reads and
   changes only their own row. When both exist, the device's choice wins,
   as for language.
+  - The table is `member_appearance`; the member reads and changes their
+    row at `/me/appearance` in the workspace, and the member is always
+    the caller. A choice is refused with `appearance.invalid` unless it
+    is a theme id (or none, for the workspace's default) and a mode. It
+    is a preference, so it is not audited.
+  - A choice is saved in both places. A device with no choice of its own
+    follows the workspace's copy without making it its own, so it keeps
+    following until someone chooses there.
 - **The workspace default** is a workspace setting, changed by an
   administrator holding `workspace.settings.manage` (ADR 0042 §1), and
   audited. A standalone workspace starts on Original.
@@ -329,7 +337,10 @@ One pull request each, each based on main:
    ornaments, with the choice kept on the device.
 6. **The first-party themes plugin**, with Tuga, Mãe and Avó.
 7. **The member preference** in the workspace and the replica, and the
-   workspace default for administrators.
+   workspace default for administrators. In three parts, one pull request
+   each: the preference in the workspace, with its route and the web
+   shell; the workspace default, with `workspace.settings.manage` and its
+   audit; the preference in the replica, for devices.
 8. **Native.** The theme in SwiftUI's own screens and widgets.
 
 ## Alternatives considered

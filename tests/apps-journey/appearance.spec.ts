@@ -10,9 +10,17 @@ import {workspaces} from './apps-api';
 const original = JSON.parse(readFileSync(join(process.cwd(), 'fixtures/themes/original.json'), 'utf8')) as Record<string, unknown> & {light: Record<string, string>};
 const tuga = {...original, id: 'platform.themes:tuga', plugin: 'platform.themes', name: 'tuga', label: 'Tuga', description: 'Green and red, with gold', type: {display: 'rubik', text: 'rubik', display_weight: 800}, light: {...original.light, primary: '#006b3c', rail: '#006b3c'}};
 
-async function stub(page: Page) {
+/** What the workspace keeps for the member, shared by the browsers of one test. */
+type Kept = {appearance?: {theme: string | null; mode: string}; failing?: boolean};
+
+async function stub(page: Page, kept: Kept = {}) {
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me/appearance')) {
+      if (kept.failing) return route.fulfill({status: 503, json: {status: 503, code: 'platform.unavailable', detail: 'the platform is unavailable'}});
+      if (route.request().method() === 'PUT') kept.appearance = route.request().postDataJSON() as Kept['appearance'];
+      return route.fulfill({json: kept.appearance ? {chosen: true, ...kept.appearance} : {chosen: false, theme: null, mode: 'system'}});
+    }
     if (path === '/api/v1/workspaces') return route.fulfill({json: {data: workspaces}});
     if (path === '/api/v1/me') return route.fulfill({json: {user: {id: 'local-user', display_name: 'Hannah Carter'}}});
     if (path.endsWith('/ui/contributions')) return route.fulfill({json: {permissions: [], revision: 'appearance', navigation: [{id: 'reports', label: 'Reports', route: '/reports', icon: 'reports', order: 1}], apps: [], themes: {default: 'original', offered: [tuga]}}});
@@ -44,5 +52,51 @@ test('a member picks a theme and it stays on this device', async ({page}) => {
   await page.getByRole('radio', {name: /Original/}).check();
   await page.getByRole('radio', {name: 'Use device setting'}).check();
   await expect.poll(() => primary(page)).toBe('#0b4f3a');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('the choice is saved to the workspace, and another browser follows it until it chooses', async ({page, browser}) => {
+  const kept: Kept = {};
+  await page.emulateMedia({colorScheme: 'light'});
+  await stub(page, kept);
+  await page.goto('/settings/appearance');
+  await expect(page.getByText('Your choice is saved to your workspace and kept in this browser.')).toBeVisible();
+  await page.getByRole('radio', {name: /Tuga/}).check();
+  await expect(page.getByRole('status').filter({hasText: 'Saved to your workspace.'})).toBeVisible();
+  expect(kept.appearance).toEqual({theme: 'platform.themes:tuga', mode: 'system'});
+
+  // A second browser, where nothing was chosen, follows the workspace's copy.
+  const context = await browser.newContext({colorScheme: 'light', baseURL: new URL(page.url()).origin});
+  const other = await context.newPage();
+  await stub(other, kept);
+  await other.goto('/settings/appearance');
+  await expect(other.getByRole('radio', {name: /Tuga/})).toBeChecked();
+  await expect.poll(() => primary(other)).toBe('#006b3c');
+
+  // Once it chooses, its own choice wins there, and the workspace's copy follows.
+  await other.getByRole('radio', {name: 'Dark'}).check();
+  await expect(other.getByRole('status').filter({hasText: 'Saved to your workspace.'})).toBeVisible();
+  await page.getByRole('radio', {name: /Original/}).check();
+  await expect.poll(() => kept.appearance?.theme).toBe(null);
+  await other.reload();
+  await expect(other.getByRole('radio', {name: /Tuga/})).toBeChecked();
+  await expect(other.getByRole('radio', {name: 'Dark'})).toBeChecked();
+  await context.close();
+});
+
+test('a choice that cannot be saved to the workspace still applies here, and can be tried again', async ({page}) => {
+  const kept: Kept = {failing: true};
+  await page.emulateMedia({colorScheme: 'light'});
+  await stub(page, kept);
+  await page.goto('/settings/appearance');
+  await page.getByRole('radio', {name: /Tuga/}).check();
+  await expect.poll(() => primary(page)).toBe('#006b3c');
+  const alert = page.getByRole('alert').filter({hasText: 'we couldn’t save it to your workspace'});
+  await expect(alert).toBeVisible();
+  kept.failing = false;
+  await alert.getByRole('button', {name: 'Try again'}).click();
+  await expect(alert).toBeHidden();
+  await expect(page.getByRole('status').filter({hasText: 'Saved to your workspace.'})).toBeVisible();
+  expect(kept.appearance).toEqual({theme: 'platform.themes:tuga', mode: 'system'});
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
