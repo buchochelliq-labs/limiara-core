@@ -354,7 +354,7 @@ export type Assignment = {field: string; formula: string};
 /** `when`, when set, is a formula the action runs under (ADR 0022 §7). */
 export type AutomationAction =
   | {type: 'update_record'; when?: string; values: Assignment[]}
-  | {type: 'update_related'; when?: string; lookup: string; values: Assignment[]}
+  | {type: 'update_related'; when?: string; lookup: string; previous?: boolean; values: Assignment[]}
   | {type: 'create_record'; when?: string; object: string; values: Assignment[]}
   | {type: 'publish_event'; when?: string; event: string; values: Assignment[]};
 export type Automation = {name: string; description: string | null; trigger: AutomationTrigger; timing: AutomationTiming; condition: string | null; actions: AutomationAction[]; schedule: Schedule | null; active: boolean; version: number};

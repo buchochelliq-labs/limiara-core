@@ -370,6 +370,19 @@ pub(crate) fn compile_automation(
     let mut actions = Vec::with_capacity(count);
     for (index, (action, target)) in automation.actions.iter().zip(targets).enumerate() {
         let path = format!("actions[{index}]");
+        // Only an after-save automation sees the record as it was before
+        // the change; a background job runs on the record as it is then.
+        if matches!(
+            action,
+            AutomationAction::UpdateRelated { previous: true, .. }
+        ) && automation.timing != AutomationTiming::AfterSave
+        {
+            issues.push(issue(
+                format!("{path}.previous"),
+                "automations.previous_not_allowed",
+                "only an after-save automation can reach the record a lookup pointed to before",
+            ));
+        }
         let Some(target) = target else {
             issues.push(match action {
                 AutomationAction::UpdateRelated { lookup, .. } => issue(
@@ -1068,12 +1081,25 @@ impl ObjectService {
             }
             let current =
                 match action {
-                    AutomationAction::UpdateRelated { lookup, .. } => {
-                        let Some(public_id) = record
+                    AutomationAction::UpdateRelated {
+                        lookup, previous, ..
+                    } => {
+                        let now = record
                             .values
                             .get(lookup)
-                            .and_then(serde_json::Value::as_str)
-                        else {
+                            .and_then(serde_json::Value::as_str);
+                        let reached = if *previous {
+                            // The record the lookup pointed to before this
+                            // change (ADR 0045 E8): none on a create, and
+                            // none when the change left the lookup alone.
+                            prior
+                                .and_then(|prior| prior.values.get(lookup))
+                                .and_then(serde_json::Value::as_str)
+                                .filter(|before| Some(*before) != now)
+                        } else {
+                            now
+                        };
+                        let Some(public_id) = reached else {
                             continue;
                         };
                         match tx.record_by_public_id(public_id).await?.filter(|found| {

@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Alert, Badge, Button, Select, Skeleton, TextField} from '../components/ui';
 import {automationTriggers, isReference, type Assignment, type Automation, type AutomationJob, type AutomationRun, type AutomationAction, type AutomationTiming, type AutomationTrigger, type ObjectDescription, type ObjectsClient, type ObjectSummary, type ValidationIssue} from './api';
 import {Issues, issuesText} from './issues';
+import {useT} from '../i18n';
 import {formatLocale} from '../i18n/format';
 
 type Client = Pick<ObjectsClient, 'automations' | 'createAutomation' | 'updateAutomation' | 'deleteAutomation' | 'automationRuns' | 'automationJobs' | 'changeAutomationJob' | 'describe' | 'listObjects'>;
@@ -36,7 +37,7 @@ export function automationDoes(automation: Pick<Automation, 'actions'>, object: 
   return automation.actions.map(action => {
     switch (action.type) {
       case 'update_record': return `Sets ${action.values.map(value => fieldLabel(value.field)).join(', ')}`;
-      case 'update_related': return `Updates the ${fieldLabel(action.lookup)} record`;
+      case 'update_related': return action.previous ? `Updates the record ${fieldLabel(action.lookup)} pointed to before` : `Updates the ${fieldLabel(action.lookup)} record`;
       case 'create_record': return `Creates a ${objects.find(item => item.apiName === action.object)?.label ?? action.object} record`;
       case 'publish_event': return `Publishes the ${action.event} event`;
     }
@@ -226,6 +227,7 @@ function useTarget(client: Pick<ObjectsClient, 'describe'>, apiName: string, obj
 }
 
 function ActionEditor({client, object, objects, timing, action, index, count, issueFor, onChange, onRemove}: {client: Pick<ObjectsClient, 'describe'>; object: ObjectDescription; objects: ObjectSummary[]; timing: AutomationTiming; action: AutomationAction; index: number; count: number; issueFor: (path: string) => string | undefined; onChange: (action: AutomationAction) => void; onRemove: () => void}) {
+  const t = useT();
   const lookups = object.fields.filter(field => isReference(field.type));
   const event = action.type === 'publish_event';
   const targetApiName = action.type === 'update_record' || event ? object.apiName
@@ -260,6 +262,10 @@ function ActionEditor({client, object, objects, timing, action, index, count, is
       {action.type === 'update_related' && <Select label="The record in" description="A lookup on this record; nothing happens when it is empty." value={action.lookup} error={issueFor(`${path}.lookup`)} onChange={event => onChange({...action, lookup: event.target.value})}>
         <option value="">Choose a lookup</option>
         {lookups.map(field => <option key={field.apiName} value={field.apiName}>{field.label}</option>)}
+      </Select>}
+      {action.type === 'update_related' && (timing === 'after_save' || action.previous) && <Select label={t('automations.which_record')} description={t('automations.which_record_help')} value={action.previous ? 'previous' : 'current'} error={issueFor(`${path}.previous`)} onChange={event => onChange({...action, previous: event.target.value === 'previous' || undefined})}>
+        <option value="current">{t('automations.record_now')}</option>
+        <option value="previous">{t('automations.record_before')}</option>
       </Select>}
     </>}
     {issueFor(`${path}.values`) && <p className="ui-field__error">{issueFor(`${path}.values`)}</p>}
