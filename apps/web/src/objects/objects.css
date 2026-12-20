@@ -287,3 +287,4 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .guided__links span { color: var(--text-secondary); font-size: var(--text-sm); }
 .guided__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 @media (max-width: 40rem) { .guided__actions .ui-button { flex: 1 1 auto; } }
+.guided__draft-status { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
