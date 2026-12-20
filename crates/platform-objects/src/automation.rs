@@ -954,8 +954,12 @@ fn check_automation(
             .fields
             .iter()
             .filter(|field| {
+                // A field shown only for some picklist values may not be
+                // required on the created record (ADR 0045 E5); the save
+                // checks it.
                 field.is_active()
                     && field.required
+                    && field.shown_for.is_none()
                     && field.default_value.is_none()
                     && !(field.field_type == FieldType::Picklist
                         && field.options.iter().any(|option| option.default))

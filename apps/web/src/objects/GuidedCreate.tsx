@@ -1,7 +1,7 @@
 import {createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Alert, Button, Modal, Skeleton, TextField} from '../components/ui';
 import {quote, useLanguage, useT} from '../i18n';
-import {canEditField, engineNamed, formatValue, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type ValidationIssue} from './api';
+import {canEditField, engineNamed, formatValue, isShown, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type ValidationIssue} from './api';
 import {guidedComposite, isCause, MAIN_REFERENCE, type GuidedCreate, type GuidedStep, type PickedRecord, type StepAnswer} from './guided';
 import {FieldControl, recordRoute, type DraftValue} from './ObjectPages';
 import {toApiValue, toDraftValue} from './formValues';
@@ -265,14 +265,17 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
     const required = (object: ObjectDescription | undefined, fields: readonly string[], draft: Draft, prefix: string) => {
       for (const name of fields) {
         const field = object?.fields.find(item => item.apiName === name);
-        if ((name === 'name' || field?.required) && isEmpty(draft[name])) found[`${prefix}${name}`] = t('guided.required');
+        // A field the step does not show is not required (ADR 0045 E5).
+        const required = name === 'name' || (field?.required === true && object !== undefined && shownIn(object, field, draft));
+        if (required && isEmpty(draft[name])) found[`${prefix}${name}`] = t('guided.required');
       }
     };
     if (target.kind === 'pick_or_create' || target.kind === 'place') {
       if (state.mode === 'none') found[''] = t('guided.choose_required');
       if (state.mode === 'create') {
         const option = target.createOptions.find(entry => entry.name === state.option);
-        for (const record of option?.records ?? []) required(described?.[record.object], askedFields(described?.[record.object], record.fields, record.values), state.drafts[record.name] ?? {}, `${record.name}.`);
+        // The option's fixed values count in what it shows, as the server reads them.
+        for (const record of option?.records ?? []) required(described?.[record.object], askedFields(described?.[record.object], record.fields, record.values), {...state.drafts[record.name], ...record.values}, `${record.name}.`);
       }
       if (state.mode === 'new' && target.object) required(described?.[target.object], placeFields(target), state.draft, '');
     }
@@ -437,8 +440,16 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
   </Modal></CountriesChosen.Provider>;
 }
 
+/**
+ * Whether a step shows `field` of a record being made from `draft` (ADR 0045 E5). A picklist the
+ * member has not set yet counts as its default, which the server gives it.
+ */
+function shownIn(object: ObjectDescription, field: ObjectField, draft: Draft): boolean {
+  return isShown(object, field, apiName => draft[apiName] !== undefined ? draft[apiName] : object.fields.find(item => item.apiName === apiName)?.options.find(option => option.default)?.value);
+}
+
 /** The inputs for some fields of one record, sharing the record form's controls. */
-function Fields({client, object, fields, draft, errors, prefix, names, onNames, onChange}: {client: ObjectsClient; object: ObjectDescription; fields: readonly string[]; draft: Draft; errors: Record<string, string>; prefix: string; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (field: string, value: DraftValue) => void}) {
+function Fields({client, object, fields, draft, fixed = {}, errors, prefix, names, onNames, onChange}: {client: ObjectsClient; object: ObjectDescription; fields: readonly string[]; draft: Draft; fixed?: Readonly<Record<string, string>>; errors: Record<string, string>; prefix: string; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (field: string, value: DraftValue) => void}) {
   // A typed address starts in the member's country, without the map
   // position: the step is for what they know.
   const {formatLocale} = useLanguage();
@@ -448,7 +459,8 @@ function Fields({client, object, fields, draft, errors, prefix, names, onNames, 
     const key = `${prefix}${name}`;
     if (name === 'name') return <TextField key={key} label={object.nameLabel} required value={String(draft.name ?? '')} error={errors[key]} maxLength={255} onChange={event => onChange('name', event.target.value)} />;
     const field = object.fields.find(item => item.apiName === name);
-    if (!field) return null;
+    // A create option's fixed values count too, over what the member entered.
+    if (!field || !shownIn(object, field, {...draft, ...fixed})) return null;
     return <FieldControl key={key} client={client} object={object} field={field} value={draft[name]} error={errors[key]} currentName={names[`${object.apiName}:${key}`]} address={{defaultCountry, position: false, countryChosen: countriesChosen.has(`${object.apiName}:${key}`), onCountryChosen: () => countriesChosen.add(`${object.apiName}:${key}`)}} onSet={value => onChange(name, value)} onReference={(value, label) => { if (label) onNames(`${object.apiName}:${key}`, label); onChange(name, value); }} />;
   })}</>;
 }
@@ -484,7 +496,7 @@ function ChooseStep({client, step, described, state, errors, placeFields, names,
         if (!object || fields.length === 0) return null;
         return <fieldset key={record.name} className="guided__record">
           {option.records.length > 1 && <legend>{object.label}</legend>}
-          <Fields client={client} object={object} fields={fields} draft={state.drafts[record.name] ?? {}} errors={errors} prefix={`${record.name}.`} names={names} onNames={onNames} onChange={(field, value) => onChange({...state, drafts: {...state.drafts, [record.name]: {...state.drafts[record.name], [field]: value}}})} />
+          <Fields client={client} object={object} fields={fields} draft={state.drafts[record.name] ?? {}} fixed={record.values} errors={errors} prefix={`${record.name}.`} names={names} onNames={onNames} onChange={(field, value) => onChange({...state, drafts: {...state.drafts, [record.name]: {...state.drafts[record.name], [field]: value}}})} />
         </fieldset>;
       });
     })()}

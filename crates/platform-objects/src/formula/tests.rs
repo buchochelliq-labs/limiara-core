@@ -29,6 +29,7 @@ fn field(object: &ObjectDefinition, api: &str, kind: FieldType) -> FieldDefiniti
         reference_objects: Vec::new(),
         delete_behaviour: None,
         hierarchy: false,
+        shown_for: None,
         formula: None,
         formula_type: None,
         rollup: None,

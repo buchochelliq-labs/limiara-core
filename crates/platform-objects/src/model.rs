@@ -364,6 +364,35 @@ fn active_by_default() -> bool {
     true
 }
 
+/// When a form or record page shows a field (ADR 0045 E5): only while
+/// the record's value of `field`, a picklist of the same object, is one of
+/// `values`. It is presentation, not access: the API, queries, reports,
+/// the assistant bridge and exports still read the field, which keeps its
+/// value when the picklist changes. A required field that is not shown is
+/// not required.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShownFor {
+    /// The picklist's API name.
+    pub field: String,
+    /// Some of its values, in the picklist's order.
+    pub values: Vec<String>,
+}
+
+impl ShownFor {
+    /// Whether a record whose picklist value is `value` shows the field.
+    /// A record without a value of the picklist shows none of its fields.
+    pub fn shows(&self, value: Option<&Value>) -> bool {
+        value
+            .and_then(Value::as_str)
+            .is_some_and(|value| self.values.iter().any(|shown| shown == value))
+    }
+}
+
+/// The most values a field's `shown_for` names (ADR 0045 E5), as many as a
+/// picklist holds.
+pub const SHOWN_FOR_VALUES_MAX: usize = crate::values::OPTIONS_MAX;
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FieldDefinition {
     pub id: Uuid,
@@ -398,6 +427,8 @@ pub struct FieldDefinition {
     /// a write that would make a cycle, or a chain deeper than
     /// [`HIERARCHY_MAX_DEPTH`], is refused.
     pub hierarchy: bool,
+    /// The picklist values for which forms show the field (ADR 0045 E5).
+    pub shown_for: Option<ShownFor>,
     /// A query-language condition on the target object that a lookup's
     /// new values must meet (ADR 0028).
     pub lookup_filter: Option<String>,
@@ -766,6 +797,10 @@ pub struct CreateField {
     /// A lookup to its own object that forms a hierarchy (ADR 0045 E3).
     #[serde(default)]
     pub hierarchy: bool,
+    /// Show the field only for some values of a picklist of the same
+    /// object (ADR 0045 E5).
+    #[serde(default)]
+    pub shown_for: Option<ShownFor>,
     /// A condition on the target object that a lookup's values must meet,
     /// in the query language's WHERE syntax (ADR 0028).
     #[serde(default)]
@@ -834,6 +869,10 @@ pub struct UpdateField {
     /// A new lookup filter, or `null` to remove it (ADR 0028).
     #[serde(default, deserialize_with = "crate::model::present")]
     pub lookup_filter: Option<Option<String>>,
+    /// When forms show the field, or `null` to show it always (ADR 0045
+    /// E5).
+    #[serde(default, deserialize_with = "crate::model::present")]
+    pub shown_for: Option<Option<ShownFor>>,
     /// A new allowlist for a related-to field, replacing the old one. An
     /// object taken out keeps the values that point to it; new values to
     /// it are refused (ADR 0033 §1).

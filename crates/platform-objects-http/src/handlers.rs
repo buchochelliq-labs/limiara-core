@@ -442,6 +442,8 @@ fn field_json(field: &FieldDefinition) -> Value {
         "delete_behaviour": field.delete_behaviour,
         // A lookup to its own object that forms a hierarchy (ADR 0045 E3).
         "hierarchy": field.hierarchy,
+        // When forms show the field (ADR 0045 E5); presentation only.
+        "shown_for": field.shown_for,
         "lookup_filter": field.lookup_filter,
         "read_permission": field.read_permission,
         "write_permission": field.write_permission,

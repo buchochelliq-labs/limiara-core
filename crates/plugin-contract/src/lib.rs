@@ -17,7 +17,8 @@ pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
     ObjectDecl, ObjectDeleteBehaviour, ObjectFieldDecl, ObjectFieldOption, ObjectFieldType,
-    ObjectSharingDecl, RelatedActionDecl, TimelineDecl, TimelineOpenDecl, TimelineOpenKeyword,
+    ObjectSharingDecl, ObjectShownForDecl, RelatedActionDecl, TimelineDecl, TimelineOpenDecl,
+    TimelineOpenKeyword,
 };
 
 use regex::Regex;
@@ -1433,6 +1434,62 @@ key_prefix = "tsk"
             )
         ))
         .contains("hierarchy"));
+    }
+
+    #[test]
+    fn shown_for_names_an_earlier_picklist_and_its_values() {
+        let kind = "name = \"kind\"\nlabel = \"Kind\"\nfield_type = \"picklist\"\n\
+                    options = [{ value = \"home\", label = \"Home\" }, { value = \"business\", label = \"Business\" }]";
+        let company = |shown_for: &str| {
+            format!("name = \"company\"\nlabel = \"Company\"\nfield_type = \"text\"\nshown_for = {shown_for}")
+        };
+        let fields = |first: &str, second: &str| {
+            format!("{TASK}\n[[objects.fields]]\n{first}\n[[objects.fields]]\n{second}\n")
+        };
+        let declared = objects_manifest(
+            "example.work",
+            &fields(
+                kind,
+                &company("{ field = \"kind\", values = [\"business\"] }"),
+            ),
+        )
+        .expect("a company name for businesses (ADR 0045 E5)");
+        assert_eq!(
+            declared.objects[0].fields[1]
+                .shown_for
+                .as_ref()
+                .map(|shown_for| shown_for.values.clone()),
+            Some(vec!["business".to_owned()])
+        );
+        for (manifest, case) in [
+            (
+                fields(
+                    &company("{ field = \"kind\", values = [\"business\"] }"),
+                    kind,
+                ),
+                "declared after",
+            ),
+            (
+                fields(kind, &company("{ field = \"kind\", values = [\"shop\"] }")),
+                "unknown value",
+            ),
+            (
+                fields(kind, &company("{ field = \"kind\", values = [] }")),
+                "no value",
+            ),
+            (
+                fields(
+                    kind,
+                    &company("{ field = \"kind\", values = [\"home\", \"home\"] }"),
+                ),
+                "repeated value",
+            ),
+        ] {
+            assert!(
+                object_reason(objects_manifest("example.work", &manifest)).contains("shown_for"),
+                "{case}"
+            );
+        }
     }
 
     #[test]

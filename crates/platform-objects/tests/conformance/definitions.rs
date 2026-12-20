@@ -265,6 +265,7 @@ pub async fn run(store: Arc<dyn ObjectStore>) {
                 position: None,
                 formula: None,
                 lookup_filter: None,
+                shown_for: None,
                 read_permission: None,
                 write_permission: None,
                 governance: Default::default(),

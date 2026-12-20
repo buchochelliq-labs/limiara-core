@@ -58,6 +58,7 @@ pub mod rollups;
 pub mod rules;
 pub mod sales;
 pub mod search;
+pub mod shown_for;
 pub mod sources;
 pub mod sync;
 pub mod text_lists;
@@ -164,6 +165,7 @@ fn field(name: &str, kind: FieldType) -> CreateField {
         reference_objects: None,
         delete_behaviour: None,
         hierarchy: false,
+        shown_for: None,
         formula: None,
         formula_type: None,
         rollup: None,
@@ -569,6 +571,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant_a: Uuid, tenant_b: Uuid) ->
                 position: None,
                 formula: None,
                 lookup_filter: None,
+                shown_for: None,
                 read_permission: None,
                 write_permission: None,
                 governance: Default::default(),

@@ -161,6 +161,7 @@ pub fn plan(
         reference_objects: None,
         delete_behaviour: None,
         hierarchy: false,
+        shown_for: None,
         lookup_filter: None,
         formula: None,
         formula_type: None,

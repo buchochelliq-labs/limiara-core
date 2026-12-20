@@ -15,7 +15,7 @@ use crate::{
     CreateValidationRule, DefinitionStatus, FieldDefinition, FieldType, HistoryEntry, HistoryKind,
     HistoryPage, ObjectAccess, ObjectCaller, ObjectDefinition, ObjectError, ObjectStore, ObjectTx,
     Origin, Record, RecordActivity, RecordChange, RecordCursor, RecordFilter, RecordIndex,
-    RecordPage, RecordQuery, RecordSort, RecordStatus, RelatedTarget, RolePermission,
+    RecordPage, RecordQuery, RecordSort, RecordStatus, RelatedTarget, RolePermission, ShownFor,
     SortDirection, UpdateField, UpdateObject, ValidationIssue,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1088,6 +1088,7 @@ impl ObjectService {
             reference_objects: allowed.into_iter().map(|target| target.api_name).collect(),
             delete_behaviour: shape.delete_behaviour,
             hierarchy: input.hierarchy,
+            shown_for: None,
             lookup_filter,
             read_permission,
             write_permission,
@@ -1113,6 +1114,12 @@ impl ObjectService {
             plugin_settings: input.plugin_settings.clone(),
         };
         field.default_value = default_value(&field, input.default_value.as_ref())?;
+        if let Some(shown_for) = &input.shown_for {
+            field.shown_for = Some(
+                check_shown_for(object, &field.api_name, field.field_type, shown_for)
+                    .map_err(|issue| ObjectError::Validation(vec![issue]))?,
+            );
+        }
         crate::field_security::check_permissions(&field)
             .map_err(|issue| ObjectError::Validation(vec![issue]))?;
         if let (Some(formula), Some(formula_type)) = (&field.formula, field.formula_type) {
@@ -1301,6 +1308,17 @@ impl ObjectService {
                 }
                 Ok(None) => field.lookup_filter = None,
                 Err(issue) => issues.push(issue),
+            }
+        }
+        if let Some(shown_for) = input.shown_for {
+            match shown_for {
+                None => field.shown_for = None,
+                Some(shown_for) => {
+                    match check_shown_for(object, &field.api_name, field.field_type, &shown_for) {
+                        Ok(checked) => field.shown_for = Some(checked),
+                        Err(issue) => issues.push(issue),
+                    }
+                }
             }
         }
         if let Some(names) = input.reference_objects.as_deref() {
@@ -1545,9 +1563,18 @@ impl ObjectService {
             return Err(ObjectError::VersionConflict);
         }
         // A roll-up summary that reads the field keeps it (ADR 0026), and
-        // so does the object's path (ADR 0037 §2).
+        // so do the object's path (ADR 0037 §2) and a field shown for some
+        // of its values (ADR 0045 E5).
         if rollup_uses(tx.as_mut(), &object, Some(field.id)).await?
             || object.path_field.as_deref() == Some(field.api_name.as_str())
+            // A field shown only for some of its values (ADR 0045 E5).
+            || object.fields.iter().any(|other| {
+                other.is_active()
+                    && other
+                        .shown_for
+                        .as_ref()
+                        .is_some_and(|shown_for| shown_for.field == field.api_name)
+            })
             || object
                 .name_from
                 .as_ref()
@@ -4486,6 +4513,7 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         position,
         formula,
         lookup_filter,
+        shown_for,
         reference_objects,
         read_permission,
         write_permission,
@@ -4507,11 +4535,75 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         && position.is_none()
         && formula.is_none()
         && lookup_filter.is_none()
+        && shown_for.is_none()
         && read_permission.is_none()
         && write_permission.is_none()
         && governance.is_none()
         && read_only.is_none()
         && plugin_settings.is_none()
+}
+
+/// Checks a field's `shown_for` (ADR 0045 E5) against its object and gives
+/// it back with the values in the picklist's order. It must name another
+/// active picklist of the same object and some of its values, and must not
+/// lead back to the field through the picklists' own `shown_for`. A
+/// master-detail field is shown always: a detail always has its master.
+pub(crate) fn check_shown_for(
+    object: &ObjectDefinition,
+    field_api: &str,
+    field_type: FieldType,
+    shown_for: &ShownFor,
+) -> Result<ShownFor, ValidationIssue> {
+    let invalid = |message: &str| {
+        ValidationIssue::new("shown_for", "objects.shown_for_invalid", message.to_owned())
+    };
+    if field_type == FieldType::MasterDetail {
+        return Err(invalid(
+            "a master-detail field is always shown, as a detail always has its master",
+        ));
+    }
+    let picklist = object
+        .field(&shown_for.field)
+        .filter(|picklist| {
+            picklist.is_active()
+                && picklist.field_type == FieldType::Picklist
+                && picklist.api_name != field_api
+        })
+        .ok_or_else(|| invalid("name another picklist field of the same object"))?;
+    if shown_for.values.is_empty() || shown_for.values.len() > crate::SHOWN_FOR_VALUES_MAX {
+        return Err(invalid("name at least one of the picklist's values"));
+    }
+    let unique: BTreeSet<&str> = shown_for.values.iter().map(String::as_str).collect();
+    if unique.len() != shown_for.values.len()
+        || unique
+            .iter()
+            .any(|value| !picklist.options.iter().any(|option| option.value == *value))
+    {
+        return Err(invalid("name each of the picklist's values once"));
+    }
+    // A picklist shown for this field, directly or through others, would
+    // never show either.
+    let mut next = picklist.shown_for.as_ref();
+    for _ in 0..object.fields.len() {
+        let Some(step) = next else { break };
+        if step.field == field_api {
+            return Err(invalid(
+                "a picklist cannot be shown only for a field it controls",
+            ));
+        }
+        next = object
+            .field(&step.field)
+            .and_then(|found| found.shown_for.as_ref());
+    }
+    Ok(ShownFor {
+        field: picklist.api_name.clone(),
+        values: picklist
+            .options
+            .iter()
+            .filter(|option| unique.contains(option.value.as_str()))
+            .map(|option| option.value.clone())
+            .collect(),
+    })
 }
 
 /// The active objects a related-to field's allowlist names, in its order,

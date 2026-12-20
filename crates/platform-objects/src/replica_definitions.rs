@@ -143,6 +143,7 @@ impl RemoteObject {
                     reference_objects: field.reference_objects.clone(),
                     delete_behaviour: field.delete_behaviour,
                     hierarchy: field.hierarchy,
+                    shown_for: field.shown_for.clone(),
                     lookup_filter: field.lookup_filter.clone(),
                     read_permission: field.read_permission.clone(),
                     write_permission: field.write_permission.clone(),
@@ -240,6 +241,9 @@ pub struct RemoteField {
     /// Whether the lookup forms a hierarchy (ADR 0045 E3): the replica
     /// checks writes for cycles and depth as the server does.
     pub hierarchy: bool,
+    /// When forms show the field (ADR 0045 E5), and so whether a required
+    /// field is required on the device.
+    pub shown_for: Option<crate::ShownFor>,
     pub lookup_filter: Option<String>,
     pub formula: Option<String>,
     pub formula_type: Option<FieldType>,
@@ -676,6 +680,7 @@ async fn put_field(
                 reference_objects,
                 delete_behaviour: remote.delete_behaviour,
                 hierarchy: remote.hierarchy,
+                shown_for: remote.shown_for.clone(),
                 lookup_filter: remote.lookup_filter.clone(),
                 read_permission: remote.read_permission.clone(),
                 write_permission: remote.write_permission.clone(),
@@ -713,6 +718,7 @@ async fn put_field(
             field.options = remote.options.clone();
             field.default_value = remote.default_value.clone();
             field.lookup_filter = remote.lookup_filter.clone();
+            field.shown_for = remote.shown_for.clone();
             field.read_permission = remote.read_permission.clone();
             field.write_permission = remote.write_permission.clone();
             field.read_only = remote.read_only;

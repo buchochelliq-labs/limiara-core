@@ -328,6 +328,12 @@ pub struct ObjectFieldDecl {
     /// manifests stored before it read and hash the same.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hierarchy: bool,
+    /// Forms and record pages show the field only for some values of a
+    /// picklist of the same object, declared before it (ADR 0045 E5).
+    /// Presentation only: it hides nothing from the API. Left out when
+    /// unset, so manifests stored before it read and hash the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_for: Option<ObjectShownForDecl>,
     /// The permission a member needs to read the field's values (G5 of
     /// ADR 0035); one this plugin declares.
     #[serde(default)]
@@ -463,6 +469,15 @@ impl ObjectDeleteBehaviour {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectShownForDecl {
+    /// The picklist's name, as declared in the same object.
+    pub field: String,
+    /// Some of its values.
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectFieldOption {
     pub value: String,
@@ -705,6 +720,31 @@ pub fn validate_objects_with<'a>(
                     != Some(format!("{plugin_id}:{}", object.name).as_str())
             {
                 return Err(issue("only a lookup to its own object takes hierarchy"));
+            }
+            if let Some(shown_for) = &field.shown_for {
+                // The picklist comes first, so the engine finds it when it
+                // installs the field.
+                let picklist = object
+                    .fields
+                    .iter()
+                    .take_while(|earlier| earlier.name != field.name)
+                    .find(|earlier| {
+                        earlier.name == shown_for.field
+                            && earlier.field_type == ObjectFieldType::Picklist
+                    })
+                    .ok_or_else(|| {
+                        issue("shown_for names a picklist declared earlier in the same object")
+                    })?;
+                let values: std::collections::BTreeSet<&str> =
+                    shown_for.values.iter().map(String::as_str).collect();
+                if values.is_empty()
+                    || values.len() != shown_for.values.len()
+                    || values
+                        .iter()
+                        .any(|value| !picklist.options.iter().any(|option| option.value == *value))
+                {
+                    return Err(issue("shown_for names each of the picklist's values once"));
+                }
             }
             for permission in [&field.read_permission, &field.write_permission]
                 .into_iter()

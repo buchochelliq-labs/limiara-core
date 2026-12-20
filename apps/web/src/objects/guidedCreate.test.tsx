@@ -295,4 +295,25 @@ describe('guided create (ADR 0046)', () => {
     await click(button('Use the full form'));
     expect(full).toHaveBeenCalled();
   });
+
+  it('counts a create option\'s fixed values in what it shows and requires (ADR 0045 E5)', async () => {
+    const kind = field('ex.people:kind', 'Kind', 'picklist', {options: [{value: 'consumer', label: 'Consumer', active: true, default: true}, {value: 'business', label: 'Business', active: true, default: false}]});
+    const company = field('ex.people:company', 'Company number', 'text', {required: true, shownFor: {field: 'ex.people:kind', values: ['business']}});
+    const account = object('ex.people:account', 'Account', [kind, company]);
+    const business = guidedCreatesFromApi([{
+      id: 'ex.service:new_job', plugin: 'ex.service', label: 'New job', object: 'ex.service:request',
+      steps: [{name: 'customer', kind: 'pick_or_create', title: 'Who is the customer?', objects: ['ex.people:account'],
+        create_options: [{name: 'new_business', label: 'New business', records: [{name: 'account', object: 'ex.people:account', fields: ['name', 'ex.people:company'], values: {'ex.people:kind': 'business'}}]}],
+        sets: [{field: 'ex.service:account', step: 'customer', part: 'id'}]}],
+    }])[0] as GuidedCreate;
+    const base = client();
+    await open({guided: business, client: {...base, describe: async apiName => apiName === 'ex.people:account' ? account : base.describe(apiName)}});
+    await click(button('New business'));
+    // The option makes a business, so the company number is asked, and required.
+    expect(text()).toContain('Company number');
+    await type('Account name', 'Silva Lda');
+    await click(button('Next'));
+    expect(heading()).toBe('Who is the customer?');
+    expect(text()).toContain('Enter a value.');
+  });
 });

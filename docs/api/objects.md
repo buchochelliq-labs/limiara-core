@@ -89,7 +89,8 @@ its domain at most 255. Picklists take `options` with `value`, `label`,
 its own object may take `"hierarchy": true` ([Hierarchy
 lookups](#hierarchy-lookups)); anything else answers
 `objects.hierarchy_not_allowed`. A field's type, uniqueness, lookup target
-and `hierarchy` cannot change once it exists.
+and `hierarchy` cannot change once it exists. Any field may take
+`shown_for` ([Fields shown for some values](#fields-shown-for-some-values)).
 
 A `text_list` field (ADR 0035 G7) holds free-form tags: a JSON array of up
 to 50 distinct values of up to 80 printable characters. Each value is
@@ -576,6 +577,31 @@ one field's values are made one at a time, so two at once cannot make a
 cycle between them. Undeleting a record skips a cleared value that would
 (`hierarchy`, see [Recycle bin](#recycle-bin)). Describe returns
 `"hierarchy": true` on such a field.
+
+### Fields shown for some values
+
+A field may take `"shown_for": {"field": "custom:kind", "values":
+["business"]}` (ADR 0045 E5), naming another active picklist of the same
+object and some of its values. Forms and record pages show the field only
+while the record's value of that picklist is one of them; a record without
+a value shows none of the fields shown for some values. The field keeps
+its value when the picklist changes, and a required field is required only
+while it is shown, for members, automations and imports alike.
+
+It is presentation only, not access control: the API, queries, reports,
+exports and the assistant bridge read the field whatever the picklist
+holds. A value that must be protected uses a field permission or a
+classification.
+
+Each value is named once and must be one of the picklist's (`objects.shown_for_invalid`,
+as is a picklist that is itself shown only for some values of this field,
+directly or through others). The values are kept in the picklist's order.
+Send `"shown_for": null` to `PATCH /objects/{api_name}/fields/{field}` to
+show the field always. A picklist named by another field's `shown_for` is
+not deleted (`409 objects.field_in_use`). Describe returns `shown_for` on
+each field, `null` when it shows always, and device replicas carry it.
+Administrators set it on workspace fields; a plugin's field takes it from
+the plugin's manifest.
 
 Related-to values are record ids too, checked like lookups: the target must
 exist and be visible to the writer (`records.reference_not_found`), and be a
