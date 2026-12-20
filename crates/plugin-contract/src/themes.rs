@@ -326,6 +326,48 @@ fn check_contrast(mode: &str, roles: &BTreeMap<String, String>) -> Result<(), Th
     Ok(())
 }
 
+/// Themes a plugin may declare (ADR 0047 §1).
+pub const MAX_PLUGIN_THEMES: usize = 8;
+
+/// Why a plugin's `[[themes]]` were refused: the theme (or `themes` for
+/// the list as a whole) and the reason, as `ManifestError::InvalidTheme`
+/// reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemesIssue {
+    pub theme: String,
+    pub reason: String,
+}
+
+/// Checks a plugin's themes when its manifest is read: at most
+/// [`MAX_PLUGIN_THEMES`], each name once, and each theme valid.
+pub fn validate_themes(themes: &[ThemeDecl]) -> Result<(), ThemesIssue> {
+    if themes.len() > MAX_PLUGIN_THEMES {
+        return Err(ThemesIssue {
+            theme: "themes".into(),
+            reason: format!("too_many (at most {MAX_PLUGIN_THEMES})"),
+        });
+    }
+    for (index, theme) in themes.iter().enumerate() {
+        validate_theme(theme).map_err(|issue| ThemesIssue {
+            theme: theme.name.clone(),
+            reason: issue.to_string(),
+        })?;
+        if themes[..index]
+            .iter()
+            .any(|earlier| earlier.name == theme.name)
+        {
+            return Err(ThemesIssue {
+                theme: theme.name.clone(),
+                reason: format!(
+                    "{} at name (declared twice)",
+                    ThemeIssueReason::InvalidName.as_str()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Checks one theme against ADR 0047 §6 and returns its first failure.
 pub fn validate_theme(theme: &ThemeDecl) -> Result<(), ThemeIssue> {
     if !valid_theme_name(&theme.name) {
