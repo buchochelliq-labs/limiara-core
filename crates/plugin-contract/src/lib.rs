@@ -3505,7 +3505,12 @@ on_rail = "#ffffff"
         );
         // Each passes the validator, contrast included, by day and at night.
         for theme in &manifest.themes {
-            assert_eq!(crate::themes::validate_theme(theme), Ok(()), "{}", theme.name);
+            assert_eq!(
+                crate::themes::validate_theme(theme),
+                Ok(()),
+                "{}",
+                theme.name
+            );
         }
     }
 }
