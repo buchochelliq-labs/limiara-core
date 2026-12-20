@@ -681,6 +681,7 @@ async fn put_field(
                 delete_behaviour: remote.delete_behaviour,
                 hierarchy: remote.hierarchy,
                 shown_for: remote.shown_for.clone(),
+                extensible: false,
                 lookup_filter: remote.lookup_filter.clone(),
                 read_permission: remote.read_permission.clone(),
                 write_permission: remote.write_permission.clone(),

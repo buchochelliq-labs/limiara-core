@@ -53,6 +53,7 @@ fn declared_field(name: &str, kind: ObjectFieldType) -> ObjectFieldDecl {
         delete_behaviour: None,
         hierarchy: false,
         shown_for: None,
+        extensible: false,
         read_permission: None,
         write_permission: None,
         data_classification: None,

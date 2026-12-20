@@ -30,6 +30,7 @@ fn field(object: &ObjectDefinition, api: &str, kind: FieldType) -> FieldDefiniti
         delete_behaviour: None,
         hierarchy: false,
         shown_for: None,
+        extensible: false,
         formula: None,
         formula_type: None,
         rollup: None,
@@ -630,6 +631,7 @@ fn stage_option(
         label: value.into(),
         active: true,
         default: false,
+        workspace: false,
         outcome,
         weight,
     }

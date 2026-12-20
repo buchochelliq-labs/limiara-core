@@ -603,6 +603,42 @@ each field, `null` when it shows always, and device replicas carry it.
 Administrators set it on workspace fields; a plugin's field takes it from
 the plugin's manifest.
 
+### Workspace values on a plugin's picklist
+
+A plugin's picklist is the plugin's: its values change with the plugin's
+manifest. A plugin may declare one `extensible` (ADR 0045 E7), and describe
+then returns `"extensible": true` on the field. Administrators with
+`objects.manage`, and members whose role may customise the object, may
+then send the field's whole list of values to
+`PATCH /objects/{api_name}/fields/{field}` with `options` and nothing else:
+
+- The plugin's values come first, in the plugin's order, each with the
+  value, label, outcome and weight the plugin gave it. Only `active` may
+  change, so the workspace may deactivate a value of the plugin's but not
+  relabel, reorder or remove it. A deactivated default is no longer the
+  default.
+- The workspace's own values follow, in the workspace's order. They may be
+  added, relabelled, reordered, deactivated and removed like a workspace
+  picklist's, may carry an outcome and a weight, and are never the default.
+- Values are unique ignoring case across both.
+
+Anything else answers `400 objects.options_invalid`; changing anything
+else about the field answers `409 objects.plugin_owned`, as for any
+plugin field. The engine marks the workspace's values with
+`"workspace": true` on each option, whatever the request sends; on a
+workspace's own field no value is marked.
+
+An upgrade of the plugin brings its values in line with its manifest and
+keeps the workspace's: its own values first, then those it no longer
+declares, inactive, then the workspace's values as the workspace left
+them. A value of the plugin's that the workspace deactivated stays
+inactive, including one the plugin had removed and declares again, until
+the workspace turns it back on. A value the workspace added that the plugin
+then declares becomes the plugin's, with the plugin's label; records keep
+it. A plugin that stops declaring the picklist `extensible` keeps the
+workspace's values as they are, and the workspace can no longer change
+them.
+
 Related-to values are record ids too, checked like lookups: the target must
 exist and be visible to the writer (`records.reference_not_found`), and be a
 record of an object the field allows now

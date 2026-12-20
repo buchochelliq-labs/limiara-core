@@ -22,6 +22,7 @@ pub mod customise;
 pub mod dashboard_cards;
 pub mod definitions;
 pub mod draft_settings;
+pub mod extensible;
 pub mod extension_fields;
 pub mod field_permissions;
 pub mod field_rules;
@@ -166,6 +167,7 @@ fn field(name: &str, kind: FieldType) -> CreateField {
         delete_behaviour: None,
         hierarchy: false,
         shown_for: None,
+        extensible: false,
         formula: None,
         formula_type: None,
         rollup: None,
@@ -182,6 +184,7 @@ fn option(value: &str, default: bool) -> PicklistOption {
     PicklistOption {
         outcome: Default::default(),
         weight: None,
+        workspace: false,
         value: value.into(),
         label: value.into(),
         active: true,

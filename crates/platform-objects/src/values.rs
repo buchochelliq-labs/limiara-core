@@ -143,6 +143,7 @@ pub fn picklist_options(
             default: option.default && option.active,
             outcome: option.outcome,
             weight: option.weight,
+            workspace: option.workspace,
         });
     }
     if field_type == FieldType::Picklist
@@ -1270,6 +1271,7 @@ mod tests {
                     PicklistOption {
                         outcome: Default::default(),
                         weight: None,
+                        workspace: false,
                         value: "Open".into(),
                         label: "Open".into(),
                         active: true,
@@ -1278,6 +1280,7 @@ mod tests {
                     PicklistOption {
                         outcome: Default::default(),
                         weight: None,
+                        workspace: false,
                         value: "Won".into(),
                         label: "Won".into(),
                         active: true,
@@ -1286,6 +1289,7 @@ mod tests {
                     PicklistOption {
                         outcome: Default::default(),
                         weight: None,
+                        workspace: false,
                         value: "Old".into(),
                         label: "Old".into(),
                         active: false,
@@ -1303,6 +1307,7 @@ mod tests {
             delete_behaviour: None,
             hierarchy: false,
             shown_for: None,
+            extensible: false,
             formula: None,
             formula_type: None,
             rollup: None,
