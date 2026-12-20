@@ -99,6 +99,22 @@ may read requests sees them all.
 | Converted at | When the request was marked Converted. |
 | Converted job | The job the request became. |
 
+### New request, step by step
+
+**New** on Requests opens New request, a short step-by-step form
+([ADR 0046](../adr/0046-guided-create.md)), with **Use the full form**
+always there instead:
+
+1. **Who is the customer?** The client's name and phone.
+2. **Where is the work?** The address, typed in.
+3. **What's needed?** The title, description, preferred dates and source.
+4. **Check and create**: each answer with **Change**, then the request is
+   made.
+
+Until Contacts' customers and properties are in service, the first two
+steps ask the request's own fields. Once they are, the same steps search
+for an existing customer and property, or make new ones with the request.
+
 ## Jobs
 
 A job is the work agreed with a client, done over one or more visits.
@@ -189,7 +205,7 @@ take them from a plugin:
 
 - links to Contacts' people and organisations, once Contacts moves onto the
   object engine; until then requests and jobs keep the client's name and
-  phone;
+  phone, and New request asks for them;
 - converting a request into a job in one step;
 - the On my way, Start and Done quick actions on visits;
 - checks that a visit ends after it starts, and that Done needs every
