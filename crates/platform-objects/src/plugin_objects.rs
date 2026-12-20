@@ -337,6 +337,10 @@ impl ObjectService {
                             return Err(ObjectError::Conflict(PLUGIN_FIELD_TYPE_CHANGED));
                         }
                         if let Some(update) = field_update(&existing, &input)? {
+                            let existing = FieldDefinition {
+                                extensible: input.extensible,
+                                ..existing
+                            };
                             Box::pin(self.change_field_in(tx, &object, existing, update, context))
                                 .await?;
                             installed
@@ -667,6 +671,11 @@ impl ObjectService {
         let Some(update) = field_update(&existing, &input)? else {
             return Ok(());
         };
+        // Only the manifest sets whether the picklist is extensible (ADR 0045 E7).
+        let existing = FieldDefinition {
+            extensible: input.extensible,
+            ..existing
+        };
         Box::pin(self.change_field_in(tx, object, existing, update, context))
             .await
             .map_err(qualify)?;
@@ -967,6 +976,7 @@ fn extension_field(declared: &plugin_contract::ExtensionFieldDecl) -> ObjectFiel
         delete_behaviour: None,
         hierarchy: false,
         shown_for: None,
+        extensible: false,
         read_permission: Some(declared.read_permission.clone()),
         write_permission: Some(declared.write_permission.clone()),
         data_classification: None,
@@ -1006,6 +1016,7 @@ fn create_input(plugin_id: &str, declared: &ObjectFieldDecl) -> Result<CreateFie
                     ObjectOptionOutcome::Negative => OptionOutcome::Negative,
                 },
                 weight: option.weight,
+                workspace: false,
             })
             .collect(),
         default_value: None,
@@ -1016,6 +1027,7 @@ fn create_input(plugin_id: &str, declared: &ObjectFieldDecl) -> Result<CreateFie
             .delete_behaviour
             .and_then(|behaviour| DeleteBehaviour::parse(behaviour.as_str())),
         hierarchy: declared.hierarchy,
+        extensible: declared.extensible,
         // The manifest names the picklist as declared (ADR 0045 E5).
         shown_for: declared.shown_for.as_ref().map(|shown_for| ShownFor {
             field: format!("{plugin_id}:{}", shown_for.field),
@@ -1101,6 +1113,10 @@ fn field_update(
         update.shown_for = Some(declared.shown_for.clone());
         changed = true;
     }
+    // Callers carry the flag over to the field they change (ADR 0045 E7).
+    if declared.extensible != existing.extensible {
+        changed = true;
+    }
     let label = declared.label.trim();
     if label != existing.label {
         update.label = Some(label.to_owned());
@@ -1144,17 +1160,41 @@ fn field_update(
         changed = true;
     }
     // Options the manifest no longer declares stay, inactive, so records
-    // keep their values (ADR 0033 §2).
+    // keep their values (ADR 0033 §2). On an extensible picklist the
+    // workspace's own values stay as it left them, after the plugin's, and
+    // so does its choice to deactivate one of the plugin's (ADR 0045 E7).
+    // Its values start with `custom:`, which a manifest's never do.
     if matches!(
         existing.field_type,
         FieldType::Picklist | FieldType::MultiPicklist
     ) {
-        let mut options = shape.options.clone();
-        for kept in &existing.options {
-            if !options
+        let installed = |value: &str| {
+            existing
+                .options
                 .iter()
-                .any(|option| option.value.eq_ignore_ascii_case(&kept.value))
-            {
+                .find(|option| option.value.eq_ignore_ascii_case(value))
+        };
+        let mut options: Vec<PicklistOption> = shape
+            .options
+            .iter()
+            .map(|option| {
+                let active = !existing.extensible
+                    || installed(&option.value).is_none_or(|installed| installed.active);
+                PicklistOption {
+                    active,
+                    default: option.default && active,
+                    workspace: false,
+                    ..option.clone()
+                }
+            })
+            .collect();
+        let declared_value = |options: &[PicklistOption], value: &str| {
+            options
+                .iter()
+                .any(|option| option.value.eq_ignore_ascii_case(value))
+        };
+        for kept in existing.options.iter().filter(|option| !option.workspace) {
+            if !declared_value(&options, &kept.value) {
                 options.push(PicklistOption {
                     active: false,
                     default: false,
@@ -1162,6 +1202,13 @@ fn field_update(
                 });
             }
         }
+        options.extend(
+            existing
+                .options
+                .iter()
+                .filter(|option| option.workspace)
+                .cloned(),
+        );
         if options != existing.options {
             update.options = Some(options);
             changed = true;

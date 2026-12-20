@@ -191,7 +191,7 @@ const OBJECT_COLUMNS: &str =
 const FIELD_COLUMNS: &str = "f.id, f.object_id, f.api_name, f.label, f.description, f.field_type, \
      f.origin, f.required, f.unique_value, f.indexed, f.searchable, f.max_length, f.scale, \
      f.options, f.default_value, f.reference_object_id, r.api_name AS reference_api, \
-     f.delete_behaviour, f.hierarchy, f.shown_for, f.position, f.status, f.version, f.created_at, f.created_by, \
+     f.delete_behaviour, f.hierarchy, f.shown_for, f.extensible, f.position, f.status, f.version, f.created_at, f.created_by, \
      f.updated_at, f.updated_by, f.track_history, f.formula, f.formula_type, f.lookup_filter, f.read_permission, f.write_permission, f.governance, f.read_only, f.plugin_settings, \
      f.rollup_function, f.rollup_relationship_id, f.rollup_field_id, \
      ro.api_name AS rollup_object, rr.api_name AS rollup_relationship, rf.api_name AS rollup_field, \
@@ -318,6 +318,7 @@ fn field_from_row(row: &PgRow) -> Result<FieldDefinition, ObjectError> {
             .transpose()?,
         hierarchy: row.try_get("hierarchy")?,
         shown_for: shown_for(row.try_get("shown_for")?)?,
+        extensible: row.try_get("extensible")?,
         lookup_filter: row.try_get("lookup_filter")?,
         read_permission: row.try_get("read_permission")?,
         write_permission: row.try_get("write_permission")?,
@@ -943,10 +944,10 @@ impl ObjectTx for PostgresObjectTx {
                options, default_value, reference_object_id, delete_behaviour, position, status, \
                version, created_at, created_by, updated_at, updated_by, track_history, formula, formula_type, \
                rollup_function, rollup_relationship_id, rollup_field_id, lookup_filter, \
-               read_permission, write_permission, governance, read_only, plugin_settings, hierarchy, shown_for) \
+               read_permission, write_permission, governance, read_only, plugin_settings, hierarchy, shown_for, extensible) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
                $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, \
-               $37, $38, $39)",
+               $37, $38, $39, $40)",
         )
         .bind(self.tenant_id)
         .bind(field.id)
@@ -987,6 +988,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(&field.plugin_settings)
         .bind(field.hierarchy)
         .bind(shown_for_json(field))
+        .bind(field.extensible)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "objects.duplicate_api_name"))?;
@@ -1004,7 +1006,7 @@ impl ObjectTx for PostgresObjectTx {
                status = $13, version = $14, updated_at = $15, updated_by = $16, \
                track_history = $17, formula = $18, lookup_filter = $19, \
                read_permission = $20, write_permission = $21, governance = $22, \
-               read_only = $23, unique_value = $24, plugin_settings = $25, shown_for = $26, \
+               read_only = $23, unique_value = $24, plugin_settings = $25, shown_for = $26, extensible = $27, \
                deleted_at = CASE WHEN $13 = 'deleted' THEN coalesce(deleted_at, $15) END \
              WHERE tenant_id = $1 AND id = $2 AND version = $3",
         )
@@ -1034,6 +1036,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(field.unique)
         .bind(&field.plugin_settings)
         .bind(shown_for_json(field))
+        .bind(field.extensible)
         .execute(&mut *self.tx)
         .await?
         .rows_affected();

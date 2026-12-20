@@ -14,9 +14,9 @@ use crate::{
     AccessFlags, ActivityKind, ActivityPage, ChangePage, CreateField, CreateObject,
     CreateValidationRule, DefinitionStatus, FieldDefinition, FieldType, HistoryEntry, HistoryKind,
     HistoryPage, ObjectAccess, ObjectCaller, ObjectDefinition, ObjectError, ObjectStore, ObjectTx,
-    Origin, Record, RecordActivity, RecordChange, RecordCursor, RecordFilter, RecordIndex,
-    RecordPage, RecordQuery, RecordSort, RecordStatus, RelatedTarget, RolePermission, ShownFor,
-    SortDirection, UpdateField, UpdateObject, ValidationIssue,
+    Origin, PicklistOption, Record, RecordActivity, RecordChange, RecordCursor, RecordFilter,
+    RecordIndex, RecordPage, RecordQuery, RecordSort, RecordStatus, RelatedTarget, RolePermission,
+    ShownFor, SortDirection, UpdateField, UpdateObject, ValidationIssue,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -1089,6 +1089,13 @@ impl ObjectService {
             delete_behaviour: shape.delete_behaviour,
             hierarchy: input.hierarchy,
             shown_for: None,
+            // Only a plugin's picklist takes workspace values (ADR 0045 E7).
+            extensible: input.extensible
+                && origin == Origin::Plugin
+                && matches!(
+                    input.field_type,
+                    FieldType::Picklist | FieldType::MultiPicklist
+                ),
             lookup_filter,
             read_permission,
             write_permission,
@@ -1113,6 +1120,10 @@ impl ObjectService {
             updated_by: Some(self.caller.user_id()),
             plugin_settings: input.plugin_settings.clone(),
         };
+        // The engine marks the workspace's values, never the caller (ADR 0045 E7).
+        for option in &mut field.options {
+            option.workspace = false;
+        }
         field.default_value = default_value(&field, input.default_value.as_ref())?;
         if let Some(shown_for) = &input.shown_for {
             field.shown_for = Some(
@@ -1211,17 +1222,26 @@ impl ObjectService {
             .ok_or(ObjectError::NotFound)?;
         // A plugin's own fields change only with the plugin, except the
         // allowlist of a related-to field, whose targets are the
-        // workspace's to choose (ADR 0033 §2).
-        if field.origin == Origin::Plugin && !only_allowlist(&field, &input) {
+        // workspace's to choose (ADR 0033 §2), and the values of an
+        // extensible picklist (ADR 0045 E7).
+        let values = field.origin == Origin::Plugin && only_values(&field, &input);
+        if field.origin == Origin::Plugin && !only_allowlist(&field, &input) && !values {
             return Err(ObjectError::Conflict(PLUGIN_OWNED));
         }
         // A plugin field's allowlist and every field's permissions are the
-        // administrators' (G10).
-        let administrative = field.origin == Origin::Plugin
+        // administrators' (G10); an extensible picklist's values are also
+        // theirs who may customise the object, as a workspace field's are.
+        let administrative = (field.origin == Origin::Plugin && !values)
             || input.read_permission.is_some()
             || input.write_permission.is_some();
         if administrative && !self.caller.can_manage() {
             return Err(ObjectError::PermissionDenied);
+        }
+        let mut input = input;
+        if values {
+            if let Some(proposed) = input.options.take() {
+                input.options = Some(workspace_values(&field, &proposed)?);
+            }
         }
         // Boxed: the field checks hold a large future.
         let mut field =
@@ -1428,6 +1448,17 @@ impl ObjectService {
         }
         if let Some(options) = input.options.as_deref() {
             match values::picklist_options(field.field_type, options) {
+                // Only a plugin's picklist has values of the workspace's
+                // beside its own, and the engine marks them (ADR 0045 E7).
+                Ok(options) if field.origin == Origin::Workspace => {
+                    field.options = options
+                        .into_iter()
+                        .map(|option| PicklistOption {
+                            workspace: false,
+                            ..option
+                        })
+                        .collect();
+                }
                 Ok(options) => field.options = options,
                 Err(issue) => issues.push(issue),
             }
@@ -4496,9 +4527,31 @@ async fn masters_live(
     Ok(true)
 }
 
-/// Whether `input` changes nothing but a related-to field's allowlist: the
-/// one property of a plugin's field administrators may change.
+/// Whether `input` changes nothing but a related-to field's allowlist: one
+/// property of a plugin's field administrators may change.
 fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
+    field.field_type == FieldType::RelatedTo
+        && input.reference_objects.is_some()
+        && changes_nothing(&UpdateField {
+            reference_objects: None,
+            ..input.clone()
+        })
+}
+
+/// Whether `input` changes nothing but an extensible picklist's values:
+/// the other property of a plugin's field the workspace may change (ADR
+/// 0045 E7).
+fn only_values(field: &FieldDefinition, input: &UpdateField) -> bool {
+    field.extensible
+        && input.options.is_some()
+        && changes_nothing(&UpdateField {
+            options: None,
+            ..input.clone()
+        })
+}
+
+/// Whether `input` changes nothing at all.
+fn changes_nothing(input: &UpdateField) -> bool {
     let UpdateField {
         expected_version: _,
         label,
@@ -4521,9 +4574,7 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         read_only,
         plugin_settings,
     } = input;
-    field.field_type == FieldType::RelatedTo
-        && reference_objects.is_some()
-        && label.is_none()
+    label.is_none()
         && description.is_none()
         && required.is_none()
         && indexed.is_none()
@@ -4536,11 +4587,78 @@ fn only_allowlist(field: &FieldDefinition, input: &UpdateField) -> bool {
         && formula.is_none()
         && lookup_filter.is_none()
         && shown_for.is_none()
+        && reference_objects.is_none()
         && read_permission.is_none()
         && write_permission.is_none()
         && governance.is_none()
         && read_only.is_none()
         && plugin_settings.is_none()
+}
+
+/// The values an administrator proposes for a plugin's extensible picklist
+/// (ADR 0045 E7), as the field keeps them: the plugin's values first, in
+/// the plugin's order and as the plugin declared them, except that each may
+/// be deactivated; then the workspace's own, which it may add, relabel,
+/// reorder, deactivate and remove, and which are never the default. Its
+/// values start with `custom:`, which a plugin's never do, so an upgrade
+/// never meets one of them.
+fn workspace_values(
+    field: &FieldDefinition,
+    proposed: &[PicklistOption],
+) -> Result<Vec<PicklistOption>, ObjectError> {
+    let invalid = |detail: &str| {
+        ObjectError::Validation(vec![ValidationIssue::new(
+            "options",
+            "objects.options_invalid",
+            detail,
+        )])
+    };
+    let plugin: Vec<&PicklistOption> = field
+        .options
+        .iter()
+        .filter(|option| !option.workspace)
+        .collect();
+    let Some(own) = proposed.get(plugin.len()..) else {
+        return Err(invalid(
+            "keep every one of the plugin's values, in its order, before the workspace's own",
+        ));
+    };
+    let mut options = Vec::with_capacity(proposed.len());
+    for (installed, option) in plugin.iter().zip(proposed) {
+        let kept = option.value.trim() == installed.value
+            && option.label.trim() == installed.label
+            && option.outcome == installed.outcome
+            && option.weight == installed.weight
+            && (option.default == installed.default || !option.active);
+        if !kept {
+            return Err(invalid(
+                "the plugin's values keep their order, labels and settings; only whether each is active may change",
+            ));
+        }
+        options.push(PicklistOption {
+            active: option.active,
+            default: installed.default && option.active,
+            workspace: false,
+            ..(*installed).clone()
+        });
+    }
+    let prefix = format!("{}:", crate::naming::CUSTOM_NAMESPACE);
+    for option in own {
+        if option.default {
+            return Err(invalid("the workspace's own values cannot be the default"));
+        }
+        let value = option.value.trim();
+        if !value.starts_with(&prefix) || value.len() == prefix.len() {
+            return Err(invalid(
+                "the workspace's own values start with custom: and a name",
+            ));
+        }
+        options.push(PicklistOption {
+            workspace: true,
+            ..option.clone()
+        });
+    }
+    Ok(options)
 }
 
 /// Checks a field's `shown_for` (ADR 0045 E5) against its object and gives

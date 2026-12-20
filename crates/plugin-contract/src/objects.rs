@@ -334,6 +334,11 @@ pub struct ObjectFieldDecl {
     /// unset, so manifests stored before it read and hash the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown_for: Option<ObjectShownForDecl>,
+    /// Workspaces may add their own values to the picklist beside the
+    /// plugin's, and deactivate the plugin's (ADR 0045 E7). Left out when
+    /// unset, so manifests stored before it read and hash the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extensible: bool,
     /// The permission a member needs to read the field's values (G5 of
     /// ADR 0035); one this plugin declares.
     #[serde(default)]
@@ -1214,6 +1219,11 @@ fn validate_field(
             {
                 return Err("options need distinct values and printable labels");
             }
+            // A workspace's own values on an extensible picklist start with
+            // `custom:` (ADR 0045 E7), so a plugin's never meet them.
+            if option.value.trim().to_lowercase().starts_with("custom:") {
+                return Err("a plugin's option values cannot start with custom:");
+            }
         }
         if kind == ObjectFieldType::Picklist
             && field.options.iter().filter(|option| option.default).count() > 1
@@ -1234,6 +1244,8 @@ fn validate_field(
         }
     } else if !field.options.is_empty() {
         return Err("only picklist fields take options");
+    } else if field.extensible {
+        return Err("only picklist fields can be extensible");
     }
     let target_allowed = |target: &str| -> bool {
         let Some((namespace, name)) = target.split_once(':') else {

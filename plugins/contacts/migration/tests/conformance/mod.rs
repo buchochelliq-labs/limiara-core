@@ -3077,6 +3077,7 @@ fn engine_field(name: &str, kind: FieldType) -> CreateField {
         delete_behaviour: None,
         hierarchy: false,
         shown_for: None,
+        extensible: false,
         formula: None,
         formula_type: None,
         rollup: None,

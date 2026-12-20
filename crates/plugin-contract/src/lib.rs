@@ -1437,6 +1437,40 @@ key_prefix = "tsk"
     }
 
     #[test]
+    fn only_a_picklist_is_extensible() {
+        let manifest = |field: &str| {
+            objects_manifest(
+                "example.work",
+                &format!("{TASK}\n[[objects.fields]]\n{field}\n"),
+            )
+        };
+        let declared = manifest(
+            "name = \"kind\"\nlabel = \"Kind\"\nfield_type = \"picklist\"\nextensible = true\n\
+             options = [{ value = \"home\", label = \"Home\" }]",
+        )
+        .expect("workspaces may add kinds (ADR 0045 E7)");
+        assert!(declared.objects[0].fields[0].extensible);
+        assert!(manifest(
+            "name = \"note\"\nlabel = \"Note\"\nfield_type = \"text\"\nextensible = true"
+        )
+        .is_err());
+        // The workspace's values start with `custom:`, so a plugin's never do.
+        assert!(manifest(
+            "name = \"kind\"\nlabel = \"Kind\"\nfield_type = \"picklist\"\n\
+             options = [{ value = \"Custom:home\", label = \"Home\" }]",
+        )
+        .is_err());
+        // Left out when unset, so stored manifests read and hash the same.
+        let plain = manifest(
+            "name = \"kind\"\nlabel = \"Kind\"\nfield_type = \"picklist\"\n\
+             options = [{ value = \"home\", label = \"Home\" }]",
+        )
+        .expect("a closed picklist");
+        let json = serde_json::to_value(&plain.objects[0].fields[0]).expect("serialise");
+        assert!(json.get("extensible").is_none());
+    }
+
+    #[test]
     fn shown_for_names_an_earlier_picklist_and_its_values() {
         let kind = "name = \"kind\"\nlabel = \"Kind\"\nfield_type = \"picklist\"\n\
                     options = [{ value = \"home\", label = \"Home\" }, { value = \"business\", label = \"Business\" }]";

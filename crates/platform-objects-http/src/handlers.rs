@@ -444,6 +444,7 @@ fn field_json(field: &FieldDefinition) -> Value {
         "hierarchy": field.hierarchy,
         // When forms show the field (ADR 0045 E5); presentation only.
         "shown_for": field.shown_for,
+        "extensible": field.extensible,
         "lookup_filter": field.lookup_filter,
         "read_permission": field.read_permission,
         "write_permission": field.write_permission,

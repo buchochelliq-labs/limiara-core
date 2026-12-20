@@ -331,6 +331,11 @@ pub struct PicklistOption {
     /// probability, say (ADR 0037 §1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<u8>,
+    /// A value the workspace added to a plugin's extensible picklist (ADR
+    /// 0045 E7); plugin upgrades keep it. The engine sets it, never the
+    /// caller: only on a plugin's field does it mean anything.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace: bool,
 }
 
 /// What a picklist value means for the record's progress (ADR 0037 §1). A
@@ -429,6 +434,10 @@ pub struct FieldDefinition {
     pub hierarchy: bool,
     /// The picklist values for which forms show the field (ADR 0045 E5).
     pub shown_for: Option<ShownFor>,
+    /// A plugin's picklist to which the workspace may add its own values,
+    /// and whose own values it may deactivate (ADR 0045 E7). Only the
+    /// plugin's manifest sets it.
+    pub extensible: bool,
     /// A query-language condition on the target object that a lookup's
     /// new values must meet (ADR 0028).
     pub lookup_filter: Option<String>,
@@ -801,6 +810,10 @@ pub struct CreateField {
     /// object (ADR 0045 E5).
     #[serde(default)]
     pub shown_for: Option<ShownFor>,
+    /// Whether the workspace may add values to a plugin's picklist (ADR
+    /// 0045 E7). Only a plugin's manifest sets it, so the API never reads it.
+    #[serde(skip)]
+    pub extensible: bool,
     /// A condition on the target object that a lookup's values must meet,
     /// in the query language's WHERE syntax (ADR 0028).
     #[serde(default)]

@@ -149,6 +149,7 @@ pub fn plan(
                     label: option.clone(),
                     active: true,
                     default: false,
+                    workspace: false,
                     outcome: Default::default(),
                     weight: None,
                 })
@@ -162,6 +163,7 @@ pub fn plan(
         delete_behaviour: None,
         hierarchy: false,
         shown_for: None,
+        extensible: false,
         lookup_filter: None,
         formula: None,
         formula_type: None,
