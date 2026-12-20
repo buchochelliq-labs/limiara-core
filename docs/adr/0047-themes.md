@@ -22,6 +22,8 @@ Agreed in discussion (2026-12-20):
 - **Theme names are proper nouns.** Tuga, Mãe, Avó and Original keep
   their Portuguese names in every language, the English interface
   included. A theme's description is translated like any other label.
+  Hi-vis and Night shift likewise keep their English names in every
+  language, the Portuguese interface included (decided 2026-12-20).
 
 Amended with the manifest slice (2026-12-20): §6 lists the reasons the
 validator built in slice 3 gives (`invalid_name`, `invalid_text`, and
