@@ -167,6 +167,8 @@ const malformedExternalRoute = !externalRoute && isExternalRoutePath(window.loca
 // In the native device shell the workspace opens only after the app signs
 // in (ADR 0029); its gate shows sign-in, the first sync and the lease.
 const workspaceApp = inDeviceShell() ? <DeviceGate><LimiaraApp /></DeviceGate> : <LimiaraApp />;
+// The external host keeps its own colour schemes, not the shell's theme (tokens.css).
+if (externalRoute || malformedExternalRoute) document.documentElement.dataset.host = 'external';
 const root = createRoot(document.getElementById('root')!);
 // The external host keeps its own copy for now (docs/roadmap/README.md);
 // the workspace app resolves its language and loads that catalogue before

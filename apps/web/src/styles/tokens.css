@@ -151,9 +151,13 @@
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
-/* Original at night, following the device until a member chooses (ADR 0047 §8). */
+/*
+ * Original at night, following the device until a member chooses (ADR 0047 §8).
+ * The external host is a separate public origin with its own colour schemes
+ * (`?theme=`), so the shell's night and more-contrast settings stay off it.
+ */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-host="external"]) {
     color-scheme: dark;
 
     --theme-canvas: #0b1612;
@@ -184,7 +188,7 @@
 
 /* More contrast (ADR 0047 §5): lines and secondary text take the text colour. */
 @media (prefers-contrast: more) {
-  :root {
+  :root:not([data-host="external"]) {
     --border-subtle: var(--theme-text);
     --border-default: var(--theme-text);
     --border-control: var(--theme-text);

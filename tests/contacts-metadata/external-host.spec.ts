@@ -107,3 +107,33 @@ test('malformed and unknown external links use the same standalone unavailable e
   expect(malformed).toBe(unknown);
   await expect(page.getByRole('navigation', {name: 'Primary navigation'})).toHaveCount(0);
 });
+
+// The shell's own theme (ADR 0047) follows the device into the dark, but the
+// external host is a separate public origin with its own colour schemes: a
+// scheme someone picks there must hold whatever the device is set to.
+async function contrastOf(page: Page, selector: string) {
+  return page.locator(selector).first().evaluate(element => {
+    const rgb = (value: string) => (value.match(/\d+(\.\d+)?/g) ?? []).slice(0, 3).map(Number);
+    const luminance = (value: string) => {
+      const [r = 0, g = 0, b = 0] = rgb(value).map(channel => channel / 255).map(channel => channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const style = getComputedStyle(element);
+    const [light, dark] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => b - a);
+    return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
+  });
+}
+
+test('the external colour schemes hold on a device in dark mode', async ({page}) => {
+  await mockExternalApi(page);
+  await page.emulateMedia({colorScheme: 'dark'});
+  await page.goto(`/forms/${slug}?theme=contrast`);
+  await expect(page.getByRole('heading', {level: 1, name: 'Contact us'})).toBeVisible();
+  expect(await contrastOf(page, '.ui-button--primary')).toBeGreaterThanOrEqual(4.5);
+
+  await page.goto(`/forms/${slug}?theme=light`);
+  await expect(page.getByRole('heading', {level: 1, name: 'Contact us'})).toBeVisible();
+  const canvas = await page.locator('.external-host').evaluate(element => getComputedStyle(element).backgroundColor);
+  expect(canvas).toBe('rgb(255, 255, 255)');
+  expect(await contrastOf(page, '.ui-button--primary')).toBeGreaterThanOrEqual(4.5);
+});

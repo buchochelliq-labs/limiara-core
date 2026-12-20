@@ -35,7 +35,7 @@ function themeBlock(selector: RegExp): Partial<Record<Role, string>> {
 
 const modes = {
   light: themeBlock(/^:root \{/m),
-  dark: themeBlock(/@media \(prefers-color-scheme: dark\) \{\s*:root \{/),
+  dark: themeBlock(/@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-host="external"\]\) \{/),
 };
 
 function luminance(hex: string): number {
