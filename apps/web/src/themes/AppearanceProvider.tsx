@@ -1,20 +1,30 @@
-import {createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode} from 'react';
+import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {applyTheme} from './apply';
 import {definitionOf, type OfferedTheme, type ThemesContribution} from './contributions';
 import {ORIGINAL, ORIGINAL_ID} from './original';
-import {DEFAULT_APPEARANCE, readAppearance, writeAppearance, type Appearance, type AppearanceScope} from './preference';
+import {DEFAULT_APPEARANCE, readAppearance, storedAppearance, writeAppearance, type Appearance, type AppearanceScope} from './preference';
+import type {AppearanceClient} from './server';
 import type {Theme} from './validate';
 
 /** The theme in use: its id, the definition, and whether the host builds it in. */
 export type ActiveTheme = {id: string; theme: Theme; builtIn: boolean};
 
-type AppearanceState = {themes: ThemesContribution; appearance: Appearance; active: ActiveTheme; setAppearance: (next: Appearance) => void};
+/**
+ * Where the last choice went: `local` when no workspace copy is kept here
+ * (or nothing was chosen this visit), else whether the workspace has it.
+ */
+export type AppearanceSaved = 'local' | 'saving' | 'saved' | 'failed';
+
+type AppearanceState = {themes: ThemesContribution; appearance: Appearance; active: ActiveTheme; setAppearance: (next: Appearance) => void; inWorkspace: boolean; saved: AppearanceSaved; retrySave: () => void};
 
 const AppearanceContext = createContext<AppearanceState>({
   themes: {default: ORIGINAL_ID, offered: []},
   appearance: DEFAULT_APPEARANCE,
   active: {id: ORIGINAL_ID, theme: ORIGINAL, builtIn: true},
   setAppearance: () => undefined,
+  inWorkspace: false,
+  saved: 'local',
+  retrySave: () => undefined,
 });
 
 export const useAppearance = () => useContext(AppearanceContext);
@@ -36,18 +46,49 @@ export function resolveTheme(themes: ThemesContribution, chosen: string | null):
   return builtIn;
 }
 
-/** Keeps the member's appearance for the workspace, and applies it to the shell. */
-export function AppearanceProvider({scope, themes, children}: {scope: AppearanceScope; themes: ThemesContribution; children: ReactNode}) {
+/**
+ * Keeps the member's appearance for the workspace, and applies it to the
+ * shell. With a `client`, the workspace keeps a copy too (ADR 0047 §8): a
+ * choice is saved there as well as here, and a device with no choice of
+ * its own follows the workspace's copy. The device's choice wins.
+ */
+export function AppearanceProvider({scope, themes, client, children}: {scope: AppearanceScope; themes: ThemesContribution; client?: AppearanceClient | null; children: ReactNode}) {
   const {workspaceId, userId} = scope;
   const [appearance, setState] = useState<Appearance>(() => readAppearance({workspaceId, userId}));
-  useEffect(() => { setState(readAppearance({workspaceId, userId})); }, [workspaceId, userId]);
+  const [saved, setSaved] = useState<AppearanceSaved>('local');
+  // The latest choice made this visit: an older save never reports over it.
+  const latest = useRef<Appearance | null>(null);
+  useEffect(() => {
+    latest.current = null;
+    setSaved('local');
+    const here = storedAppearance({workspaceId, userId});
+    setState(here ?? DEFAULT_APPEARANCE);
+    if (here || !client) return;
+    const abort = new AbortController();
+    void client.load(abort.signal).then(kept => {
+      if (kept && !abort.signal.aborted && latest.current === null) setState(kept);
+    });
+    return () => abort.abort();
+  }, [workspaceId, userId, client]);
   const active = useMemo(() => resolveTheme(themes, appearance.theme), [themes, appearance.theme]);
   useEffect(() => { applyTheme(active, appearance.mode); }, [active, appearance.mode]);
   useEffect(() => () => applyTheme(null, 'system'), []);
+  const save = useCallback((next: Appearance) => {
+    if (!client) return;
+    setSaved('saving');
+    client.save(next).then(
+      () => { if (latest.current === next) setSaved('saved'); },
+      () => { if (latest.current === next) setSaved('failed'); },
+    );
+  }, [client]);
   const setAppearance = useCallback((next: Appearance) => {
+    latest.current = next;
     setState(next);
     writeAppearance({workspaceId, userId}, next);
-  }, [workspaceId, userId]);
-  const value = useMemo(() => ({themes, appearance, active, setAppearance}), [themes, appearance, active, setAppearance]);
+    save(next);
+  }, [workspaceId, userId, save]);
+  const retrySave = useCallback(() => { if (latest.current) save(latest.current); }, [save]);
+  const inWorkspace = Boolean(client);
+  const value = useMemo(() => ({themes, appearance, active, setAppearance, inWorkspace, saved, retrySave}), [themes, appearance, active, setAppearance, inWorkspace, saved, retrySave]);
   return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
 }

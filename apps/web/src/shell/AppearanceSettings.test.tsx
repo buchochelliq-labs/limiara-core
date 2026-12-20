@@ -4,8 +4,9 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {LanguageProvider} from '../i18n/LanguageProvider';
 import {AppearanceProvider} from '../themes/AppearanceProvider';
+import type {AppearanceClient} from '../themes/server';
 import {ORIGINAL} from '../themes/original';
-import {readAppearance} from '../themes/preference';
+import {readAppearance, writeAppearance, type Appearance} from '../themes/preference';
 import {AppearanceSettingsPage} from './AppearanceSettings';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -27,11 +28,27 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function open(offered = [tuga]) {
+async function open(offered = [tuga], client?: AppearanceClient) {
   await act(async () => root.render(<LanguageProvider preferred={['en-GB']}>
-    <AppearanceProvider scope={scope} themes={{default: 'original', offered}}><AppearanceSettingsPage onNavigate={() => undefined} /></AppearanceProvider>
+    <AppearanceProvider scope={scope} themes={{default: 'original', offered}} client={client}><AppearanceSettingsPage onNavigate={() => undefined} /></AppearanceProvider>
   </LanguageProvider>));
 }
+
+/** A workspace that keeps a member's appearance, and can be made to fail. */
+function workspace(kept: Appearance | null = null) {
+  const state = {kept, failing: false, saves: [] as Appearance[]};
+  const client: AppearanceClient = {
+    load: async () => state.kept,
+    save: async appearance => {
+      state.saves.push(appearance);
+      if (state.failing) throw new Error('unavailable');
+      state.kept = appearance;
+    },
+  };
+  return {state, client};
+}
+const note = () => container.querySelector('.appearance__note-line')?.textContent;
+const click = async (selector: string) => { await act(async () => { container.querySelector<HTMLElement>(selector)?.click(); }); };
 
 const labels = (name: string) => [...container.querySelectorAll<HTMLInputElement>(`input[name="${name}"]`)].map(input => container.querySelector(`label[for="${input.id}"]`)?.textContent?.replace(/\s+/g, ' ').trim());
 const themeSheet = () => document.querySelector('style[data-limiara-theme]')?.textContent ?? '';
@@ -71,5 +88,59 @@ describe('Settings → Appearance (ADR 0047 §8)', () => {
     expect(themeSheet()).toContain('color-scheme: light;');
     // The member's choice is kept, so it comes back if the theme does.
     expect(readAppearance(scope).theme).toBe('example.gone:theme');
+  });
+
+  describe('kept in the workspace', () => {
+    it('follows the workspace’s copy in a browser where nothing was chosen', async () => {
+      const {client} = workspace({theme: 'platform.themes:tuga', mode: 'light'});
+      await open([tuga], client);
+      expect(container.querySelector<HTMLInputElement>('input[value="platform.themes:tuga"]')?.checked).toBe(true);
+      expect(container.querySelector<HTMLInputElement>('input[name="mode"][value="light"]')?.checked).toBe(true);
+      expect(themeSheet()).toContain('--theme-primary: #006b3c;');
+      // Following is not choosing: this browser still has no choice of its own.
+      expect(localStorage.length).toBe(0);
+    });
+
+    it('lets this browser’s own choice win', async () => {
+      writeAppearance(scope, {theme: null, mode: 'light'});
+      const {client} = workspace({theme: 'platform.themes:tuga', mode: 'dark'});
+      await open([tuga], client);
+      expect(container.querySelector<HTMLInputElement>('input[name="theme"][value=""]')?.checked).toBe(true);
+      expect(container.querySelector<HTMLInputElement>('input[name="mode"][value="light"]')?.checked).toBe(true);
+    });
+
+    it('saves a choice to the workspace and says so', async () => {
+      const {state, client} = workspace();
+      await open([tuga], client);
+      expect(note()).toBe('Your choice is saved to your workspace and kept in this browser. Another browser follows it until you choose there.');
+      await click('input[value="platform.themes:tuga"]');
+      expect(state.kept).toEqual({theme: 'platform.themes:tuga', mode: 'system'});
+      expect(readAppearance(scope)).toEqual({theme: 'platform.themes:tuga', mode: 'system'});
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved to your workspace.');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it('keeps the choice here when the workspace cannot be reached, and saves it on Try again', async () => {
+      const {state, client} = workspace();
+      state.failing = true;
+      await open([tuga], client);
+      await click('input[name="mode"][value="dark"]');
+      expect(themeSheet()).toContain('color-scheme: dark;');
+      expect(readAppearance(scope)).toEqual({theme: null, mode: 'dark'});
+      const alert = container.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain('Your choice is kept in this browser, but we couldn’t save it to your workspace.');
+      state.failing = false;
+      await click('[role="alert"] button');
+      expect(state.kept).toEqual({theme: null, mode: 'dark'});
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved to your workspace.');
+    });
+
+    it('says the choice stays in this browser when there is no workspace copy', async () => {
+      await open();
+      expect(note()).toBe('Your choice is kept in this browser only, for this workspace.');
+      await click('input[value="platform.themes:tuga"]');
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('');
+    });
   });
 });

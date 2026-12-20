@@ -362,4 +362,5 @@
 .appearance__text { display: grid; min-width: 0; }
 .appearance__name { font-weight: 600; }
 .appearance__note, .appearance__note-line { color: var(--text-muted); font-size: var(--text-sm); }
-.appearance__note-line { margin: 0; }
+.appearance__note-line, .appearance__saved { margin: 0; }
+.appearance__saved { color: var(--text-muted); font-size: var(--text-sm); min-height: 1.5em; }
