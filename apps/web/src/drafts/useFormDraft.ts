@@ -171,6 +171,8 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
     dropped,
     /** The draft is stored, so Cancel asks whether to keep it. */
     get saved() { return controller.current?.saved ?? false; },
+    /** The latest write succeeded, so what is stored is what was entered. */
+    get current() { return controller.current?.state.kind === 'saved'; },
     /** A change to the form: autosaved now, or once autosaving starts. Until the member answers a restore prompt, nothing is written. */
     changed: () => {
       if (autosaving.current && controller.current) controller.current.changed();

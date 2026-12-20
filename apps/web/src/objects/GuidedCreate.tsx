@@ -10,7 +10,7 @@ import {changedFields} from '../drafts/model';
 import {createDraftsFor, useDraftList} from '../drafts/lists';
 import {useDrafts} from '../drafts/runtime';
 import {useFormDraft, type Restored} from '../drafts/useFormDraft';
-import {BlockedDraft, CreateDraftChooser, DraftMessages} from '../drafts/components';
+import {BlockedDraft, CreateDraftChooser, DraftMessages, DraftStatus} from '../drafts/components';
 import type {DraftDocument, DraftKey, StoredDraft} from '../drafts/types';
 import {guidedDraftStep, readGuidedDraft, restoreGuidedSteps} from './guidedDraft';
 
@@ -150,7 +150,8 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
   const touched = useRef(false);
   // Where the record's fields started, with defaults: a draft keeps only what differs (ADR 0036 §3).
   const start = useRef<Draft>({});
-  const loaded = useRef(deferred<Record<string, ObjectDescription>>());
+  /** The objects described, and whether one around the main object failed for a reason other than being gone or denied. */
+  const loaded = useRef(deferred<{described: Record<string, ObjectDescription>; incomplete: boolean}>());
 
   useEffect(() => {
     const controller = new AbortController();
@@ -160,14 +161,18 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
     Promise.allSettled(namedObjects(guided).map(name => client.describe(name, controller.signal))).then(results => {
       if (controller.signal.aborted) return;
       const described: Record<string, ObjectDescription> = {};
-      for (const result of results) if (result.status === 'fulfilled') described[result.value.apiName] = result.value;
+      let incomplete = false;
+      for (const result of results) {
+        if (result.status === 'fulfilled') described[result.value.apiName] = result.value;
+        else if (!(result.reason instanceof ObjectsApiError && (result.reason.reason === 'missing' || result.reason.reason === 'denied'))) incomplete = true;
+      }
       const mainDescribed = described[guided.object];
       if (mainDescribed) {
         const asked = guided.steps.filter(entry => entry.kind === 'fields').flatMap(entry => entry.fields);
         // Fields start with their defaults, as on the full form.
         start.current = emptyDraft(mainDescribed, asked);
         setMain(current => ({...start.current, ...current}));
-        loaded.current.resolve(described);
+        loaded.current.resolve({described, incomplete});
       } else {
         loaded.current.reject(new ObjectsApiError('unavailable'));
       }
@@ -217,16 +222,18 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
   };
   const apply = async (restored: Restored, draft: StoredDraft) => {
     // The record's fields were checked by the drafts' own restore; the steps are checked here, once the objects are known.
-    const known = await loaded.current.promise;
+    const {described: known, incomplete} = await loaded.current.promise;
     const object = known[guided.object];
     const saved = readGuidedDraft(draft.document.guided);
+    // Steps are checked only against objects described in full: a moment's failure must not drop their answers (ADR 0036 §5).
+    if (saved && incomplete) throw new ObjectsApiError('unavailable');
     const result = saved && saved.id === guided.id ? await restoreGuidedSteps({
       client,
       guided,
       described: known,
       saved,
-      asked: (target, record) => {
-        const made = target.createOptions.flatMap(option => option.records).find(entry => entry.name === record);
+      asked: (target, option, record) => {
+        const made = target.createOptions.find(entry => entry.name === option)?.records.find(entry => entry.name === record);
         if (made) return askedFields(known[made.object], made.fields, made.values);
         if (!target.object) return [];
         return target.kind === 'place' ? (target.addressField ? askedFields(known[target.object], [target.addressField]) : []) : askedFields(known[target.object], target.fields);
@@ -370,7 +377,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
       // With a draft kept, closing asks whether to keep it; without one, whether to lose what was entered (ADR 0036 §8).
       if (autosave.phase.kind === 'active') {
         await autosave.flush();
-        if (autosave.saved) { setClosing('draft'); return; }
+        if (autosave.saved && autosave.current) { setClosing('draft'); return; }
       }
       setClosing('discard');
     })();
@@ -383,6 +390,11 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
       ? <Button type="button" loading={saving} onClick={() => void create()}>{t('guided.create')}</Button>
       : <Button type="button" onClick={next}>{t('guided.next')}</Button>}
     <Button type="button" variant="quiet" onClick={fullForm} disabled={saving}>{t('guided.full_form')}</Button>
+  </div>;
+  // Whether the draft is saved, as on the full form (ADR 0036 §8): a write that fails is never silent.
+  const status = !done && (autosave.phase.kind === 'active' || autosave.phase.kind === 'unavailable') && <div className="guided__draft-status">
+    <DraftStatus state={autosave.state} unavailable={autosave.phase.kind === 'unavailable'} maxDrafts={autosave.maxDrafts} />
+    {autosave.state.kind === 'failed' && autosave.state.reason === 'other_tab' && <Button type="button" size="small" variant="secondary" onClick={() => void autosave.takeOver()}>{t('guided.draft.take_over')}</Button>}
   </div>;
 
   return <CountriesChosen.Provider value={chosen}><Modal title={title} side onClose={requestClose} busy={saving}>
@@ -419,6 +431,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
         {step.kind === 'optional_record' && step.object && described[step.object] && <OptionalStep client={client} object={described[step.object]} fields={optionalFields(step)} state={states[step.name] ?? {mode: 'none'}} errors={errors} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} />}
         {step.kind === 'review' && <Review guided={guided} described={described} states={states} main={main} mainFields={mainFields} placeFields={placeFields} optionalFields={optionalFields} names={names} onChange={goTo} disabled={saving} />}
         {footer}
+        {status}
       </>}
     </div>
   </Modal></CountriesChosen.Provider>;

@@ -161,8 +161,8 @@ export async function restoreGuidedSteps({client, guided, described, saved, aske
   guided: GuidedCreate;
   described: Record<string, ObjectDescription>;
   saved: GuidedDraft;
-  /** The fields a step asks, for one of its option's records or for its new record. */
-  asked: (step: GuidedStep, record?: string) => string[];
+  /** The fields a step asks: for a record of one of its create options, or for its new record. */
+  asked: (step: GuidedStep, option?: string, record?: string) => string[];
 }): Promise<RestoredGuided> {
   const dropped: Dropped = {named: [], unnamed: 0};
   const states: Record<string, RestoredStep> = {};
@@ -186,7 +186,7 @@ export async function restoreGuidedSteps({client, guided, described, saved, aske
       if (!option) { dropped.named.push(step.title); continue; }
       const drafts: Record<string, Record<string, DraftInput>> = {};
       for (const record of option.records) {
-        drafts[record.name] = await keepValues(client, described[record.object], asked(step, record.name), answer.records[record.name] ?? {}, dropped);
+        drafts[record.name] = await keepValues(client, described[record.object], asked(step, option.name, record.name), answer.records[record.name] ?? {}, dropped);
         for (const field of Object.keys(drafts[record.name] ?? {})) keys.add(`${record.object}:${record.name}.${field}`);
       }
       states[name] = {mode: 'create', option: option.name, drafts};

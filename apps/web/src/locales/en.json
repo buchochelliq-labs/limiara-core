@@ -170,6 +170,7 @@
   "guided.draft.dropped_some": "Some answers were dropped because those steps or fields no longer exist or are not available to you.",
   "guided.draft.keep": "Keep draft",
   "guided.draft.not_restored": "Not restored: {label}",
+  "guided.draft.take_over": "Take over here",
   "guided.draft.title": "Keep what you entered as a draft?",
   "guided.restoring": "Restoring your draft",
   "guided.done": "Created: {record}",

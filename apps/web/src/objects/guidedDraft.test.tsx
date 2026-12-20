@@ -61,6 +61,18 @@ const guided = guidedCreatesFromApi([{
   ],
 }])[0] as GuidedCreate;
 
+/** Two options that both make a record called "contact", asking different fields. */
+const twoOptions = guidedCreatesFromApi([{
+  id: 'ex.service:new_request', plugin: 'ex.service', label: 'New request', object: 'ex.service:request',
+  steps: [
+    {name: 'customer', kind: 'pick_or_create', title: 'Who is the customer?', objects: ['ex.people:contact'], create_options: [
+      {name: 'quick', label: 'Just a name', records: [{name: 'contact', object: 'ex.people:contact', fields: ['name']}]},
+      {name: 'full', label: 'With a mobile', records: [{name: 'contact', object: 'ex.people:contact', fields: ['name', 'ex.people:mobile']}]},
+    ], sets: [{field: 'ex.service:reported_by', step: 'customer', part: 'id'}]},
+    {name: 'work', kind: 'fields', title: "What's needed?", fields: ['name']},
+  ],
+}])[0] as GuidedCreate;
+
 /** Ana as she is now: renamed since she was picked. */
 const ana = record('c1', 'Ana Silva Costa', {'ex.people:account': 'a1'});
 let sent: CompositeCreate[][];
@@ -89,8 +101,8 @@ function client(overrides: Partial<ObjectsClient> = {}): ObjectsClient {
   };
 }
 
-const asked = (target: GuidedCreate['steps'][number], name?: string) => {
-  const made = target.createOptions.flatMap(option => option.records).find(entry => entry.name === name);
+const asked = (target: GuidedCreate['steps'][number], option?: string, name?: string) => {
+  const made = target.createOptions.find(entry => entry.name === option)?.records.find(entry => entry.name === name);
   return made ? ['name', ...made.fields.filter(item => item !== 'name')] : [];
 };
 const described = Object.fromEntries(objects.map(item => [item.apiName, item]));
@@ -197,9 +209,9 @@ describe('guided create drafts in the wizard', () => {
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), 'value')?.set;
     await act(async () => { setter?.call(control, value); control.dispatchEvent(new Event('input', {bubbles: true})); });
   };
-  const open = async (onClose = () => undefined, using = client()) => {
+  const open = async (onClose = () => undefined, using = client(), journey = guided) => {
     await act(async () => {
-      root.render(<DraftsContext.Provider value={runtime}><GuidedCreateModal client={using} guided={guided} onClose={onClose} onFullForm={() => undefined} onNavigate={() => undefined} /></DraftsContext.Provider>);
+      root.render(<DraftsContext.Provider value={runtime}><GuidedCreateModal client={using} guided={journey} onClose={onClose} onFullForm={() => undefined} onNavigate={() => undefined} /></DraftsContext.Provider>);
     });
   };
 
@@ -262,6 +274,71 @@ describe('guided create drafts in the wizard', () => {
     await click(button('Create'));
     await until(() => text().includes('step 1 of 3'), 'the dropped step');
     expect(sent).toEqual([]);
+  });
+
+  const keepAnaDraft = async () => {
+    await open();
+    await until(() => text().includes('Who is the customer?'), 'the first step');
+    await type('Search', 'Ana');
+    await until(() => document.querySelector('.guided__result') !== null, 'a result');
+    await click(document.querySelector<HTMLButtonElement>('.guided__result') as HTMLButtonElement);
+    await click(button('Next'));
+    await type('Request name', 'Boiler leaking');
+    await click(document.querySelector<HTMLButtonElement>('.ui-modal__close') as HTMLButtonElement);
+    await until(() => text().includes('Keep what you entered as a draft?'), 'the keep question');
+    await click(button('Keep draft'));
+    await act(async () => root.unmount());
+    root = createRoot(container);
+  };
+
+  it('keeps the draft as it is when an object around the main one fails to describe for a moment', async () => {
+    await keepAnaDraft();
+    const flaky = client();
+    await open(undefined, {...flaky, async describe(apiName, signal) {
+      if (apiName === 'ex.people:contact') throw new ObjectsApiError('unavailable');
+      return flaky.describe(apiName, signal);
+    }});
+    await until(() => text().includes('1 unsaved draft'), 'the offer');
+    await click(button('Continue'));
+    await until(() => text().includes('could not be checked'), 'the blocked draft');
+    const [kept] = await store.list();
+    expect(kept?.document.guided?.steps.customer).toEqual({mode: 'pick', record: {object: 'ex.people:contact', id: 'c1', name: 'Ana Silva'}});
+  });
+
+  it('does not offer to keep a draft whose latest changes could not be written', async () => {
+    await open();
+    await until(() => text().includes('Who is the customer?'), 'the first step');
+    await type('Search', 'Ana');
+    await until(() => document.querySelector('.guided__result') !== null, 'a result');
+    await click(document.querySelector<HTMLButtonElement>('.guided__result') as HTMLButtonElement);
+    await click(button('Next'));
+    await until(() => text().includes('Draft saved'), 'the first save');
+    vi.spyOn(store, 'put').mockResolvedValue({ok: false, reason: 'failed'});
+    await type('Request name', 'Boiler leaking');
+    await until(() => text().includes('Draft not saved'), 'the failed save shown');
+    await click(document.querySelector<HTMLButtonElement>('.ui-modal__close') as HTMLButtonElement);
+    await until(() => text().includes('Close without creating anything?'), 'the close question');
+    expect(text()).not.toContain('Keep what you entered as a draft?');
+  });
+
+  it("restores a create option's values against that option's own fields", async () => {
+    await open(undefined, client(), twoOptions);
+    await until(() => text().includes('Who is the customer?'), 'the first step');
+    await click(button('With a mobile'));
+    await type('Contact name', 'Ana Silva');
+    await type('Mobile', '+351 912 345 678');
+    await click(document.querySelector<HTMLButtonElement>('.ui-modal__close') as HTMLButtonElement);
+    await until(() => text().includes('Keep what you entered as a draft?'), 'the keep question');
+    await click(button('Keep draft'));
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await open(undefined, client(), twoOptions);
+    await until(() => text().includes('1 unsaved draft'), 'the offer');
+    await click(button('Continue'));
+    await until(() => text().includes('Contact name'), 'the restored option');
+    const mobile = Array.from(document.querySelectorAll('label')).find(item => item.textContent?.startsWith('Mobile'));
+    expect((document.getElementById(mobile?.htmlFor ?? '') as HTMLInputElement | null)?.value).toBe('+351 912 345 678');
+    expect(text()).not.toContain('Not restored');
   });
 
   it('closes without asking about a draft when nothing was entered, and keeps none', async () => {

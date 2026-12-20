@@ -170,6 +170,7 @@
   "guided.draft.dropped_some": "Algumas respostas foram descartadas porque esses passos ou campos já não existem ou não estão disponíveis para si.",
   "guided.draft.keep": "Manter rascunho",
   "guided.draft.not_restored": "Não restaurado: {label}",
+  "guided.draft.take_over": "Continuar aqui",
   "guided.draft.title": "Guardar o que introduziu como rascunho?",
   "guided.restoring": "A restaurar o seu rascunho",
   "guided.done": "Criado: {record}",
