@@ -4,6 +4,7 @@ pub mod cards;
 pub mod guided;
 pub mod objects;
 pub mod reports;
+pub mod themes;
 pub mod ui;
 
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
@@ -347,6 +348,11 @@ pub struct Manifest {
     /// journeys that make one of its objects and the records around it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guided_creates: Vec<GuidedCreateDecl>,
+    /// Themes the plugin declares (ADR 0047): inert token data the host
+    /// checks and draws, offered to every member of a workspace that
+    /// enables the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<themes::ThemeDecl>,
     #[serde(default)]
     pub storage: StorageDecl,
     #[serde(default)]
@@ -410,6 +416,9 @@ pub enum ManifestError {
         guided_create: String,
         reason: &'static str,
     },
+    /// A theme refused under ADR 0047 §6, with its stable reason and where.
+    #[error("invalid theme {theme}: {reason}")]
+    InvalidTheme { theme: String, reason: String },
     #[error("invalid object field {object}/{field}: {reason}")]
     InvalidObjectField {
         object: String,
@@ -495,6 +504,10 @@ impl Manifest {
         )
         .map_err(|issue| ManifestError::InvalidGuidedCreate {
             guided_create: issue.guided_create,
+            reason: issue.reason,
+        })?;
+        themes::validate_themes(&self.themes).map_err(|issue| ManifestError::InvalidTheme {
+            theme: issue.theme,
             reason: issue.reason,
         })?;
         self.validate_field_zones()?;
@@ -3219,5 +3232,113 @@ open = { field = "stage", equals = "open" }"#;
             serde_json::from_value(serde_json::to_value(&parsed).expect("json"))
                 .expect("stored manifests read back");
         assert_eq!(round_trip.objects, parsed.objects);
+    }
+
+    /// Original, as a plugin would declare it (ADR 0047 §1).
+    const THEME: &str = r##"
+[[themes]]
+name = "original"
+label = "Original"
+description = "The forest-green tile, the glow of the bulb and the violet elephant."
+type = { display = "plus_jakarta_sans", text = "plus_jakarta_sans", display_weight = 800 }
+shape = { control = 12, card = 16, hero = 22 }
+density = "comfortable"
+motion = "gentle"
+ornament = "elephant"
+
+[themes.light]
+canvas = "#ffffff"
+surface = "#f6f8f6"
+surface_muted = "#e4ece7"
+text = "#0f1f19"
+text_muted = "#4b5b54"
+line = "#d6e0da"
+line_strong = "#6e7f77"
+primary = "#0b4f3a"
+on_primary = "#ffffff"
+hero = "#0b4f3a"
+on_hero = "#fff6dc"
+link = "#5b3fb0"
+positive = "#1a7a4f"
+positive_text = "#136641"
+caution = "#c98a1a"
+caution_text = "#7a5200"
+danger = "#b42318"
+danger_text = "#9b1c14"
+rail = "#0b4f3a"
+on_rail = "#ffffff"
+
+[themes.dark]
+canvas = "#0b1612"
+surface = "#12211b"
+surface_muted = "#1b2e26"
+text = "#eef5f1"
+text_muted = "#a7bab1"
+line = "#26392f"
+line_strong = "#6f8679"
+primary = "#f8e3b8"
+on_primary = "#0b1612"
+hero = "#0b4f3a"
+on_hero = "#fff6dc"
+link = "#b8a4f0"
+positive = "#4fd39a"
+positive_text = "#79e0b3"
+caution = "#f8c46b"
+caution_text = "#f9d28e"
+danger = "#ff8a80"
+danger_text = "#ffb4ab"
+rail = "#06100c"
+on_rail = "#ffffff"
+"##;
+
+    #[test]
+    fn themes_are_validated_when_the_manifest_is_read() {
+        let parsed =
+            Manifest::parse_toml(&base_manifest(THEME)).expect("Original is a valid theme");
+        assert_eq!(parsed.themes.len(), 1);
+        assert_eq!(parsed.themes[0].label, "Original");
+        let stored = serde_json::to_value(&parsed).expect("json");
+        assert_eq!(stored["themes"][0]["type"]["display"], "plus_jakarta_sans");
+        assert_eq!(stored["themes"][0]["dark"]["primary"], "#f8e3b8");
+        let round_trip: Manifest =
+            serde_json::from_value(stored).expect("stored manifests read back");
+        assert_eq!(round_trip.themes, parsed.themes);
+        let none = Manifest::parse_toml(&base_manifest("")).expect("no themes");
+        assert!(serde_json::to_value(&none)
+            .expect("json")
+            .get("themes")
+            .is_none());
+
+        let refused = |themes: &str| match Manifest::parse_toml(&base_manifest(themes)) {
+            Err(ManifestError::InvalidTheme { theme, reason }) => format!("{theme}: {reason}"),
+            other => panic!("expected a theme error, got {other:?}"),
+        };
+        // The audit's field border (ADR 0047): refused with the pair and its ratio.
+        assert_eq!(
+            refused(&THEME.replace("line_strong = \"#6e7f77\"", "line_strong = \"#bac1c7\"")),
+            "original: contrast at light.line_strong:canvas (1.82:1)"
+        );
+        assert_eq!(
+            refused(&THEME.replace("ornament = \"elephant\"", "ornament = \"skull\"")),
+            "original: unknown_ornament at ornament"
+        );
+        // At most eight a plugin, each named once.
+        let nine: String = (0..9)
+            .map(|index| THEME.replace("name = \"original\"", &format!("name = \"theme_{index}\"")))
+            .collect();
+        assert_eq!(refused(&nine), "themes: too_many (at most 8)");
+        assert_eq!(
+            refused(&format!("{THEME}{THEME}")),
+            "original: invalid_name at name (declared twice)"
+        );
+        // A theme is data only: a key the contract does not know is refused when the manifest is parsed.
+        let styled = THEME.replace(
+            "motion = \"gentle\"",
+            "motion = \"gentle\"\ncss = \"body { display: none }\"",
+        );
+        assert!(matches!(
+            Manifest::parse_toml(&base_manifest(&styled)),
+            Err(ManifestError::Parse(_))
+        ));
     }
 }

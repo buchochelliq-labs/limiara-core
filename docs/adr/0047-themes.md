@@ -23,6 +23,11 @@ Agreed in discussion (2026-12-20):
   their Portuguese names in every language, the English interface
   included. A theme's description is translated like any other label.
 
+Amended with the manifest slice (2026-12-20): §6 lists the reasons the
+validator built in slice 3 gives (`invalid_name`, `invalid_text`, and
+`malformed` in the shell) and the danger button's pair, `canvas` on
+`danger`.
+
 ## Context
 
 The web shell has one light palette in `apps/web/src/styles/tokens.css`.
@@ -210,6 +215,7 @@ The checks:
 | `on_hero` | `hero` | 4.5:1 |
 | `on_rail` | `rail` | 4.5:1 |
 | `positive_text`, `caution_text`, `danger_text` | `surface` | 4.5:1 |
+| `canvas` | `danger` | 4.5:1 |
 | `line_strong` | `canvas`, `surface` | 3:1 |
 | `primary` | `canvas`, `surface` | 3:1 |
 
@@ -217,11 +223,16 @@ A refused theme carries a stable code with the theme and the first
 failure, as other manifest errors do:
 
 - in the registry, `ManifestError::InvalidTheme { theme, reason }`, with
-  a reason from a fixed list: `missing_role`, `unknown_role`,
-  `invalid_colour`, `out_of_range`, `unknown_font`, `unknown_ornament`,
-  `too_many`, `contrast` (naming the pair, the mode and the ratio);
+  a reason from a fixed list: `invalid_name`, `invalid_text` (control
+  or bidirectional characters in a label or description),
+  `out_of_range`, `unknown_font`, `unknown_ornament`, `unknown_role`,
+  `missing_role`, `invalid_colour`, `too_many`, `contrast` (naming the
+  pair, the mode and the ratio), and the field it is at;
 - in the shell, the theme is left out of the list and the reason is
-  logged without the theme's values.
+  logged without the theme's values. The shell also refuses anything not
+  shaped like a theme as `malformed`, as the registry's parser does.
+
+`canvas` on `danger` is the label of the host's danger button.
 
 The checks are the same code on the server and in the shell's tests: a
 small Rust module for the registry, and a TypeScript module the shell

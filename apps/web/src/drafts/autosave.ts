@@ -94,8 +94,8 @@ export class DraftAutosave {
 
   private async write() {
     const document = this.build();
-    if (!document || Object.keys(document.fields).length === 0) {
-      // Every change was undone: nothing is worth keeping.
+    if (!document || (Object.keys(document.fields).length === 0 && Object.keys(document.guided?.steps ?? {}).length === 0)) {
+      // Every change was undone: nothing is worth keeping. A guided create's answers count as changes (ADR 0046 §1).
       if (this.revision > 0) {
         await this.store.delete(this.id).catch(() => undefined);
         this.revision = 0;

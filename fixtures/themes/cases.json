@@ -1,0 +1,399 @@
+{
+ "$comment": "Shared by the Rust validator (plugin-contract) and the web shell's (apps/web/src/themes): each case changes Original (original.json) and names the first failure it must produce, or ok. ADR 0047 \u00a76.",
+ "cases": [
+  {
+   "case": "Original as shipped",
+   "expect": "ok"
+  },
+  {
+   "case": "a control radius of full",
+   "expect": "ok",
+   "set": {
+    "shape.control": "full"
+   }
+  },
+  {
+   "case": "a display width within bounds",
+   "expect": "ok",
+   "set": {
+    "type.display_width": 75
+   }
+  },
+  {
+   "case": "ornament colours",
+   "expect": "ok",
+   "set": {
+    "light.ornament_1": "#123456",
+    "dark.ornament_2": "#abcdef"
+   }
+  },
+  {
+   "case": "uppercase hex digits",
+   "expect": "ok",
+   "set": {
+    "light.canvas": "#FFFFFF"
+   }
+  },
+  {
+   "case": "a name that is not lower case",
+   "expect": {
+    "reason": "invalid_name",
+    "field": "name"
+   },
+   "set": {
+    "name": "Original"
+   }
+  },
+  {
+   "case": "a name that starts with a digit",
+   "expect": {
+    "reason": "invalid_name",
+    "field": "name"
+   },
+   "set": {
+    "name": "1theme"
+   }
+  },
+  {
+   "case": "a name of 33 characters",
+   "expect": {
+    "reason": "invalid_name",
+    "field": "name"
+   },
+   "set": {
+    "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   }
+  },
+  {
+   "case": "an empty label",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "label"
+   },
+   "set": {
+    "label": ""
+   }
+  },
+  {
+   "case": "a label of 33 characters",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "label"
+   },
+   "set": {
+    "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+   }
+  },
+  {
+   "case": "a label with a direction override",
+   "expect": {
+    "reason": "invalid_text",
+    "field": "label"
+   },
+   "set": {
+    "label": "Tuga\u202e"
+   }
+  },
+  {
+   "case": "a description of 161 characters",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "description"
+   },
+   "set": {
+    "description": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+   }
+  },
+  {
+   "case": "a description with a control character",
+   "expect": {
+    "reason": "invalid_text",
+    "field": "description"
+   },
+   "set": {
+    "description": "line\u0007bell"
+   }
+  },
+  {
+   "case": "a font that is not bundled",
+   "expect": {
+    "reason": "unknown_font",
+    "field": "type.display"
+   },
+   "set": {
+    "type.display": "comic_sans"
+   }
+  },
+  {
+   "case": "a font given as a URL",
+   "expect": {
+    "reason": "unknown_font",
+    "field": "type.text"
+   },
+   "set": {
+    "type.text": "https://fonts.example/x.woff2"
+   }
+  },
+  {
+   "case": "a display weight above 900",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "type.display_weight"
+   },
+   "set": {
+    "type.display_weight": 950
+   }
+  },
+  {
+   "case": "a display weight below 400",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "type.display_weight"
+   },
+   "set": {
+    "type.display_weight": 300
+   }
+  },
+  {
+   "case": "a display width below 75",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "type.display_width"
+   },
+   "set": {
+    "type.display_width": 60
+   }
+  },
+  {
+   "case": "a control radius above 32",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "shape.control"
+   },
+   "set": {
+    "shape.control": 33
+   }
+  },
+  {
+   "case": "a negative card radius",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "shape.card"
+   },
+   "set": {
+    "shape.card": -1
+   }
+  },
+  {
+   "case": "full on a card",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "shape.card"
+   },
+   "set": {
+    "shape.card": "full"
+   }
+  },
+  {
+   "case": "an unknown density",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "density"
+   },
+   "set": {
+    "density": "cosy"
+   }
+  },
+  {
+   "case": "an unknown motion",
+   "expect": {
+    "reason": "out_of_range",
+    "field": "motion"
+   },
+   "set": {
+    "motion": "wild"
+   }
+  },
+  {
+   "case": "an ornament the host does not draw",
+   "expect": {
+    "reason": "unknown_ornament",
+    "field": "ornament"
+   },
+   "set": {
+    "ornament": "skull"
+   }
+  },
+  {
+   "case": "a role missing at night",
+   "expect": {
+    "reason": "missing_role",
+    "field": "dark.rail"
+   },
+   "remove": [
+    "dark.rail"
+   ]
+  },
+  {
+   "case": "a role the host does not know",
+   "expect": {
+    "reason": "unknown_role",
+    "field": "light.accent"
+   },
+   "set": {
+    "light.accent": "#123456"
+   }
+  },
+  {
+   "case": "three hex digits",
+   "expect": {
+    "reason": "invalid_colour",
+    "field": "light.canvas"
+   },
+   "set": {
+    "light.canvas": "#fff"
+   }
+  },
+  {
+   "case": "a named colour",
+   "expect": {
+    "reason": "invalid_colour",
+    "field": "light.text"
+   },
+   "set": {
+    "light.text": "black"
+   }
+  },
+  {
+   "case": "a CSS function",
+   "expect": {
+    "reason": "invalid_colour",
+    "field": "dark.primary"
+   },
+   "set": {
+    "dark.primary": "url(https://example.test/x)"
+   }
+  },
+  {
+   "case": "a colour that tries to close a rule",
+   "expect": {
+    "reason": "invalid_colour",
+    "field": "light.link"
+   },
+   "set": {
+    "light.link": "#5b3fb0;}"
+   }
+  },
+  {
+   "case": "an alpha channel",
+   "expect": {
+    "reason": "invalid_colour",
+    "field": "light.surface"
+   },
+   "set": {
+    "light.surface": "#f6f8f6ff"
+   }
+  },
+  {
+   "case": "a bad ornament colour",
+   "expect": {
+    "reason": "invalid_colour",
+    "field": "light.ornament_1"
+   },
+   "set": {
+    "light.ornament_1": "#zzzzzz"
+   }
+  },
+  {
+   "case": "the audit's field border by day",
+   "expect": {
+    "reason": "contrast",
+    "field": "light.line_strong:canvas"
+   },
+   "set": {
+    "light.line_strong": "#bac1c7"
+   }
+  },
+  {
+   "case": "faint secondary text by day",
+   "expect": {
+    "reason": "contrast",
+    "field": "light.text_muted:canvas"
+   },
+   "set": {
+    "light.text_muted": "#9aa59f"
+   }
+  },
+  {
+   "case": "a pale link at night",
+   "expect": {
+    "reason": "contrast",
+    "field": "dark.link:canvas"
+   },
+   "set": {
+    "dark.link": "#3b2a70"
+   }
+  },
+  {
+   "case": "a primary button label that fails",
+   "expect": {
+    "reason": "contrast",
+    "field": "light.on_primary:primary"
+   },
+   "set": {
+    "light.on_primary": "#6e7f77"
+   }
+  },
+  {
+   "case": "a hero that fails at night",
+   "expect": {
+    "reason": "contrast",
+    "field": "dark.on_hero:hero"
+   },
+   "set": {
+    "dark.hero": "#f8e3b8"
+   }
+  },
+  {
+   "case": "a rail label that fails",
+   "expect": {
+    "reason": "contrast",
+    "field": "light.on_rail:rail"
+   },
+   "set": {
+    "light.rail": "#e4ece7"
+   }
+  },
+  {
+   "case": "a danger the button label cannot sit on",
+   "expect": {
+    "reason": "contrast",
+    "field": "light.canvas:danger"
+   },
+   "set": {
+    "light.danger": "#ff8a80"
+   }
+  },
+  {
+   "case": "status text that fails at night",
+   "expect": {
+    "reason": "contrast",
+    "field": "dark.caution_text:surface"
+   },
+   "set": {
+    "dark.caution_text": "#6e5600"
+   }
+  },
+  {
+   "case": "a primary that disappears on the surface",
+   "expect": {
+    "reason": "contrast",
+    "field": "light.primary:canvas"
+   },
+   "set": {
+    "light.primary": "#e4ece7",
+    "light.on_primary": "#0f1f19"
+   }
+  }
+ ]
+}

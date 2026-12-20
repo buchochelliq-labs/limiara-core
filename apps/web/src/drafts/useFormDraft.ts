@@ -36,8 +36,13 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
   /** A draft the member already chose to continue, from Drafts or a New chooser. */
   resume?: StoredDraft;
   build: () => DraftDocument | null;
-  /** Puts restored values back into the form. */
-  apply: (restored: Restored) => void;
+  /**
+   * Puts restored values back into the form, with the draft they came
+   * from. A form with more to check (a guided create's steps) may do so
+   * here; if that fails, the draft is kept and blocked, as when the
+   * record's checks fail.
+   */
+  apply: (restored: Restored, draft: StoredDraft) => void | Promise<void>;
   only?: readonly string[];
 }) {
   const runtime = useDrafts();
@@ -101,7 +106,13 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
       startAutosave(newId(), 0);
       return;
     }
-    applyRef.current(plan);
+    try {
+      await applyRef.current(plan, draft);
+    } catch {
+      setPhase({kind: 'blocked', reason: 'failed', draft});
+      setMessage({tone: 'warning', text: 'The draft could not be checked against the record. Try again in a moment.'});
+      return;
+    }
     const lost = plan.dropped.unnamed > 0 ? ['Some changes were dropped because those fields no longer exist or are not available to you.'] : [];
     setDropped([...lost, ...plan.dropped.named.map(label => `${label} was not restored.`)]);
     startAutosave(draft.meta.id, draft.meta.revision);
@@ -160,6 +171,8 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
     dropped,
     /** The draft is stored, so Cancel asks whether to keep it. */
     get saved() { return controller.current?.saved ?? false; },
+    /** The latest write succeeded, so what is stored is what was entered. */
+    get current() { return controller.current?.state.kind === 'saved'; },
     /** A change to the form: autosaved now, or once autosaving starts. Until the member answers a restore prompt, nothing is written. */
     changed: () => {
       if (autosaving.current && controller.current) controller.current.changed();
@@ -188,7 +201,7 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
     takeOver: async () => {
       const current = controller.current;
       if (!store || !current) return;
-      const outcome = await takeOverDraft(store, current, client, only, plan => applyRef.current(plan));
+      const outcome = await takeOverDraft(store, current, client, only, (plan, draft) => applyRef.current(plan, draft));
       setMessage(takeOverMessages[outcome]);
     },
     maxDrafts: runtime?.contribution.maxDrafts ?? 50,
@@ -227,7 +240,7 @@ const takeOverMessages: Record<TakeOverOutcome, {tone: 'info' | 'warning'; text:
  * controller keeps its revision, so this tab can never overwrite the newer
  * draft with its older values.
  */
-export async function takeOverDraft(store: DraftStore, current: DraftAutosave, client: ObjectsClient, only: readonly string[] | undefined, apply: (plan: Restored) => void): Promise<TakeOverOutcome> {
+export async function takeOverDraft(store: DraftStore, current: DraftAutosave, client: ObjectsClient, only: readonly string[] | undefined, apply: (plan: Restored, draft: StoredDraft) => void | Promise<void>): Promise<TakeOverOutcome> {
   let latest: StoredDraft | null;
   try {
     latest = await store.get(current.id);
@@ -248,7 +261,11 @@ export async function takeOverDraft(store: DraftStore, current: DraftAutosave, c
   }
   switch (plan.status) {
     case 'ready':
-      apply(plan);
+      try {
+        await apply(plan, latest);
+      } catch {
+        return 'failed';
+      }
       current.adopt(latest.meta.revision);
       return 'taken';
     case 'already_saved':

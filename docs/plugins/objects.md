@@ -709,6 +709,52 @@ nothing is kept, and the step that owns the failing record opens with the
 error and what the member typed. A guided create the shell cannot read in
 full is not offered: New opens the full form instead.
 
+## Themes
+
+A plugin may declare up to eight themes ([ADR 0047](../adr/0047-themes.md)). A theme is data only: colours for named roles by day and at night, two type families from the list the app bundles, corner radii, a density, a motion level and an ornament the app draws. It never holds CSS, scripts, URLs or fonts, and it needs no capability grant, because it gives the plugin access to nothing.
+
+```toml
+[[themes]]
+name = "tuga"
+label = "Tuga"
+description = "The Portuguese flag: green and red, with the armillary sphere's gold."
+type = { display = "rubik", text = "rubik", display_weight = 800 }
+shape = { control = 12, card = 14, hero = 20 }
+density = "comfortable"
+motion = "gentle"
+ornament = "flag"
+
+[themes.light]
+canvas = "#ffffff"
+surface = "#f5f7f4"
+text = "#14201a"
+primary = "#006b3c"
+on_primary = "#ffffff"
+
+[themes.dark]
+canvas = "#0d1611"
+surface = "#15211a"
+text = "#eef5f1"
+primary = "#ffd23f"
+on_primary = "#0d1611"
+```
+
+The example shortens both modes: each must give every role in the table below, and no other.
+
+| Key | What it holds |
+| --- | --- |
+| `name` | The theme's id in the plugin, `[a-z][a-z0-9_]{0,31}`, once per plugin. The theme is known as `<plugin>:<name>`. |
+| `label` | Its name as people see it, 1 to 32 characters. A proper noun, never translated. |
+| `description` | Optional, up to 160 characters, translated like other labels. |
+| `type` | `display` and `text`: `archivo`, `dm_sans`, `figtree`, `fraunces`, `manrope`, `nunito`, `plus_jakarta_sans`, `rubik` or `young_serif`. `display_weight` from 400 to 900, and an optional `display_width` from 75 to 100. |
+| `shape` | Corner radii from 0 to 32 pixels for `control`, `card` and `hero`; `control` may be `"full"` for pill buttons. |
+| `density` | `compact`, `comfortable` or `spacious`. |
+| `motion` | `none`, `minimal`, `gentle` or `expressive`. Reduced motion on the device always wins. |
+| `ornament` | `none`, `stripes`, `tiles`, `rings`, `flag`, `petals`, `stitch` or `elephant`. |
+| `light`, `dark` | A `#rrggbb` colour for each role: `canvas`, `surface`, `surface_muted`, `text`, `text_muted`, `line`, `line_strong`, `primary`, `on_primary`, `hero`, `on_hero`, `link`, `positive`, `positive_text`, `caution`, `caution_text`, `danger`, `danger_text`, `rail` and `on_rail`; optionally `ornament_1` and `ornament_2`. |
+
+Every pair of colours that text or a control sits on must meet WCAG 2.1 AA in both modes: 4.5:1 for text, 3:1 for field borders and the primary colour. A manifest with a theme that fails is refused with `ManifestError::InvalidTheme`, naming the theme, a stable reason (`invalid_name`, `invalid_text`, `out_of_range`, `unknown_font`, `unknown_ornament`, `unknown_role`, `missing_role`, `invalid_colour`, `too_many` or `contrast`) and the field, for example `contrast at light.line_strong:canvas (1.82:1)`. Focus rings, safe areas, touch targets and text sizes stay with the app whatever a theme says.
+
 ## Enabling, upgrading and disabling
 
 | Plugin change | What happens to its objects in the workspace |

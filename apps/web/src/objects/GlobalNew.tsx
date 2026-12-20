@@ -2,7 +2,7 @@ import {useContext, useEffect, useRef, useState} from 'react';
 import {Plus} from '@phosphor-icons/react';
 import type {ObjectDescription, ObjectsClient, ObjectSummary} from './api';
 import {failed, recordRoute, RecordModal, type Load} from './ObjectPages';
-import {parseKey, useDraftList} from '../drafts/lists';
+import {createDraftsFor, parseKey, useDraftList} from '../drafts/lists';
 import type {StoredDraft} from '../drafts/types';
 import {quote, useT} from '../i18n';
 import {guidedCreateFor, type GuidedCreate} from './guided';
@@ -87,6 +87,11 @@ export function GlobalNew({client, onNavigate}: {client: ObjectsClient; onNaviga
     };
   }, [open, objects]);
 
+  // Drafts of a guided create continue in its wizard; the full form's, in the full form.
+  const continuesGuided = (apiName: string) => {
+    const guided = guidedCreateFor(guidedCreates, apiName);
+    return guided !== undefined && createDraftsFor(drafts.drafts, apiName, undefined, undefined, guided.id).length > 0;
+  };
   const choose = (apiName: string, full = false) => {
     setOpen(false);
     const guided = full ? undefined : guidedCreateFor(guidedCreates, apiName);
@@ -118,7 +123,7 @@ export function GlobalNew({client, onNavigate}: {client: ObjectsClient; onNaviga
       {objects?.status === 'ready' && continuable(objects.value, drafts.drafts).length > 0 && <>
         <p className="global-new__heading" id="global-new-drafts-heading">{t('new.drafts_heading')}</p>
         <ul className="global-new__list" aria-labelledby="global-new-drafts-heading">
-          {continuable(objects.value, drafts.drafts).map(({object, count}) => <li key={object.apiName}><button type="button" className="global-new__item" onClick={() => choose(object.apiName, true)}>{t.rich('new.continue_drafts', {object: quote(object.label), count})}</button></li>)}
+          {continuable(objects.value, drafts.drafts).map(({object, count}) => <li key={object.apiName}><button type="button" className="global-new__item" onClick={() => choose(object.apiName, !continuesGuided(object.apiName))}>{t.rich('new.continue_drafts', {object: quote(object.label), count})}</button></li>)}
         </ul>
       </>}
       {objects?.status === 'ready' && objects.value.length === 0 && <p className="global-new__note" role="status" tabIndex={-1}>{t('new.nothing')}</p>}
