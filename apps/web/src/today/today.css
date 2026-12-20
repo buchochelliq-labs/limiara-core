@@ -1,7 +1,7 @@
 /* Today (ADR 0041 §5): an app's home, built from its cards. */
 .today-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: var(--space-4); margin-top: var(--space-8); align-items: start; }
 .today-card { min-width: 0; display: grid; gap: var(--space-3); padding: var(--space-5); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); }
-.today-card--next { grid-column: span 2; border-color: var(--border-selected); box-shadow: inset 4px 0 0 var(--color-forest-700); }
+.today-card--next { grid-column: span 2; border-color: var(--border-selected); box-shadow: inset 4px 0 0 var(--border-selected); }
 .today-card--report { grid-column: span 2; }
 .today-card__header { display: grid; gap: var(--space-1); }
 .today-card__title { margin: 0; font-family: var(--font-display); font-size: var(--text-lg); line-height: var(--leading-tight); overflow-wrap: anywhere; }
@@ -67,7 +67,7 @@
 .today-next { display: grid; gap: var(--space-3); }
 .today-next__name { margin: 0; font-size: var(--text-xl); }
 .today-next__address { display: flex; gap: var(--space-2); align-items: start; font-style: normal; color: var(--text-secondary); line-height: var(--leading-body); }
-.today-next__address > svg { width: 1.1rem; height: 1.1rem; flex: 0 0 auto; margin-top: .2rem; color: var(--text-link); }
+.today-next__address > svg { width: 1.1rem; height: 1.1rem; flex: 0 0 auto; margin-top: .2rem; color: var(--text-action); }
 .today-next__line { display: block; overflow-wrap: anywhere; }
 .today-next__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .today-action { text-decoration: none; }

@@ -1,0 +1,118 @@
+import {readdirSync, readFileSync, statSync} from 'node:fs';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {describe, expect, it} from 'vitest';
+
+// Original, the built-in theme (ADR 0047 §10), by day and at night. The tests
+// in src get CSS imports as empty strings, so these read the stylesheets.
+const root = fileURLToPath(new URL('../', import.meta.url));
+const read = (path: string) => readFileSync(join(root, path), 'utf8');
+const tokens = read('src/styles/tokens.css');
+
+/** The roles of ADR 0047 §2, as the custom properties the host names them by. */
+const roles = [
+  'canvas', 'surface', 'surface-muted', 'text', 'text-muted', 'line', 'line-strong',
+  'primary', 'on-primary', 'hero', 'on-hero', 'link',
+  'positive', 'positive-text', 'caution', 'caution-text', 'danger', 'danger-text',
+  'rail', 'on-rail',
+] as const;
+type Role = typeof roles[number];
+
+/** The `--theme-*` values in the first block `selector` opens. */
+function themeBlock(selector: RegExp): Partial<Record<Role, string>> {
+  const match = selector.exec(tokens);
+  if (!match) return {};
+  const start = tokens.indexOf('{', match.index + match[0].length - 1);
+  let depth = 0;
+  let end = start;
+  for (; end < tokens.length; end += 1) {
+    if (tokens[end] === '{') depth += 1;
+    if (tokens[end] === '}' && --depth === 0) break;
+  }
+  const body = tokens.slice(start, end);
+  return Object.fromEntries([...body.matchAll(/--theme-([a-z-]+):\s*([^;]+);/g)].map(([, role, value]) => [role, value?.trim()]));
+}
+
+const modes = {
+  light: themeBlock(/^:root \{/m),
+  dark: themeBlock(/@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-host="external"\]\) \{/),
+};
+
+function luminance(hex: string): number {
+  const channels = [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16) / 255)
+    .map(value => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * (channels[0] ?? 0) + 0.7152 * (channels[1] ?? 0) + 0.0722 * (channels[2] ?? 0);
+}
+
+function contrast(foreground: string, background: string): number {
+  const [light, dark] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+  return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
+}
+
+/** ADR 0047 §6, and the danger button the host draws with `canvas` on `danger`. */
+const pairs: [Role, Role, number][] = [
+  ['text', 'canvas', 4.5], ['text', 'surface', 4.5], ['text', 'surface-muted', 4.5],
+  ['text-muted', 'canvas', 4.5], ['text-muted', 'surface', 4.5],
+  ['link', 'canvas', 4.5], ['link', 'surface', 4.5],
+  ['on-primary', 'primary', 4.5], ['on-hero', 'hero', 4.5], ['on-rail', 'rail', 4.5],
+  ['positive-text', 'surface', 4.5], ['caution-text', 'surface', 4.5], ['danger-text', 'surface', 4.5],
+  ['canvas', 'danger', 4.5],
+  ['line-strong', 'canvas', 3], ['line-strong', 'surface', 3],
+  ['primary', 'canvas', 3], ['primary', 'surface', 3],
+];
+
+describe('Original, by day and at night', () => {
+  for (const [mode, values] of Object.entries(modes)) {
+    it(`gives every role a colour (${mode})`, () => {
+      for (const role of roles) expect(values[role], `--theme-${role}`).toMatch(/^#[0-9a-f]{6}$/);
+    });
+
+    it(`meets WCAG 2.1 AA for every pair (${mode})`, () => {
+      const failures = pairs.flatMap(([foreground, background, minimum]) => {
+        const ratio = contrast(values[foreground] ?? '#000000', values[background] ?? '#000000');
+        return ratio >= minimum ? [] : [`${foreground} on ${background}: ${ratio.toFixed(2)}:1, needs ${minimum}:1`];
+      });
+      expect(failures).toEqual([]);
+    });
+  }
+});
+
+/** Every stylesheet the app shell ships, except the tokens themselves. */
+function stylesheets(directory = join(root, 'src')): string[] {
+  return readdirSync(directory).flatMap(name => {
+    const path = join(directory, name);
+    if (statSync(path).isDirectory()) return stylesheets(path);
+    return path.endsWith('.css') && !path.endsWith(join('styles', 'tokens.css')) ? [path] : [];
+  });
+}
+
+// The external host is a separate, public origin with its own colour schemes
+// (`?theme=`); member themes reach the authenticated shell only.
+const shellStylesheets = stylesheets().filter(path => !path.includes(join('src', 'external-host')));
+
+describe('a theme reaches every colour', () => {
+  it('leaves no colour written into a stylesheet', () => {
+    const found = shellStylesheets.flatMap(path => {
+      const css = readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+      return [...css.matchAll(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/g)].map(match => `${path.slice(root.length)}: ${match[0]}`);
+    });
+    expect(found).toEqual([]);
+  });
+
+  it('reads roles and host tokens, never the palette', () => {
+    const found = shellStylesheets.flatMap(path => [...readFileSync(path, 'utf8').matchAll(/var\(--color-[a-z]+-\d+\)/g)].map(match => `${path.slice(root.length)}: ${match[0]}`));
+    expect(found).toEqual([]);
+  });
+});
+
+describe('what the audit found (2026-12-20)', () => {
+  it('gives every link the link colour', () => {
+    expect(read('src/styles/global.css')).toMatch(/(^|\n)a \{[^}]*color: var\(--text-link\);/);
+  });
+
+  it('draws control boundaries in line-strong', () => {
+    expect(tokens).toMatch(/--border-control: var\(--theme-line-strong\);/);
+    const primitives = read('src/components/ui/primitives.css');
+    expect(primitives).toMatch(/\.ui-field__control \{[^}]*border: var\(--border-width\) solid var\(--border-control\);/);
+  });
+});
