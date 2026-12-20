@@ -129,10 +129,14 @@ pub enum Literal {
     Date(NaiveDate),
     DateTime(DateTime<Utc>),
     Relative(RelativeDate),
-    /// `$me`: the member running the query, as a user ID. It is the only
-    /// parameter a query may use, and the engine supplies it from the
-    /// verified caller, never from the request.
+    /// `$me`: the member running the query, as a user ID. The engine
+    /// supplies it from the verified caller, never from the request.
     Me,
+    /// `$record.id`: the public ID of the record being edited, in a lookup
+    /// filter only (ADR 0045 E1). The engine supplies it from the record
+    /// being written or picked for; a new record has none, so it matches
+    /// nothing.
+    RecordId,
 }
 
 impl Literal {
@@ -145,6 +149,7 @@ impl Literal {
             Self::Date(_) | Self::Relative(_) => "a date",
             Self::DateTime(_) => "a date-time",
             Self::Me => "$me",
+            Self::RecordId => "$record.id",
         }
     }
 }
@@ -159,10 +164,21 @@ pub enum Comparison {
     Ge,
 }
 
+/// `IN (SELECT field FROM object WHERE ...)`: a semi-join on the values of
+/// one field of another object's records (ADR 0045 E1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subquery {
+    pub select: Path,
+    pub from: Path,
+    pub filter: Option<Box<Expr>>,
+    pub position: usize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operator {
     Compare(Comparison, Literal),
     In { negated: bool, values: Vec<Literal> },
+    InSubquery { negated: bool, query: Subquery },
     Like { negated: bool, pattern: Literal },
     Includes { negated: bool, values: Vec<Literal> },
 }
@@ -266,7 +282,10 @@ fn lex(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
                     at += 1;
                 }
                 if at == start {
-                    return Err(ParseError::new(position, "'$' starts a parameter: use $me"));
+                    return Err(ParseError::new(
+                        position,
+                        "'$' starts a parameter: use $me or $record.id",
+                    ));
                 }
                 Token::Param(chars[start..at].iter().collect())
             }
@@ -624,9 +643,22 @@ impl Parser {
             Some(Token::Date(date)) => Ok(Literal::Date(date)),
             Some(Token::DateTime(time)) => Ok(Literal::DateTime(time)),
             Some(Token::Param(name)) if name.eq_ignore_ascii_case("me") => Ok(Literal::Me),
+            Some(Token::Param(name)) if name.eq_ignore_ascii_case("record") => {
+                match (self.advance(), self.advance()) {
+                    (Some(Token::Dot), Some(Token::Word(field)))
+                        if field.eq_ignore_ascii_case("id") =>
+                    {
+                        Ok(Literal::RecordId)
+                    }
+                    _ => Err(ParseError::new(
+                        position,
+                        "$record names the record being edited: use $record.id",
+                    )),
+                }
+            }
             Some(Token::Param(name)) => Err(ParseError::new(
                 position,
-                format!("'${name}' is not a parameter; the only one is $me"),
+                format!("'${name}' is not a parameter; use $me or $record.id"),
             )),
             Some(Token::Word(word)) => {
                 let upper = word.to_ascii_uppercase();
@@ -690,9 +722,18 @@ impl Parser {
         let path = self.path()?;
         let negated = self.keyword("NOT");
         let operator = if self.keyword("IN") {
-            Operator::In {
-                negated,
-                values: self.literal_list()?,
+            if self.peek() == Some(&Token::Open)
+                && matches!(self.peek_at(1), Some(Token::Word(word)) if word.eq_ignore_ascii_case("SELECT"))
+            {
+                Operator::InSubquery {
+                    negated,
+                    query: self.subquery()?,
+                }
+            } else {
+                Operator::In {
+                    negated,
+                    values: self.literal_list()?,
+                }
             }
         } else if self.keyword("LIKE") {
             Operator::Like {
@@ -722,6 +763,28 @@ impl Parser {
             operator,
             position,
         }))
+    }
+
+    /// `(SELECT field FROM object [WHERE condition])`, after `IN`.
+    fn subquery(&mut self) -> Result<Subquery, ParseError> {
+        self.expect(&Token::Open, "'('")?;
+        let position = self.position();
+        self.expect_keyword("SELECT")?;
+        let select = self.path()?;
+        self.expect_keyword("FROM")?;
+        let from = self.path()?;
+        let filter = if self.keyword("WHERE") {
+            Some(Box::new(self.or()?))
+        } else {
+            None
+        };
+        self.expect(&Token::Close, "')' to close the subquery")?;
+        Ok(Subquery {
+            select,
+            from,
+            filter,
+            position,
+        })
     }
 
     fn primary(&mut self) -> Result<Expr, ParseError> {
@@ -1002,6 +1065,70 @@ mod tests {
         ] {
             let error = parse(text).expect_err(text);
             assert_eq!(error.position, position, "{text}: {}", error.message);
+            assert!(
+                error.message.contains(fragment),
+                "{text}: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn record_id_and_subqueries_parse() {
+        let query = parse(
+            "SELECT name FROM custom:contact WHERE id NOT IN (SELECT custom:contact \
+             FROM custom:property_contact WHERE custom:property = $Record.ID) AND name != 'x'",
+        )
+        .expect("parses");
+        let Some(Expr::And(terms)) = query.filter else {
+            panic!("and")
+        };
+        let Expr::Condition(Condition {
+            operator: Operator::InSubquery { negated, query },
+            ..
+        }) = &terms[0]
+        else {
+            panic!("a subquery: {:?}", terms[0])
+        };
+        assert!(*negated);
+        assert_eq!(query.select.text(), "custom:contact");
+        assert_eq!(query.from.text(), "custom:property_contact");
+        assert!(matches!(
+            query.filter.as_deref(),
+            Some(Expr::Condition(Condition {
+                operator: Operator::Compare(Comparison::Eq, Literal::RecordId),
+                ..
+            }))
+        ));
+        // A list of values is still a list.
+        assert!(matches!(
+            parse("SELECT name FROM custom:x WHERE id IN ('a', 'b')")
+                .expect("list")
+                .filter,
+            Some(Expr::Condition(Condition {
+                operator: Operator::In { .. },
+                ..
+            }))
+        ));
+        for (text, fragment) in [
+            (
+                "SELECT name FROM custom:x WHERE id = $record.name",
+                "use $record.id",
+            ),
+            (
+                "SELECT name FROM custom:x WHERE id = $record",
+                "use $record.id",
+            ),
+            (
+                "SELECT name FROM custom:x WHERE id IN (SELECT id FROM custom:y",
+                "close the subquery",
+            ),
+            (
+                "SELECT name FROM custom:x WHERE id IN (SELECT FROM custom:y)",
+                "a name",
+            ),
+        ] {
+            let error = parse(text).expect_err(text);
             assert!(
                 error.message.contains(fragment),
                 "{text}: {}",

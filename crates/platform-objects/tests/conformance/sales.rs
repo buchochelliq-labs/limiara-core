@@ -431,6 +431,13 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     broken.name = "broken".into();
     broken.query = "SELECT platform.sales:nothing FROM platform.sales:lead".into();
     odd.reports.push(broken);
+    // A subquery's object counts too (ADR 0045 E1).
+    let mut nested = odd.reports[0].clone();
+    nested.name = "nested".into();
+    nested.query = "SELECT name FROM platform.sales:lead WHERE owner != null \
+                    AND id NOT IN (SELECT id FROM platform.activities:task)"
+        .into();
+    odd.reports.push(nested);
     let skipped = installer
         .put_plugin_reports(&odd, context())
         .await
@@ -443,6 +450,10 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
                 "reports.plugin_report_foreign_object".to_owned()
             ),
             ("broken".to_owned(), "query.field_unknown".to_owned()),
+            (
+                "nested".to_owned(),
+                "reports.plugin_report_foreign_object".to_owned()
+            ),
         ]
     );
     assert!(skipped.created.is_empty());

@@ -2637,6 +2637,10 @@ pub(crate) struct CandidatesQuery {
     /// The object to list, for a related-to field.
     #[serde(default)]
     object: Option<String>,
+    /// The record being edited, which the field's filter names as
+    /// `$record.id` (ADR 0045 E1); left out for a new record.
+    #[serde(default)]
+    record: Option<String>,
     #[serde(default)]
     search: Option<String>,
     #[serde(default)]
@@ -2739,10 +2743,11 @@ pub async fn lookup_candidates<H: ObjectsHost>(
         Err(response) => return response,
     };
     match service
-        .reference_candidates(
+        .reference_candidates_for(
             &object,
             &field,
             query.object.as_deref(),
+            query.record.as_deref(),
             query.search.as_deref(),
             query.cursor,
         )

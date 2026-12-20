@@ -807,6 +807,12 @@ describe('related-to fields (ADR 0033)', () => {
     expect(String(vi.mocked(candidates).mock.calls[0]?.[0])).toContain('/fields/custom%3Aregarding/candidates?object=custom%3Aaccount&search=ac');
   });
 
+  it('names the record being edited for a filter using $record.id (ADR 0045 E1)', async () => {
+    const candidates = respond(200, {data: [], next_cursor: null});
+    await createObjectsApiClient(workspace, candidates).lookupCandidates('custom:property', 'custom:primary_contact', '', undefined, undefined, '0p1000000000000001');
+    expect(String(vi.mocked(candidates).mock.calls[0]?.[0])).toContain('/fields/custom%3Aprimary_contact/candidates?record=0p1000000000000001');
+  });
+
   it('points at records of any allowed object in the fixture', async () => {
     const client = createFixtureObjectsClient();
     await client.createObject({name: 'account', label: 'Account', plural_label: 'Accounts'});
