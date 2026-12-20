@@ -175,3 +175,43 @@ test('an administrator sets the workspace default, and members without the permi
   await expect(page.getByLabel('Default theme')).toHaveValue('platform.themes:tuga');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('density scales spacing, and never a touch target', async ({page}) => {
+  // The same theme three times, at each density.
+  const at = (density: string) => ({...tuga, id: `platform.themes:${density}`, name: density, label: density, density});
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me/appearance')) return route.fulfill({json: {chosen: false, theme: null, mode: 'system'}});
+    if (path === '/api/v1/workspaces') return route.fulfill({json: {data: workspaces}});
+    if (path === '/api/v1/me') return route.fulfill({json: {user: {id: 'local-user', display_name: 'Hannah Carter'}}});
+    if (path.endsWith('/ui/contributions')) return route.fulfill({json: {permissions: [], revision: 'density', navigation: [{id: 'reports', label: 'Reports', route: '/reports', icon: 'reports', order: 1}], apps: [], themes: {default: 'original', offered: [at('compact'), at('comfortable'), at('spacious')]}}});
+    return route.fulfill({status: 404, json: {status: 404, code: 'resource.unavailable', detail: 'the requested resource is unavailable'}});
+  });
+  await page.goto('/settings/appearance');
+  const measure = () => page.evaluate(() => {
+    const fieldset = document.querySelector('.appearance-settings fieldset');
+    const radio = document.querySelector('.appearance__option');
+    const text = document.querySelector('.appearance__name');
+    return {
+      padding: fieldset ? Number.parseFloat(getComputedStyle(fieldset).paddingTop) : NaN,
+      target: radio ? radio.getBoundingClientRect().height : NaN,
+      text: text ? Number.parseFloat(getComputedStyle(text).fontSize) : NaN,
+    };
+  });
+  const seen: Record<string, {padding: number; target: number; text: number}> = {};
+  for (const density of ['compact', 'comfortable', 'spacious']) {
+    await page.getByRole('radio', {name: new RegExp(`^${density}`)}).check();
+    await expect.poll(async () => (await measure()).padding).toBeGreaterThan(0);
+    await page.waitForTimeout(200);
+    seen[density] = await measure();
+  }
+  // Original's 16px padding, scaled.
+  expect(seen.compact.padding).toBeCloseTo(12.8, 0);
+  expect(seen.comfortable.padding).toBeCloseTo(16, 0);
+  expect(seen.spacious.padding).toBeCloseTo(20, 0);
+  // Text keeps the host's size, and a target never goes below 44px.
+  expect(new Set(Object.values(seen).map(value => value.text)).size).toBe(1);
+  for (const value of Object.values(seen)) expect(value.target).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

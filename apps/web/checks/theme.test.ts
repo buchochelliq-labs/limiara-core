@@ -200,3 +200,27 @@ describe('the control corner', () => {
     expect(rule(primitives, '.ui-modal__panel')).toContain('border-radius: var(--radius-md)');
   });
 });
+
+// Density (ADR 0047 §3) scales padding and row spacing only: every spacing
+// step follows one scale a theme sets, and touch targets, control heights
+// and text sizes do not.
+describe('density', () => {
+  const declared = (name: string) => new RegExp(`^\\s*--${name}:\\s*([^;]+);`, 'm').exec(tokens)?.[1]?.trim();
+
+  it('is one scale, 1 until a theme sets it', () => {
+    expect(declared('density-scale')).toBe('1');
+  });
+
+  it('scales every spacing step', () => {
+    for (const step of [1, 2, 3, 4, 5, 6, 8, 10, 12, 16]) {
+      expect(declared(`space-${step}`), `space-${step}`).toMatch(/^calc\([0-9.]+rem \* var\(--density-scale\)\)$/);
+    }
+    expect(declared('space-0')).toBe('0');
+  });
+
+  it('never scales a touch target, a control height or text', () => {
+    for (const token of ['target-min', 'control-height-sm', 'control-height-md', 'text-xs', 'text-sm', 'text-md']) {
+      expect(declared(token) ?? '', token).not.toContain('density');
+    }
+  });
+});

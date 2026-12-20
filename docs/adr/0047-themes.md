@@ -161,6 +161,9 @@ hover state that fails contrast.
 - **Density.** `compact`, `comfortable` or `spacious`. It scales padding
   and row spacing only. It never shrinks a touch target below the
   host's minimum or text below the host's sizes (§5).
+  - The host scales every spacing step by one factor: 0.8, 1 or 1.25.
+  - Touch targets, control heights and text sizes have their own tokens,
+    which it never scales.
 - **Motion.** `none`, `minimal`, `gentle` or `expressive`. It picks a
   host-defined set of durations and whether ambient animation runs, such
   as the pulse on a visit that is on its way.
