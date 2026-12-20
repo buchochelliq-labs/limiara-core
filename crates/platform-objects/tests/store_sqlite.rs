@@ -456,6 +456,17 @@ async fn sqlite_store_passes_the_automation_conformance_suite() {
 }
 
 #[tokio::test]
+async fn sqlite_store_passes_the_previous_lookup_conformance_suite() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::previous_lookups::run(store, uuid::Uuid::now_v7()).await;
+}
+
+#[tokio::test]
 async fn sqlite_store_passes_the_automation_job_conformance_suite() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(

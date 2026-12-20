@@ -593,6 +593,9 @@ describe('automations (ADR 0022)', () => {
       {type: 'create_record', object: 'custom:task', values: [{field: 'name', formula: "'x'"}]},
       {type: 'update_related', lookup: 'custom:status', values: [{field: 'name', formula: "'x'"}]},
     ]}, project, objects)).toEqual(['Sets Code', 'Creates a Task record', 'Updates the Status record']);
+    expect(automationDoes({actions: [
+      {type: 'update_related', lookup: 'custom:status', previous: true, values: [{field: 'name', formula: "'x'"}]},
+    ]}, project, objects)).toEqual(['Updates the record Status pointed to before']);
   });
 
   it('renders the section with a labelled loading state', () => {
@@ -617,6 +620,16 @@ describe('automations (ADR 0022)', () => {
     expect(markup).not.toContain('Before the record is saved');
     expect(markup).toContain('Update a related record');
     expect(markup).toContain('Choose the record first');
+    expect(markup).toContain('Which record');
+    expect(markup).toContain('The record it pointed to before this save');
+  });
+
+  it('chooses the record a lookup pointed to before only after saving (ADR 0045 E8)', () => {
+    const related = {type: 'update_related' as const, lookup: '', values: [{field: '', formula: ''}]};
+    const previous = renderToStaticMarkup(<AutomationForm client={createFixtureObjectsClient()} object={project} objects={[]} automation={{...before, timing: 'after_save', actions: [{...related, previous: true}]}} onCancel={noop} onSaved={noop} />);
+    expect(previous).toMatch(/<option value="previous" selected="">/);
+    const background = renderToStaticMarkup(<AutomationForm client={createFixtureObjectsClient()} object={project} objects={[]} automation={{...before, timing: 'async', actions: [related]}} onCancel={noop} onSaved={noop} />);
+    expect(background).not.toContain('Which record');
   });
 });
 

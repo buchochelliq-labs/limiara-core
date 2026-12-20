@@ -1415,6 +1415,14 @@ change or remove one with `expected_version`.
   fields on the record being saved before validation rules run. An
   `after_save` automation has 1 to 10 actions: `update_related` with a
   `lookup` on the record, or `create_record` with an `object`.
+- `"previous": true` on an after-save `update_related` updates the record
+  the lookup pointed to before the change instead (ADR 0045 E8), such as
+  marking a contact's previous account relationship indirect when the
+  contact moves. It acts only when the change moved the lookup to another
+  record or cleared it, so never on a create. Other timings answer
+  `automations.previous_not_allowed` at `actions[n].previous`: a
+  background job runs on the record as it is then and has no previous
+  value. Left out, it is `false`.
 - Each value is a formula evaluated on the saved record, in the language of
   validation rules, including `ISNEW`, `ISCHANGED` and `PRIORVALUE`. It is
   type-checked against the field it sets. `condition` is an optional

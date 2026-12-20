@@ -1667,6 +1667,12 @@ pub enum AutomationAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         when: Option<String>,
         lookup: String,
+        /// After-save automations only (ADR 0045 E8): updates the record the
+        /// lookup pointed to before the change, when the change moved it to
+        /// another record or cleared it. Nothing happens on a create, or
+        /// when the lookup did not change.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        previous: bool,
         values: Vec<Assignment>,
     },
     /// After save: creates a record of an object.
