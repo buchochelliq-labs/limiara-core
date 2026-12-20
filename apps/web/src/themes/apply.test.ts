@@ -29,8 +29,19 @@ describe('a theme as a stylesheet', () => {
     expect(css).toMatch(/@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-host="external"\]\) \{[^}]*--theme-primary: #f8e3b8;/);
     expect(css).toContain('--font-sans: "Rubik Variable"');
     expect(css).toContain('--font-display-weight: 800;');
-    expect(css).toContain('--radius-md: 999px;');
     expect(css).toContain('--radius-lg: 14px;');
+  });
+
+  it('rounds only controls fully: a panel that shares their corner takes the card’s', () => {
+    // Tuga here has fully rounded controls and 14px cards.
+    const css = themeStylesheet(tuga, 'system', {builtIn: false});
+    expect(css).toContain('--radius-control: 999px;');
+    expect(css).toContain('--radius-md: 14px;');
+    expect(css).not.toContain('--radius-md: 999px;');
+    // A measured control corner is the panels' corner too, as before.
+    const square = themeStylesheet({...tuga, shape: {...tuga.shape, control: 6}}, 'system', {builtIn: false});
+    expect(square).toContain('--radius-control: 6px;');
+    expect(square).toContain('--radius-md: 6px;');
   });
 
   it('writes colours from parsed values, never the text it was given', () => {

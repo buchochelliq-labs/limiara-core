@@ -61,7 +61,7 @@
 .global-search__all { margin-top: var(--space-1); border-top: 1px solid var(--border-subtle); border-radius: 0; font-weight: 600; }
 .global-search__note { margin: 0; padding: var(--space-2) var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); }
 .search-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.search-tabs a { padding: var(--space-2) var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); text-decoration: none; }
+.search-tabs a { padding: var(--space-2) var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-control); text-decoration: none; }
 .search-tabs a[aria-current="page"] { border-color: currentColor; font-weight: 700; }
 .search-results { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
 .search-results li { display: grid; gap: 2px; }

@@ -173,3 +173,30 @@ describe('tokens that change with the mode', () => {
     }
   });
 });
+
+// A theme may round controls fully (ADR 0047 §3), and only controls: a
+// panel with a pill's corner is an oval. Controls take `--radius-control`;
+// panels and tall fields keep `--radius-md`.
+describe('the control corner', () => {
+  const primitives = read('src/components/ui/primitives.css');
+  const rule = (css: string, selector: string) => new RegExp(`(?:^|[},])\\s*${selector.replace(/[.[\]]/g, '\\$&')}\\s*(?:,[^{]*)?\\{([^}]*)\\}`, 'm').exec(css)?.[1] ?? '';
+
+  it('follows the panel corner until a theme sets it', () => {
+    expect(/^\s*--radius-control:\s*([^;]+);/m.exec(tokens)?.[1]?.trim()).toBe('var(--radius-md)');
+  });
+
+  it('is what buttons and one-line fields use', () => {
+    expect(rule(primitives, '.ui-button')).toContain('border-radius: var(--radius-control)');
+    expect(rule(primitives, '.ui-field__control')).toContain('border-radius: var(--radius-control)');
+  });
+
+  it('is not what a field of several lines uses', () => {
+    expect(rule(primitives, 'textarea.ui-field__control')).toContain('border-radius: var(--radius-md)');
+  });
+
+  it('is never what a section, a table or a dialog uses', () => {
+    expect(rule(read('src/objects/objects.css'), '.object-section')).toContain('border-radius: var(--radius-md)');
+    expect(rule(read('src/objects/objects.css'), '.object-table-wrap')).toContain('border-radius: var(--radius-md)');
+    expect(rule(primitives, '.ui-modal__panel')).toContain('border-radius: var(--radius-md)');
+  });
+});

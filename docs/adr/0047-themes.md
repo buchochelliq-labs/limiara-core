@@ -154,7 +154,10 @@ hover state that fails contrast.
   width axis. Body size, the type scale and line heights are host-owned.
   Only the active theme's families load.
 - **Shape.** Corner radii for controls, cards and the hero, each from 0 to
-  32 pixels, or `full` for controls (pill buttons).
+  32 pixels, or `full` for controls (pill buttons). `full` rounds
+  buttons and one-line fields only: a panel or a field of several lines
+  that shares the control's corner takes the card's instead, because a
+  tall surface with a pill's corner is an oval.
 - **Density.** `compact`, `comfortable` or `spacious`. It scales padding
   and row spacing only. It never shrinks a touch target below the
   host's minimum or text below the host's sizes (§5).

@@ -100,3 +100,26 @@ test('a choice that cannot be saved to the workspace still applies here, and can
   expect(kept.appearance).toEqual({theme: 'platform.themes:tuga', mode: 'system'});
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('a theme with fully rounded controls rounds its buttons, not its panels', async ({page}) => {
+  // Mãe's shape: pill controls and 20px cards. A panel that took the
+  // control's corner was drawn as an oval.
+  const mae = {...tuga, id: 'platform.themes:mae', name: 'mae', label: 'Mãe', description: 'Plum and lilac', shape: {control: 'full', card: 20, hero: 28}};
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me/appearance')) return route.fulfill({json: {chosen: true, theme: 'platform.themes:mae', mode: 'light'}});
+    if (path === '/api/v1/workspaces') return route.fulfill({json: {data: workspaces}});
+    if (path === '/api/v1/me') return route.fulfill({json: {user: {id: 'local-user', display_name: 'Hannah Carter'}}});
+    if (path.endsWith('/ui/contributions')) return route.fulfill({json: {permissions: [], revision: 'mae', navigation: [{id: 'reports', label: 'Reports', route: '/reports', icon: 'reports', order: 1}], apps: [], themes: {default: 'original', offered: [mae]}}});
+    return route.fulfill({status: 404, json: {status: 404, code: 'resource.unavailable', detail: 'the requested resource is unavailable'}});
+  });
+  await page.goto('/settings/appearance');
+  await expect(page.getByRole('radio', {name: /Mãe/})).toBeChecked();
+  const corner = (selector: string) => page.locator(selector).first().evaluate(element => Number.parseFloat(getComputedStyle(element).borderTopLeftRadius));
+  // The theme fieldset is a panel, taller than it is a pill.
+  await expect.poll(() => corner('.appearance-settings fieldset')).toBe(20);
+  expect(await corner('.settings-links a, .appearance-settings fieldset')).toBe(20);
+  // The search field in the top bar (desktop) or the menu button (phone) is a control.
+  expect(await corner('.global-search:visible, .mobile-menu-button:visible')).toBe(999);
+});

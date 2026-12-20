@@ -5,7 +5,7 @@
   justify-content: center;
   gap: var(--space-2);
   border: var(--border-width) solid transparent;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-control);
   cursor: pointer;
   font-weight: 650;
   line-height: 1;
@@ -37,7 +37,9 @@
 .ui-field { display: grid; gap: var(--space-2); min-width: min(100%, 15rem); }
 .ui-field__label { font-size: var(--text-sm); font-weight: 700; color: var(--text-primary); }
 .ui-field__description { margin-top: calc(var(--space-1) * -1); color: var(--text-muted); font-size: var(--text-xs); line-height: var(--leading-body); }
-.ui-field__control { width: 100%; min-height: var(--control-height-md); padding: 0 var(--space-3); color: var(--text-primary); border: var(--border-width) solid var(--border-control); border-radius: var(--radius-md); background: var(--surface-raised); transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard); }
+.ui-field__control { width: 100%; min-height: var(--control-height-md); padding: 0 var(--space-3); color: var(--text-primary); border: var(--border-width) solid var(--border-control); border-radius: var(--radius-control); background: var(--surface-raised); transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard); }
+/* A field of several lines is not a pill: it keeps the panel corner. */
+textarea.ui-field__control, select[multiple].ui-field__control { border-radius: var(--radius-md); }
 .ui-field__control::placeholder { color: var(--text-muted); opacity: 1; }
 .ui-field__control:hover:not(:disabled) { border-color: var(--border-strong); }
 .ui-field__control:focus-visible { border-color: var(--border-selected); }
@@ -110,7 +112,7 @@
 .ui-modal__panel:focus { outline: none; }
 .ui-modal__header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--border-subtle); }
 .ui-modal__header h2 { margin: 0; font-size: var(--text-lg); }
-.ui-modal__close { display: inline-grid; place-items: center; width: var(--control-height-sm); height: var(--control-height-sm); border: 0; border-radius: var(--radius-md); color: var(--text-secondary); background: transparent; cursor: pointer; }
+.ui-modal__close { display: inline-grid; place-items: center; width: var(--control-height-sm); height: var(--control-height-sm); border: 0; border-radius: var(--radius-control); color: var(--text-secondary); background: transparent; cursor: pointer; }
 .ui-modal__close:hover { background: var(--surface-subtle); }
 .ui-modal__close:focus-visible { outline: 2px solid var(--border-selected); outline-offset: 2px; }
 .ui-modal__body { padding: var(--space-5); }
