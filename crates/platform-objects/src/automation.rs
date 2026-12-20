@@ -423,6 +423,62 @@ fn check_compose(
     }
 }
 
+/// Whether every field a `compose_text` action reads still exists (ADR
+/// 0045 E10): the related object, its lookup back to `target`, and each
+/// path its query names, through the lookups it follows. Deleting one of
+/// them is refused while an active automation needs it.
+async fn compose_resolves(
+    tx: &mut dyn ObjectTx,
+    spec: ComposeSpec<'_>,
+    target: &ObjectDefinition,
+) -> Result<bool, ObjectError> {
+    let Some(related) = tx
+        .object_by_api_name(spec.related_object)
+        .await?
+        .filter(ObjectDefinition::is_active)
+    else {
+        return Ok(false);
+    };
+    if !related.field(spec.related_lookup).is_some_and(|field| {
+        field.is_active()
+            && field.field_type.is_reference()
+            && field.reference_object_id == Some(target.id)
+    }) {
+        return Ok(false);
+    }
+    let Ok(query) = crate::query::parse::parse(&spec.query("0")) else {
+        return Ok(false);
+    };
+    for path in crate::query::every_path(&query) {
+        let mut object = related.clone();
+        let mut segments = path.segments.iter().peekable();
+        while let Some(segment) = segments.next() {
+            let last = segments.peek().is_none();
+            if last && crate::query::plan::Standard::parse(segment).is_some() {
+                break;
+            }
+            let Some(field) = object.field(segment).filter(|field| field.is_active()) else {
+                return Ok(false);
+            };
+            if last || field.field_type == FieldType::Address {
+                break;
+            }
+            let next = match field.reference_object_id {
+                Some(id) if field.field_type.is_reference() => tx
+                    .object_by_id(id)
+                    .await?
+                    .filter(ObjectDefinition::is_active),
+                _ => None,
+            };
+            let Some(next) = next else {
+                return Ok(false);
+            };
+            object = next;
+        }
+    }
+    Ok(true)
+}
+
 /// Whether a boolean field holds `true`.
 fn switched_on(values: &BTreeMap<String, serde_json::Value>, field: &str) -> bool {
     values.get(field) == Some(&serde_json::Value::Bool(true))
@@ -890,7 +946,18 @@ pub(crate) async fn working_automations(
         };
         let object = &objects[&automation.object_id];
         let targets = action_targets(tx, object, &automation.actions).await?;
-        if compile_automation(automation, object, objects, &targets).is_ok() {
+        if compile_automation(automation, object, objects, &targets).is_err() {
+            continue;
+        }
+        let mut reads = true;
+        for (action, target) in automation.actions.iter().zip(&targets) {
+            if let (Some(spec), Some(target)) = (ComposeSpec::of(action), target) {
+                // Boxed: this runs inside every metadata change's checks,
+                // whose futures are already large.
+                reads = reads && Box::pin(compose_resolves(tx, spec, target)).await?;
+            }
+        }
+        if reads {
             working.insert(automation.id, automation.object_id);
         }
     }
@@ -1138,10 +1205,8 @@ impl ObjectService {
                 if !switched_on(&record.values, spec.only_while) {
                     continue;
                 }
-                match self
-                    .composed(tx, automation, spec, max, &record.public_id)
-                    .await?
-                {
+                // Boxed: the query's future is large, and saves nest.
+                match Box::pin(self.composed(tx, automation, spec, max, &record.public_id)).await? {
                     Some(text) => body.insert(spec.field.to_owned(), text.into()),
                     None => continue,
                 };
@@ -1438,9 +1503,8 @@ impl ObjectService {
                 if !switched_on(&current.values, spec.only_while) {
                     continue;
                 }
-                match self
-                    .composed(tx, automation, spec, max, &current.public_id)
-                    .await?
+                // Boxed: the query's future is large, and saves nest.
+                match Box::pin(self.composed(tx, automation, spec, max, &current.public_id)).await?
                 {
                     Some(text) => body.insert(spec.field.to_owned(), text.into()),
                     None => continue,

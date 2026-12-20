@@ -547,4 +547,48 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .await
         .expect("marta joins");
     assert_eq!(name(&admin, &silva).await, "Ana Sousa & João & Marta Silva");
+
+    // Fields an active action reads cannot be deleted: the related
+    // records' lookups, filter and text, wherever a path reaches them.
+    for (api_name, field_name) in [
+        ("custom:contact", "custom:first"),
+        ("custom:contact", "custom:last"),
+        ("custom:member", "custom:contact"),
+        ("custom:member", "custom:household"),
+        ("custom:member", "custom:current"),
+        ("custom:household", "custom:follows"),
+    ] {
+        let definition = admin
+            .describe(api_name)
+            .await
+            .expect("describe")
+            .0
+            .fields
+            .into_iter()
+            .find(|field| field.api_name == field_name)
+            .expect("field");
+        assert!(
+            matches!(
+                admin
+                    .delete_field(api_name, field_name, definition.version, context())
+                    .await,
+                Err(ObjectError::Conflict("objects.field_in_use"))
+            ),
+            "{field_name}"
+        );
+    }
+    // One it does not read can go.
+    let notes = admin
+        .describe("custom:contact")
+        .await
+        .expect("describe")
+        .0
+        .fields
+        .into_iter()
+        .find(|field| field.api_name == "custom:notes")
+        .expect("notes");
+    admin
+        .delete_field("custom:contact", "custom:notes", notes.version, context())
+        .await
+        .expect("notes deleted");
 }
