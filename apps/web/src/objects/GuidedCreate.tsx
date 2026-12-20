@@ -1,7 +1,7 @@
 import {createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Alert, Button, Modal, Skeleton, TextField} from '../components/ui';
 import {quote, useLanguage, useT} from '../i18n';
-import {canEditField, formatValue, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type ValidationIssue} from './api';
+import {canEditField, engineNamed, formatValue, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type ValidationIssue} from './api';
 import {guidedComposite, isCause, MAIN_REFERENCE, type GuidedCreate, type GuidedStep, type PickedRecord, type StepAnswer} from './guided';
 import {FieldControl, recordRoute, type DraftValue} from './ObjectPages';
 import {toApiValue, toDraftValue} from './formValues';
@@ -53,8 +53,8 @@ function namedObjects(guided: GuidedCreate): string[] {
 export function askedFields(object: ObjectDescription | undefined, listed: readonly string[], values: Readonly<Record<string, string>> = {}): string[] {
   if (!object) return [];
   const fields = listed.filter(field => field === 'name' || object.fields.some(item => item.apiName === field && canEditField(item)));
-  const needsName = !object.nameFrom && !fields.includes('name') && !Object.prototype.hasOwnProperty.call(values, 'name');
-  return needsName ? ['name', ...fields] : fields.filter(field => field !== 'name' || !object.nameFrom);
+  const needsName = !engineNamed(object) && !fields.includes('name') && !Object.prototype.hasOwnProperty.call(values, 'name');
+  return needsName ? ['name', ...fields] : fields.filter(field => field !== 'name' || !engineNamed(object));
 }
 
 /** The draft fields as the API takes them, leaving out what is empty. */

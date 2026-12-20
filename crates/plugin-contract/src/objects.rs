@@ -116,6 +116,10 @@ pub struct ObjectDecl {
     /// engine then writes every record's name itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_from: Option<NameFromDecl>,
+    /// Numbered record names (ADR 0045 E4): the engine names each record
+    /// with `prefix` and the object's next number. Not with `name_from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_auto: Option<NameAutoDecl>,
     /// Installed out of service: the object stays suspended when the plugin
     /// is enabled, until the plugin wakes it (ADR 0035 G11). Waking is for
     /// good; a later manifest cannot make an awake object dormant again.
@@ -168,6 +172,21 @@ impl NameFromDecl {
         " ".to_owned()
     }
 }
+
+/// Record names the engine numbers (ADR 0045 E4): `prefix`, then the
+/// object's next number padded with zeros to `digits`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NameAutoDecl {
+    #[serde(default)]
+    pub prefix: String,
+    pub digits: u8,
+}
+
+/// Characters in an auto-numbered name's prefix.
+pub const MAX_NAME_AUTO_PREFIX: usize = 10;
+/// The most digits an auto-numbered name is padded to.
+pub const MAX_NAME_AUTO_DIGITS: u8 = 10;
 
 /// Characters in a composed name's separator.
 pub const MAX_NAME_SEPARATOR: usize = 5;
@@ -788,6 +807,28 @@ pub fn validate_objects_with<'a>(
                 return Err(issue(
                     "name_from's separator has at most 5 printable characters",
                 ));
+            }
+        }
+        if let Some(name_auto) = &object.name_auto {
+            let issue = |reason| ObjectDeclIssue {
+                object: object.name.clone(),
+                field: Some("name_auto".to_owned()),
+                reason,
+            };
+            if object.name_from.is_some() {
+                return Err(issue("a name is numbered or composed, not both"));
+            }
+            if name_auto.prefix.chars().count() > MAX_NAME_AUTO_PREFIX
+                || name_auto.prefix.chars().any(char::is_control)
+                || name_auto.prefix.contains('~')
+                || name_auto.prefix != name_auto.prefix.trim_start()
+            {
+                return Err(issue(
+                    "name_auto's prefix has at most 10 printable characters, without `~` or leading spaces",
+                ));
+            }
+            if !(1..=MAX_NAME_AUTO_DIGITS).contains(&name_auto.digits) {
+                return Err(issue("name_auto's digits is between 1 and 10"));
             }
         }
         if let Some(path_field) = &object.path_field {

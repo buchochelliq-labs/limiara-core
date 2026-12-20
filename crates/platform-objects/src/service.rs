@@ -546,6 +546,7 @@ impl ObjectService {
             // A new object has no fields yet; its path field is chosen later.
             path_field: None,
             name_from: None,
+            name_auto: None,
             status: DefinitionStatus::Active,
             suspended: false,
             dormant: false,
@@ -588,7 +589,8 @@ impl ObjectService {
                 || input.searchable.is_some()
                 || input.in_navigation.is_some()
                 || input.path_field.is_some()
-                || input.name_from.is_some())
+                || input.name_from.is_some()
+                || input.name_auto.is_some())
         {
             return Err(ObjectError::Conflict(PLUGIN_OWNED));
         }
@@ -644,6 +646,16 @@ impl ObjectService {
             }
             _ => false,
         };
+        // Records made before keep their names; new ones are numbered from
+        // where the object's numbers stand (ADR 0045 E4).
+        if let Some(name_auto) = input.name_auto {
+            object.name_auto = name_auto;
+        }
+        if let Some(name_auto) = &object.name_auto {
+            if let Err(issue) = values::check_name_auto(&object, name_auto) {
+                issues.push(issue);
+            }
+        }
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
@@ -2147,13 +2159,26 @@ impl ObjectService {
                     .to_owned()
             }
         };
+        // An auto-numbered name (ADR 0045 E4). A device's is provisional,
+        // from its own count: the server numbers the record on sync.
+        let name = match (&object.name_auto, change.name) {
+            (Some(name_auto), None) => {
+                let number = tx.next_name_sequence(object.id).await?;
+                if self.client_ids {
+                    name_auto.provisional(number)
+                } else {
+                    name_auto.name(number)
+                }
+            }
+            (_, name) => name.ok_or(ObjectError::Invariant)?,
+        };
         let now = Utc::now();
         let actor = Some(self.caller.user_id());
         let mut record = Record {
             id: Uuid::now_v7(),
             object_id: object.id,
             public_id,
-            name: change.name.ok_or(ObjectError::Invariant)?,
+            name,
             owner_id: actor,
             record_type_id: None,
             values: change.values,

@@ -757,6 +757,8 @@ impl ObjectService {
                     .map(|value| (field.clone(), value.clone()))
             })
             .filter(|(field, value)| plan.server_values.get(field) != Some(value))
+            // A numbered name is the server's (ADR 0045 E4).
+            .filter(|(field, _)| !(field == "name" && plan.object.name_auto.is_some()))
             .collect();
         let deleted = match (plan.merge.deletion, keep_deletion) {
             (Some(DeleteConflict::DeletedHere), Some(keep)) => keep,
@@ -867,7 +869,10 @@ impl ObjectService {
             if server == base {
                 continue;
             }
-            if !local_changed.contains_key(field) {
+            // A numbered name is the server's (ADR 0045 E4): the device's
+            // provisional name never stands against it.
+            let numbered = field == "name" && object.name_auto.is_some();
+            if numbered || !local_changed.contains_key(field) {
                 merge.from_server.push(field.clone());
             } else if server != local {
                 merge.conflicts.push(FieldConflict {

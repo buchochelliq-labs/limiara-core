@@ -1014,6 +1014,7 @@ fn update_object(version: i64) -> UpdateObject {
     UpdateObject {
         path_field: None,
         name_from: None,
+        name_auto: None,
         expected_version: version,
         label: None,
         plural_label: None,

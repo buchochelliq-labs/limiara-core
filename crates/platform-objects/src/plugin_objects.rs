@@ -511,6 +511,10 @@ impl ObjectService {
                 .collect(),
             separator: decl.separator.clone(),
         });
+        let name_auto = declared.name_auto.as_ref().map(|decl| crate::NameAuto {
+            prefix: decl.prefix.clone(),
+            digits: decl.digits,
+        });
         let now = Utc::now();
         match tx.object_by_api_name(&api_name).await? {
             None => {
@@ -541,6 +545,7 @@ impl ObjectService {
                     in_navigation,
                     path_field,
                     name_from,
+                    name_auto,
                     status: DefinitionStatus::Active,
                     // Out of service until the plugin is enabled.
                     suspended: true,
@@ -585,6 +590,9 @@ impl ObjectService {
                 object.in_navigation = in_navigation;
                 object.path_field = path_field;
                 object.resource = declared.resource.clone();
+                // An upgrade changes how later records are numbered; those
+                // made before keep their names (ADR 0045 E4).
+                object.name_auto = name_auto;
                 if object.name_from != name_from {
                     object.name_from = name_from;
                     renamed.push(api_name.clone());

@@ -122,6 +122,9 @@ struct ObjectBody {
     /// Servers before ADR 0035 G17 send none.
     #[serde(default)]
     name_from: Option<platform_objects::NameFrom>,
+    /// Servers before ADR 0045 E4 send none.
+    #[serde(default)]
+    name_auto: Option<platform_objects::NameAuto>,
     version: i64,
     #[serde(default)]
     access: Option<AccessFlags>,
@@ -284,6 +287,7 @@ pub fn remote_object(
         in_navigation: body.in_navigation,
         path_field: body.path_field,
         name_from: body.name_from,
+        name_auto: body.name_auto,
         version: body.version,
         access: body.access.unwrap_or_default(),
         fields: body
