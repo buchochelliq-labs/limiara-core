@@ -80,4 +80,26 @@ mod tests {
         assert_eq!(offered[0]["dark"]["primary"], "#f8e3b8");
         assert_eq!(theme_contributions(&[])["offered"], serde_json::json!([]));
     }
+
+    #[test]
+    fn the_first_party_themes_plugin_offers_tuga_mae_and_avo() {
+        let manifest = Manifest::parse_toml(include_str!("../../../plugins/themes/plugin.toml"))
+            .expect("the themes plugin");
+        let block = theme_contributions(&[&manifest]);
+        let ids: Vec<&str> = block["offered"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(|theme| theme["id"].as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "platform.themes:tuga",
+                "platform.themes:mae",
+                "platform.themes:avo"
+            ]
+        );
+        assert_eq!(block["default"], "original");
+    }
 }

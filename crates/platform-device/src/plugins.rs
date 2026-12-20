@@ -16,11 +16,14 @@ use uuid::Uuid;
 /// The plugins a local workspace can enable, in the order they are
 /// installed: those another plugin optionally uses come first, so its
 /// fields allow their objects as soon as both are in service.
-const BUNDLED: [&str; 4] = [
+const BUNDLED: [&str; 5] = [
     include_str!("../../../plugins/sales/plugin.toml"),
     include_str!("../../../plugins/contacts/plugin.toml"),
     include_str!("../../../plugins/field-service/plugin.toml"),
     include_str!("../../../plugins/activities/plugin.toml"),
+    // Themes only (ADR 0047 §10): no objects, so enabled from the
+    // workspace's own list rather than by objects in service.
+    include_str!("../../../plugins/themes/plugin.toml"),
 ];
 
 /// A plugin the app carries, and whether the open workspace has it.
@@ -92,17 +95,34 @@ fn installer(
     .with_client_ids()
 }
 
-/// Every carried plugin, with whether it is enabled in the workspace.
+/// The carried plugins without objects that `enabled` names, for the themes
+/// they declare (ADR 0047 §8). A plugin with objects is enabled when they
+/// are in service; one without has nothing to put in service, so the
+/// workspace keeps a list of those it enabled.
+pub fn enabled_objectless(enabled: &[String]) -> Vec<Manifest> {
+    manifests()
+        .into_iter()
+        .filter(|manifest| manifest.objects.is_empty() && enabled.contains(&manifest.id))
+        .collect()
+}
+
+/// Every carried plugin, with whether it is enabled in the workspace;
+/// `objectless` lists the plugins without objects the workspace enabled.
 pub async fn list(
     store: &Arc<dyn ObjectStore>,
     workspace: Uuid,
     owner: Uuid,
+    objectless: &[String],
 ) -> Result<Vec<LocalPlugin>, ObjectError> {
     let mut plugins = Vec::new();
     for manifest in manifests() {
-        let enabled = installer(store, workspace, owner, &manifest.id)
-            .plugin_objects_in_service(&manifest.id)
-            .await?;
+        let enabled = if manifest.objects.is_empty() {
+            objectless.contains(&manifest.id)
+        } else {
+            installer(store, workspace, owner, &manifest.id)
+                .plugin_objects_in_service(&manifest.id)
+                .await?
+        };
         plugins.push(LocalPlugin {
             id: manifest.id,
             name: manifest.name,
@@ -118,12 +138,15 @@ pub async fn list(
 /// upgrades the plugin's objects, wakes those its manifest marks dormant
 /// (a local workspace has no earlier data for them to wait for) and brings
 /// them into service; disabling takes them out of service, keeping their
-/// records. Both are idempotent. `None` for a plugin the app does not carry.
+/// records. Both are idempotent. A plugin without objects is enabled or
+/// disabled in `objectless`, the workspace's list, which the caller keeps.
+/// `None` for a plugin the app does not carry.
 pub async fn set(
     store: &Arc<dyn ObjectStore>,
     workspace: Uuid,
     owner: Uuid,
     changes: &[(String, bool)],
+    objectless: &mut Vec<String>,
 ) -> Result<Option<()>, ObjectError> {
     let manifests = manifests();
     if changes
@@ -136,6 +159,13 @@ pub async fn set(
         let Some((_, enabled)) = changes.iter().find(|(id, _)| *id == manifest.id) else {
             continue;
         };
+        if manifest.objects.is_empty() {
+            objectless.retain(|id| id != &manifest.id);
+            if *enabled {
+                objectless.push(manifest.id.clone());
+            }
+            continue;
+        }
         let engine = installer(store, workspace, owner, &manifest.id);
         let context = MutationContext::new(Uuid::now_v7());
         if *enabled {
@@ -176,7 +206,12 @@ mod tests {
     #[test]
     fn a_plugin_without_objects_contributes_no_apps() {
         let mut manifests = manifests();
-        let carried = manifests.len();
+        // The themes plugin is carried without objects, so it is left out.
+        let carried = manifests
+            .iter()
+            .filter(|manifest| !manifest.objects.is_empty())
+            .count();
+        assert_eq!(carried, manifests.len() - 1);
         let mut objectless = manifests[0].clone();
         objectless.id = "platform.objectless".into();
         objectless.objects.clear();
@@ -189,12 +224,12 @@ mod tests {
     }
 
     #[test]
-    fn every_carried_manifest_parses_and_declares_objects() {
+    fn every_carried_manifest_parses_and_declares_objects_or_themes() {
         assert_eq!(manifests().len(), BUNDLED.len());
         for manifest in manifests() {
             assert!(
-                !manifest.objects.is_empty(),
-                "{} declares no objects",
+                !manifest.objects.is_empty() || !manifest.themes.is_empty(),
+                "{} declares neither objects nor themes",
                 manifest.id
             );
         }

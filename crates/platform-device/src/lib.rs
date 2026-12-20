@@ -170,6 +170,9 @@ struct Inner {
     routes: Option<route::RouteContext>,
     /// A standalone workspace's one role.
     owner_role: Option<Uuid>,
+    /// The carried plugins without objects the standalone workspace enabled
+    /// (ADR 0047 §10), kept by the app and changed while it is open.
+    objectless_plugins: Arc<std::sync::RwLock<Vec<String>>>,
 }
 
 /// An [`ObjectsHost`] over the device's replica: every request gets the
@@ -199,6 +202,7 @@ impl DeviceHost {
             feed: None,
             routes: None,
             owner_role: None,
+            objectless_plugins: Arc::default(),
         }))
     }
 
@@ -239,6 +243,13 @@ impl DeviceHost {
         inner.mode = Mode::Standalone;
         inner.owner_role = Some(owner.role_id);
         host
+    }
+
+    /// Shares the app's list of the carried plugins without objects that the
+    /// standalone workspace enabled, whose themes it offers (ADR 0047 §10).
+    pub fn with_objectless_plugins(mut self, enabled: Arc<std::sync::RwLock<Vec<String>>>) -> Self {
+        Arc::make_mut(&mut self.0).objectless_plugins = enabled;
+        self
     }
 
     /// How the device holds this workspace.
@@ -692,10 +703,20 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     // server.
     let guided_creates =
         platform_objects_http::guided_create_contributions(&host, host.caller(), &manifests).await;
-    // The themes it offers (ADR 0047 §8): the built-in default. No carried
-    // plugin declares a theme yet; a themes-only plugin has no objects to
-    // put in service, so how one is enabled here comes with it (slice 6).
-    let themes = platform_objects_http::theme_contributions(&[]);
+    // The themes it offers (ADR 0047 §8): the default and those of the
+    // carried plugins without objects the workspace enabled. A replica's
+    // plugins are the server's, which it does not tell the device yet.
+    let enabled = match host.0.mode {
+        Mode::Standalone => host
+            .0
+            .objectless_plugins
+            .read()
+            .map(|enabled| plugins::enabled_objectless(&enabled))
+            .unwrap_or_default(),
+        Mode::Replica => Vec::new(),
+    };
+    let themed: Vec<&plugin_contract::Manifest> = enabled.iter().collect();
+    let themes = platform_objects_http::theme_contributions(&themed);
     let revision = format!(
         "device.{:016x}",
         stable_hash(

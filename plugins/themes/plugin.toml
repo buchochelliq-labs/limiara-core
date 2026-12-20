@@ -1,0 +1,200 @@
+manifest_version = 1
+id = "platform.themes"
+name = "Themes"
+version = "0.1.0"
+description = "Tuga, Mãe and Avó: themes for how Limiara looks (ADR 0047)"
+# A manifest-only plugin: it declares themes and nothing else. A theme is
+# inert token data the host checks and draws (ADR 0047 §1), so the plugin
+# links no code, owns no objects and asks for no capability. The theme
+# names are proper nouns and stay in Portuguese in every language.
+runtime = "native"
+
+[compatibility]
+platform = ">=0.1.0,<0.2.0"
+
+[supply_chain]
+distribution = "core-oob"
+source_repository = "https://github.com/buchochelliq-labs/limiara-core"
+source_revision = "b756f9e3f90cb13e27188c9a49335b160ac12830"
+build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.themes.intoto.jsonl"
+artifact_digest = "sha256:bd8abba6e21a16bd53edf831feb048efea2de75abb434694e43f633352b35ad5"
+artifact_path = "artifact/native.link"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.themes-0.1.0/platform.themes.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.themes-0.1.0/platform.themes.spdx.json"
+
+[storage]
+backends = ["postgres", "sqlite"]
+
+# No code runs and no data is kept, so the plugin asks for nothing.
+[capabilities]
+database = false
+audit = false
+event_publish = []
+event_consume = []
+outbound_http = []
+
+[[themes]]
+name = "tuga"
+label = "Tuga"
+description = "The Portuguese flag: green and red, with the armillary sphere's gold."
+type = { display = "rubik", text = "rubik", display_weight = 800 }
+shape = { control = 12, card = 14, hero = 20 }
+density = "comfortable"
+motion = "gentle"
+ornament = "flag"
+
+[themes.light]
+canvas = "#ffffff"
+surface = "#f5f7f4"
+surface_muted = "#e4ebe3"
+text = "#14201a"
+text_muted = "#4a5a50"
+line = "#d3ddd3"
+line_strong = "#6f8075"
+primary = "#006b3c"
+on_primary = "#ffffff"
+hero = "#c8102e"
+on_hero = "#ffffff"
+link = "#006b3c"
+positive = "#0b7a43"
+positive_text = "#08663a"
+caution = "#ffcc00"
+caution_text = "#6e5600"
+danger = "#a4161a"
+danger_text = "#9b1c14"
+rail = "#006b3c"
+on_rail = "#ffffff"
+ornament_1 = "#006b3c"
+ornament_2 = "#ffcc00"
+
+[themes.dark]
+canvas = "#0d1611"
+surface = "#15211a"
+surface_muted = "#1f2e25"
+text = "#eef5f0"
+text_muted = "#a5b8ab"
+line = "#2b3d32"
+line_strong = "#6f8a79"
+primary = "#ffd23f"
+on_primary = "#0d1611"
+hero = "#a50e25"
+on_hero = "#ffffff"
+link = "#ffd23f"
+positive = "#3fd08a"
+positive_text = "#6be0a6"
+caution = "#ffd23f"
+caution_text = "#ffde6e"
+danger = "#ff8a80"
+danger_text = "#ffb4ab"
+rail = "#004d2b"
+on_rail = "#ffffff"
+ornament_1 = "#00582f"
+ornament_2 = "#ffd23f"
+
+[[themes]]
+name = "mae"
+label = "Mãe"
+description = "Mother: plum, lilac and a soft rose, warm and caring."
+type = { display = "fraunces", text = "dm_sans", display_weight = 600 }
+shape = { control = "full", card = 20, hero = 28 }
+density = "comfortable"
+motion = "gentle"
+ornament = "petals"
+
+[themes.light]
+canvas = "#fbf8ff"
+surface = "#ffffff"
+surface_muted = "#f0e8fa"
+text = "#24132e"
+text_muted = "#5e4b6b"
+line = "#e6daf1"
+line_strong = "#86739a"
+primary = "#7b2d8e"
+on_primary = "#ffffff"
+hero = "#4a1d5c"
+on_hero = "#ffffff"
+link = "#6e2580"
+positive = "#1f7a5a"
+positive_text = "#19664b"
+caution = "#c75b00"
+caution_text = "#8f4100"
+danger = "#b42346"
+danger_text = "#9b1c3c"
+rail = "#4a1d5c"
+on_rail = "#ffffff"
+
+[themes.dark]
+canvas = "#170d1d"
+surface = "#22152b"
+surface_muted = "#2f1f3b"
+text = "#f7efff"
+text_muted = "#c3b0d4"
+line = "#3a2849"
+line_strong = "#8c76a3"
+primary = "#e0a6f0"
+on_primary = "#170d1d"
+hero = "#5b2470"
+on_hero = "#ffffff"
+link = "#e9b8f5"
+positive = "#5fdcae"
+positive_text = "#84e6c2"
+caution = "#ffb27a"
+caution_text = "#ffc69b"
+danger = "#ff8aa0"
+danger_text = "#ffb3c1"
+rail = "#0f0814"
+on_rail = "#ffffff"
+
+[[themes]]
+name = "avo"
+label = "Avó"
+description = "Grandmother: soft denim and porcelain blues, quiet and reassuring."
+type = { display = "nunito", text = "nunito", display_weight = 800 }
+shape = { control = 14, card = 18, hero = 24 }
+density = "spacious"
+motion = "minimal"
+ornament = "stitch"
+
+[themes.light]
+canvas = "#f4f8fb"
+surface = "#ffffff"
+surface_muted = "#e3edf5"
+text = "#13263a"
+text_muted = "#4a5d72"
+line = "#d4e0eb"
+line_strong = "#6c8197"
+primary = "#2f5d8c"
+on_primary = "#ffffff"
+hero = "#9cc7e6"
+on_hero = "#10253a"
+link = "#285384"
+positive = "#2e7d5b"
+positive_text = "#23684a"
+caution = "#d9822b"
+caution_text = "#8a4b0f"
+danger = "#b42318"
+danger_text = "#9b1c14"
+rail = "#1f3f63"
+on_rail = "#ffffff"
+
+[themes.dark]
+canvas = "#0e1824"
+surface = "#152232"
+surface_muted = "#1e2f44"
+text = "#eaf2fa"
+text_muted = "#a8bbcf"
+line = "#2a3d55"
+line_strong = "#7088a3"
+primary = "#9cc7e6"
+on_primary = "#0e1824"
+hero = "#24476e"
+on_hero = "#ffffff"
+link = "#a9d1ef"
+positive = "#5fd1a0"
+positive_text = "#86dfb8"
+caution = "#ffb066"
+caution_text = "#ffc590"
+danger = "#ff8a80"
+danger_text = "#ffb4ab"
+rail = "#08111b"
+on_rail = "#ffffff"
