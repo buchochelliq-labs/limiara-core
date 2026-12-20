@@ -394,6 +394,10 @@ pub struct FieldDefinition {
     /// Their API names, resolved for callers, in the same order.
     pub reference_objects: Vec<String>,
     pub delete_behaviour: Option<DeleteBehaviour>,
+    /// A lookup to its own object that forms a hierarchy (ADR 0045 E3):
+    /// a write that would make a cycle, or a chain deeper than
+    /// [`HIERARCHY_MAX_DEPTH`], is refused.
+    pub hierarchy: bool,
     /// A query-language condition on the target object that a lookup's
     /// new values must meet (ADR 0028).
     pub lookup_filter: Option<String>,
@@ -701,6 +705,9 @@ pub struct CreateField {
     pub reference_objects: Option<Vec<String>>,
     #[serde(default)]
     pub delete_behaviour: Option<DeleteBehaviour>,
+    /// A lookup to its own object that forms a hierarchy (ADR 0045 E3).
+    #[serde(default)]
+    pub hierarchy: bool,
     /// A condition on the target object that a lookup's values must meet,
     /// in the query language's WHERE syntax (ADR 0028).
     #[serde(default)]
@@ -733,8 +740,12 @@ pub struct CreateField {
     pub plugin_settings: Option<Value>,
 }
 
-/// A partial change to a field. The type, uniqueness and lookup target are
-/// fixed once a field exists.
+/// The most levels a hierarchy lookup's chain may have, the record itself
+/// included (ADR 0045 E3).
+pub const HIERARCHY_MAX_DEPTH: usize = 10;
+
+/// A partial change to a field. The type, uniqueness, lookup target and
+/// whether a lookup forms a hierarchy are fixed once a field exists.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateField {

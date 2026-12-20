@@ -587,6 +587,7 @@ mod tests {
             reference_object_ids: Vec::new(),
             reference_objects: Vec::new(),
             delete_behaviour: None,
+            hierarchy: false,
             lookup_filter: None,
             formula: None,
             formula_type: None,

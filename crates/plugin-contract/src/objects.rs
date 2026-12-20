@@ -303,6 +303,12 @@ pub struct ObjectFieldDecl {
     /// A lookup's delete behaviour; `clear` when left out.
     #[serde(default)]
     pub delete_behaviour: Option<ObjectDeleteBehaviour>,
+    /// A lookup to its own object that forms a hierarchy, such as a parent
+    /// account: writes that would make a cycle, or a chain deeper than 10
+    /// levels, are refused (ADR 0045 E3). Left out when false, so
+    /// manifests stored before it read and hash the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hierarchy: bool,
     /// The permission a member needs to read the field's values (G5 of
     /// ADR 0035); one this plugin declares.
     #[serde(default)]
@@ -675,6 +681,12 @@ pub fn validate_objects_with<'a>(
                 return Err(issue("duplicate field name"));
             }
             validate_field(plugin_id, &names, &dependencies, &optional, field).map_err(issue)?;
+            if field.hierarchy
+                && field.reference_object.as_deref()
+                    != Some(format!("{plugin_id}:{}", object.name).as_str())
+            {
+                return Err(issue("only a lookup to its own object takes hierarchy"));
+            }
             for permission in [&field.read_permission, &field.write_permission]
                 .into_iter()
                 .flatten()

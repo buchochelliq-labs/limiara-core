@@ -1409,6 +1409,33 @@ key_prefix = "tsk"
     }
 
     #[test]
+    fn only_a_lookup_to_its_own_object_takes_hierarchy() {
+        let with_field = |field: &str| format!("{TASK}\n[[objects.fields]]\n{field}\n");
+        let parent = objects_manifest(
+            "example.work",
+            &with_field(
+                "name = \"parent\"\nlabel = \"Parent\"\nfield_type = \"lookup\"\nreference_object = \"example.work:task\"\nhierarchy = true",
+            ),
+        )
+        .expect("a parent task (ADR 0045 E3)");
+        assert!(parent.objects[0].fields[0].hierarchy);
+        let depending = format!(
+            "[dependencies.\"example.people\"]\nversion = \">=0.1.0\"\nreasons = [\"composition\"]\n{}",
+            with_field(
+                "name = \"person\"\nlabel = \"Person\"\nfield_type = \"lookup\"\nreference_object = \"example.people:person\"\nhierarchy = true"
+            )
+        );
+        assert!(object_reason(objects_manifest("example.work", &depending)).contains("hierarchy"));
+        assert!(object_reason(objects_manifest(
+            "example.work",
+            &with_field(
+                "name = \"code\"\nlabel = \"Code\"\nfield_type = \"text\"\nhierarchy = true"
+            )
+        ))
+        .contains("hierarchy"));
+    }
+
+    #[test]
     fn declared_fields_use_engine_types_and_known_targets() {
         let with_field = |field: &str| format!("{TASK}\n[[objects.fields]]\n{field}\n");
         objects_manifest(

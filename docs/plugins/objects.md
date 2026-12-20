@@ -82,6 +82,7 @@ with a letter (`example.tracker`, not `example.my-tracker`).
 | `reference_object` | A lookup's target. |
 | `reference_objects` | A related-to field's starting allowlist: 0 to 10 distinct targets. Workspace administrators choose the rest (see below). |
 | `delete_behaviour` | A lookup's: `clear` (the default) or `restrict`. |
+| `hierarchy` | Optional, `false` by default. `true` on a lookup to its own object, such as a parent account, makes it a hierarchy: writes that would make a cycle or a chain deeper than ten levels are refused ([Hierarchy lookups](../api/objects.md#hierarchy-lookups), ADR 0045 E3). Fixed once installed. |
 | `read_permission`, `write_permission` | Optional. A permission the plugin declares in `[[permissions]]` that a member needs to read the field, and on top of that to change it ([Field permissions](../api/objects.md#field-permissions)). Upgrades apply the manifest's; workspace administrators cannot change them. |
 | `data_classification`, `purpose`, `retention_days`, `encrypted` | Optional governance declarations ([Field governance](../api/objects.md#field-governance)): `data_classification` is `public`, `internal`, `personal` or `sensitive`; a classified field that is not public states a `purpose` (1 to 4,000 characters), a sensitive one sets `encrypted = true`, and `retention_days` is positive. Upgrades apply the manifest's; workspace administrators cannot change them. |
 
@@ -794,7 +795,7 @@ cannot take the objects:
 | Code | Reason |
 | --- | --- |
 | `409 plugin.objects_field_type_changed` | A declared field's type differs from the installed field's. |
-| `409 plugin.objects_field_incompatible` | A declared field changes its uniqueness, decimal places, lookup target or delete behaviour. |
+| `409 plugin.objects_field_incompatible` | A declared field changes its uniqueness, decimal places, lookup target, delete behaviour or `hierarchy`. |
 | `409 plugin.objects_key_prefix_changed` | A declared object's key prefix differs from the installed one. |
 | `409 plugin.objects_key_prefix_taken` | Another object already uses the key prefix in the workspace. |
 | `409 plugin.objects_name_taken` | A declared API name belongs to a definition the plugin does not own. |

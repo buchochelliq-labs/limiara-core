@@ -223,6 +223,10 @@ pub(crate) fn issue_message(issue: &Issue, label: &str) -> String {
         | "records.lookup_filter_mismatch" => {
             format!("Choose a record {label} can point at.")
         }
+        "records.hierarchy_cycle" => {
+            format!("{label} can't point at this record or one below it.")
+        }
+        "records.hierarchy_too_deep" => format!("{label} would go more than ten levels deep."),
         "records.value_too_long" => format!("{label} is too long."),
         "records.field_read_only" | "records.field_not_writable" => {
             format!("{label} can't be changed.")
