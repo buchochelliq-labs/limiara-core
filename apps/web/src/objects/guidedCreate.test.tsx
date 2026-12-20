@@ -5,6 +5,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createFixtureObjectsClient, ObjectsApiError, type CompositeResult, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {guidedCreatesFromApi, type CompositeCreate, type GuidedCreate} from './guided';
 import {GuidedCreateModal} from './GuidedCreate';
+import {LanguageProvider} from '../i18n';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,7 +25,7 @@ function record(id: string, name: string, values: Record<string, unknown> = {}, 
 }
 
 const objects = [
-  object('ex.service:request', 'Request', [field('ex.service:description', 'Description', 'long_text'), field('ex.service:account', 'Account', 'lookup'), field('ex.service:reported_by', 'Reported by', 'lookup')]),
+  object('ex.service:request', 'Request', [field('ex.service:description', 'Description', 'long_text'), field('ex.service:account', 'Account', 'lookup'), field('ex.service:reported_by', 'Reported by', 'lookup'), field('ex.service:address', 'Address', 'address')]),
   object('ex.people:account', 'Account', [field('ex.people:kind', 'Kind', 'text')]),
   object('ex.people:contact', 'Contact', [field('ex.people:account', 'Account', 'lookup'), field('ex.people:mobile', 'Mobile', 'phone')]),
 ];
@@ -238,6 +239,46 @@ describe('guided create (ADR 0046)', () => {
     expect(document.querySelector('input[type="search"]')).toBeNull();
     await click(button('Find an existing one instead'));
     expect(document.querySelector('input[type="search"]')).not.toBeNull();
+  });
+
+  it('asks a typed address in the member\'s country, without the map position', async () => {
+    const where = guidedCreatesFromApi([{
+      id: 'ex.service:new_request', plugin: 'ex.service', label: 'New request', object: 'ex.service:request',
+      steps: [{name: 'property', kind: 'fields', title: 'Where is the work?', fields: ['name', 'ex.service:address'], fallback: true}],
+    }])[0] as GuidedCreate;
+    await act(async () => {
+      root.render(<LanguageProvider preferred={['en-GB']}><GuidedCreateModal client={client()} guided={where} onClose={() => undefined} onFullForm={() => undefined} onNavigate={() => undefined} /></LanguageProvider>);
+    });
+    await flush();
+    const country = document.querySelector<HTMLSelectElement>('select[autocomplete="country"]');
+    expect(country?.value).toBe('GB');
+    expect(text()).not.toContain('Latitude');
+    await type('Request name', 'Boiler leaking');
+    await type('Address line 1', '1 High Street');
+    await type('Town or city', 'Bath');
+    await click(button('Next'));
+    await click(button('Create'));
+    expect(sent[0]?.[0]?.values['ex.service:address']).toEqual({line1: '1 High Street', locality: 'Bath', country: 'GB'});
+  });
+
+  it('keeps no country when the member chooses none', async () => {
+    const where = guidedCreatesFromApi([{
+      id: 'ex.service:new_request', plugin: 'ex.service', label: 'New request', object: 'ex.service:request',
+      steps: [{name: 'property', kind: 'fields', title: 'Where is the work?', fields: ['name', 'ex.service:address'], fallback: true}],
+    }])[0] as GuidedCreate;
+    await act(async () => {
+      root.render(<LanguageProvider preferred={['en-GB']}><GuidedCreateModal client={client()} guided={where} onClose={() => undefined} onFullForm={() => undefined} onNavigate={() => undefined} /></LanguageProvider>);
+    });
+    await flush();
+    const country = document.querySelector<HTMLSelectElement>('select[autocomplete="country"]');
+    if (!country) throw new Error('no country');
+    await act(async () => { country.value = ''; country.dispatchEvent(new Event('change', {bubbles: true})); });
+    expect(country.value).toBe('');
+    await type('Request name', 'Boiler leaking');
+    await type('Address line 1', '1 High Street');
+    await click(button('Next'));
+    await click(button('Create'));
+    expect(sent[0]?.[0]?.values['ex.service:address']).toEqual({line1: '1 High Street'});
   });
 
   it('offers the full form when the objects cannot be described', async () => {

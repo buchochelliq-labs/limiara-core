@@ -944,7 +944,7 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
 }
 
 /** One field's input on a create or edit form, built from its metadata. */
-export function FieldControl({client, object, field, value, error, related = {}, preset, base, currentName, currentObject, onSet, onReference}: {client: ObjectsClient; object: ObjectDescription; field: ObjectField; value: Draft[string] | undefined; error?: string; related?: Record<string, string>; preset?: {value: string; label: string}; base?: ObjectRecord; currentName?: string; currentObject?: string; onSet: (value: Draft[string]) => void; onReference: (value: string, name?: string, object?: string) => void}) {
+export function FieldControl({client, object, field, value, error, related = {}, preset, base, currentName, currentObject, address, onSet, onReference}: {client: ObjectsClient; object: ObjectDescription; field: ObjectField; value: Draft[string] | undefined; error?: string; related?: Record<string, string>; preset?: {value: string; label: string}; base?: ObjectRecord; currentName?: string; currentObject?: string; address?: {defaultCountry?: string; position?: boolean}; onSet: (value: Draft[string]) => void; onReference: (value: string, name?: string, object?: string) => void}) {
   if (!canEditField(field)) return <TextField label={field.label} value={formatValue(field, toApiValue(field, value ?? ''), related)} readOnly description="You can see this field but not change it." error={error} />;
   if (field.type === 'boolean') return <label className="object-checkbox"><input type="checkbox" checked={value === true} onChange={event => onSet(event.target.checked)} />{field.label}{error && <span className="ui-field__error">{error}</span>}</label>;
   if (field.type === 'picklist') return <Select label={field.label} required={field.required} value={String(value ?? '')} error={error} onChange={event => onSet(event.target.value)}>
@@ -964,7 +964,7 @@ export function FieldControl({client, object, field, value, error, related = {},
     <textarea id={`field-${field.apiName}`} className="ui-field__control object-textarea" required={field.required} value={String(value ?? '')} aria-invalid={error ? true : undefined} onChange={event => onSet(event.target.value)} />
     {error && <span className="ui-field__error">{error}</span>}
   </div>;
-  if (field.type === 'address') return <AddressInput label={field.label} required={field.required} value={value} error={error} onChange={next => onSet(next)} />;
+  if (field.type === 'address') return <AddressInput label={field.label} required={field.required} value={value} error={error} defaultCountry={address?.defaultCountry} position={address?.position} onChange={next => onSet(next)} />;
   if (field.type === 'text_list') {
     const tags = splitTextListDraft(value ?? []);
     return <TagInput label={field.label} required={field.required} values={tags.values} text={tags.text} error={error} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} description={`Press Enter after each value. Up to ${TEXT_LIST_MAX_VALUES}, of up to ${TEXT_LIST_MAX_CHARS} characters each.`} onChange={(next, text) => onSet(textListDraft(next, text))} />;

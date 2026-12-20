@@ -1,10 +1,11 @@
 import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Alert, Button, Modal, Skeleton, TextField} from '../components/ui';
-import {quote, useT} from '../i18n';
+import {quote, useLanguage, useT} from '../i18n';
 import {canEditField, formatValue, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type ValidationIssue} from './api';
 import {guidedComposite, isCause, MAIN_REFERENCE, type GuidedCreate, type GuidedStep, type PickedRecord, type StepAnswer} from './guided';
 import {FieldControl, recordRoute, type DraftValue} from './ObjectPages';
 import {toApiValue, toDraftValue} from './formValues';
+import {countryFromLocale} from './address';
 
 type Navigate = (route: string) => void;
 type Draft = Record<string, DraftValue>;
@@ -297,12 +298,16 @@ export function GuidedCreateModal({client, guided, onClose, onFullForm, onNaviga
 
 /** The inputs for some fields of one record, sharing the record form's controls. */
 function Fields({client, object, fields, draft, errors, prefix, names, onNames, onChange}: {client: ObjectsClient; object: ObjectDescription; fields: readonly string[]; draft: Draft; errors: Record<string, string>; prefix: string; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (field: string, value: DraftValue) => void}) {
+  // A typed address starts in the member's country, without the map
+  // position: the step is for what they know.
+  const {formatLocale} = useLanguage();
+  const address = {defaultCountry: countryFromLocale(formatLocale), position: false};
   return <>{fields.map(name => {
     const key = `${prefix}${name}`;
     if (name === 'name') return <TextField key={key} label={object.nameLabel} required value={String(draft.name ?? '')} error={errors[key]} maxLength={255} onChange={event => onChange('name', event.target.value)} />;
     const field = object.fields.find(item => item.apiName === name);
     if (!field) return null;
-    return <FieldControl key={key} client={client} object={object} field={field} value={draft[name]} error={errors[key]} currentName={names[`${object.apiName}:${key}`]} onSet={value => onChange(name, value)} onReference={(value, label) => { if (label) onNames(`${object.apiName}:${key}`, label); onChange(name, value); }} />;
+    return <FieldControl key={key} client={client} object={object} field={field} value={draft[name]} error={errors[key]} currentName={names[`${object.apiName}:${key}`]} address={address} onSet={value => onChange(name, value)} onReference={(value, label) => { if (label) onNames(`${object.apiName}:${key}`, label); onChange(name, value); }} />;
   })}</>;
 }
 
