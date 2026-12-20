@@ -73,21 +73,31 @@ export function AppearanceProvider({scope, themes, client, children}: {scope: Ap
   const active = useMemo(() => resolveTheme(themes, appearance.theme), [themes, appearance.theme]);
   useEffect(() => { applyTheme(active, appearance.mode); }, [active, appearance.mode]);
   useEffect(() => () => applyTheme(null, 'system'), []);
-  const save = useCallback((next: Appearance) => {
-    if (!client) return;
+  // One save at a time, always of the latest choice (never one in
+  // between), so an older choice cannot reach the workspace after a newer.
+  const sending = useRef(false);
+  const current = useRef(client);
+  current.current = client;
+  const save = useCallback(() => {
+    const sent = latest.current;
+    const to = current.current;
+    if (!to || !sent || sending.current) return;
+    sending.current = true;
     setSaved('saving');
-    client.save(next).then(
-      () => { if (latest.current === next) setSaved('saved'); },
-      () => { if (latest.current === next) setSaved('failed'); },
-    );
-  }, [client]);
+    const done = (kept: boolean) => {
+      sending.current = false;
+      if (latest.current === sent) setSaved(kept ? 'saved' : 'failed');
+      else save();
+    };
+    to.save(sent).then(() => done(true), () => done(false));
+  }, []);
   const setAppearance = useCallback((next: Appearance) => {
     latest.current = next;
     setState(next);
     writeAppearance({workspaceId, userId}, next);
-    save(next);
+    save();
   }, [workspaceId, userId, save]);
-  const retrySave = useCallback(() => { if (latest.current) save(latest.current); }, [save]);
+  const retrySave = save;
   const inWorkspace = Boolean(client);
   const value = useMemo(() => ({themes, appearance, active, setAppearance, inWorkspace, saved, retrySave}), [themes, appearance, active, setAppearance, inWorkspace, saved, retrySave]);
   return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;

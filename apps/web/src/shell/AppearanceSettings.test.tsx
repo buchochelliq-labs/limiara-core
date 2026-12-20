@@ -136,6 +136,28 @@ describe('Settings → Appearance (ADR 0047 §8)', () => {
       expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved to your workspace.');
     });
 
+    it('sends one save at a time, so an older choice never lands after a newer one', async () => {
+      const started: {appearance: Appearance; finish: () => void}[] = [];
+      const client: AppearanceClient = {
+        load: async () => null,
+        save: appearance => new Promise<void>(finish => { started.push({appearance, finish}); }),
+      };
+      await open([tuga], client);
+      await click('input[value="platform.themes:tuga"]');
+      await click('input[name="mode"][value="dark"]');
+      await click('input[name="mode"][value="light"]');
+      // Only the first is on its way; the page does not claim the rest are saved.
+      expect(started.map(save => save.appearance)).toEqual([{theme: 'platform.themes:tuga', mode: 'system'}]);
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('Saving to your workspace…');
+      await act(async () => { started[0]?.finish(); });
+      // Then the latest choice only: the one in between is never sent.
+      expect(started.map(save => save.appearance).slice(1)).toEqual([{theme: 'platform.themes:tuga', mode: 'light'}]);
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('Saving to your workspace…');
+      await act(async () => { started[1]?.finish(); });
+      expect(started).toHaveLength(2);
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved to your workspace.');
+    });
+
     it('says the choice stays in this browser when there is no workspace copy', async () => {
       await open();
       expect(note()).toBe('Your choice is kept in this browser only, for this workspace.');
