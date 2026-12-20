@@ -1165,6 +1165,7 @@ mod tests {
             "users/x/manager",
             "plugins/p/enable",
             "ui/contributions",
+            "me/appearance",
             "dashboard-cards/platform.sales:open_pipeline",
             "apps/platform.sales:sales/cards",
             "apps/platform.sales:sales/cards/018f0000-0000-7000-8000-000000000003",

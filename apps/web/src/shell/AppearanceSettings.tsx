@@ -1,4 +1,5 @@
 import {useEffect, useId, type RefObject} from 'react';
+import {Alert, Button} from '../components/ui';
 import {inDeviceShell} from '../device/session';
 import {useT} from '../i18n';
 import {COLOUR_MODES, type ColourMode} from '../themes/apply';
@@ -24,12 +25,14 @@ function Swatches({theme}: {theme: Theme}) {
 /**
  * Settings → Appearance (ADR 0047 §8): the workspace's default theme
  * first, then each other theme it offers, and light or dark. A choice
- * applies at once and is kept for this browser or device and workspace.
+ * applies at once and is kept for this browser or device and workspace;
+ * in a browser the workspace keeps a copy too, and the page says whether
+ * that copy was saved.
  * Theme names and descriptions are plugin data, shown as text.
  */
 export function AppearanceSettingsPage({onNavigate, headingRef}: {onNavigate: (route: string) => void; headingRef?: RefObject<HTMLHeadingElement | null>}) {
   const t = useT();
-  const {themes, appearance, active, setAppearance} = useAppearance();
+  const {themes, appearance, active, setAppearance, inWorkspace, saved, retrySave} = useAppearance();
   const name = useId();
   const descriptionId = `${name}-description`;
   useEffect(() => { document.title = t('shell.document_title', {page: t('settings.appearance.title')}); }, [t]);
@@ -71,7 +74,11 @@ export function AppearanceSettingsPage({onNavigate, headingRef}: {onNavigate: (r
           </div>;
         })}
       </fieldset>
-      <p className="appearance__note-line">{inDeviceShell() ? t('settings.appearance.device_note') : t('settings.appearance.browser_note')}</p>
+      <p className="appearance__note-line">{inWorkspace ? t('settings.appearance.workspace_note') : inDeviceShell() ? t('settings.appearance.device_note') : t('settings.appearance.browser_note')}</p>
+      <p className="appearance__saved" role="status">{saved === 'saving' ? t('settings.appearance.saving') : saved === 'saved' ? t('settings.appearance.saved') : ''}</p>
+      {saved === 'failed' ? <Alert variant="warning" role="alert" title={t('settings.appearance.save_failed')}>
+        <Button type="button" variant="secondary" onClick={retrySave}>{t('common.try_again')}</Button>
+      </Alert> : null}
     </form>
   </div>;
 }

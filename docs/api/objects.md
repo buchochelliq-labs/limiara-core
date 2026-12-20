@@ -1838,6 +1838,42 @@ leaves every Today, its owner's included, until it is shared again, and a
 deleted report leaves every app. A report the plugin's own cards already
 show is not shown twice.
 
+## Appearance
+
+`GET /api/v1/workspaces/{workspace_id}/me/appearance` returns the theme and
+the mode the calling member chose in the workspace, and `PUT` on the same
+path with `{"theme": "platform.themes:tuga", "mode": "dark"}` keeps a new
+choice ([ADR 0047](../adr/0047-themes.md) §8). The web shell saves a
+member's choice from Settings → Appearance here as well as in the browser,
+so another browser follows it until the member chooses there.
+
+```json
+{"chosen": true, "theme": "platform.themes:tuga", "mode": "dark"}
+```
+
+- `theme` is a theme id, `original` or `<plugin>:<name>`, or `null` for the
+  workspace's default. `mode` is `system` (the device's setting), `light`
+  or `dark`. Until the member chooses, the answer is `chosen` false with
+  `theme` null and `mode` `system`.
+- The member is the caller, taken from the session: the request names no
+  member, so one member never reads or changes another's choice. Choosing
+  needs no permission.
+- A theme need not be offered now. The choice is kept when its plugin is
+  disabled, and the shell shows the workspace's default until the theme
+  comes back.
+- Anything else returns `400 appearance.invalid` and keeps nothing: a
+  malformed theme id, another mode, a missing or unknown field.
+- Someone who is not a member gets the workspace's usual
+  `404 workspace.not_found`.
+- Answers carry `Cache-Control: no-store`.
+- Only browser sessions reach the route. API clients and devices are
+  refused with `403 auth.client_route_denied`; a device keeps its own
+  choice until its replica carries the member's.
+- The choice is kept in `member_appearance`, one row per member, keyed by
+  `tenant_id` and the member under forced row-level security, and goes when
+  the membership does. It is a preference, not evidence: it writes no audit
+  record and no event.
+
 ## Errors
 
 Errors use the problem format with a stable `code`. Validation failures

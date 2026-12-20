@@ -16,6 +16,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 mod api_clients;
+mod appearance;
 mod auth;
 mod contacts;
 mod contacts_deprecation;
@@ -247,6 +248,11 @@ async fn main() -> anyhow::Result<()> {
         // Validation rules (ADR 0021).
         // Saved reports (ADR 0027).
         // Composite requests (ADR 0023).
+        // The member's own appearance (ADR 0047 §8).
+        .route(
+            "/api/v1/workspaces/:workspace_id/me/appearance",
+            get(appearance::get_appearance).put(appearance::set_appearance),
+        )
         // Device sync (ADR 0024 §4).
         // Devices (ADR 0029). `current` is the calling device's own token.
         .route(
