@@ -116,3 +116,21 @@ describe('what the audit found (2026-12-20)', () => {
     expect(primitives).toMatch(/\.ui-field__control \{[^}]*border: var\(--border-width\) solid var\(--border-control\);/);
   });
 });
+
+// Original is written twice: as the tokens the shell reads, and as the
+// definition the validators check (crates/plugin-contract/fixtures/themes).
+describe('Original in tokens.css and as a definition', () => {
+  const definition = JSON.parse(readFileSync(join(root, '../../crates/plugin-contract/fixtures/themes/original.json'), 'utf8')) as {light: Record<string, string>; dark: Record<string, string>};
+
+  it('has the same colours in both', () => {
+    for (const [mode, values] of Object.entries(modes)) {
+      const roles = Object.fromEntries(Object.entries(values).map(([role, value]) => [role.replace(/-/g, '_'), value]));
+      expect(roles, mode).toEqual(definition[mode as 'light' | 'dark']);
+    }
+  });
+
+  it('passes the validator', async () => {
+    const {validateTheme} = await import('../src/themes/validate');
+    expect(validateTheme(definition)).toBeNull();
+  });
+});

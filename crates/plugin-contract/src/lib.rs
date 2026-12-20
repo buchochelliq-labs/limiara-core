@@ -4,6 +4,7 @@ pub mod cards;
 pub mod guided;
 pub mod objects;
 pub mod reports;
+pub mod themes;
 pub mod ui;
 
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
