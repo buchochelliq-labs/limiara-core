@@ -33,8 +33,9 @@
   --space-16: 4rem;
 
   --radius-sm: 0.25rem;
-  --radius-md: 0.5rem;
-  --radius-lg: 0.75rem;
+  /* Original's corners (ADR 0047 §3): controls, cards and the emphasised card. */
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
   /* The emphasised card's corners; a theme sets it (ADR 0047 §3). */
   --radius-hero: 1.375rem;
   --radius-pill: 999px;

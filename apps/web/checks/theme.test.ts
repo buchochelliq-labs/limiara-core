@@ -142,3 +142,18 @@ describe('Original in the shell', () => {
     expect(ORIGINAL).toEqual(definition);
   });
 });
+
+// Original looks the same whichever mode is chosen: the tokens it falls back
+// to when it follows the device are its own definition (review on #408).
+describe('Original\'s shape and type in tokens.css', () => {
+  const token = (name: string) => new RegExp(`^\\s*--${name}:\\s*([^;]+);`, 'm').exec(tokens)?.[1]?.trim();
+  const pixels = (value: string | undefined) => value?.endsWith('rem') ? Number.parseFloat(value) * 16 : Number.parseFloat(value ?? 'NaN');
+
+  it('matches the definition', async () => {
+    const {ORIGINAL} = await import('../src/themes/original');
+    expect(pixels(token('radius-md'))).toBe(ORIGINAL.shape.control);
+    expect(pixels(token('radius-lg'))).toBe(ORIGINAL.shape.card);
+    expect(pixels(token('radius-hero'))).toBe(ORIGINAL.shape.hero);
+    expect(Number(token('font-display-weight'))).toBe(ORIGINAL.type.display_weight);
+  });
+});
