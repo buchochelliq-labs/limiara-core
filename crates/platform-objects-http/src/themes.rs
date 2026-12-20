@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_party_themes_plugin_offers_tuga_mae_and_avo() {
+    fn the_first_party_themes_plugin_offers_its_six_themes() {
         let manifest = Manifest::parse_toml(include_str!("../../../plugins/themes/plugin.toml"))
             .expect("the themes plugin");
         let block = theme_contributions(&[&manifest], None);
@@ -151,7 +151,10 @@ mod tests {
             [
                 "platform.themes:tuga",
                 "platform.themes:mae",
-                "platform.themes:avo"
+                "platform.themes:avo",
+                "platform.themes:hi_vis",
+                "platform.themes:azulejo",
+                "platform.themes:night_shift"
             ]
         );
         assert_eq!(block["default"], "original");
