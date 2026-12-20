@@ -4,7 +4,7 @@ import {createFixtureObjectsClient, fieldTypes, formatValue, type ObjectDescript
 import {AddressDisplay, AddressInput} from './AddressField';
 import {
   addressApiValue, addressDraft, addressFormat, addressFormats, addressLines, COUNTRY_CODES, countryName,
-  countryOptions, linkSafe, mapsDirectionsUrl, mapsWebUrl, readAddress, withDraftPart,
+  countryFromLocale, countryOptions, linkSafe, mapsDirectionsUrl, mapsWebUrl, readAddress, withDraftPart,
 } from './address';
 import {RecordForm} from './ObjectPages';
 import {toApiValue, toDraftValue} from './formValues';
@@ -72,6 +72,26 @@ describe('address fields (ADR 0041)', () => {
     }
     expect(addressFormat('us').required).toContain('region');
     expect(addressFormat('GB').required).not.toContain('region');
+  });
+
+  it('starts an empty address in a default country, and can leave out the map position', () => {
+    expect(countryFromLocale('pt-PT')).toBe('PT');
+    expect(countryFromLocale('en-GB')).toBe('GB');
+    expect(countryFromLocale('en')).toBe('');
+    expect(countryFromLocale('en-001')).toBe('');
+    expect(countryFromLocale('not a locale')).toBe('');
+    expect(countryFromLocale(undefined)).toBe('');
+    const form = (value: string[], defaultCountry?: string) => renderToStaticMarkup(<AddressInput label="Address" locale="en" value={value} defaultCountry={defaultCountry} position={false} onChange={() => undefined} />);
+    // Nothing typed yet: the default country is chosen, and the map position is not asked.
+    const empty = form(addressDraft(null), 'GB');
+    expect(empty).toContain('<option value="GB" selected="">United Kingdom</option>');
+    expect(labels(empty)).toEqual(['Country', 'Address line 1', 'Address line 2', 'Town or city', 'County', 'Postcode']);
+    // A country already in the address is kept.
+    expect(form(withDraftPart(addressDraft(null), 'country', 'FR'), 'GB')).toContain('<option value="FR" selected="">France</option>');
+    // An address with parts but no country stays without one.
+    expect(form(withDraftPart(addressDraft(null), 'line1', '1 High Street'), 'GB')).toContain('<option value="" selected="">No country chosen</option>');
+    // A code that is not a country is not offered.
+    expect(form(addressDraft(null), 'ZZ')).toContain('<option value="" selected="">No country chosen</option>');
   });
 
   it('marks the parts a country needs, limits each part, and shows an error', () => {

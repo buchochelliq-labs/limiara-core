@@ -1,7 +1,7 @@
-import {useId, type ReactNode} from 'react';
+import {useId, useState, type ReactNode} from 'react';
 import {MapPin, WarningCircle} from '@phosphor-icons/react';
 import {
-  ADDRESS_MAX_CHARS, addressFormat, addressLines, addressMessages, countryOptions, draftPart,
+  ADDRESS_DRAFT_KEYS, ADDRESS_MAX_CHARS, addressFormat, COUNTRY_CODES, addressLines, addressMessages, countryOptions, draftPart,
   isMaskedValue, mapsWebUrl, readAddress, withDraftPart, type AddressPart,
 } from './address';
 
@@ -10,11 +10,24 @@ import {
  * decides how the other parts are ordered and labelled, then the parts in
  * that country's order, then the optional map position. The parts kept are
  * the same in every country.
+ *
+ * `defaultCountry` is shown while nothing is typed and the member has not
+ * chosen a country, and is kept with the first part they type. Whether they
+ * chose one is kept by the input, or by its owner through `countryChosen`
+ * and `onCountryChosen` when the input may be unmounted and shown again.
+ * `position` false leaves the map position out; a position already in the
+ * value stays.
  */
-export function AddressInput({label, value, required = false, error, locale, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; onChange: (draft: string[]) => void}) {
+export function AddressInput({label, value, required = false, error, locale, defaultCountry, countryChosen: chosenByOwner, onCountryChosen, position = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; countryChosen?: boolean; onCountryChosen?: () => void; position?: boolean; onChange: (draft: string[]) => void}) {
   const id = useId();
+  const [chosenHere, setChosenHere] = useState(false);
+  const countryChosen = chosenByOwner ?? chosenHere;
   const errorId = error ? `${id}-error` : undefined;
-  const country = draftPart(value, 'country');
+  const blank = ADDRESS_DRAFT_KEYS.every(key => draftPart(value, key).trim() === '');
+  const fallback = !countryChosen && blank && defaultCountry && COUNTRY_CODES.includes(defaultCountry) ? defaultCountry : '';
+  const country = draftPart(value, 'country') || fallback;
+  const write = (name: Exclude<typeof ADDRESS_DRAFT_KEYS[number], 'country'>, text: string) =>
+    onChange(withDraftPart(fallback ? withDraftPart(value, 'country', fallback) : value, name, text));
   const format = addressFormat(country);
   const invalid = error ? true : undefined;
   const control = error ? 'ui-field__control ui-field__control--error' : 'ui-field__control';
@@ -33,7 +46,7 @@ export function AddressInput({label, value, required = false, error, locale, onC
         aria-invalid={invalid}
         aria-describedby={errorId}
         value={draftPart(value, name)}
-        onChange={event => onChange(withDraftPart(value, name, event.target.value))}
+        onChange={event => write(name, event.target.value)}
       />
     </div>;
   };
@@ -41,22 +54,22 @@ export function AddressInput({label, value, required = false, error, locale, onC
     <legend>{label}{required && <span aria-hidden="true"> *</span>}</legend>
     <div className="ui-field">
       <label className="ui-field__label" htmlFor={`${id}-country`}>{addressMessages.country}</label>
-      <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => onChange(withDraftPart(value, 'country', event.target.value))}>
+      <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => { setChosenHere(true); onCountryChosen?.(); onChange(withDraftPart(value, 'country', event.target.value)); }}>
         <option value="">{addressMessages.noCountry}</option>
         {countryOptions(locale).map(option => <option key={option.code} value={option.code}>{option.name}</option>)}
       </select>
     </div>
     {format.rows.map(row => <div key={row.join('-')} className="object-address-input__row">{row.map(part)}</div>)}
-    <fieldset className="object-address-input__position" aria-describedby={`${id}-position-help`}>
+    {position && <fieldset className="object-address-input__position" aria-describedby={`${id}-position-help`}>
       <legend>{addressMessages.coordinates}</legend>
       <span className="ui-field__description" id={`${id}-position-help`}>{addressMessages.coordinatesHelp}</span>
       <div className="object-address-input__row">
         {(['latitude', 'longitude'] as const).map(name => <div key={name} className="ui-field object-address__part">
           <label className="ui-field__label" htmlFor={`${id}-${name}`}>{addressMessages[name]}</label>
-          <input id={`${id}-${name}`} className={control} type="number" step="any" min={name === 'latitude' ? -90 : -180} max={name === 'latitude' ? 90 : 180} inputMode="decimal" aria-invalid={invalid} aria-describedby={errorId} value={draftPart(value, name)} onChange={event => onChange(withDraftPart(value, name, event.target.value))} />
+          <input id={`${id}-${name}`} className={control} type="number" step="any" min={name === 'latitude' ? -90 : -180} max={name === 'latitude' ? 90 : 180} inputMode="decimal" aria-invalid={invalid} aria-describedby={errorId} value={draftPart(value, name)} onChange={event => write(name, event.target.value)} />
         </div>)}
       </div>
-    </fieldset>
+    </fieldset>}
     {error && <span className="ui-field__error" id={errorId}><WarningCircle aria-hidden="true" weight="fill" />{error}</span>}
   </fieldset>;
 }

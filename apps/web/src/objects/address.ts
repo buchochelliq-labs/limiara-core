@@ -298,6 +298,20 @@ export function addressDraft(value: unknown): string[] {
   });
 }
 
+/**
+ * The country a locale's region names, as an ISO 3166 code, or `''` when it
+ * names none ("en", "en-001") or is not a locale.
+ */
+export function countryFromLocale(locale: string | undefined): string {
+  if (!locale) return '';
+  try {
+    const region = new Intl.Locale(locale).region ?? '';
+    return COUNTRY_CODES.includes(region) ? region : '';
+  } catch {
+    return '';
+  }
+}
+
 /** One part of an address draft. */
 export function draftPart(draft: unknown, key: AddressDraftKey): string {
   if (!Array.isArray(draft)) return '';
