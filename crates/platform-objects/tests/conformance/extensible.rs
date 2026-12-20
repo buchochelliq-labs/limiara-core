@@ -104,7 +104,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let field = ticket.field(STATUS).expect("status").clone();
     assert!(!field.extensible);
     let mut added = field.options.clone();
-    added.push(option("waiting", "Waiting"));
+    added.push(option("custom:waiting", "Waiting"));
     assert!(matches!(
         admin
             .update_field(TICKET, STATUS, values(field.version, added), context())
@@ -131,10 +131,10 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
 
     // Values come after the plugin's, and the engine marks them, whatever
     // the caller sends.
-    let mut sneaky = option("waiting", "Waiting");
+    let mut sneaky = option("custom:waiting", "Waiting");
     sneaky.workspace = false;
     let mut proposed = field.options.clone();
-    proposed.extend([sneaky, option("later", "Later")]);
+    proposed.extend([sneaky, option("custom:later", "Later")]);
     let field = admin
         .update_field(TICKET, STATUS, values(field.version, proposed), context())
         .await
@@ -144,8 +144,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         vec![
             row("open", "Open", true, false),
             row("done", "Done", true, false),
-            row("waiting", "Waiting", true, true),
-            row("later", "Later", true, true),
+            row("custom:waiting", "Waiting", true, true),
+            row("custom:later", "Later", true, true),
         ]
     );
 
@@ -182,8 +182,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             }),
         ),
         (
-            "take a plugin value's name",
-            plugin_first(&|options| options[3].value = "OPEN".into()),
+            "repeat a value, ignoring case",
+            plugin_first(&|options| options[3].value = "custom:WAITING".into()),
+        ),
+        // The workspace's values are named apart from any the plugin may
+        // declare later, so an upgrade never meets one of them.
+        (
+            "name a value without the workspace's prefix",
+            plugin_first(&|options| options[3].value = "someday".into()),
         ),
     ] {
         assert!(
@@ -240,7 +246,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         vec![
             row("open", "Open", true, false),
             row("done", "Done", false, false),
-            row("later", "Some day", true, true),
+            row("custom:later", "Some day", true, true),
         ]
     );
 
@@ -248,7 +254,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     admin
         .create_record(
             TICKET,
-            &body(json!({"name": "Paint the hall", STATUS: "later"})),
+            &body(json!({"name": "Paint the hall", STATUS: "custom:later"})),
             context(),
         )
         .await
@@ -265,7 +271,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("status")
         .clone();
     let mut proposed = field.options.clone();
-    proposed.push(option("blocked", "Held up"));
+    proposed.push(option("custom:blocked", "Held up"));
     admin
         .update_field(TICKET, STATUS, values(version, proposed), context())
         .await
@@ -295,9 +301,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .install_plugin_objects(&upgrade, context())
         .await
         .expect("upgrade");
-    // The plugin's new values come first, the one it now declares that the
-    // workspace added becomes the plugin's, `done` stays deactivated and
-    // the workspace's own value stays as it was.
+    // The plugin's new values come first, `done` stays deactivated and the
+    // workspace's own values stay as they were, even one the plugin now
+    // declares under the same name without the prefix.
     assert_eq!(
         status(&admin).await.1,
         vec![
@@ -305,7 +311,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             row("done", "Done", false, false),
             row("blocked", "Blocked", true, false),
             row("review", "In review", true, false),
-            row("later", "Some day", true, true),
+            row("custom:later", "Some day", true, true),
+            row("custom:blocked", "Held up", true, true),
         ]
     );
 
@@ -321,7 +328,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .await
         .expect("upgrade to a closed status");
     let (version, rows) = status(&admin).await;
-    assert!(rows.contains(&row("later", "Some day", true, true)));
+    assert!(rows.contains(&row("custom:later", "Some day", true, true)));
     let field = admin
         .describe(TICKET)
         .await

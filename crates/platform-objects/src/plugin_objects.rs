@@ -1162,9 +1162,8 @@ fn field_update(
     // Options the manifest no longer declares stay, inactive, so records
     // keep their values (ADR 0033 §2). On an extensible picklist the
     // workspace's own values stay as it left them, after the plugin's, and
-    // so does its choice to deactivate one of the plugin's; a value the
-    // workspace added that the plugin now declares becomes the plugin's
-    // (ADR 0045 E7).
+    // so does its choice to deactivate one of the plugin's (ADR 0045 E7).
+    // Its values start with `custom:`, which a manifest's never do.
     if matches!(
         existing.field_type,
         FieldType::Picklist | FieldType::MultiPicklist
@@ -1203,11 +1202,13 @@ fn field_update(
                 });
             }
         }
-        for kept in existing.options.iter().filter(|option| option.workspace) {
-            if !declared_value(&options, &kept.value) {
-                options.push(kept.clone());
-            }
-        }
+        options.extend(
+            existing
+                .options
+                .iter()
+                .filter(|option| option.workspace)
+                .cloned(),
+        );
         if options != existing.options {
             update.options = Some(options);
             changed = true;

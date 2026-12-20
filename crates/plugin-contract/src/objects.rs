@@ -1219,6 +1219,11 @@ fn validate_field(
             {
                 return Err("options need distinct values and printable labels");
             }
+            // A workspace's own values on an extensible picklist start with
+            // `custom:` (ADR 0045 E7), so a plugin's never meet them.
+            if option.value.trim().to_lowercase().starts_with("custom:") {
+                return Err("a plugin's option values cannot start with custom:");
+            }
         }
         if kind == ObjectFieldType::Picklist
             && field.options.iter().filter(|option| option.default).count() > 1

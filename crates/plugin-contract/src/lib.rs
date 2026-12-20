@@ -1454,6 +1454,12 @@ key_prefix = "tsk"
             "name = \"note\"\nlabel = \"Note\"\nfield_type = \"text\"\nextensible = true"
         )
         .is_err());
+        // The workspace's values start with `custom:`, so a plugin's never do.
+        assert!(manifest(
+            "name = \"kind\"\nlabel = \"Kind\"\nfield_type = \"picklist\"\n\
+             options = [{ value = \"Custom:home\", label = \"Home\" }]",
+        )
+        .is_err());
         // Left out when unset, so stored manifests read and hash the same.
         let plain = manifest(
             "name = \"kind\"\nlabel = \"Kind\"\nfield_type = \"picklist\"\n\

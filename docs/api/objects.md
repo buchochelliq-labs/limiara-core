@@ -617,8 +617,10 @@ then send the field's whole list of values to
   change, so the workspace may deactivate a value of the plugin's but not
   relabel, reorder or remove it. A deactivated default is no longer the
   default.
-- The workspace's own values follow, in the workspace's order. They may be
-  added, relabelled, reordered, deactivated and removed like a workspace
+- The workspace's own values follow, in the workspace's order. Each value
+  starts with `custom:`, as `custom:waiting`, which a plugin's values never
+  do, so a later version of the plugin never declares one of them. They may
+  be added, relabelled, reordered, deactivated and removed like a workspace
   picklist's, may carry an outcome and a weight, and are never the default.
 - Values are unique ignoring case across both.
 
@@ -633,11 +635,9 @@ keeps the workspace's: its own values first, then those it no longer
 declares, inactive, then the workspace's values as the workspace left
 them. A value of the plugin's that the workspace deactivated stays
 inactive, including one the plugin had removed and declares again, until
-the workspace turns it back on. A value the workspace added that the plugin
-then declares becomes the plugin's, with the plugin's label; records keep
-it. A plugin that stops declaring the picklist `extensible` keeps the
-workspace's values as they are, and the workspace can no longer change
-them.
+the workspace turns it back on. A plugin that stops declaring the
+picklist `extensible` keeps the workspace's values as they are, and the
+workspace can no longer change them.
 
 Related-to values are record ids too, checked like lookups: the target must
 exist and be visible to the writer (`records.reference_not_found`), and be a

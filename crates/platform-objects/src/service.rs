@@ -4599,7 +4599,9 @@ fn changes_nothing(input: &UpdateField) -> bool {
 /// (ADR 0045 E7), as the field keeps them: the plugin's values first, in
 /// the plugin's order and as the plugin declared them, except that each may
 /// be deactivated; then the workspace's own, which it may add, relabel,
-/// reorder, deactivate and remove, and which are never the default.
+/// reorder, deactivate and remove, and which are never the default. Its
+/// values start with `custom:`, which a plugin's never do, so an upgrade
+/// never meets one of them.
 fn workspace_values(
     field: &FieldDefinition,
     proposed: &[PicklistOption],
@@ -4640,9 +4642,16 @@ fn workspace_values(
             ..(*installed).clone()
         });
     }
+    let prefix = format!("{}:", crate::naming::CUSTOM_NAMESPACE);
     for option in own {
         if option.default {
             return Err(invalid("the workspace's own values cannot be the default"));
+        }
+        let value = option.value.trim();
+        if !value.starts_with(&prefix) || value.len() == prefix.len() {
+            return Err(invalid(
+                "the workspace's own values start with custom: and a name",
+            ));
         }
         options.push(PicklistOption {
             workspace: true,
