@@ -16,7 +16,9 @@
   color: var(--text-on-accent);
   background: var(--action-primary);
   border-radius: var(--radius-control);
-  transform: translateY(-200%);
+  /* Hidden above the screen until focused: past its own height and its
+     offset, which includes the status bar on a phone. */
+  transform: translateY(calc(-100% - var(--space-3) - var(--safe-top) - var(--space-2)));
   transition: transform var(--motion-fast) var(--ease-standard);
 }
 .skip-link:focus { transform: translateY(0); }
