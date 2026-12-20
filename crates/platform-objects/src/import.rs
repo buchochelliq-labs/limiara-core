@@ -560,6 +560,7 @@ impl ObjectService {
             position: None,
             formula: None,
             lookup_filter: None,
+            shown_for: None,
             reference_objects: None,
             read_permission: (field.read_permission != desired.read_permission)
                 .then(|| desired.read_permission.clone()),

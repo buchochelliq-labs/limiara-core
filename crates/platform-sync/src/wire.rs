@@ -162,6 +162,8 @@ struct FieldBody {
     #[serde(default)]
     hierarchy: bool,
     #[serde(default)]
+    shown_for: Option<platform_objects::ShownFor>,
+    #[serde(default)]
     lookup_filter: Option<String>,
     #[serde(default)]
     read_permission: Option<String>,
@@ -312,6 +314,7 @@ pub fn remote_object(
                 reference_objects: field.reference_objects.unwrap_or_default(),
                 delete_behaviour: field.delete_behaviour,
                 hierarchy: field.hierarchy,
+                shown_for: field.shown_for,
                 lookup_filter: field.lookup_filter,
                 read_permission: field.read_permission,
                 write_permission: field.write_permission,

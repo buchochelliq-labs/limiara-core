@@ -378,6 +378,7 @@ fn text_field(name: &str) -> CreateField {
         reference_objects: None,
         delete_behaviour: None,
         hierarchy: false,
+        shown_for: None,
         formula: None,
         formula_type: None,
         rollup: None,

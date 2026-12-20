@@ -1019,7 +1019,13 @@ fn apply(
         }
     }
     for field in &object.fields {
-        if field.is_active() && field.required && !values.contains_key(&field.api_name) {
+        // A required field a form does not show is not required (ADR 0045
+        // E5).
+        let shown = field
+            .shown_for
+            .as_ref()
+            .is_none_or(|shown_for| shown_for.shows(values.get(&shown_for.field)));
+        if field.is_active() && field.required && shown && !values.contains_key(&field.api_name) {
             issues.push(ValidationIssue::new(
                 field.api_name.clone(),
                 "records.value_required",
@@ -1296,6 +1302,7 @@ mod tests {
             reference_objects: Vec::new(),
             delete_behaviour: None,
             hierarchy: false,
+            shown_for: None,
             formula: None,
             formula_type: None,
             rollup: None,

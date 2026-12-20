@@ -97,6 +97,8 @@ export type ObjectField = {
   deleteBehaviour: 'clear' | 'restrict' | null;
   /** A lookup to its own object that forms a hierarchy: no cycles, at most ten levels (ADR 0045 E3). */
   hierarchy?: boolean;
+  /** Forms and record pages show the field only for these values of a picklist of the same object (ADR 0045 E5). */
+  shownFor?: ShownFor | null;
   /** A query condition new lookup values must meet (ADR 0028). */
   lookupFilter?: string | null;
   trackHistory: boolean;
@@ -125,6 +127,23 @@ export function canEditField(field: ObjectField): boolean {
 }
 
 /** The fields the member may read, in order. */
+/** A picklist of the same object and the values for which a field shows (ADR 0045 E5). */
+export type ShownFor = {field: string; values: string[]};
+
+/**
+ * Whether forms and record pages show `field` for a record whose values `valueOf` reads (ADR 0045 E5).
+ * Presentation only, never access: when the member cannot read the picklist the field shows,
+ * and the server decides what is required from the stored value.
+ */
+export function isShown(object: ObjectDescription, field: ObjectField, valueOf: (apiName: string) => unknown): boolean {
+  const rule = field.shownFor;
+  if (!rule) return true;
+  const picklist = object.fields.find(item => item.apiName === rule.field);
+  if (!picklist || !canReadField(picklist)) return true;
+  const value = valueOf(rule.field);
+  return typeof value === 'string' && rule.values.includes(value);
+}
+
 export function readableFields(fields: readonly ObjectField[]): ObjectField[] {
   return fields.filter(canReadField);
 }
@@ -316,8 +335,8 @@ const messages: Record<ObjectsErrorReason, string> = {
 export type NewObject = {name: string; label: string; plural_label: string; description?: string; name_label?: string; in_navigation?: boolean; sharing_model?: SharingModel; grant_hierarchy?: boolean; track_history?: boolean};
 export type NameFrom = {fields: string[]; separator: string};
 export type ObjectChanges = {sharing_model?: SharingModel; grant_hierarchy?: boolean; in_navigation?: boolean; track_history?: boolean; path_field?: string | null};
-export type FieldChanges = {track_history?: boolean; label?: string; required?: boolean; lookup_filter?: string | null; reference_objects?: string[]; read_permission?: string | null; write_permission?: string | null; options?: PicklistOption[]};
-export type NewField = {name: string; label: string; field_type: FieldType; required?: boolean; unique?: boolean; indexed?: boolean; track_history?: boolean; options?: {value: string; label: string; default?: boolean}[]; reference_object?: string; reference_objects?: string[]; delete_behaviour?: 'clear' | 'restrict'; hierarchy?: boolean; lookup_filter?: string; formula?: string; formula_type?: FieldType; scale?: number; rollup?: {function: RollupFunction; object: string; relationship: string; field?: string}; read_permission?: string; write_permission?: string};
+export type FieldChanges = {track_history?: boolean; label?: string; required?: boolean; lookup_filter?: string | null; shown_for?: ShownFor | null; reference_objects?: string[]; read_permission?: string | null; write_permission?: string | null; options?: PicklistOption[]};
+export type NewField = {name: string; label: string; field_type: FieldType; required?: boolean; unique?: boolean; indexed?: boolean; track_history?: boolean; options?: {value: string; label: string; default?: boolean}[]; reference_object?: string; reference_objects?: string[]; delete_behaviour?: 'clear' | 'restrict'; hierarchy?: boolean; shown_for?: ShownFor; lookup_filter?: string; formula?: string; formula_type?: FieldType; scale?: number; rollup?: {function: RollupFunction; object: string; relationship: string; field?: string}; read_permission?: string; write_permission?: string};
 export type RolePermission = {roleId: string; roleName: string; access: ObjectAccess};
 
 /** A validation rule (ADR 0021): the save is blocked when `condition` is true. */
@@ -494,7 +513,7 @@ export type ObjectsClient = {
   composite(operations: readonly CompositeCreate[]): Promise<CompositeResult[]>;
 };
 
-type ApiField = {api_name: string; label: string; description: string | null; field_type: FieldType; origin: ObjectField['origin']; required: boolean; unique: boolean; indexed: boolean; track_history?: boolean; options?: PicklistOption[]; reference_object: string | null; reference_objects?: string[] | null; delete_behaviour: ObjectField['deleteBehaviour']; hierarchy?: boolean; lookup_filter?: string | null; formula?: string | null; formula_type?: FieldType | null; rollup?: FieldRollup | null; read_permission?: string | null; write_permission?: string | null; access?: {read?: unknown; edit?: unknown}; version: number};
+type ApiField = {api_name: string; label: string; description: string | null; field_type: FieldType; origin: ObjectField['origin']; required: boolean; unique: boolean; indexed: boolean; track_history?: boolean; options?: PicklistOption[]; reference_object: string | null; reference_objects?: string[] | null; delete_behaviour: ObjectField['deleteBehaviour']; hierarchy?: boolean; shown_for?: unknown; lookup_filter?: string | null; formula?: string | null; formula_type?: FieldType | null; rollup?: FieldRollup | null; read_permission?: string | null; write_permission?: string | null; access?: {read?: unknown; edit?: unknown}; version: number};
 type ApiHistory = {id: string; kind: HistoryEntry['kind']; field: string | null; old_value: unknown; new_value: unknown; old_user?: UserReference; new_user?: UserReference; changed_at: string; changed_by: UserReference; source?: unknown};
 type ApiObject = {api_name: string; label: string; plural_label: string; description: string | null; origin: ObjectSummary['origin']; key_prefix: string; name_label: string; in_navigation: boolean; sharing_model?: SharingModel; grant_hierarchy?: boolean; track_history?: boolean; path_field?: string | null; name_from?: NameFrom | null; name_auto?: unknown; version: number; access?: ObjectAccess; fields?: ApiField[]};
 type ApiShare = {grantee_kind: 'user' | 'role'; grantee_id: string; grantee_name: string | null; access: 'read' | 'edit'; created_at: string};
@@ -524,8 +543,16 @@ export function jobFromApi(job: ApiJob): AutomationJob {
 export function automationFromApi(automation: ApiAutomation): Automation {
   return {name: automation.name, description: automation.description ?? null, trigger: automation.trigger, timing: automation.timing, condition: automation.condition ?? null, actions: Array.isArray(automation.actions) ? automation.actions : [], schedule: automation.schedule ?? null, active: automation.active === true, version: automation.version};
 }
+/** A field's `shown_for` as sent, or `null` when it is missing or malformed. */
+function shownForFromApi(value: unknown): ShownFor | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const {field, values} = value as {field?: unknown; values?: unknown};
+  if (typeof field !== 'string' || !Array.isArray(values)) return null;
+  return {field, values: values.filter((item): item is string => typeof item === 'string')};
+}
+
 export function fieldFromApi(field: ApiField): ObjectField {
-  return {apiName: field.api_name, label: field.label, description: field.description ?? null, type: field.field_type, origin: field.origin, required: field.required, unique: field.unique, indexed: field.indexed, options: Array.isArray(field.options) ? field.options : [], referenceObject: field.reference_object ?? null, referenceObjects: Array.isArray(field.reference_objects) ? field.reference_objects.filter(item => typeof item === 'string') : null, deleteBehaviour: field.delete_behaviour ?? null, hierarchy: field.hierarchy === true, lookupFilter: field.lookup_filter ?? null, trackHistory: field.track_history === true, formula: field.formula ?? null, formulaType: field.formula_type ?? null, rollup: field.rollup ?? null, readPermission: field.read_permission ?? null, writePermission: field.write_permission ?? null, access: {read: field.access?.read !== false, edit: field.access?.read !== false && field.access?.edit !== false}, version: field.version};
+  return {apiName: field.api_name, label: field.label, description: field.description ?? null, type: field.field_type, origin: field.origin, required: field.required, unique: field.unique, indexed: field.indexed, options: Array.isArray(field.options) ? field.options : [], referenceObject: field.reference_object ?? null, referenceObjects: Array.isArray(field.reference_objects) ? field.reference_objects.filter(item => typeof item === 'string') : null, deleteBehaviour: field.delete_behaviour ?? null, hierarchy: field.hierarchy === true, shownFor: shownForFromApi(field.shown_for), lookupFilter: field.lookup_filter ?? null, trackHistory: field.track_history === true, formula: field.formula ?? null, formulaType: field.formula_type ?? null, rollup: field.rollup ?? null, readPermission: field.read_permission ?? null, writePermission: field.write_permission ?? null, access: {read: field.access?.read !== false, edit: field.access?.read !== false && field.access?.edit !== false}, version: field.version};
 }
 
 /** A JSON object of strings, dropping anything else. */
@@ -966,7 +993,7 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
     },
     async createField(apiName, input) {
       const object = find(apiName);
-      const created = field(`custom:${input.name}`, input.label, input.field_type, {required: (input.required ?? false) || input.field_type === 'master_detail', unique: input.unique ?? false, indexed: input.indexed ?? false, options: (input.options ?? []).map(option => ({value: option.value, label: option.label, active: true, default: option.default ?? false})), referenceObject: input.reference_object ?? null, referenceObjects: input.field_type === 'related_to' ? input.reference_objects ?? [] : null, deleteBehaviour: input.field_type === 'lookup' || input.field_type === 'related_to' ? input.delete_behaviour ?? 'clear' : null, hierarchy: input.field_type === 'lookup' && input.hierarchy === true, lookupFilter: input.lookup_filter ?? null, readPermission: input.read_permission ?? null, writePermission: input.write_permission ?? null, rollup: input.rollup ? {...input.rollup, field: input.rollup.field ?? null} : null, formulaType: input.field_type === 'rollup' ? 'number' : input.formula_type ?? null});
+      const created = field(`custom:${input.name}`, input.label, input.field_type, {required: (input.required ?? false) || input.field_type === 'master_detail', unique: input.unique ?? false, indexed: input.indexed ?? false, options: (input.options ?? []).map(option => ({value: option.value, label: option.label, active: true, default: option.default ?? false})), referenceObject: input.reference_object ?? null, referenceObjects: input.field_type === 'related_to' ? input.reference_objects ?? [] : null, deleteBehaviour: input.field_type === 'lookup' || input.field_type === 'related_to' ? input.delete_behaviour ?? 'clear' : null, hierarchy: input.field_type === 'lookup' && input.hierarchy === true, shownFor: input.shown_for ?? null, lookupFilter: input.lookup_filter ?? null, readPermission: input.read_permission ?? null, writePermission: input.write_permission ?? null, rollup: input.rollup ? {...input.rollup, field: input.rollup.field ?? null} : null, formulaType: input.field_type === 'rollup' ? 'number' : input.formula_type ?? null});
       object.fields.push(created);
       return structuredClone(created);
     },

@@ -46,7 +46,7 @@ use crate::values::{self, LABEL_MAX};
 use crate::{
     CreateField, DefinitionStatus, DeleteBehaviour, FieldDefinition, FieldType, NameFrom,
     ObjectDefinition, ObjectError, ObjectTx, OptionOutcome, Origin, PicklistOption, SharingModel,
-    UpdateField, ValidationIssue,
+    ShownFor, UpdateField, ValidationIssue,
 };
 use crate::{DataClassification, FieldGovernance};
 use chrono::Utc;
@@ -332,7 +332,7 @@ impl ObjectService {
                 let api_name = format!("{plugin_id}:{}", field.name);
                 match tx.suspended_field(object.id, &api_name).await? {
                     Some(existing) => {
-                        let input = create_input(&field)?;
+                        let input = create_input(&plugin_id, &field)?;
                         if existing.field_type != input.field_type {
                             return Err(ObjectError::Conflict(PLUGIN_FIELD_TYPE_CHANGED));
                         }
@@ -639,7 +639,7 @@ impl ObjectService {
             ),
             other => other,
         };
-        let input = create_input(declared)?;
+        let input = create_input(plugin_id, declared)?;
         let Some(existing) = object.field(&api_name).cloned() else {
             Box::pin(self.insert_field_in(
                 tx,
@@ -966,6 +966,7 @@ fn extension_field(declared: &plugin_contract::ExtensionFieldDecl) -> ObjectFiel
         reference_objects: Vec::new(),
         delete_behaviour: None,
         hierarchy: false,
+        shown_for: None,
         read_permission: Some(declared.read_permission.clone()),
         write_permission: Some(declared.write_permission.clone()),
         data_classification: None,
@@ -976,7 +977,7 @@ fn extension_field(declared: &plugin_contract::ExtensionFieldDecl) -> ObjectFiel
 }
 
 /// The engine input a declared field stands for.
-fn create_input(declared: &ObjectFieldDecl) -> Result<CreateField, ObjectError> {
+fn create_input(plugin_id: &str, declared: &ObjectFieldDecl) -> Result<CreateField, ObjectError> {
     let field_type =
         FieldType::parse(declared.field_type.as_str()).ok_or(ObjectError::Invariant)?;
     Ok(CreateField {
@@ -1015,6 +1016,11 @@ fn create_input(declared: &ObjectFieldDecl) -> Result<CreateField, ObjectError> 
             .delete_behaviour
             .and_then(|behaviour| DeleteBehaviour::parse(behaviour.as_str())),
         hierarchy: declared.hierarchy,
+        // The manifest names the picklist as declared (ADR 0045 E5).
+        shown_for: declared.shown_for.as_ref().map(|shown_for| ShownFor {
+            field: format!("{plugin_id}:{}", shown_for.field),
+            values: shown_for.values.clone(),
+        }),
         lookup_filter: None,
         read_permission: declared.read_permission.clone(),
         write_permission: declared.write_permission.clone(),
@@ -1072,6 +1078,7 @@ fn field_update(
         position: None,
         formula: None,
         lookup_filter: None,
+        shown_for: None,
         read_permission: None,
         write_permission: None,
         reference_objects: None,
@@ -1080,6 +1087,20 @@ fn field_update(
         plugin_settings: None,
     };
     let mut changed = false;
+    // Presentation, so an upgrade may change it (ADR 0045 E5). The engine
+    // keeps the values in the picklist's order, so they compare as sets.
+    let shown = |shown_for: Option<&ShownFor>| {
+        shown_for.map(|shown_for| {
+            (
+                shown_for.field.clone(),
+                shown_for.values.iter().cloned().collect::<BTreeSet<_>>(),
+            )
+        })
+    };
+    if shown(declared.shown_for.as_ref()) != shown(existing.shown_for.as_ref()) {
+        update.shown_for = Some(declared.shown_for.clone());
+        changed = true;
+    }
     let label = declared.label.trim();
     if label != existing.label {
         update.label = Some(label.to_owned());

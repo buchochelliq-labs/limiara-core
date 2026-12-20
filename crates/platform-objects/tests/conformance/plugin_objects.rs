@@ -52,6 +52,7 @@ fn declared_field(name: &str, kind: ObjectFieldType) -> ObjectFieldDecl {
         reference_objects: Vec::new(),
         delete_behaviour: None,
         hierarchy: false,
+        shown_for: None,
         read_permission: None,
         write_permission: None,
         data_classification: None,
@@ -340,6 +341,12 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         description: "Read ticket estimates".into(),
     });
     estimate.read_permission = Some("tracker.estimates.read".into());
+    // Shown while a ticket is open; the manifest names the picklist as
+    // declared (ADR 0045 E5).
+    estimate.shown_for = Some(plugin_contract::ObjectShownForDecl {
+        field: "status".into(),
+        values: vec!["open".into()],
+    });
     upgrade.objects[1].fields.push(estimate);
     ticket_field(&mut upgrade, "status").options = vec![
         ObjectFieldOption {
@@ -414,6 +421,13 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         "custom fields stay"
     );
     let estimate = ticket.field("example.tracker:estimate").expect("estimate");
+    assert_eq!(
+        estimate.shown_for,
+        Some(ShownFor {
+            field: "example.tracker:status".into(),
+            values: vec!["open".into()],
+        })
+    );
     assert_eq!(
         estimate.read_permission.as_deref(),
         Some("tracker.estimates.read")
@@ -1001,6 +1015,7 @@ fn update_field(version: i64) -> UpdateField {
         position: None,
         formula: None,
         lookup_filter: None,
+        shown_for: None,
         read_permission: None,
         write_permission: None,
         governance: Default::default(),
