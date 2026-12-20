@@ -322,6 +322,17 @@ pub trait ObjectTx: Send {
         settings: &crate::DraftSettings,
         expected_version: i64,
     ) -> Result<bool, ObjectError>;
+    /// The workspace's settings (ADR 0045 E2); `None` until an
+    /// administrator first changes them.
+    async fn workspace_settings(&mut self)
+        -> Result<Option<crate::WorkspaceSettings>, ObjectError>;
+    /// Writes the workspace settings if they are still at
+    /// `expected_version`, where 0 means no row exists yet.
+    async fn put_workspace_settings(
+        &mut self,
+        settings: &crate::WorkspaceSettings,
+        expected_version: i64,
+    ) -> Result<bool, ObjectError>;
     /// Removes an action if it is still at `expected_version`.
     async fn delete_quick_action(
         &mut self,

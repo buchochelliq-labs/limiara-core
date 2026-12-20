@@ -898,8 +898,14 @@ LIMIT 500
   (`2026-10-11`), date-times (`2026-10-11T09:30:00Z`) and `TODAY`,
   `YESTERDAY`, `TOMORROW`, `THIS_WEEK`, `LAST_WEEK`, `NEXT_WEEK`
   (weeks start on Monday), `THIS_MONTH`, `LAST_MONTH`, `NEXT_MONTH`,
-  `THIS_YEAR`, `LAST_N_DAYS:n` and `NEXT_N_DAYS:n`, in UTC. A date means
-  the whole day or period.
+  `THIS_YEAR`, `LAST_N_DAYS:n` and `NEXT_N_DAYS:n`, in the
+  [workspace's time zone](#workspace-settings). A date means the whole day
+  or period: for a date-time field it runs from midnight to midnight in
+  that time zone, and for a date field it is the calendar day. `TODAY`
+  compares like a date, so `(custom:start = null OR custom:start <= TODAY)
+  AND (custom:end = null OR custom:end >= TODAY)` holds for a relationship
+  that is current, or has no dates. Lookup filters and list views take the
+  same conditions.
 - `$me` is the member running the query, as a user ID, wherever a user ID
   compares: `owner = $me`, `created_by IN ($me, '…')`. The engine
   supplies it from the signed-in member, never
@@ -1170,6 +1176,50 @@ a record change: writing one creates no record version, history entry,
 event, change-log entry, audit entry or sync push, and saving one is the
 ordinary create or update with every check. The server keeps only the
 workspace's expiry and each browser's key.
+
+### Workspace settings
+
+`GET /objects/workspace-settings` returns the workspace's settings to any
+member; `PUT /objects/workspace-settings` with `{"time_zone":
+"Europe/Lisbon", "expected_version": 0}` changes them and needs
+`objects.manage`.
+
+```json
+{
+  "time_zone": "Europe/Lisbon",
+  "effective_time_zone": "Europe/Lisbon",
+  "version": 1,
+  "updated_at": "2026-12-20T09:30:00Z",
+  "updated_by": {"id": "…", "name": "Hannah Okafor"}
+}
+```
+
+- `time_zone` (the `workspace.time_zone` setting) is an IANA time zone
+  name. `TODAY` and the other relative dates of queries, lookup filters and
+  list views, a date literal compared with a date-time, and `TODAY()` in
+  formulas, validation rules and automations are read in it.
+- Without a choice `time_zone` is null, at `version` 0, and the system's
+  time zone is used: the server's on the server, the device's on a device.
+  `effective_time_zone` names the one in use. `"time_zone": null` goes back
+  to it.
+- `expected_version` is the version read (0 for the default); a stale one
+  returns `409 records.version_conflict`. A name the time zone database
+  does not know returns `400 validation.failed` with
+  `settings.time_zone_invalid` on `time_zone`; unknown fields are refused.
+- A change writes an audit record (`objects.workspace_settings.updated`,
+  target `workspace_settings`, with the old and new time zone) and
+  `platform.objects.workspace-settings-updated.v1` in the same transaction,
+  and moves the workspace `metadata_version`. It writes no change-log entry.
+- The setting is engine metadata in both stores (`workspace_settings`,
+  keyed by `tenant_id`, forced row-level security on PostgreSQL). A local
+  workspace on a device serves both routes. A synced device answers the
+  `GET` from its replica and refuses the `PUT` with `403 sync.server_only`;
+  the server's choice does not reach the device yet, so a synced device
+  reads `TODAY` in its own time zone and the server checks again on sync.
+- The web shell offers the setting as Settings → Time zone to holders of
+  `objects.manage`.
+- `NOW()`, `DATEVALUE`, `YEAR`, `MONTH`, `DAY` and `WEEKDAY` of a date-time
+  still read it in UTC.
 
 ### Draft settings
 
@@ -1906,7 +1956,9 @@ taken off an app's Today (`platform.objects.app-card-added.v1`,
 `app:<app id>`, naming the app, the report id and its position, never the
 report's name or query), the record draft expiry
 (`platform.objects.draft-settings-updated.v1`, naming the old and new number
-of days), and quick actions created,
+of days), the workspace settings
+(`platform.objects.workspace-settings-updated.v1`, naming the old and new
+time zone), and quick actions created,
 updated and deleted (`platform.objects.quick-action-created.v1`,
 `-updated.v1`, `-deleted.v1`, naming the object, the action, its kind and
 target, its fields and the fields it presets, never the preset values), and

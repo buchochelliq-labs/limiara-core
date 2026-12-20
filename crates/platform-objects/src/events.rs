@@ -67,8 +67,10 @@ pub const ASSISTANT_POLICY_UPDATED_V1: &str = "platform.objects.assistant-policy
 /// The workspace's record draft expiry changed (ADR 0036 §9). Drafts
 /// themselves never leave the member's browser and have no events.
 pub const DRAFT_SETTINGS_UPDATED_V1: &str = "platform.objects.draft-settings-updated.v1";
+/// The workspace settings changed (ADR 0045 E2).
+pub const WORKSPACE_SETTINGS_UPDATED_V1: &str = "platform.objects.workspace-settings-updated.v1";
 
-pub const ENGINE_EVENT_TYPES: [&str; 38] = [
+pub const ENGINE_EVENT_TYPES: [&str; 39] = [
     OBJECT_CREATED_V1,
     OBJECT_UPDATED_V1,
     OBJECT_DELETED_V1,
@@ -107,6 +109,7 @@ pub const ENGINE_EVENT_TYPES: [&str; 38] = [
     QUICK_ACTION_DELETED_V1,
     ASSISTANT_POLICY_UPDATED_V1,
     DRAFT_SETTINGS_UPDATED_V1,
+    WORKSPACE_SETTINGS_UPDATED_V1,
 ];
 
 /// The standard field an archive change names in the change log.
@@ -212,6 +215,8 @@ pub enum Change<'a> {
     /// The record draft expiry changed from the first settings to the
     /// second (ADR 0036 §9).
     DraftSettingsUpdated(&'a crate::DraftSettings, &'a crate::DraftSettings),
+    /// The settings before and after.
+    WorkspaceSettingsUpdated(&'a crate::WorkspaceSettings, &'a crate::WorkspaceSettings),
 }
 
 impl Change<'_> {
@@ -482,6 +487,17 @@ impl Change<'_> {
                     "version": policy.version,
                 }),
             ),
+            Self::WorkspaceSettingsUpdated(previous, settings) => (
+                WORKSPACE_SETTINGS_UPDATED_V1,
+                "objects.workspace_settings.updated",
+                "workspace_settings".to_owned(),
+                // Configuration, not personal data: old and new zone.
+                json!({
+                    "time_zone": settings.time_zone,
+                    "previous_time_zone": previous.time_zone,
+                    "version": settings.version,
+                }),
+            ),
             Self::DraftSettingsUpdated(previous, settings) => (
                 DRAFT_SETTINGS_UPDATED_V1,
                 "objects.draft_settings.updated",
@@ -542,6 +558,7 @@ impl Change<'_> {
                 | Self::AssistantSettingsUpdated(..)
                 | Self::AssistantPolicyUpdated(..)
                 | Self::DraftSettingsUpdated(..)
+                | Self::WorkspaceSettingsUpdated(..)
         )
     }
 

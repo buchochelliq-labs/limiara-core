@@ -456,7 +456,12 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
 }
 
 /// The names under `objects/` that are routes of their own, not objects.
-const OBJECTS_ROUTES: [&str; 3] = ["draft-settings", "assistant-policy", "changes"];
+const OBJECTS_ROUTES: [&str; 4] = [
+    "draft-settings",
+    "workspace-settings",
+    "assistant-policy",
+    "changes",
+];
 
 /// Whether a standalone workspace serves a request (ADR 0024, "Standalone
 /// workspaces"): an allow-list of method and route pairs, reads included,
@@ -493,6 +498,8 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         | ["search"]
         | ["query"] => get,
         ["objects"] => get || post,
+        // The workspace's time zone is its own to choose (ADR 0045 E2).
+        ["objects", "workspace-settings"] => get || *method == Method::PUT,
         ["objects", name] if object(name) => get || patch || delete,
         ["objects", name, "fields"] if object(name) => post,
         ["objects", name, "fields", _] if object(name) => patch || delete,

@@ -374,6 +374,10 @@ pub trait Env {
     fn prior(&self, field: &FieldRef) -> Value;
     fn is_new(&self) -> bool;
     fn now(&self) -> DateTime<Utc>;
+    /// Today's date where the formula runs: in the workspace's time zone.
+    fn today(&self) -> chrono::NaiveDate {
+        self.now().date_naive()
+    }
 }
 
 /// Why a formula has no value.
@@ -784,7 +788,7 @@ fn call(function: Function, arguments: &[Node], env: &dyn Env) -> Result<Value, 
             }
             best.map_or(Value::Null, Value::Number)
         }
-        Function::Today => Value::Date(env.now().date_naive()),
+        Function::Today => Value::Date(env.today()),
         Function::Now => Value::DateTime(env.now()),
         Function::Date => {
             let (Some(year), Some(month), Some(day)) =

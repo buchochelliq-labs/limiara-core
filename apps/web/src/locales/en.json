@@ -435,5 +435,21 @@
   "ui.tags.remove": "Remove {value}",
   "ui.tags.removed": "{value} removed.",
   "ui.tags.type_and_enter": "Type and press Enter",
-  "ui.tags.values": "{label} values"
+  "ui.tags.values": "{label} values",
+  "settings.time_zone.description": "The time zone “today” is read in",
+  "settings.time_zone.title": "Time zone",
+  "time_zone.settings.conflict": "Someone changed this setting since you opened it. Reload the page to see their change.",
+  "time_zone.settings.denied": "You do not have permission to change this setting.",
+  "time_zone.settings.intro": "“Today” in list views, lookup filters, reports and formulas is today’s date in this time zone.",
+  "time_zone.settings.invalid": "Choose a time zone from the list.",
+  "time_zone.settings.load_failed": "The time zone setting could not be loaded. Try again in a moment.",
+  "time_zone.settings.loading": "Loading the time zone setting",
+  "time_zone.settings.permission": "Changing the time zone needs the permission to manage objects.",
+  "time_zone.settings.permission.title": "Permission needed",
+  "time_zone.settings.save_failed": "The setting could not be saved. Try again in a moment.",
+  "time_zone.settings.saved": "The workspace now uses {zone}.",
+  "time_zone.settings.saved_system": "The workspace now uses the system default, {zone}.",
+  "time_zone.settings.system": "System default",
+  "time_zone.settings.zone": "Time zone",
+  "time_zone.settings.zone_hint": "In use now: {zone}. The system default is the time zone of the server, or of the device in a workspace kept on a device."
 }

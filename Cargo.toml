@@ -29,6 +29,7 @@ async-trait = "0.1"
 axum = { version = "0.7", features = ["macros"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 config = "0.14"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http = "1.1"

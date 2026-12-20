@@ -12,6 +12,9 @@ workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
+# Already in Cargo.lock through chrono; names the system time zone.
+iana-time-zone = "0.1.65"
 platform-audit.workspace = true
 tracing.workspace = true
 platform-db.workspace = true

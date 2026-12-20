@@ -436,7 +436,9 @@ pub struct Catalog<'a> {
     pub base_visibility: Option<Visibility>,
     /// Lookup targets the caller may read, with their visibility.
     pub targets: &'a BTreeMap<Uuid, (ObjectDefinition, Option<Visibility>)>,
-    pub now: DateTime<Utc>,
+    /// Now, and the workspace's time zone, in which `TODAY` and dates
+    /// are read.
+    pub clock: crate::Clock,
     /// What `$me` stands for: the member running the query. A caller that
     /// is no member (the platform, a plugin installer) has the nil ID,
     /// which owns nothing.
@@ -704,21 +706,48 @@ enum Value {
     Period(Param, Param),
 }
 
+/// Whether the leaf holds a calendar day and no time.
+fn date_only(leaf: &Leaf) -> bool {
+    match leaf {
+        Leaf::Standard(_) => false,
+        Leaf::Field(field) => field.formula_type.unwrap_or(field.field_type) == FieldType::Date,
+    }
+}
+
 fn start_of(date: NaiveDate) -> DateTime<Utc> {
     date.and_hms_opt(0, 0, 0)
         .map(|time| time.and_utc())
         .unwrap_or(DateTime::<Utc>::MIN_UTC)
 }
 
-fn period(relative: RelativeDate, now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
-    let today = now.date_naive();
-    let day = |offset: i64| start_of(today) + Duration::days(offset);
+/// The period a relative date covers, from today in the clock's time
+/// zone. A date field holds a calendar day, kept as its UTC midnight, so
+/// its periods are whole calendar days (`date_only`); for a date-time they
+/// run from local midnight to local midnight.
+/// When `date` starts: its UTC midnight for a date field, local midnight
+/// in the clock's time zone for a date-time.
+fn day_start(date: NaiveDate, clock: crate::Clock, date_only: bool) -> DateTime<Utc> {
+    if date_only {
+        start_of(date)
+    } else {
+        clock.start_of(date)
+    }
+}
+
+fn period(
+    relative: RelativeDate,
+    clock: crate::Clock,
+    date_only: bool,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    let today = clock.today();
+    let start = |date: NaiveDate| day_start(date, clock, date_only);
+    let day = |offset: i64| start(today + Duration::days(offset));
     let monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
-    let week = |offset: i64| start_of(monday) + Duration::weeks(offset);
+    let week = |offset: i64| start(monday + Duration::weeks(offset));
     let month = |offset: i32| {
         let index = today.year() * 12 + today.month0() as i32 + offset;
         NaiveDate::from_ymd_opt(index.div_euclid(12), index.rem_euclid(12) as u32 + 1, 1)
-            .map(start_of)
+            .map(start)
             .unwrap_or(DateTime::<Utc>::MAX_UTC)
     };
     match relative {
@@ -819,14 +848,14 @@ impl<'a> Catalog<'a> {
             }
             (Category::Time, Literal::DateTime(time)) => Param::Time(*time),
             (Category::Time, Literal::Date(date)) => {
-                let start = start_of(*date);
+                let date_only = date_only(leaf);
                 return Ok(Value::Period(
-                    Param::Time(start),
-                    Param::Time(start + Duration::days(1)),
+                    Param::Time(day_start(*date, self.clock, date_only)),
+                    Param::Time(day_start(*date + Duration::days(1), self.clock, date_only)),
                 ));
             }
             (Category::Time, Literal::Relative(relative)) => {
-                let (start, end) = period(*relative, self.now);
+                let (start, end) = period(*relative, self.clock, date_only(leaf));
                 return Ok(Value::Period(Param::Time(start), Param::Time(end)));
             }
             _ => return Err(mismatch()),
@@ -1208,7 +1237,7 @@ impl<'a> Catalog<'a> {
             base: object,
             base_visibility: visibility.clone(),
             targets: &no_targets,
-            now: self.now,
+            clock: self.clock,
             me: self.me,
             include_deleted: false,
             include_archived: false,
@@ -1840,7 +1869,7 @@ mod tests {
             base: &fixture.deal,
             base_visibility: None,
             targets: &fixture.targets,
-            now: now(),
+            clock: crate::Clock::new(now(), chrono_tz::Tz::UTC),
             me: Uuid::from_u128(7),
             include_deleted: false,
             include_archived: false,
@@ -1993,31 +2022,55 @@ mod tests {
 
     #[test]
     fn periods_cover_months_years_and_n_days() {
-        let now = now();
+        let now = crate::Clock::new(now(), chrono_tz::Tz::UTC);
         let day = |text: &str| match time(text) {
             Param::Time(time) => time,
             _ => unreachable!(),
         };
         assert_eq!(
-            period(RelativeDate::LastMonth, now),
+            period(RelativeDate::LastMonth, now, false),
             (day("2026-09-01T00:00:00Z"), day("2026-10-01T00:00:00Z"))
         );
         assert_eq!(
-            period(RelativeDate::ThisYear, now),
+            period(RelativeDate::ThisYear, now, false),
             (day("2026-01-01T00:00:00Z"), day("2027-01-01T00:00:00Z"))
         );
         assert_eq!(
-            period(RelativeDate::LastNDays(7), now),
+            period(RelativeDate::LastNDays(7), now, false),
             (day("2026-10-08T00:00:00Z"), day("2026-10-15T00:00:00Z"))
         );
         assert_eq!(
-            period(RelativeDate::NextNDays(1), now),
+            period(RelativeDate::NextNDays(1), now, false),
             (day("2026-10-15T00:00:00Z"), day("2026-10-16T00:00:00Z"))
         );
-        let december = day("2026-12-31T23:00:00Z");
+        let december = crate::Clock::new(day("2026-12-31T23:00:00Z"), chrono_tz::Tz::UTC);
         assert_eq!(
-            period(RelativeDate::NextMonth, december),
+            period(RelativeDate::NextMonth, december, false),
             (day("2027-01-01T00:00:00Z"), day("2027-02-01T00:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn periods_follow_the_time_zone() {
+        let day = |text: &str| match time(text) {
+            Param::Time(time) => time,
+            _ => unreachable!(),
+        };
+        // 23:30 UTC on 1 July is already 2 July in Lisbon, an hour ahead.
+        let lisbon = crate::Clock::new(day("2026-07-01T23:30:00Z"), chrono_tz::Tz::Europe__Lisbon);
+        // A date-time's today runs from local midnight to local midnight.
+        assert_eq!(
+            period(RelativeDate::Today, lisbon, false),
+            (day("2026-07-01T23:00:00Z"), day("2026-07-02T23:00:00Z"))
+        );
+        // A date field's today is the calendar day, kept as UTC midnight.
+        assert_eq!(
+            period(RelativeDate::Today, lisbon, true),
+            (day("2026-07-02T00:00:00Z"), day("2026-07-03T00:00:00Z"))
+        );
+        assert_eq!(
+            period(RelativeDate::ThisMonth, lisbon, false),
+            (day("2026-06-30T23:00:00Z"), day("2026-07-31T23:00:00Z"))
         );
     }
 

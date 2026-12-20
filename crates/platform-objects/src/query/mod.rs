@@ -689,11 +689,12 @@ impl ObjectService {
                 (crate::field_security::visible(&object, &hidden), visibility),
             );
         }
+        let clock = self.clock(&mut *tx).await?;
         let catalog = Catalog {
             base: &base,
             base_visibility,
             targets: &targets,
-            now: Utc::now(),
+            clock,
             me: self.me(),
             include_deleted: request.include_deleted,
             include_archived: request.include_archived,

@@ -773,7 +773,7 @@ audited=$(sql --command="SELECT string_agg(action || ':' || coalesce(metadata->>
 [[ "$audited" == "devices.device.registered:,devices.device.revoked:refresh_reused,devices.device.registered:,devices.device.revoked:revoked,devices.device.registered:,devices.device.revoked:signed_out" ]] || fail "device evidence: $audited"
 
 log "forced RLS: the application role sees no engine rows without tenant context"
-for table in object_definitions field_definitions object_permissions records record_index record_unique record_references record_shares reporting_lines record_history record_changes change_counters record_search_terms validation_rules quick_actions field_reference_objects automations automation_runs automation_jobs bulk_jobs bulk_job_rows api_clients api_client_tokens formula_index_marks devices device_tokens device_energy_days timeline_sources assistant_settings assistant_object_policies record_draft_settings record_cleared_lookups; do
+for table in object_definitions field_definitions object_permissions records record_index record_unique record_references record_shares reporting_lines record_history record_changes change_counters record_search_terms validation_rules quick_actions field_reference_objects automations automation_runs automation_jobs bulk_jobs bulk_job_rows api_clients api_client_tokens formula_index_marks devices device_tokens device_energy_days timeline_sources assistant_settings assistant_object_policies record_draft_settings record_cleared_lookups workspace_settings; do
   rows=$(app_sql --command="SELECT count(*) FROM $table;")
   [[ "$rows" == 0 ]] || fail "$table leaks $rows rows without tenant context"
   forced=$(sql --command="SELECT relforcerowsecurity FROM pg_class WHERE relname = '$table';")
@@ -1245,6 +1245,19 @@ PLATFORM_SYNC_API="$api_base" PLATFORM_SYNC_WORKSPACE="$tenant" PLATFORM_SYNC_TO
   cargo test --locked -p platform-sync --test api_acceptance -- --ignored --nocapture \
   || fail "the device did not sync with the API"
 expect 200 "$(call "$member_cookie" DELETE "$workspace/objects/custom:project/quick-actions/phone_tag?expected_version=1")" "the device's quick action is removed again"
+
+log "workspace settings (ADR 0045 E2): the time zone TODAY is read in"
+expect 200 "$(call "$viewer_cookie" GET "$workspace/objects/workspace-settings")" "any member reads the workspace settings"
+[[ "$(field '"\(.time_zone) \(.version)"')" == "null 0" && -n "$(field '.effective_time_zone')" ]] || fail "default workspace settings: $(cat "$body")"
+expect 403 "$(call "$viewer_cookie" PUT "$workspace/objects/workspace-settings" '{"time_zone":"Europe/Lisbon","expected_version":0}')" "changing them needs objects.manage"
+expect 400 "$(call "$member_cookie" PUT "$workspace/objects/workspace-settings" '{"time_zone":"Mars/Olympus","expected_version":0}')" "an unknown time zone"
+[[ "$(field '.errors[0].code')" == settings.time_zone_invalid ]] || fail "time zone code: $(cat "$body")"
+expect 409 "$(call "$member_cookie" PUT "$workspace/objects/workspace-settings" '{"time_zone":"Europe/Lisbon","expected_version":4}')" "a stale version"
+expect 200 "$(call "$member_cookie" PUT "$workspace/objects/workspace-settings" '{"time_zone":"Europe/Lisbon","expected_version":0}')" "an administrator chooses Lisbon"
+[[ "$(field '"\(.time_zone) \(.effective_time_zone) \(.version)"')" == "Europe/Lisbon Europe/Lisbon 1" && "$(field '.updated_by.id')" == "$member" ]] || fail "changed workspace settings: $(cat "$body")"
+[[ "$(sql --command="SELECT count(*) FROM audit_log WHERE tenant_id = '$tenant' AND action = 'objects.workspace_settings.updated' AND target = 'workspace_settings' AND metadata->>'time_zone' = 'Europe/Lisbon';")" == 1 ]] || fail "the workspace settings audit entry"
+expect 200 "$(call "$member_cookie" PUT "$workspace/objects/workspace-settings" '{"time_zone":null,"expected_version":1}')" "back to the system's time zone"
+[[ "$(field '"\(.time_zone) \(.version)"')" == "null 2" ]] || fail "cleared workspace settings: $(cat "$body")"
 
 log "record drafts (ADR 0036): the expiry setting, the drafts contribution and the browser draft key"
 expect 200 "$(call "$viewer_cookie" GET "$workspace/ui/contributions")" "contributions name where drafts live"

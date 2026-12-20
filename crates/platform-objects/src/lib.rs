@@ -61,6 +61,7 @@ pub mod store;
 pub mod sync;
 pub mod timeline;
 pub mod values;
+pub mod workspace_settings;
 
 pub use access::{ObjectAccess, ObjectCaller};
 pub use app_cards::{AppReportCard, MAX_APP_REPORT_CARDS};
@@ -109,6 +110,7 @@ pub use sharing::{GranteeKind, RecordRights, RecordShare, ShareAccess, Visibilit
 pub use source::{Assistant, MutationSource, SourceDetail, SourceKind};
 pub use store::{ObjectStore, ObjectTx, RollupQuery};
 pub use timeline::{Timeline, TimelineDetail, TimelineItem};
+pub use workspace_settings::{system_time_zone, Clock, UpdateWorkspaceSettings, WorkspaceSettings};
 
 use serde::Serialize;
 use thiserror::Error;
