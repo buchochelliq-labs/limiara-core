@@ -1,7 +1,19 @@
 /* Today (ADR 0041 §5): an app's home, built from its cards. */
 .today-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: var(--space-4); margin-top: var(--space-8); align-items: start; }
 .today-card { min-width: 0; display: grid; gap: var(--space-3); padding: var(--space-5); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); }
-.today-card--next { grid-column: span 2; border-color: var(--border-selected); box-shadow: inset 4px 0 0 var(--border-selected); }
+/* The hero of Today (ADR 0047 §2): the one card in the theme's hero fill and
+   corner. Everything in it uses the hero's text colour, the one pair the
+   theme guarantees on the hero (4.5:1), so no other colour is drawn on it;
+   the focus ring follows (set here: the root's ring is worked out there). Hover adds an inner ring, never a lighter fill. */
+.today-card--next { grid-column: span 2; --focus-ring: var(--theme-on-hero); --focus-offset: var(--theme-hero); --focus-shadow: 0 0 0 2px var(--theme-hero), 0 0 0 4px var(--theme-on-hero); color: var(--theme-on-hero); border-color: transparent; border-radius: var(--radius-hero); background: var(--theme-hero); }
+.today-card--next .today-card__title a, .today-card--next .today-next__name a, .today-card--next .today-card__title a:hover { color: var(--theme-on-hero); text-decoration-color: currentColor; }
+.today-card--next .today-card__description, .today-card--next .today-card__empty, .today-card--next .today-fields, .today-card--next .today-fields dt, .today-card--next .today-card__error p, .today-card--next .today-next__address, .today-card--next .today-next__address > svg { color: var(--theme-on-hero); }
+.today-card--next .ui-button--primary { color: var(--theme-hero); background: var(--theme-on-hero); }
+.today-card--next .ui-button--primary:hover, .today-card--next .ui-button--primary:active { background: var(--theme-on-hero); box-shadow: inset 0 0 0 2px var(--theme-hero); }
+.today-card--next .ui-button--secondary { color: var(--theme-on-hero); border-color: var(--theme-on-hero); background: transparent; }
+.today-card--next .ui-button--secondary:hover { background: transparent; box-shadow: inset 0 0 0 1px var(--theme-on-hero); }
+.today-card--next :focus-visible, .today-card--next .ui-button--primary:focus-visible { box-shadow: var(--focus-shadow); }
+@media (forced-colors: active) { .today-card--next { --focus-ring: Highlight; --focus-offset: Canvas; --focus-shadow: 0 0 0 2px Canvas, 0 0 0 4px Highlight; } }
 .today-card--report { grid-column: span 2; }
 .today-card__header { display: grid; gap: var(--space-1); }
 .today-card__title { margin: 0; font-family: var(--font-display); font-size: var(--text-lg); line-height: var(--leading-tight); overflow-wrap: anywhere; }
