@@ -783,14 +783,18 @@ impl ObjectService {
         };
         // Values are checked as a write checks them; rules and automations,
         // which judge new edits, do not run.
-        let change = apply_imported_values(object, &imported.values).map_err(|issues| {
-            ObjectError::Validation(
-                issues
-                    .into_iter()
-                    .map(|issue| ValidationIssue::new(at(&issue.field), issue.code, issue.detail))
-                    .collect(),
-            )
-        })?;
+        let country = crate::workspace_settings::workspace_country(tx).await?;
+        let change =
+            apply_imported_values(object, &imported.values, country).map_err(|issues| {
+                ObjectError::Validation(
+                    issues
+                        .into_iter()
+                        .map(|issue| {
+                            ValidationIssue::new(at(&issue.field), issue.code, issue.detail)
+                        })
+                        .collect(),
+                )
+            })?;
         let record = Record {
             id: imported.id,
             object_id: object.id,

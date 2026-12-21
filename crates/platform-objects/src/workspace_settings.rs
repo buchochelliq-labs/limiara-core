@@ -33,6 +33,13 @@ pub struct WorkspaceSettings {
 }
 
 impl WorkspaceSettings {
+    /// The workspace's country, from its time zone, in which phone numbers
+    /// typed without their country code are read; `None` for a zone of no
+    /// single country, such as UTC.
+    pub fn country(&self) -> Option<&'static str> {
+        crate::phone::country_of_zone(self.zone().name())
+    }
+
     /// The time zone in effect: the chosen one, or the system's.
     pub fn zone(&self) -> Tz {
         self.time_zone
@@ -65,6 +72,14 @@ fn given<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(deserializer).map(Some)
+}
+
+/// The country of the workspace a transaction is in (see
+/// [`WorkspaceSettings::country`]).
+pub(crate) async fn workspace_country(
+    tx: &mut dyn ObjectTx,
+) -> Result<Option<&'static str>, ObjectError> {
+    Ok(tx.workspace_settings().await?.unwrap_or_default().country())
 }
 
 /// The time zone of the machine this runs on, or UTC when it names none

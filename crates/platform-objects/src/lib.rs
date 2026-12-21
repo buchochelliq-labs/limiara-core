@@ -40,6 +40,7 @@ pub mod guided_creates;
 pub mod import;
 pub mod model;
 pub mod naming;
+pub mod phone;
 pub mod plugin_objects;
 pub mod plugin_reports;
 pub mod push;

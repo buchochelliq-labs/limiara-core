@@ -304,7 +304,7 @@ fn client(sequence: &mut Sequence, index: usize) -> Value {
     json!({
         "name": format!("{first} {last}"),
         "custom:email": format!("{}.{}.{index}@{domain}.example", first.to_lowercase(), last.to_lowercase()),
-        "custom:phone": format!("+44 7700 9{:05}", index % 100_000),
+        "custom:phone": format!("+351 91{:07}", index % 10_000_000),
         "custom:company": company,
         "custom:city": sequence.pick(CITIES),
         "custom:stage": sequence.pick(STAGES),

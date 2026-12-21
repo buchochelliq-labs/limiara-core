@@ -111,7 +111,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         &alice_s,
         "custom:company",
         json!({"name": "Acme Industries", "custom:email": "Sales@Acme.example",
-               "custom:phone": "+44 7946 0958", "custom:notes": "hidden words"}),
+               "custom:phone": "+44 20 7946 0958", "custom:notes": "hidden words"}),
     )
     .await;
     create(
@@ -150,7 +150,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         ("acm ind", vec!["custom:company: Acme Industries"]),
         ("INDUSTRIES acme", vec!["custom:company: Acme Industries"]),
         ("sales@acme", vec!["custom:company: Acme Industries"]),
-        ("447946", vec!["custom:company: Acme Industries"]),
+        ("442079", vec!["custom:company: Acme Industries"]),
         ("acme zzz", vec![]),
         ("hidden", vec![]),
     ] {
@@ -159,7 +159,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let groups = alice_s.search(request("industries")).await.expect("fields");
     assert_eq!(
         Value::Object(groups[0].records[0].fields.clone()),
-        json!({"custom:email": "Sales@Acme.example", "custom:phone": "+44 7946 0958"}),
+        json!({"custom:email": "Sales@Acme.example", "custom:phone": "+44 20 7946 0958"}),
         "results show searchable fields only"
     );
     assert_eq!(groups[0].records[0].public_id, acme.public_id);
