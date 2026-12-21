@@ -4,6 +4,8 @@ import {
   ADDRESS_DRAFT_KEYS, ADDRESS_MAX_CHARS, addressFormat, COUNTRY_CODES, addressLines, addressMessages, countryOptions, draftPart,
   isMaskedValue, mapsWebUrl, readAddress, withDraftPart, type AddressPart,
 } from './address';
+import {AddressFinder} from '../workspace/AddressFinder';
+import type {FoundAddress} from '../workspace/addressLookup';
 
 /**
  * An address in a record form (ADR 0041): the country first, since it
@@ -17,8 +19,15 @@ import {
  * and `onCountryChosen` when the input may be unmounted and shown again.
  * `position` false leaves the map position out; a position already in the
  * value stays.
+ *
+ * Above the parts, the phone's address lookup finds the address as the
+ * member types (ADR 0046 §4.3); it shows only in the device app, online,
+ * while the workspace has it on. A found address fills the parts in for the
+ * member to check, keeping a second line they typed and dropping a map
+ * position kept for the old address. `find` false leaves it
+ * out, where the owner offers its own.
  */
-export function AddressInput({label, value, required = false, error, locale, defaultCountry, countryChosen: chosenByOwner, onCountryChosen, position = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; countryChosen?: boolean; onCountryChosen?: () => void; position?: boolean; onChange: (draft: string[]) => void}) {
+export function AddressInput({label, value, required = false, error, locale, defaultCountry, countryChosen: chosenByOwner, onCountryChosen, position = true, find = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; countryChosen?: boolean; onCountryChosen?: () => void; position?: boolean; find?: boolean; onChange: (draft: string[]) => void}) {
   const id = useId();
   const [chosenHere, setChosenHere] = useState(false);
   const countryChosen = chosenByOwner ?? chosenHere;
@@ -29,6 +38,18 @@ export function AddressInput({label, value, required = false, error, locale, def
   const write = (name: Exclude<typeof ADDRESS_DRAFT_KEYS[number], 'country'>, text: string) =>
     onChange(withDraftPart(fallback ? withDraftPart(value, 'country', fallback) : value, name, text));
   const format = addressFormat(country);
+  const fill = (found: FoundAddress) => {
+    let next: unknown = value;
+    for (const name of ['line1', 'postcode', 'locality', 'region'] as const) next = withDraftPart(next, name, found[name] ?? '');
+    // A map position kept for the old address is not the new one's: directions would go there.
+    for (const name of ['latitude', 'longitude'] as const) next = withDraftPart(next, name, '');
+    if (found.country && COUNTRY_CODES.includes(found.country)) {
+      next = withDraftPart(next, 'country', found.country);
+      setChosenHere(true);
+      onCountryChosen?.();
+    } else if (fallback) next = withDraftPart(next, 'country', fallback);
+    onChange(next as string[]);
+  };
   const invalid = error ? true : undefined;
   const control = error ? 'ui-field__control ui-field__control--error' : 'ui-field__control';
   const part = (name: AddressPart) => {
@@ -52,6 +73,7 @@ export function AddressInput({label, value, required = false, error, locale, def
   };
   return <fieldset className="object-address-input" aria-describedby={errorId} data-country={country || undefined}>
     <legend>{label}{required && <span aria-hidden="true"> *</span>}</legend>
+    {find && <AddressFinder onFound={fill} />}
     <div className="ui-field">
       <label className="ui-field__label" htmlFor={`${id}-country`}>{addressMessages.country}</label>
       <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => { setChosenHere(true); onCountryChosen?.(); onChange(withDraftPart(value, 'country', event.target.value)); }}>

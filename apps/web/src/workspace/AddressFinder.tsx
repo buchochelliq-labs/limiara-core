@@ -36,8 +36,8 @@ export function placeQuery(suggestion: AddressSuggestion): string {
 const online = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
 /**
- * Finds an address on the place step from the phone's maps, beside the
- * fields the member can always type in themselves. It takes one box: no
+ * Finds an address from the phone's maps, beside the fields the member can
+ * always type in themselves: on a place step, and in every address input. It takes one box: no
  * question is asked, since lookup is on by default and the workspace's
  * setting turns it off (Settings → Address lookup).
  *

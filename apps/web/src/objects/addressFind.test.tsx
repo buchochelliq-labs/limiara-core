@@ -5,6 +5,7 @@ import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {createFixtureObjectsClient, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {guidedCreatesFromApi, type CompositeCreate, type GuidedCreate} from './guided';
 import {GuidedCreateModal} from './GuidedCreate';
+import {AddressInput} from './AddressField';
 import {AddressLookupContext, type AddressLookupContextValue} from '../workspace/AddressFinder';
 import {AddressLookupError, createAddressLookupClient, placeFrom, suggestionsFrom, type AddressLookupClient, type AddressLookupState, type AddressSuggestion, type FoundAddress} from '../workspace/addressLookup';
 
@@ -26,7 +27,7 @@ function record(id: string, name: string): ObjectRecord {
 }
 
 const objects = [
-  object('ex.service:request', 'Request', []),
+  object('ex.service:request', 'Request', [field('ex.service:address', 'Address', 'address')]),
   object('ex.places:site', 'Site', [field('ex.places:address', 'Site address', 'address'), field('ex.places:notes', 'Notes', 'text')]),
 ];
 
@@ -112,9 +113,9 @@ const type = async (label: string, value: string) => {
   await act(async () => { setter?.call(control, value); control.dispatchEvent(new Event('input', {bubbles: true})); });
 };
 
-async function open(value: AddressLookupContextValue | null) {
+async function open(value: AddressLookupContextValue | null, journey: GuidedCreate = guided) {
   await act(async () => {
-    root.render(<AddressLookupContext.Provider value={value}><GuidedCreateModal client={objectsClient()} guided={guided} onClose={() => undefined} onFullForm={() => undefined} onNavigate={() => undefined} /></AddressLookupContext.Provider>);
+    root.render(<AddressLookupContext.Provider value={value}><GuidedCreateModal client={objectsClient()} guided={journey} onClose={() => undefined} onFullForm={() => undefined} onNavigate={() => undefined} /></AddressLookupContext.Provider>);
   });
   await flush();
   await flush();
@@ -299,5 +300,74 @@ describe('no question on the place step', () => {
     await wait(350);
     expect(document.querySelector('.address-finder__source')?.textContent?.replace(/[\u2068\u2069]/g, '')).toBe('Suggestions from Apple Maps');
     expect(document.querySelector('.address-finder__list')?.getAttribute('aria-label')?.replace(/[\u2068\u2069]/g, '')).toBe('Suggestions from Apple Maps');
+  });
+});
+
+describe('finding the address wherever an address is typed', () => {
+  // Field Service's "Where is the work?" asks the request's own address while
+  // Contacts' properties are not in service: a fields step, not a place step.
+  const fallback = guidedCreatesFromApi([{
+    id: 'ex.service:new_request', plugin: 'ex.service', label: 'New request', object: 'ex.service:request',
+    steps: [
+      {name: 'where', kind: 'fields', title: 'Where is the work?', fields: ['ex.service:address'], fallback: true},
+      {name: 'work', kind: 'fields', title: "What's needed?", fields: ['name']},
+    ],
+  }])[0] as GuidedCreate;
+
+  it("finds the record's own address on a step that falls back to it", async () => {
+    const maps = lookup(on);
+    await open({client: maps.client}, fallback);
+    await type('Find the address', 'Rua das Fl');
+    await wait(400);
+    expect(maps.suggested).toEqual(['Rua das Fl']);
+    await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
+    await flush();
+    expect(text()).toContain('Filled in from Apple Maps. Check it before you go on.');
+    expect(input('Address line 1').value).toBe('Rua das Flores 12');
+    await click(button('Next'));
+    await type('Request name', 'Leak');
+    await click(button('Next'));
+    await click(button('Create'));
+    await flush();
+    expect(sent[0]?.[0]?.values).toEqual({name: 'Leak', 'ex.service:address': {line1: 'Rua das Flores 12', postcode: '1200-195', locality: 'Lisboa', region: 'Lisboa', country: 'PT'}});
+  });
+
+  it('offers it on any address input, such as the full form, keeping a second line typed', async () => {
+    const maps = lookup(on);
+    let value: unknown = ['', 'Flat 3', '', '', '', 'GB', '', ''];
+    const render = () => root.render(<AddressLookupContext.Provider value={{client: maps.client}}><AddressInput label="Site address" value={value} onChange={next => { value = next; render(); }} /></AddressLookupContext.Provider>);
+    await act(async () => render());
+    await flush();
+    await type('Find the address', 'Rua das Fl');
+    await wait(400);
+    await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
+    await flush();
+    expect(value).toEqual(['Rua das Flores 12', 'Flat 3', 'Lisboa', 'Lisboa', '1200-195', 'PT', '', '']);
+    expect(input('Address line 1').value).toBe('Rua das Flores 12');
+  });
+
+  it('drops the old map position when a found address replaces the text, so directions go to the new one', async () => {
+    const maps = lookup(on);
+    let value: unknown = ['Old Road 1', 'Flat 3', 'Porto', '', '4000-001', 'PT', '41.15', '-8.61'];
+    const render = () => root.render(<AddressLookupContext.Provider value={{client: maps.client}}><AddressInput label="Site address" value={value} onChange={next => { value = next; render(); }} /></AddressLookupContext.Provider>);
+    await act(async () => render());
+    await flush();
+    await type('Find the address', 'Rua das Fl');
+    await wait(400);
+    await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
+    await flush();
+    expect(value).toEqual(['Rua das Flores 12', 'Flat 3', 'Lisboa', 'Lisboa', '1200-195', 'PT', '', '']);
+  });
+
+  it('is not offered in a browser, nor once on the place step', async () => {
+    await act(async () => root.render(<AddressInput label="Site address" value={undefined} onChange={() => undefined} />));
+    await flush();
+    expect(findInput('Find the address')).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const maps = lookup(on);
+    await open({client: maps.client});
+    await click(button('Type in the address'));
+    expect(document.querySelectorAll('.address-finder')).toHaveLength(1);
   });
 });
