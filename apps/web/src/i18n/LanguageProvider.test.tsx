@@ -107,9 +107,10 @@ describe('Settings → Language (ADR 0042 §2)', () => {
   it('lists the system language with what it gives, then each language in its own name, and applies a choice at once', async () => {
     await act(async () => root.render(<LanguageProvider preferred={['en-GB']}><LanguageSettingsPage onNavigate={() => undefined} /></LanguageProvider>));
     const labels = () => [...container.querySelectorAll('label')].map(label => label.textContent);
-    expect(labels().slice(0, 3)).toEqual(['System language (currently English)', 'English', 'Português (Portugal)']);
+    expect(labels().slice(0, 3)).toEqual(['System language (currently English)', 'English', 'Português (Portugal) (preview)']);
     expect(container.querySelector<HTMLInputElement>('input[value=""]')?.checked).toBe(true);
-    expect(container.querySelector('label[lang="pt-PT"]')).not.toBeNull();
+    // pt-PT is a preview (ADR 0042 §10): its name in its own language, the mark in the page's.
+    expect(container.querySelector('label span[lang="pt-PT"]')?.textContent).toBe('Português (Portugal)');
     await act(async () => { container.querySelector<HTMLInputElement>('input[value="pt-PT"]')?.click(); });
     await settle(() => container.querySelector('h1')?.textContent === 'Idioma');
     expect(container.querySelector('h1')?.textContent).toBe('Idioma');

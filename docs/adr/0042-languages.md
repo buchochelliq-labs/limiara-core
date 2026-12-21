@@ -528,15 +528,19 @@ The shell's catalogues hold to that with nothing written per language:
   another script fall back to its language ([Adding a language](../contributing/adding-a-language.md)).
 
 **Previews.** A language can ship to testers before its review is
-recorded: `catalogues.json` lists it under `preview`, and release builds
-then offer it, with the catalogues it falls back along, as if it were
-reviewed. A preview must be a language a member can choose. It never lets
-in a pseudo-locale or a development build, and it changes no review
-record: the review is still owed, and its hashes still bind it. A
-language comes off `preview` once its review is recorded, and every
-preview is taken off before a build goes to the App Store, because its
-security-critical messages (§8) have not had their second review yet.
-`pt-PT` is a preview from December 2026, for TestFlight.
+recorded: `catalogues.json` lists it under `preview`, and a release build
+that asks for previews (`LIMIARA_PREVIEW_LANGUAGES=1`) offers it, with the
+catalogues it falls back along. Only a manual run of the TestFlight
+workflow asks; every other release build, an `ios-v*` tag's App Store
+candidate included, offers reviewed languages only, and the release check
+refuses a preview in a build that did not ask. Settings → Language marks a
+preview as one, as in `Português (Portugal) (preview)`. A preview must be
+a language a member can choose. It never lets in a pseudo-locale or a
+development build, and it changes no review record: the review is still
+owed, and its hashes still bind it, because its security-critical
+messages (§8) have not had their second review yet. A language comes off
+`preview` once its review is recorded. A build from a manual run must not
+be submitted to the App Store. `pt-PT` is a preview from December 2026.
 
 The bridge's catalogues, the iOS String Catalogs, plugin translations and
 API error messages are keyed by the same tags, with the same fallback and

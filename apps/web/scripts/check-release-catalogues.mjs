@@ -35,5 +35,6 @@ if (problems.length) {
   console.error(`The release build's languages fail their checks:\n${problems.join('\n')}`);
   process.exit(1);
 }
-const preview = previewLanguages(readManifest());
+const offered = existsSync(offeredFile) ? JSON.parse(readFileSync(offeredFile, 'utf8')) : {};
+const preview = offered.previews === true ? previewLanguages(readManifest()) : [];
 console.log(`Release build: only reviewed${preview.length ? ` or preview (${preview.join(', ')})` : ''} languages, and no pseudo-locales.`);

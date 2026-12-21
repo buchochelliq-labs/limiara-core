@@ -61,14 +61,21 @@ describe('the catalogue plugin (ADR 0042 §8)', () => {
     release.index();
     const [offered] = release.generateBundle();
     expect(offered?.fileName).toBe('i18n-offered.json');
-    expect(JSON.parse(offered?.source ?? '')).toEqual({development: false, languages: ['en'], pseudoLocales: [], selectable: ['en']});
+    expect(JSON.parse(offered?.source ?? '')).toEqual({development: false, languages: ['en'], pseudoLocales: [], selectable: ['en'], previews: false});
   });
 
-  it('offers a preview language in a release build, with what it falls back to, and no pseudo-locale (ADR 0042 §10)', () => {
-    const index = run().index();
+  it('offers a preview language only in a release build that asks for previews, with what it falls back to, and no pseudo-locale (ADR 0042 §10)', () => {
+    const plain = run().index();
+    expect(exported(plain, 'languages')).toEqual(['en']);
+    expect(exported(plain, 'preview')).toEqual([]);
+    const testers = run({previews: true});
+    const index = testers.index();
     expect(exported(index, 'languages')).toEqual(['en', 'pt', 'pt-PT']);
     expect(exported(index, 'selectable')).toEqual(['en', 'pt-PT']);
+    expect(exported(index, 'preview')).toEqual(['pt-PT']);
     expect(exported(index, 'pseudoLocales')).toEqual([]);
+    const [offered] = testers.generateBundle();
+    expect(JSON.parse(offered?.source ?? '')).toMatchObject({development: false, previews: true, languages: ['en', 'pt', 'pt-PT']});
   });
 
   it('fails a build whose catalogues fail the checks, and warns the development server', () => {

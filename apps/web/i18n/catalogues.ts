@@ -46,10 +46,10 @@ export type CatalogueManifest = {
   /** The languages a member can choose in Settings → Language, in order. */
   selectable: string[];
   /**
-   * Languages a release build offers before their review is recorded, so
-   * testers can use them (§10). Each must be selectable; its fallback chain
-   * comes with it. Empty or missing: release builds offer reviewed
-   * languages only.
+   * Languages a release build for testers offers before their review is
+   * recorded (§10). Each must be selectable; its fallback chain comes with
+   * it. Only a build that asks for previews offers them; every other release
+   * build, the App Store's included, offers reviewed languages only.
    */
   preview?: string[];
   /** Ids of security-critical messages (§8): confirmations, destructive verbs, grants, sign-in, wipe, reveal. */
@@ -246,12 +246,13 @@ export function previewLanguages(manifest: CatalogueManifest): string[] {
 }
 
 /** What a build offers, as the catalogue plugin records it in `i18n-offered.json`. */
-export type OfferedLanguages = {development: boolean; languages: string[]; pseudoLocales: string[]; selectable: string[]};
+export type OfferedLanguages = {development: boolean; languages: string[]; pseudoLocales: string[]; selectable: string[]; previews?: boolean};
 
 /** Why a release build may not ship with what it offers: a development build, a pseudo-locale, or a language not reviewed as built. */
 export function releaseProblems(offered: OfferedLanguages, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): string[] {
   const problems: string[] = [];
-  const preview = previewLanguages(manifest);
+  // Previews count only in a build that asked for them (§10).
+  const preview = offered.previews === true ? previewLanguages(manifest) : [];
   if (offered.development) problems.push('the catalogues were built for development');
   for (const tag of offered.pseudoLocales) problems.push(`the build offers the pseudo-locale ${tag}`);
   for (const tag of new Set([...offered.languages, ...offered.selectable])) {

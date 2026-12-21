@@ -10,6 +10,8 @@ declare module 'virtual:limiara-locales' {
   export const pseudoLocales: readonly string[];
   /** The languages Settings → Language lists, in order. */
   export const selectable: readonly string[];
+  /** The selectable languages offered before their review (ADR 0042 §10), which Settings marks as previews. */
+  export const preview: readonly string[];
   /** A fixed map from each language to the import of its chunk. */
   export const loaders: Readonly<Record<string, () => Promise<{default: CompiledMessages}>>>;
 }

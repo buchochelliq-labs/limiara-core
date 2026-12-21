@@ -49,23 +49,32 @@ export type CataloguePluginOptions = {
    * for: no mode or command turns it on by itself.
    */
   development?: boolean;
+  /**
+   * Offers the languages catalogues.json lists as previews, before their
+   * review (ADR 0042 §10). Only the TestFlight build asks for it; off
+   * otherwise, so no other release build offers them.
+   */
+  previews?: boolean;
   /** The catalogues' folder; the tests point it elsewhere. */
   dir?: string;
 };
 
 export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin {
   const development = options.development === true;
+  const previews = options.previews === true;
   const dir = options.dir ?? LOCALES_DIR;
   let building = true;
   const offered = () => {
     const manifest = readManifest(dir);
     const catalogues = readCatalogues(manifest, dir);
     const owners = readCodeOwners();
-    const preview = previewLanguages(manifest);
+    const preview = previews ? previewLanguages(manifest) : [];
     const languages = Object.keys(manifest.catalogues).filter(tag => development || preview.includes(tag) || languageReviewed(tag, manifest, catalogues, owners));
     const pseudo = development ? Object.keys(PSEUDO_LOCALES) as PseudoLocale[] : [];
     const selectable = [...manifest.selectable.filter(tag => languages.includes(tag)), ...pseudo];
-    return {manifest, catalogues, owners, languages, pseudo, selectable};
+    // What Settings marks as a preview: a listed preview the build offers, reviewed or not.
+    const marked = (manifest.preview ?? []).filter(tag => selectable.includes(tag) && (development || preview.includes(tag)));
+    return {manifest, catalogues, owners, languages, pseudo, selectable, marked};
   };
 
   return {
@@ -84,7 +93,7 @@ export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin 
     },
     generateBundle() {
       const {languages, pseudo, selectable} = offered();
-      const record: OfferedLanguages = {development, languages, pseudoLocales: pseudo, selectable};
+      const record: OfferedLanguages = {development, languages, pseudoLocales: pseudo, selectable, previews};
       this.emitFile({type: 'asset', fileName: OFFERED_FILE, source: JSON.stringify(record)});
     },
     resolveId(id) {
@@ -95,7 +104,7 @@ export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin 
       if (!id.startsWith(RESOLVED)) return null;
       const name = id.slice(RESOLVED.length);
       if (name !== INDEX_ID && !name.startsWith(LOCALE_PREFIX)) return null;
-      const {manifest, catalogues, languages, pseudo, selectable} = offered();
+      const {manifest, catalogues, languages, pseudo, selectable, marked} = offered();
       for (const tag of Object.keys(manifest.catalogues)) this.addWatchFile(`${dir}${tag}.json`);
       this.addWatchFile(`${dir}catalogues.json`);
 
@@ -109,6 +118,7 @@ export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin 
           `export const languages = ${JSON.stringify(languages)};`,
           `export const pseudoLocales = ${JSON.stringify(pseudo)};`,
           `export const selectable = ${JSON.stringify(selectable)};`,
+          `export const preview = ${JSON.stringify(marked)};`,
           `export const loaders = {`,
           ...loaders,
           `};`,
