@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {LanguageProvider} from '../i18n/LanguageProvider';
-import {AppearanceProvider} from '../themes/AppearanceProvider';
+import {AppearanceProvider, appearanceRefreshMs} from '../themes/AppearanceProvider';
 import type {AppearanceClient} from '../themes/server';
 import {ORIGINAL} from '../themes/original';
 import {readAppearance, writeAppearance, type Appearance} from '../themes/preference';
 import {AppearanceSettingsPage} from './AppearanceSettings';
+
+const device = vi.hoisted(() => ({inShell: false}));
+vi.mock('../device/session', async importOriginal => ({...await importOriginal<typeof import('../device/session')>(), inDeviceShell: () => device.inShell}));
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -101,6 +104,41 @@ describe('Settings → Appearance (ADR 0047 §8)', () => {
       expect(localStorage.length).toBe(0);
     });
 
+    it('follows a later change to the workspace’s copy when the page comes back (review on #428)', async () => {
+      const {state, client} = workspace();
+      await open([tuga], client);
+      expect(container.querySelector<HTMLInputElement>('input[name="theme"][value=""]')?.checked).toBe(true);
+      // A sync, or another device, changes the copy while this page is open.
+      state.kept = {theme: 'platform.themes:tuga', mode: 'dark'};
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(container.querySelector<HTMLInputElement>('input[value="platform.themes:tuga"]')?.checked).toBe(true);
+      expect(container.querySelector<HTMLInputElement>('input[name="mode"][value="dark"]')?.checked).toBe(true);
+      expect(localStorage.length).toBe(0);
+    });
+
+    it('follows a later change to the workspace’s copy while the page stays open (review on #428)', async () => {
+      vi.useFakeTimers({toFake: ['setInterval', 'clearInterval']});
+      try {
+        const {state, client} = workspace();
+        await open([tuga], client);
+        state.kept = {theme: 'platform.themes:tuga', mode: 'light'};
+        await act(async () => { vi.advanceTimersByTime(appearanceRefreshMs); });
+        expect(container.querySelector<HTMLInputElement>('input[value="platform.themes:tuga"]')?.checked).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps a choice made here when the workspace’s copy is read again (review on #428)', async () => {
+      const {state, client} = workspace();
+      await open([tuga], client);
+      await click('input[name="mode"][value="light"]');
+      state.kept = {theme: 'platform.themes:tuga', mode: 'dark'};
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(container.querySelector<HTMLInputElement>('input[name="theme"][value=""]')?.checked).toBe(true);
+      expect(container.querySelector<HTMLInputElement>('input[name="mode"][value="light"]')?.checked).toBe(true);
+    });
+
     it('lets this browser’s own choice win', async () => {
       writeAppearance(scope, {theme: null, mode: 'light'});
       const {client} = workspace({theme: 'platform.themes:tuga', mode: 'dark'});
@@ -156,6 +194,17 @@ describe('Settings → Appearance (ADR 0047 §8)', () => {
       await act(async () => { started[1]?.finish(); });
       expect(started).toHaveLength(2);
       expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved to your workspace.');
+    });
+
+    it('says so for a device in a synced workspace', async () => {
+      device.inShell = true;
+      try {
+        const {client} = workspace();
+        await open([tuga], client);
+        expect(note()).toBe('Your choice is saved to your workspace and kept on this device. Another device follows it until you choose there.');
+      } finally {
+        device.inShell = false;
+      }
     });
 
     it('says the choice stays in this browser when there is no workspace copy', async () => {

@@ -1387,6 +1387,34 @@ pub struct ReplicaDirectory {
     pub roles: std::collections::BTreeMap<uuid::Uuid, String>,
 }
 
+/// A member's appearance in a workspace (ADR 0047 §8): a theme id, or
+/// `None` for the workspace's default, and a mode (`system`, `light` or
+/// `dark`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberAppearanceChoice {
+    /// Required, though it may be null: a change names both.
+    #[serde(deserialize_with = "required_theme")]
+    pub theme: Option<String>,
+    pub mode: String,
+}
+
+/// A field that must be present, even as `null`.
+fn required_theme<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(deserializer)
+}
+
+/// The member's appearance a replica keeps: the workspace's copy as the
+/// last sync took it, or a choice made on the device that is `pending`
+/// until a sync sends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplicaAppearance {
+    pub choice: MemberAppearanceChoice,
+    pub pending: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReplicaLease {
     pub offline_limit_seconds: Option<i64>,

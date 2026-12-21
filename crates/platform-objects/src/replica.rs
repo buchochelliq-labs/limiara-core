@@ -11,6 +11,9 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// The modes a member may choose (ADR 0047 §8).
+const APPEARANCE_MODES: [&str; 3] = ["system", "light", "dark"];
+
 /// A record as the server's record API returns it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteRecord {
@@ -457,6 +460,104 @@ impl ObjectService {
         }
         let mut tx = self.begin().await?;
         tx.replace_replica_directory(directory).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The member's appearance the replica keeps (ADR 0047 §8); `None`
+    /// before one is chosen anywhere. Only a replica's engine may.
+    pub async fn replica_appearance(
+        &self,
+    ) -> Result<Option<crate::ReplicaAppearance>, ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let appearance = tx.replica_appearance().await?;
+        tx.commit().await?;
+        Ok(appearance)
+    }
+
+    /// Keeps a choice made on the device, waiting for the next sync to send
+    /// it. Anything but a theme id (or none, for the workspace's default)
+    /// and a mode is refused with `appearance.invalid`.
+    pub async fn choose_appearance(
+        &self,
+        choice: crate::MemberAppearanceChoice,
+    ) -> Result<crate::ReplicaAppearance, ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        if !APPEARANCE_MODES.contains(&choice.mode.as_str())
+            || !choice
+                .theme
+                .as_deref()
+                .is_none_or(plugin_contract::themes::valid_theme_id)
+        {
+            return Err(ObjectError::invalid(
+                if APPEARANCE_MODES.contains(&choice.mode.as_str()) {
+                    "theme"
+                } else {
+                    "mode"
+                },
+                "appearance.invalid",
+                "a theme id or none, and a mode of system, light or dark",
+            ));
+        }
+        let appearance = crate::ReplicaAppearance {
+            choice,
+            pending: true,
+        };
+        let mut tx = self.begin().await?;
+        tx.put_replica_appearance(Some(&appearance)).await?;
+        tx.commit().await?;
+        Ok(appearance)
+    }
+
+    /// Takes the workspace's copy from a sync, unless a choice made on the
+    /// device is still waiting to be sent: the device's choice wins.
+    pub async fn take_appearance(
+        &self,
+        server: Option<&crate::MemberAppearanceChoice>,
+    ) -> Result<(), ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        if !tx
+            .replica_appearance()
+            .await?
+            .is_some_and(|kept| kept.pending)
+        {
+            let taken = server.map(|choice| crate::ReplicaAppearance {
+                choice: choice.clone(),
+                pending: false,
+            });
+            tx.put_replica_appearance(taken.as_ref()).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Marks `sent` as kept by the server, unless a newer choice was made
+    /// on the device meanwhile.
+    pub async fn appearance_sent(
+        &self,
+        sent: &crate::MemberAppearanceChoice,
+    ) -> Result<(), ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        if let Some(kept) = tx.replica_appearance().await? {
+            if kept.pending && kept.choice == *sent {
+                let sent = crate::ReplicaAppearance {
+                    choice: kept.choice,
+                    pending: false,
+                };
+                tx.put_replica_appearance(Some(&sent)).await?;
+            }
+        }
         tx.commit().await?;
         Ok(())
     }

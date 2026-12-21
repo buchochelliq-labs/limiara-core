@@ -13,6 +13,14 @@ export type AppearanceClient = {
   save(appearance: Appearance): Promise<void>;
 };
 
+/**
+ * Whether the workspace keeps a copy of the member's choice here: always in
+ * a browser, and on a device only for a synced workspace, whose bridge
+ * answers from the replica and sends a choice with the next sync. A local
+ * workspace has no server to keep it, so the device keeps its own.
+ */
+export const workspaceKeepsAppearance = (inDevice: boolean, mode: unknown): boolean => !inDevice || mode === 'replica';
+
 export function createAppearanceClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): AppearanceClient {
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/me/appearance`;
   return {

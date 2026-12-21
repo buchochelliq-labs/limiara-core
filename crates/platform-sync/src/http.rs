@@ -445,6 +445,39 @@ impl SyncTransport for HttpTransport {
         })
     }
 
+    async fn appearance(
+        &self,
+    ) -> Result<Option<platform_objects::MemberAppearanceChoice>, SyncError> {
+        #[derive(Deserialize)]
+        struct Kept {
+            chosen: bool,
+            theme: Option<String>,
+            mode: String,
+        }
+        let body = self.ok(Method::GET, "/me/appearance", &[], None).await?;
+        let kept = parse::<Kept>(body, "an appearance")?;
+        Ok(kept
+            .chosen
+            .then_some(platform_objects::MemberAppearanceChoice {
+                theme: kept.theme,
+                mode: kept.mode,
+            }))
+    }
+
+    async fn set_appearance(
+        &self,
+        choice: &platform_objects::MemberAppearanceChoice,
+    ) -> Result<(), SyncError> {
+        self.ok(
+            Method::PUT,
+            "/me/appearance",
+            &[],
+            Some(&json!({"theme": choice.theme, "mode": choice.mode})),
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn revocations(
         &self,
         records: &BTreeMap<String, Vec<String>>,

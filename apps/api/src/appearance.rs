@@ -22,9 +22,16 @@ const DEFAULT_MODE: &str = "system";
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AppearanceChange {
-    /// A theme id, or `null` for the workspace's default.
+    /// A theme id, or `null` for the workspace's default. Required, though
+    /// it may be null.
+    #[serde(deserialize_with = "present")]
     theme: Option<String>,
     mode: String,
+}
+
+/// A field that must be present, even as `null`.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(deserializer)
 }
 
 fn body(appearance: Option<MemberAppearance>) -> Value {
@@ -314,6 +321,7 @@ mod tests {
             json!({"theme": 7, "mode": "dark"}),
             json!({"mode": "dark", "theme": null, "user_id": grace}),
             json!({"theme": "original"}),
+            json!({"mode": "dark"}),
         ] {
             let (status, _, body) = call(ada, first, Some(bad.clone())).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
@@ -330,6 +338,67 @@ mod tests {
             let (status, _, _) = call(outsider.0, outsider.1, Some(original)).await;
             assert_eq!(status, StatusCode::NOT_FOUND);
         }
+
+        // A device signs in with its own token for the member, and reads and
+        // keeps the same choice as their browser; an API client may not.
+        let device = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO devices (tenant_id, id, user_id, name, platform, created_at, last_seen_at) \
+             VALUES ($1, $2, $3, 'Phone', 'ios', now(), now())",
+        )
+        .bind(first)
+        .bind(device)
+        .bind(grace)
+        .execute(&migrator)
+        .await
+        .expect("device");
+        let device_token = format!("device-{device}");
+        sqlx::query(
+            "INSERT INTO device_tokens (tenant_id, token_hash, device, kind, created_at, expires_at) \
+             VALUES ($1, $2, $3, 'access', now(), now() + interval '1 hour')",
+        )
+        .bind(first)
+        .bind(crate::auth::hash_secret(&device_token))
+        .bind(device)
+        .execute(&migrator)
+        .await
+        .expect("device token");
+        let bearer = |token: String, change: Option<Value>| {
+            let app = app.clone();
+            async move {
+                let request = Request::builder()
+                    .method(if change.is_some() { "PUT" } else { "GET" })
+                    .uri(format!("/api/v1/workspaces/{first}/me/appearance"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json");
+                let body = change.map_or_else(Body::empty, |change| Body::from(change.to_string()));
+                let response = app
+                    .oneshot(request.body(body).expect("request"))
+                    .await
+                    .expect("response");
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .expect("body");
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let (status, body) = bearer(device_token.clone(), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, unchosen);
+        let mae = json!({"theme": "platform.themes:mae", "mode": "dark"});
+        let (status, body) = bearer(device_token.clone(), Some(mae)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // Her browser now reads what her phone chose.
+        assert_eq!(
+            call(grace, first, None).await.2,
+            json!({"chosen": true, "theme": "platform.themes:mae", "mode": "dark"})
+        );
+        let (status, body) = bearer("not-a-token".into(), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 
         // Tenant isolation is forced on the table, for the app's role too.
         let (enabled, forced): (bool, bool) = sqlx::query_as(

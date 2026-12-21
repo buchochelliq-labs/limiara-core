@@ -13,7 +13,9 @@ use crate::{
     RecordShare, RecordSort, RolePermission, Rollup, RollupFunction, RollupQuery, ShareAccess,
     SharingModel, SortDirection, ValidationRule, ENGINE_CONTEXT,
 };
-use crate::{MutationSource, RemoteVersion, ReplicaDirectory, ReplicaLease, SyncPositions};
+use crate::{
+    MutationSource, RemoteVersion, ReplicaAppearance, ReplicaDirectory, ReplicaLease, SyncPositions,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use platform_audit::AuditEvent;
@@ -3770,6 +3772,17 @@ impl ObjectTx for PostgresObjectTx {
     }
 
     async fn replace_replica_directory(&mut self, _: &ReplicaDirectory) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn replica_appearance(&mut self) -> Result<Option<ReplicaAppearance>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn put_replica_appearance(
+        &mut self,
+        _: Option<&ReplicaAppearance>,
+    ) -> Result<(), ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 

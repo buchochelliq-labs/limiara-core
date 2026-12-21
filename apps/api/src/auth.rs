@@ -314,7 +314,8 @@ pub(crate) async fn workspace_boundary(
         let engine_route = client_route(request.uri().path());
         let own_device_route = device_route(request.uri().path());
         let directory = directory_route(request.method(), request.uri().path());
-        if !engine_route && !own_device_route && !directory {
+        let member = member_route(request.uri().path());
+        if !engine_route && !own_device_route && !directory && !member {
             return client_not_allowed();
         }
         let Some(pool) = state.pool.as_ref() else {
@@ -599,6 +600,13 @@ fn directory_route(method: &axum::http::Method, path: &str) -> bool {
     method == axum::http::Method::GET
         && workspace_relative_path(path)
             .is_some_and(|relative| relative == "users" || relative == "roles")
+}
+
+/// The member's own appearance (ADR 0047 §8), which a device's token
+/// reaches so the member's choice follows them to the device and back. An
+/// API client's is refused with the other non-engine routes.
+fn member_route(path: &str) -> bool {
+    workspace_relative_path(path).is_some_and(|relative| relative == "me/appearance")
 }
 
 /// Workspace routes about the calling device itself, which only a device's
@@ -1222,6 +1230,23 @@ mod tests {
             "objects",
         ] {
             assert!(!device_route(&format!("{workspace}/{denied}")), "{denied}");
+        }
+    }
+
+    #[test]
+    fn the_members_appearance_is_a_member_route_devices_reach() {
+        let workspace = "/api/v1/workspaces/018f0000-0000-7000-8000-000000000001";
+        assert!(member_route(&format!("{workspace}/me/appearance")));
+        // API clients still reach only the engine.
+        assert!(!client_route(&format!("{workspace}/me/appearance")));
+        for denied in [
+            "me",
+            "me/appearancex",
+            "me/appearance/x",
+            "me/other",
+            "objects",
+        ] {
+            assert!(!member_route(&format!("{workspace}/{denied}")), "{denied}");
         }
     }
 
