@@ -132,13 +132,27 @@ Everyone who may read jobs sees them all.
 | --- | --- |
 | Title | What the work is. Required. |
 | Status | The job's path: Unscheduled (the default), Scheduled, In progress, then Done or Cancelled. |
-| Client name, Client phone | Who the work is for. |
+| Customer | Who the work is for: one of Contacts' people or organisations, once they are in service, as on a request. |
+| Client name, Client phone | Who the work is for, typed. |
 | Site address | Where the work is done. |
 | Description | The work, as long text. |
 | Instructions | What the technician needs to know on a visit. |
 | Completed at | When the job was marked Done. |
 
 A job that has visits cannot be deleted until its visits are.
+
+### New job, step by step
+
+**New** on Jobs opens New job, with **Use the full form** always there
+instead:
+
+1. **Who is the customer?** As in New request: pick one of Contacts'
+   people or organisations, or make a **New person** or **New
+   organisation**. It becomes the job's Customer. Until they are in
+   service, the step asks the client's name and phone.
+2. **Where is the work?** The site address, typed in or found.
+3. **What's the job?** The title, description and instructions.
+4. **Check and create.**
 
 ## Visits
 
@@ -158,6 +172,18 @@ all visits, such as the office's, sees every one.
 | Address | Where the visit takes place. |
 | Started at, Finished at | When the work began and ended. |
 | Completion notes | What was done, as long text; personal data. |
+
+### New visit, step by step
+
+**New** on Visits opens New visit:
+
+1. **Which job is it for?** Search jobs by title and pick one, or make a
+   **New job** with the visit: its title, client name and phone, and site
+   address.
+2. **When is it?** The scheduled start and end.
+3. **What and where?** The visit's title and address.
+4. **Check and create**: the visit, and a new job with it, are made
+   together.
 
 Visits declare their **scheduled start and end** as the times they are
 scheduled for ([ADR 0041 §4](../adr/0041-field-service.md#4-the-calendar-view)).

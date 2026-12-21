@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.3"
+version = "0.1.4"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -32,17 +32,17 @@ platform = ">=0.1.0,<0.2.0"
 [optional_dependencies."platform.contacts"]
 version = ">=0.1.0"
 reasons = ["composition"]
-description = "Customers and properties in New request"
+description = "Customers and properties in New request and New job"
 
 [supply_chain]
 distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:3b719cf62f73f42bd202a3418c6fbdde0bcfa27f00f0d1c6c0f8deac5b54922d"
+artifact_digest = "sha256:7108b344982a5365def5c17087098b5e6ff144ec8ad0c5a16617fae305aa42fb"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.3/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.3/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.4/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.4/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -212,6 +212,17 @@ options = [
   { value = "done", label = "Done", outcome = "positive" },
   { value = "cancelled", label = "Cancelled", outcome = "negative" },
 ]
+
+# The job's customer, one of Contacts' people or organisations once a
+# workspace's are in service (ADR 0035), as on a request. Interim, like the
+# request's: once ADR 0045's accounts and contacts land, the job's Account
+# replaces it (docs/roadmap/README.md).
+[[objects.fields]]
+name = "customer"
+label = "Customer"
+field_type = "related_to"
+reference_objects = ["platform.contacts:person", "platform.contacts:organisation"]
+track_history = true
 
 [[objects.fields]]
 name = "client_name"
@@ -569,4 +580,95 @@ name = "new_organisation"
 label = "New organisation"
 records = [
   { name = "organisation", object = "platform.contacts:organisation", fields = ["name", "telephone", "email"] },
+]
+
+# New job, step by step (ADR 0046 §3), as New request: the customer step
+# finds or makes one of Contacts' people or organisations and links it as
+# the job's Customer, or asks the job's own name and phone while they are
+# not in service; the place step asks the site address until Contacts'
+# properties are engine objects.
+[[guided_creates]]
+name = "new_job"
+label = "New job"
+object = "job"
+
+[[guided_creates.steps]]
+name = "customer"
+kind = "pick_or_create"
+title = "Who is the customer?"
+objects = ["platform.contacts:person", "platform.contacts:organisation"]
+create_options = ["new_person", "new_organisation"]
+sets = { customer = "@{customer.id}" }
+fallback_fields = ["client_name", "client_phone"]
+
+[[guided_creates.steps]]
+name = "site"
+kind = "place"
+title = "Where is the work?"
+object = "platform.contacts:property"
+address_field = "address"
+fallback_fields = ["site_address"]
+
+[[guided_creates.steps]]
+name = "work"
+kind = "fields"
+title = "What's the job?"
+fields = ["name", "description", "instructions"]
+
+[[guided_creates.steps]]
+name = "review"
+kind = "review"
+title = "Check and create"
+
+[[guided_creates.create_options]]
+name = "new_person"
+label = "New person"
+records = [
+  { name = "person", object = "platform.contacts:person", fields = ["first_name", "last_name", "telephone", "email"] },
+]
+
+[[guided_creates.create_options]]
+name = "new_organisation"
+label = "New organisation"
+records = [
+  { name = "organisation", object = "platform.contacts:organisation", fields = ["name", "telephone", "email"] },
+]
+
+# New visit, step by step: the job it is for, picked or made, then when and
+# where.
+[[guided_creates]]
+name = "new_visit"
+label = "New visit"
+object = "visit"
+
+[[guided_creates.steps]]
+name = "job"
+kind = "pick_or_create"
+title = "Which job is it for?"
+objects = ["job"]
+create_options = ["new_job"]
+sets = { job = "@{job.id}" }
+
+[[guided_creates.steps]]
+name = "when"
+kind = "fields"
+title = "When is it?"
+fields = ["scheduled_start", "scheduled_end"]
+
+[[guided_creates.steps]]
+name = "visit"
+kind = "fields"
+title = "What and where?"
+fields = ["name", "address"]
+
+[[guided_creates.steps]]
+name = "review"
+kind = "review"
+title = "Check and create"
+
+[[guided_creates.create_options]]
+name = "new_job"
+label = "New job"
+records = [
+  { name = "job", object = "job", fields = ["name", "client_name", "client_phone", "site_address"] },
 ]
