@@ -5,10 +5,10 @@ import {fileURLToPath} from 'node:url';
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {ObjectRecord, ObjectsClient} from './api';
+import type {ObjectDescription, ObjectRecord, ObjectsClient} from './api';
 import {ObjectHome} from './ObjectPages';
-import {completionOption, rowActionsFor, runsOnFullSwipe, scheduleFieldOf, telHref} from './rowActions';
-import {createRowsFixtureClient, ROWS_ADDRESS, ROWS_OBJECT, ROWS_PHONE, ROWS_STARTS, ROWS_STATUS, rowsFixtureObject, rowsFixtureRecords} from './rowsFixture';
+import {completionOption, rowActionsFor, runsOnFullSwipe, movedEnd, scheduleEndOf, scheduleFieldOf, telHref} from './rowActions';
+import {createRowsFixtureClient, ROWS_ADDRESS, ROWS_ENDS, ROWS_OBJECT, ROWS_PHONE, ROWS_STARTS, ROWS_STATUS, rowsFixtureObject, rowsFixtureRecords} from './rowsFixture';
 import {ACTION_WIDTH, beginSwipe, endSwipe, moveSwipe, restingOffset, SWIPE_SLOP, type SwipeLimits} from './swipeGesture';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -66,6 +66,29 @@ describe('row actions from metadata and rights', () => {
     expect(scheduleFieldOf({...object, calendarStart: 'custom:client_name'})).toBeUndefined();
     const locked = {...object, fields: object.fields.map(field => field.apiName === ROWS_STARTS ? {...field, access: {read: true, edit: false}} : field)};
     expect(kinds(rowActionsFor(locked, record(0)))).not.toContain('reschedule');
+  });
+
+  it('moves the declared end with the start, and needs both editable (ADR 0041 §4)', () => {
+    const reschedule = (target: ObjectDescription) => rowActionsFor(target, record(0)).find(action => action.kind === 'reschedule');
+    const withEnd = reschedule(object);
+    expect(withEnd?.kind === 'reschedule' && withEnd.end?.apiName).toBe(ROWS_ENDS);
+    // A member who may not change the end is offered no Reschedule, which would leave it behind.
+    const endLocked = {...object, fields: object.fields.map(field => field.apiName === ROWS_ENDS ? {...field, access: {read: true, edit: false}} : field)};
+    expect(reschedule(endLocked)).toBeUndefined();
+    // No end declared, or one the server hides from the member: the start moves alone.
+    const startOnly = reschedule({...object, calendarEnd: undefined});
+    expect(startOnly?.kind === 'reschedule' && startOnly.end).toBeUndefined();
+    // An end of another type than the start is not one.
+    expect(scheduleEndOf({...object, calendarEnd: 'custom:client_name'})).toBeUndefined();
+  });
+
+  it('works out the end that keeps a schedule\'s length', () => {
+    expect(movedEnd('date_time', '2027-01-04T09:00:00.000Z', '2027-01-05T11:30:00.000Z', '2027-01-04T10:15:00.000Z')).toBe('2027-01-05T12:45:00.000Z');
+    expect(movedEnd('date', '2027-01-04', '2027-02-01', '2027-01-06')).toBe('2027-02-03');
+    // Nothing to move without both old values, or with one that is not a time.
+    expect(movedEnd('date_time', null, '2027-01-05T11:30:00.000Z', '2027-01-04T10:15:00.000Z')).toBeUndefined();
+    expect(movedEnd('date_time', '2027-01-04T09:00:00.000Z', '2027-01-05T11:30:00.000Z', null)).toBeUndefined();
+    expect(movedEnd('date', 'soon', '2027-02-01', '2027-01-06')).toBeUndefined();
   });
 
   it('hides writes the member cannot perform, and keeps the links', () => {
@@ -338,7 +361,8 @@ describe('record rows on a phone', () => {
       input.dispatchEvent(new Event('input', {bubbles: true}));
     });
     await click([...document.querySelectorAll('.ui-modal button')].find(item => item.textContent === 'Reschedule'));
-    expect(update).toHaveBeenCalledWith(ROWS_OBJECT, 'apt0000000000004', 1, {[ROWS_STARTS]: new Date(2027, 0, 4, 10, 15).toISOString()});
+    // The end moves by as much, in the same save, so the visit keeps its length.
+    expect(update).toHaveBeenCalledWith(ROWS_OBJECT, 'apt0000000000004', 1, {[ROWS_STARTS]: new Date(2027, 0, 4, 10, 15).toISOString(), [ROWS_ENDS]: new Date(2027, 0, 4, 11, 15).toISOString()});
     expect(plain(container.textContent)).toContain('Radiator flush was rescheduled.');
   });
 

@@ -6,7 +6,7 @@ import {isMaskedValue} from './address';
 import {formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {inputValue, parseDayKey, parseInstant, valueFromInput} from './calendarRange';
 import {pathFieldOf} from './RecordPath';
-import {rowActionsFor, runsOnFullSwipe, type RowAction, type RowSide} from './rowActions';
+import {movedEnd, rowActionsFor, runsOnFullSwipe, type RowAction, type RowSide} from './rowActions';
 import {ACTION_WIDTH, beginSwipe, endSwipe, moveSwipe, restingOffset, type SwipeLimits, type SwipeTracking} from './swipeGesture';
 
 type Navigate = (route: string) => void;
@@ -66,7 +66,7 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
   const [open, setOpen] = useState<Open>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<ObjectRecord | null>(null);
-  const [rescheduling, setRescheduling] = useState<{record: ObjectRecord; field: ObjectField} | null>(null);
+  const [rescheduling, setRescheduling] = useState<{record: ObjectRecord; field: ObjectField; end?: ObjectField} | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const listRef = useRef<HTMLUListElement>(null);
@@ -118,7 +118,7 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
     setOpen(null);
     setMenu(null);
     if (action.kind === 'done') void complete(record, action);
-    else if (action.kind === 'reschedule') { setError(''); setRescheduling({record, field: action.field}); }
+    else if (action.kind === 'reschedule') { setError(''); setRescheduling({record, field: action.field, end: action.end}); }
     else if (action.kind === 'delete') { setError(''); setConfirming(record); }
   };
 
@@ -146,9 +146,11 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
       })}
     </ul>
     {rescheduling && <RescheduleDialog record={rescheduling.record} field={rescheduling.field} onClose={() => setRescheduling(null)} onSave={async value => {
-      const {record, field} = rescheduling;
+      const {record, field, end} = rescheduling;
+      // The end moves by as much as the start, in the same save, so the record keeps its length.
+      const ending = end && (field.type === 'date' || field.type === 'date_time') ? movedEnd(field.type, record.values[field.apiName], value, record.values[end.apiName]) : undefined;
       try {
-        await client.updateRecord(object.apiName, record.id, record.version, {[field.apiName]: value});
+        await client.updateRecord(object.apiName, record.id, record.version, {[field.apiName]: value, ...(end && ending ? {[end.apiName]: ending} : {})});
         setRescheduling(null);
         onChanged(t('objects.rows.rescheduled', {name: record.name}));
         return '';

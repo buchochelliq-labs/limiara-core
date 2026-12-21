@@ -22,7 +22,7 @@ export type RowAction =
   /** Sets the path field to its one positive closing value (ADR 0037 §2). */
   | {kind: 'done'; side: 'leading'; field: ObjectField; option: PicklistOption}
   /** Changes the object's declared schedule field (`calendar_start`, ADR 0041 §4). */
-  | {kind: 'reschedule'; side: 'trailing'; field: ObjectField}
+  | {kind: 'reschedule'; side: 'trailing'; field: ObjectField; end?: ObjectField}
   /** Moves the record to the recycle bin, after the member confirms. */
   | {kind: 'delete'; side: 'trailing'};
 
@@ -53,6 +53,32 @@ export function scheduleFieldOf(object: ObjectDescription): ObjectField | undefi
   if (!object.calendarStart) return undefined;
   const field = object.fields.find(item => item.apiName === object.calendarStart);
   return field && (field.type === 'date' || field.type === 'date_time') ? field : undefined;
+}
+
+/** The object's declared end field, when it is of the start's type: Reschedule moves it with the start (ADR 0041 §4). */
+export function scheduleEndOf(object: ObjectDescription): ObjectField | undefined {
+  const start = scheduleFieldOf(object);
+  if (!start || !object.calendarEnd || object.calendarEnd === start.apiName) return undefined;
+  const field = object.fields.find(item => item.apiName === object.calendarEnd);
+  return field?.type === start.type ? field : undefined;
+}
+
+const dayMs = 24 * 60 * 60 * 1000;
+const asTime = (type: 'date' | 'date_time', value: unknown): number | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const time = type === 'date' ? (/^\d{4}-\d{2}-\d{2}$/.test(value.slice(0, 10)) ? Date.parse(`${value.slice(0, 10)}T00:00:00Z`) : NaN) : Date.parse(value);
+  return Number.isNaN(time) ? undefined : time;
+};
+
+/**
+ * The end that keeps a schedule's length when its start moves from `from`
+ * to `to`: the old end moved by as much. None without both old values.
+ */
+export function movedEnd(type: 'date' | 'date_time', from: unknown, to: string, end: unknown): string | undefined {
+  const [before, after, ending] = [asTime(type, from), asTime(type, to), asTime(type, end)];
+  if (before === undefined || after === undefined || ending === undefined) return undefined;
+  const moved = new Date(ending + (type === 'date' ? Math.round((after - before) / dayMs) * dayMs : after - before)).toISOString();
+  return type === 'date' ? moved.slice(0, 10) : moved;
 }
 
 /**
@@ -87,7 +113,9 @@ export function rowActionsFor(object: ObjectDescription, record: ObjectRecord): 
   }
 
   const schedule = scheduleFieldOf(object);
-  if (schedule && canEdit && canEditField(schedule)) actions.push({kind: 'reschedule', side: 'trailing', field: schedule});
+  const end = scheduleEndOf(object);
+  // Moving the start alone would leave a declared end behind, so the member needs to be able to change both.
+  if (schedule && canEdit && canEditField(schedule) && (!end || canEditField(end))) actions.push({kind: 'reschedule', side: 'trailing', field: schedule, ...(end ? {end} : {})});
   if (canDelete) actions.push({kind: 'delete', side: 'trailing'});
   return actions;
 }

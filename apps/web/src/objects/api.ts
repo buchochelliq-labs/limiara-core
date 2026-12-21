@@ -259,9 +259,11 @@ export type ObjectSummary = {
   /**
    * The date or date-time field that holds when a record is scheduled: what
    * the manifest's `calendar_start` names (ADR 0041 §4). List rows offer
-   * Reschedule for it. Absent when the server does not say, as it does not yet.
+   * Reschedule for it. Absent when the server does not say.
    */
   calendarStart?: string | null;
+  /** The field, of the start's type, where a scheduled record ends; Reschedule moves it by as much as the start. */
+  calendarEnd?: string | null;
   /** The fields the record name is composed from (ADR 0035 G17): the engine writes the name. */
   nameFrom?: NameFrom | null;
   /** How the engine numbers record names (ADR 0045 E4): the engine writes the name. */
@@ -538,7 +540,7 @@ export type ObjectsClient = {
 
 type ApiField = {api_name: string; label: string; description: string | null; field_type: FieldType; origin: ObjectField['origin']; required: boolean; unique: boolean; indexed: boolean; track_history?: boolean; options?: PicklistOption[]; reference_object: string | null; reference_objects?: string[] | null; delete_behaviour: ObjectField['deleteBehaviour']; hierarchy?: boolean; shown_for?: unknown; lookup_filter?: string | null; formula?: string | null; formula_type?: FieldType | null; rollup?: FieldRollup | null; read_permission?: string | null; write_permission?: string | null; access?: {read?: unknown; edit?: unknown}; version: number};
 type ApiHistory = {id: string; kind: HistoryEntry['kind']; field: string | null; old_value: unknown; new_value: unknown; old_user?: UserReference; new_user?: UserReference; changed_at: string; changed_by: UserReference; source?: unknown};
-type ApiObject = {api_name: string; label: string; plural_label: string; description: string | null; origin: ObjectSummary['origin']; key_prefix: string; name_label: string; in_navigation: boolean; sharing_model?: SharingModel; grant_hierarchy?: boolean; track_history?: boolean; path_field?: string | null; calendar_start?: string | null; name_from?: NameFrom | null; name_auto?: unknown; version: number; access?: ObjectAccess; fields?: ApiField[]};
+type ApiObject = {api_name: string; label: string; plural_label: string; description: string | null; origin: ObjectSummary['origin']; key_prefix: string; name_label: string; in_navigation: boolean; sharing_model?: SharingModel; grant_hierarchy?: boolean; track_history?: boolean; path_field?: string | null; calendar_start?: string | null; calendar_end?: string | null; name_from?: NameFrom | null; name_auto?: unknown; version: number; access?: ObjectAccess; fields?: ApiField[]};
 type ApiShare = {grantee_kind: 'user' | 'role'; grantee_id: string; grantee_name: string | null; access: 'read' | 'edit'; created_at: string};
 type ApiRecord = Record<string, unknown> & {id: string; name: string; owner: UserReference; created_at: string; created_by: UserReference; updated_at: string; updated_by: UserReference; version: number; is_deleted: boolean; related?: Record<string, string>; access?: RecordRights};
 
@@ -609,7 +611,7 @@ export function engineNamed(object: Pick<ObjectDescription, 'nameFrom' | 'nameAu
 }
 
 function objectFromApi(object: ApiObject): ObjectDescription {
-  return {apiName: object.api_name, label: object.label, pluralLabel: object.plural_label, description: object.description ?? null, origin: object.origin, keyPrefix: object.key_prefix, nameLabel: object.name_label, inNavigation: object.in_navigation, sharingModel: object.sharing_model ?? 'read_write', grantHierarchy: object.grant_hierarchy !== false, trackHistory: object.track_history === true, pathField: typeof object.path_field === 'string' ? object.path_field : null, ...(typeof object.calendar_start === 'string' ? {calendarStart: object.calendar_start} : {}), nameFrom: nameFromApi(object.name_from), nameAuto: nameAutoApi(object.name_auto), version: object.version, access: object.access ?? noAccess, fields: (object.fields ?? []).map(fieldFromApi)};
+  return {apiName: object.api_name, label: object.label, pluralLabel: object.plural_label, description: object.description ?? null, origin: object.origin, keyPrefix: object.key_prefix, nameLabel: object.name_label, inNavigation: object.in_navigation, sharingModel: object.sharing_model ?? 'read_write', grantHierarchy: object.grant_hierarchy !== false, trackHistory: object.track_history === true, pathField: typeof object.path_field === 'string' ? object.path_field : null, ...(typeof object.calendar_start === 'string' ? {calendarStart: object.calendar_start} : {}), ...(typeof object.calendar_end === 'string' ? {calendarEnd: object.calendar_end} : {}), nameFrom: nameFromApi(object.name_from), nameAuto: nameAutoApi(object.name_auto), version: object.version, access: object.access ?? noAccess, fields: (object.fields ?? []).map(fieldFromApi)};
 }
 
 type ApiReport = {id: string; name: string; description: string | null; query: string; chart: ReportChart; label_column: string | null; value_column: string | null; visibility: 'private' | 'workspace'; owner?: UserReference; version: number; updated_at: string; can_edit?: boolean; owner_plugin?: string | null};
