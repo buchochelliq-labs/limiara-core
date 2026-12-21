@@ -1,25 +1,19 @@
 import {createContext, useCallback, useContext, useEffect, useId, useRef, useState} from 'react';
-import {Alert, Button, TextField} from '../components/ui';
+import {Button, TextField} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
-import {AddressLookupAsk} from './AddressLookupAsk';
 import {AddressLookupError, addressLookupProviders, notAvailable, type AddressLookupClient, type AddressLookupProblem, type AddressLookupState, type AddressSuggestion, type FoundAddress} from './addressLookup';
-import type {AddressLookupPlatform, WorkspaceSettingsClient} from './settings';
+import type {AddressLookupPlatform} from './settings';
 import './addressLookup.css';
 
 /**
  * What the place step needs for address lookup (ADR 0046 §4.3): the
- * shell's lookup routes, the open workspace, and whether the member may
- * decide the workspace's setting (`maps.settings.manage`). The shell gives
- * it inside the device app only; a browser has none, and the step offers
- * only typing.
+ * shell's lookup routes. The shell gives it inside the device app only; a
+ * browser has none, and the step offers only typing. Whether lookup is on
+ * is the workspace's setting, which the shell reads.
  */
 export type AddressLookupContextValue = {
   client: AddressLookupClient;
-  workspaceId: string;
-  canDecide: boolean;
   platform?: AddressLookupPlatform;
-  /** The settings client for the first-time question; tests give their own. */
-  settings?: WorkspaceSettingsClient;
 };
 
 export const AddressLookupContext = createContext<AddressLookupContextValue | null>(null);
@@ -42,15 +36,14 @@ export function placeQuery(suggestion: AddressSuggestion): string {
 const online = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
 /**
- * Finds an address on the place step from the phone's maps, above the
- * fields the member can always type in themselves.
+ * Finds an address on the place step from the phone's maps, beside the
+ * fields the member can always type in themselves. It takes one box: no
+ * question is asked, since lookup is on by default and the workspace's
+ * setting turns it off (Settings → Address lookup).
  *
- * - The first time, while the workspace has not decided, a member who can
- *   decide is asked ({@link AddressLookupAsk}); anyone else is told an
- *   administrator can turn it on. Lookup stays off meanwhile.
- * - When it is on, what the member types in the box, and only that, is
- *   sent, after the shell's pause and at least its fewest characters. The
- *   step says where suggestions come from.
+ * - What the member types in the box, and only that, is sent, after the
+ *   shell's pause and at least its fewest characters. The list of
+ *   suggestions says where they come from.
  * - Picking a suggestion asks for its parts and hands them to `onFound`,
  *   which fills the address in for the member to check and edit.
  * - Offline, nothing is offered and nothing is queued.
@@ -121,9 +114,6 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
   }, [client, on, isOnline, text, minChars, lookup?.pauseMs]);
 
   if (!context || !client || !lookup || !lookup.available || !isOnline) return null;
-  if (!lookup.decided) {
-    return <AddressLookupAsk workspaceId={context.workspaceId} lookup={lookup} canDecide={context.canDecide} platform={context.platform} client={context.settings} onDecided={() => read()} />;
-  }
   if (!lookup.on) return null;
   const platform = context.platform ?? 'ios';
   const provider = lookup.provider ?? addressLookupProviders[platform]?.provider ?? '';
@@ -155,7 +145,7 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
     <TextField
       id={inputId}
       label={t('address_lookup.find.label')}
-      description={t('address_lookup.find.source', {provider})}
+      placeholder={t('address_lookup.find.placeholder')}
       value={typed}
       maxLength={200}
       autoComplete="off"
@@ -163,16 +153,19 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
       aria-busy={searching || undefined}
       onChange={event => { setTyped(event.target.value); setFilled(false); if (problem !== 'daily_limit' && problem !== 'off') setProblem(null); }}
     />
-    {shownProblem && <Alert variant={problem === 'failed' || problem === 'unavailable' ? 'danger' : 'info'} title={t(shownProblem, {provider})} />}
-    {filled && <p className="address-finder__filled" role="status">{t('address_lookup.find.filled', {provider})}</p>}
-    {suggestions.length > 0 && <ul id={listId} className="address-finder__list" aria-label={t('address_lookup.find.suggestions', {provider})}>
-      {suggestions.map((suggestion, position) => <li key={`${position}:${suggestion.title}:${suggestion.subtitle}`}>
-        <Button type="button" variant="quiet" className="address-finder__suggestion" loading={filling === position} disabled={filling !== null} onClick={() => void choose(suggestion, position)}>
-          <span className="address-finder__title">{suggestion.title}</span>
-          {suggestion.subtitle && <span className="address-finder__subtitle">{suggestion.subtitle}</span>}
-        </Button>
-      </li>)}
-    </ul>}
-    {text.length >= minChars && !searching && suggestions.length === 0 && !shownProblem && !filled && <p className="address-finder__none" role="status">{t('address_lookup.find.none')}</p>}
+    {shownProblem && <p className="address-finder__note" data-tone={problem === 'failed' || problem === 'unavailable' ? 'danger' : undefined} role="status">{t(shownProblem, {provider})}</p>}
+    {filled && <p className="address-finder__note" role="status">{t('address_lookup.find.filled', {provider})}</p>}
+    {suggestions.length > 0 && <div className="address-finder__results">
+      <ul id={listId} className="address-finder__list" aria-label={t('address_lookup.find.suggestions', {provider})}>
+        {suggestions.map((suggestion, position) => <li key={`${position}:${suggestion.title}:${suggestion.subtitle}`}>
+          <Button type="button" variant="quiet" className="address-finder__suggestion" loading={filling === position} disabled={filling !== null} onClick={() => void choose(suggestion, position)}>
+            <span className="address-finder__title">{suggestion.title}</span>
+            {suggestion.subtitle && <span className="address-finder__subtitle">{suggestion.subtitle}</span>}
+          </Button>
+        </li>)}
+      </ul>
+      <p className="address-finder__source" aria-hidden="true">{t('address_lookup.find.suggestions', {provider})}</p>
+    </div>}
+    {text.length >= minChars && !searching && suggestions.length === 0 && !shownProblem && !filled && <p className="address-finder__note" role="status">{t('address_lookup.find.none')}</p>}
   </section>;
 }

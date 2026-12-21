@@ -1,19 +1,17 @@
-import {WorkspaceSettingsError, type AddressLookupPlatform, type WorkspaceSettings, type WorkspaceSettingsClient} from './settings';
+import type {AddressLookupPlatform} from './settings';
 
 /**
  * Address lookup as the device shell answers it at
  * `/api/device/address-lookup` (ADR 0046 §4): whether the device has maps
- * to ask, whether the open workspace turned lookup on, and whether it has
- * decided at all. The browser has no such route: there it reads as not
+ * to ask, and whether lookup is on: the default, unless the open workspace
+ * turned it off. The browser has no such route: there it reads as not
  * available.
  */
 export type AddressLookupState = {
   /** The device has maps to ask. */
   available: boolean;
-  /** The workspace turned lookup on for this platform. */
+  /** Lookup is on for this platform: the default, unless the workspace turned it off. */
   on: boolean;
-  /** The workspace decided, on or off; while it has not, lookup is off and the place step may ask. */
-  decided: boolean;
   /** Who suggests addresses ("Apple Maps"), as the shell names it. */
   provider: string | null;
   /** How long to wait after the last key before asking, as the shell's configuration says. */
@@ -26,7 +24,7 @@ export type AddressLookupState = {
 export const defaultPauseMs = 300;
 export const defaultMinChars = 3;
 
-export const notAvailable: AddressLookupState = {available: false, on: false, decided: true, provider: null, pauseMs: defaultPauseMs, minChars: defaultMinChars};
+export const notAvailable: AddressLookupState = {available: false, on: false, provider: null, pauseMs: defaultPauseMs, minChars: defaultMinChars};
 
 export const addressLookupStatePath = '/api/device/address-lookup';
 export const addressSuggestionsPath = '/api/device/address-lookup/suggestions';
@@ -37,13 +35,11 @@ export async function readAddressLookupState(fetcher: typeof fetch = (...args) =
   try {
     const response = await fetcher(addressLookupStatePath, {signal, headers: {accept: 'application/json'}});
     if (!response.ok) return notAvailable;
-    const body = await response.json() as {available?: unknown; on?: unknown; decided?: unknown; provider?: unknown; pauseMs?: unknown; minChars?: unknown};
+    const body = await response.json() as {available?: unknown; on?: unknown; provider?: unknown; pauseMs?: unknown; minChars?: unknown};
     if (body.available !== true) return notAvailable;
     return {
       available: true,
       on: body.on === true,
-      // An older shell does not say: treat it as decided, so nothing is asked.
-      decided: body.decided !== false,
       provider: typeof body.provider === 'string' && body.provider !== '' ? body.provider.slice(0, 100) : null,
       pauseMs: whole(body.pauseMs, 200, 2_000) ?? defaultPauseMs,
       minChars: whole(body.minChars, 1, 20) ?? defaultMinChars,
@@ -159,22 +155,3 @@ export const addressLookupProviders: Partial<Record<AddressLookupPlatform, {prov
 
 /** The platforms the settings offer now: those with a provider. */
 export const offeredAddressLookupPlatforms: readonly AddressLookupPlatform[] = ['ios'];
-
-/**
- * Saves one platform's decision, unless someone already decided the
- * platform while the question was open: their decision stands and is
- * returned. A version conflict reads the settings again and tries once
- * more, with the same rule.
- */
-export async function decideAddressLookup(client: WorkspaceSettingsClient, platform: AddressLookupPlatform, on: boolean): Promise<WorkspaceSettings> {
-  const first = await client.get();
-  if (typeof first.addressLookup[platform] === 'boolean') return first;
-  try {
-    return await client.setAddressLookup({[platform]: on}, first.version);
-  } catch (reason) {
-    if (!(reason instanceof WorkspaceSettingsError) || reason.problem !== 'conflict') throw reason;
-    const again = await client.get();
-    if (typeof again.addressLookup[platform] === 'boolean') return again;
-    return client.setAddressLookup({[platform]: on}, again.version);
-  }
-}

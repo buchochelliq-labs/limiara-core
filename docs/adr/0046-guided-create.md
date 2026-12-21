@@ -336,15 +336,30 @@ no one is asked again. Members without the permission are not asked.
 Settings → Address lookup can return a platform to undecided. The
 workspace overrides of the limits come later.
 
+Note (2026-12-21, later): **on by default, chosen in Settings.** This
+replaces "Off until an administrator turns it on" above and the
+first-time question. Address lookup is on by default for every
+workspace, from each platform's own maps (Apple Maps on iPhone, the
+platform's own on Android when it comes). Settings → Address lookup
+says, per platform, where suggestions come from: the platform's maps,
+marked as the default, or **Off**. Other providers join that list as
+they are added. Holders of `maps.settings.manage` change it, audited as
+before. Nothing is asked on the place step. An undecided platform reads
+as the default, so a workspace that never opened the setting has lookup
+on; a workspace that turned it off stays off. The settings page still
+says what is sent and to whom, and the place step names the provider
+beside its suggestions.
+
 Note (2026-12-21): **the place step, as built.** On iPhone the place
-step shows a **Find the address** box beside **Type in the address**,
-saying the suggestions come from Apple Maps. Picking a suggestion fills
-in the address parts for the member to check; the coordinates are not
-filled in, so the property's stay empty until **Find on map**. The web
-checks the shell's answers again as untrusted text (each part cut to the
+step shows one **Find the address** box beside **Type in the address**.
+The suggestions under it end with one small line naming where they come
+from ("Suggestions from Apple Maps"). Picking a suggestion fills in the
+address parts for the member to check; the coordinates are not filled
+in, so the property's stay empty until **Find on map**. The web checks
+the shell's answers again as untrusted text (each part cut to the
 address field's limits, the country a two-letter code or left for the
-member). Once today's lookups are used up the box says so and sends
-nothing more from that step.
+member). Once today's lookups are used up the box says so in one line
+and sends nothing more from that step.
 
 #### 4.4. What the providers' terms allow us to keep
 

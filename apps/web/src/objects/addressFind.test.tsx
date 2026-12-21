@@ -7,7 +7,6 @@ import {guidedCreatesFromApi, type CompositeCreate, type GuidedCreate} from './g
 import {GuidedCreateModal} from './GuidedCreate';
 import {AddressLookupContext, type AddressLookupContextValue} from '../workspace/AddressFinder';
 import {AddressLookupError, createAddressLookupClient, placeFrom, suggestionsFrom, type AddressLookupClient, type AddressLookupState, type AddressSuggestion, type FoundAddress} from '../workspace/addressLookup';
-import type {WorkspaceSettings, WorkspaceSettingsClient} from '../workspace/settings';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -39,7 +38,7 @@ const guided = guidedCreatesFromApi([{
   ],
 }])[0] as GuidedCreate;
 
-const on: AddressLookupState = {available: true, on: true, decided: true, provider: 'Apple Maps', pauseMs: 300, minChars: 3};
+const on: AddressLookupState = {available: true, on: true, provider: 'Apple Maps', pauseMs: 300, minChars: 3};
 const flores: FoundAddress = {line1: 'Rua das Flores 12', postcode: '1200-195', locality: 'Lisboa', region: 'Lisboa', country: 'PT'};
 
 let container: HTMLDivElement;
@@ -85,23 +84,6 @@ function lookup(state: AddressLookupState, answers: {suggest?: (text: string) =>
     },
   };
   return fake;
-}
-
-/** Workspace settings whose address lookup the first-time question saves. */
-function settings(decided: Partial<Record<'ios', boolean>> = {}) {
-  const fake = {
-    saved: [] as unknown[],
-    current: {timeZone: null, effectiveTimeZone: 'Europe/Lisbon', defaultTheme: null, addressLookup: {...decided}, version: 0} as WorkspaceSettings,
-  };
-  const client = {
-    async get() { return fake.current; },
-    async setAddressLookup(change: Partial<Record<'ios', boolean | null>>) {
-      fake.saved.push(change);
-      fake.current = {...fake.current, addressLookup: {...fake.current.addressLookup, ...change} as WorkspaceSettings['addressLookup'], version: fake.current.version + 1};
-      return fake.current;
-    },
-  } as unknown as WorkspaceSettingsClient;
-  return {fake, client};
 }
 
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -185,8 +167,7 @@ describe('the address lookup client', () => {
 describe('finding the address on the place step', () => {
   it('suggests addresses after a pause and fills in the one picked, for the member to edit', async () => {
     const maps = lookup(on);
-    await open({client: maps.client, workspaceId: 'w1', canDecide: false});
-    expect(text()).toContain('Suggestions from Apple Maps.');
+    await open({client: maps.client});
     // Nothing is sent before three characters, nor before the pause.
     await type('Find the address', 'Ru');
     await wait(350);
@@ -201,7 +182,7 @@ describe('finding the address on the place step', () => {
     await click(suggestion as HTMLButtonElement);
     await flush();
     expect(maps.placed).toEqual(['Rua das Flores 12, 1200-195 Lisboa, Portugal']);
-    expect(text()).toContain('Address filled in from Apple Maps. Check it before you go on.');
+    expect(text()).toContain('Filled in from Apple Maps. Check it before you go on.');
     expect(input('Address line 1').value).toBe('Rua das Flores 12');
     await type('Address line 1', 'Rua das Flores 14');
     await type('Site name', 'Home');
@@ -216,7 +197,7 @@ describe('finding the address on the place step', () => {
 
   it('keeps what the member already typed when an address is found', async () => {
     const maps = lookup(on);
-    await open({client: maps.client, workspaceId: 'w1', canDecide: false});
+    await open({client: maps.client});
     await click(button('Type in the address'));
     await type('Site name', 'Home');
     await type('Find the address', 'Rua das');
@@ -231,7 +212,7 @@ describe('finding the address on the place step', () => {
     let answer: (found: FoundAddress) => void = () => undefined;
     const maps = lookup(on);
     maps.client.place = text => { maps.placed.push(text); return new Promise(resolve => { answer = resolve; }); };
-    await open({client: maps.client, workspaceId: 'w1', canDecide: false});
+    await open({client: maps.client});
     await click(button('Type in the address'));
     await type('Find the address', 'Rua das');
     await wait(350);
@@ -245,7 +226,7 @@ describe('finding the address on the place step', () => {
 
   it('asks for a place with at most the 200 characters the shell accepts', async () => {
     const maps = lookup(on, {suggest: () => [{title: `Rua ${'a'.repeat(160)}`, subtitle: `Lisboa ${'b'.repeat(160)}`}]});
-    await open({client: maps.client, workspaceId: 'w1', canDecide: false});
+    await open({client: maps.client});
     await type('Find the address', 'Rua das');
     await wait(350);
     await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
@@ -257,7 +238,7 @@ describe('finding the address on the place step', () => {
 
   it('says when today\'s lookups are used up or the maps cannot be reached, and leaves typing', async () => {
     const maps = lookup(on, {suggest: () => new AddressLookupError('daily_limit')});
-    await open({client: maps.client, workspaceId: 'w1', canDecide: false});
+    await open({client: maps.client});
     await type('Find the address', 'Rua das');
     await wait(350);
     expect(text()).toContain('Today’s address suggestions are used up. Type the address in yourself.');
@@ -270,7 +251,7 @@ describe('finding the address on the place step', () => {
     await act(async () => root.unmount());
     root = createRoot(container);
     const down = lookup(on, {place: () => new AddressLookupError('failed')});
-    await open({client: down.client, workspaceId: 'w1', canDecide: false});
+    await open({client: down.client});
     await type('Find the address', 'Rua das');
     await wait(350);
     await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
@@ -287,7 +268,7 @@ describe('finding the address on the place step', () => {
     await act(async () => root.unmount());
     root = createRoot(container);
     const off = lookup({...on, on: false});
-    await open({client: off.client, workspaceId: 'w1', canDecide: true});
+    await open({client: off.client});
     expect(findInput('Find the address')).toBeNull();
     expect(text()).not.toContain('Suggest addresses from Apple Maps?');
 
@@ -297,7 +278,7 @@ describe('finding the address on the place step', () => {
     Object.defineProperty(navigator, 'onLine', {configurable: true, get: () => false});
     try {
       const maps = lookup(on);
-      await open({client: maps.client, workspaceId: 'w1', canDecide: true});
+      await open({client: maps.client});
       expect(findInput('Find the address')).toBeNull();
     } finally {
       if (onLine) Object.defineProperty(navigator, 'onLine', onLine);
@@ -306,39 +287,17 @@ describe('finding the address on the place step', () => {
   });
 });
 
-describe('the first-time question on the place step', () => {
-  it('asks a member who can decide, and turning it on offers suggestions at once', async () => {
-    const maps = lookup({...on, on: false, decided: false});
-    const workspace = settings();
-    await open({client: maps.client, workspaceId: 'w1', canDecide: true, settings: workspace.client});
-    expect(text()).toContain('Suggest addresses from Apple Maps?');
-    expect(text()).toContain('Only what you type in the address box is sent to Apple.');
-    expect(findInput('Find the address')).toBeNull();
-    // The shell reads the saved decision; the step reads the shell again.
-    maps.state = {...on};
-    await click(button('Turn on'));
-    await flush();
-    expect(workspace.fake.saved).toEqual([{ios: true}]);
-    expect(text()).not.toContain('Suggest addresses from Apple Maps?');
-    expect(findInput('Find the address')).not.toBeNull();
-  });
-
-  it('saves Not now as off, and does not ask anyone who cannot decide', async () => {
-    const maps = lookup({...on, on: false, decided: false});
-    const workspace = settings();
-    await open({client: maps.client, workspaceId: 'w1', canDecide: true, settings: workspace.client});
-    maps.state = {...on, on: false};
-    await click(button('Not now'));
-    await flush();
-    expect(workspace.fake.saved).toEqual([{ios: false}]);
-    expect(findInput('Find the address')).toBeNull();
-    expect(text()).toContain('Type in the address');
-
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    const member = lookup({...on, on: false, decided: false});
-    await open({client: member.client, workspaceId: 'w1', canDecide: false});
-    expect(text()).not.toContain('Suggest addresses from Apple Maps?');
-    expect(text()).toContain('An administrator can turn on address suggestions in Settings.');
+describe('no question on the place step', () => {
+  it('offers the box at once, with no question, and says where suggestions come from only beside them', async () => {
+    const maps = lookup(on);
+    await open({client: maps.client});
+    expect(text()).not.toContain('Suggest addresses from');
+    expect(text()).not.toContain('Turn on');
+    expect(input('Find the address').placeholder).toBe('Street, postcode or place');
+    expect(text()).not.toContain('Suggestions from Apple Maps');
+    await type('Find the address', 'Rua das');
+    await wait(350);
+    expect(document.querySelector('.address-finder__source')?.textContent?.replace(/[\u2068\u2069]/g, '')).toBe('Suggestions from Apple Maps');
+    expect(document.querySelector('.address-finder__list')?.getAttribute('aria-label')?.replace(/[\u2068\u2069]/g, '')).toBe('Suggestions from Apple Maps');
   });
 });

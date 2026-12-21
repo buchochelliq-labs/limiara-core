@@ -67,7 +67,8 @@ async fn address_lookup(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Obje
     let before = admin.workspace_settings().await.expect("read");
     assert_eq!(before.address_lookup, AddressLookup::default());
     assert_eq!(before.address_lookup.decision("ios"), None);
-    assert!(!before.address_lookup.on("ios"));
+    // On by default (ADR 0046 §4.3).
+    assert!(before.address_lookup.on("ios"));
 
     // Only `maps.settings.manage` decides: not a member, not
     // `objects.manage`, not `workspace.settings.manage`; and it does not

@@ -3,7 +3,7 @@
 //! platform's own maps (Apple Maps on iOS, through `device-places`).
 //!
 //! - `GET /api/device/address-lookup` answers whether lookup can be used
-//!   here, whether the workspace has turned it on or not yet decided, who
+//!   here, whether the workspace has it on, who
 //!   provides it, the pause to wait after typing, and how many lookups are
 //!   left today.
 //! - `GET /api/device/address-lookup/suggestions?text=` answers
@@ -13,10 +13,9 @@
 //!
 //! The shell guards every lookup, whatever the web asks (§4.3, §4.4):
 //!
-//! - **Off until turned on** for the workspace ([`LookupSwitch`]): on
-//!   only when the open workspace's setting for this platform is on
-//!   ([`WorkspaceSwitch`]); off when it is off, not yet decided, or no
-//!   workspace is open.
+//! - **On by default, off when the workspace turns it off**
+//!   ([`LookupSwitch`]): on unless the open workspace's setting for this
+//!   platform is off ([`WorkspaceSwitch`]); off when no workspace is open.
 //! - **Only what the member typed is sent**: text of at least three
 //!   characters, at most 200, with no control characters.
 //! - **Paced and capped**: at most a few lookups a second, and a daily
@@ -76,9 +75,6 @@ pub enum Decision {
     On,
     /// Turned off, or there is no workspace to decide.
     Off,
-    /// Not decided yet: lookup stays off, and the place step may ask a
-    /// member who can decide (ADR 0046 §4.3).
-    Ask,
 }
 
 /// Whether the workspace has turned address lookup on.
@@ -134,11 +130,9 @@ impl LookupSwitch for WorkspaceSwitch {
     async fn decision(&self) -> Decision {
         match self.settings.address_lookup().await {
             None => Decision::Off,
-            Some(lookup) => match lookup.decision(self.platform) {
-                Some(true) => Decision::On,
-                Some(false) => Decision::Off,
-                None => Decision::Ask,
-            },
+            // On by default; off only when the workspace turned it off.
+            Some(lookup) if lookup.on(self.platform) => Decision::On,
+            Some(_) => Decision::Off,
         }
     }
 }
@@ -355,9 +349,6 @@ impl Lookups {
                 &json!({
                     "available": true,
                     "on": decision == Decision::On,
-                    // False while the workspace has not decided, so the
-                    // web can ask rather than say it is off.
-                    "decided": decision != Decision::Ask,
                     "provider": source.provider(),
                     "pauseMs": self.limits.pause_ms,
                     "minChars": MIN_CHARS,
@@ -632,14 +623,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lookup_stays_off_until_the_workspace_turns_it_on() {
+    async fn lookup_stays_off_while_the_switch_is_off() {
         let source = fake();
         let off = lookups(source.clone(), Arc::new(Off), Limits::DEFAULT);
         let (status, body) = answer(&off, LOOKUP_PATH).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["available"], json!(true));
         assert_eq!(body["on"], json!(false));
-        assert_eq!(body["decided"], json!(true));
         assert_eq!(body["provider"], json!("Apple Maps"));
         let (status, body) = answer(
             &off,
@@ -663,17 +653,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_open_workspaces_setting_for_the_platform_turns_it_on() {
+    async fn the_open_workspaces_setting_for_the_platform_turns_it_off() {
         let source = fake();
         let settings = Arc::new(Settings(Mutex::new(None)));
         let switch = Arc::new(WorkspaceSwitch::new(settings.clone(), "ios"));
         let lookups = lookups(source.clone(), switch, Limits::DEFAULT);
-        let read = |body: &Value| {
-            (
-                body["on"].as_bool().expect("on"),
-                body["decided"].as_bool().expect("decided"),
-            )
-        };
+        let read = |body: &Value| body["on"].as_bool().expect("on");
         let suggest = "/api/device/address-lookup/suggestions?text=Rua%20das";
         let set = |lookup: Option<platform_objects::AddressLookup>| {
             *settings.0.lock().expect("settings") = lookup;
@@ -683,42 +668,39 @@ mod tests {
             ..platform_objects::AddressLookup::default()
         };
 
-        // No workspace open: off, with nothing to ask.
+        // No workspace open: off.
         let (_, body) = answer(&lookups, LOOKUP_PATH).await;
-        assert_eq!(read(&body), (false, true));
+        assert!(!read(&body));
         assert_eq!(answer(&lookups, suggest).await.0, StatusCode::FORBIDDEN);
-        // Not decided: off, and the web may ask.
-        set(Some(platform_objects::AddressLookup::default()));
-        let (_, body) = answer(&lookups, LOOKUP_PATH).await;
-        assert_eq!(read(&body), (false, false));
-        let (status, body) = answer(&lookups, suggest).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(body["code"], json!("address_lookup.off"));
-        // Another platform's decision is not this one's.
+        // Another platform turned off is not this one.
         set(Some(platform_objects::AddressLookup {
-            web: Some(true),
-            android: Some(true),
+            web: Some(false),
+            android: Some(false),
             ..platform_objects::AddressLookup::default()
         }));
         let (_, body) = answer(&lookups, LOOKUP_PATH).await;
-        assert_eq!(read(&body), (false, false));
-        // Turned off.
+        assert!(read(&body));
+        // Turned off: read afresh, so it applies at once.
         set(Some(ios(Some(false))));
         let (_, body) = answer(&lookups, LOOKUP_PATH).await;
-        assert_eq!(read(&body), (false, true));
-        assert_eq!(answer(&lookups, suggest).await.0, StatusCode::FORBIDDEN);
+        assert!(!read(&body));
+        let (status, body) = answer(&lookups, suggest).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], json!("address_lookup.off"));
         assert!(
             source.asked.lock().expect("asked").is_empty(),
             "nothing sent"
         );
-        // Turned on: read afresh, so it applies at once.
-        set(Some(ios(Some(true))));
+        // The workspace's default: on.
+        set(Some(platform_objects::AddressLookup::default()));
         let (_, body) = answer(&lookups, LOOKUP_PATH).await;
-        assert_eq!(read(&body), (true, true));
+        assert!(read(&body));
         assert_eq!(answer(&lookups, suggest).await.0, StatusCode::OK);
         assert_eq!(*source.asked.lock().expect("asked"), ["Rua das"]);
-        // And off again at once.
-        set(Some(ios(None)));
+        // Turned on is on too, and off again at once.
+        set(Some(ios(Some(true))));
+        assert_eq!(answer(&lookups, suggest).await.0, StatusCode::OK);
+        set(Some(ios(Some(false))));
         assert_eq!(answer(&lookups, suggest).await.0, StatusCode::FORBIDDEN);
     }
 

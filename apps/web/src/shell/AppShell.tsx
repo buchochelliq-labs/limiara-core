@@ -582,8 +582,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const apps = useMemo(() => shellApps(model.apps, model.navigation), [model.apps, model.navigation]);
   const guidedCreates = useMemo(() => model.guidedCreates ?? [], [model.guidedCreates]);
   // Address lookup on the place step is the device shell's: a browser has no maps to ask (ADR 0046 §4).
-  const canDecideLookup = model.permissions.includes(mapsSettingsManagePermission);
-  const addressLookup = useMemo(() => inDeviceShell() && model.status === 'ready' ? {client: createAddressLookupClient(), workspaceId: model.activeWorkspaceId, canDecide: canDecideLookup} : null, [model.activeWorkspaceId, model.status, canDecideLookup]);
+  const addressLookup = useMemo(() => inDeviceShell() && model.status === 'ready' ? {client: createAddressLookupClient()} : null, [model.status]);
   const themes = useMemo(() => model.themes ?? themesFromApi(undefined), [model.themes]);
   const appearanceScope = useMemo(() => ({workspaceId: model.activeWorkspaceId, userId: model.user.id}), [model.activeWorkspaceId, model.user.id]);
   // The workspace keeps a copy of the choice (ADR 0047 §8): in a browser,
