@@ -369,3 +369,13 @@
 .appearance-default h2, .appearance-default p { margin: 0; }
 .appearance-default form { display: grid; gap: var(--space-3); }
 .appearance__saved { color: var(--text-muted); font-size: var(--text-sm); min-height: 1.5em; }
+
+/* Settings → About: one short, readable column. */
+.about { display: grid; gap: var(--space-4); max-width: 40rem; margin-top: var(--space-6); }
+.about__mark { width: 6rem; height: 6rem; border-radius: var(--radius-md); }
+.about__lead { font-size: 1.125rem; }
+.about h2 { margin: 0 0 var(--space-1); font-size: 1rem; }
+.about p { margin: 0; }
+.about__maker { color: var(--text-secondary); }
+.about__tagline { font-style: italic; }
+.about__heart { font-style: normal; }

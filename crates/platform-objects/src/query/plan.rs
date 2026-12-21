@@ -1798,6 +1798,8 @@ mod tests {
     fn object(api: &str) -> ObjectDefinition {
         ObjectDefinition {
             path_field: None,
+            calendar_start: None,
+            calendar_end: None,
             name_from: None,
             name_auto: None,
             id: Uuid::now_v7(),

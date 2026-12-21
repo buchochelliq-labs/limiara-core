@@ -205,7 +205,29 @@ pub(crate) fn visible(object: &ObjectDefinition, hidden: &BTreeSet<String>) -> O
     {
         visible.path_field = None;
     }
+    (visible.calendar_start, visible.calendar_end) = visible_calendar(
+        object.calendar_start.as_deref(),
+        object.calendar_end.as_deref(),
+        hidden,
+    );
     visible
+}
+
+/// The calendar fields a member sees (ADR 0041 §4): none without the start,
+/// and the start alone without the end, so Reschedule never moves a field
+/// the member cannot read.
+fn visible_calendar(
+    start: Option<&str>,
+    end: Option<&str>,
+    hidden: &BTreeSet<String>,
+) -> (Option<String>, Option<String>) {
+    match start {
+        Some(start) if !hidden.contains(start) => (
+            Some(start.to_owned()),
+            end.filter(|end| !hidden.contains(*end)).map(str::to_owned),
+        ),
+        _ => (None, None),
+    }
 }
 
 /// Removes the values of hidden fields from a record.
@@ -534,6 +556,25 @@ impl ObjectService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_member_sees_no_calendar_without_its_start() {
+        let hidden = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let (start, end) = (Some("custom:starts"), Some("custom:ends"));
+        assert_eq!(
+            visible_calendar(start, end, &hidden(&[])),
+            (Some("custom:starts".into()), Some("custom:ends".into()))
+        );
+        assert_eq!(
+            visible_calendar(start, end, &hidden(&["custom:ends"])),
+            (Some("custom:starts".into()), None)
+        );
+        assert_eq!(
+            visible_calendar(start, end, &hidden(&["custom:starts"])),
+            (None, None)
+        );
+        assert_eq!(visible_calendar(None, None, &hidden(&[])), (None, None));
+    }
 
     #[test]
     fn permission_ids_are_dotted_lowercase_names() {
