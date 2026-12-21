@@ -485,5 +485,16 @@
   "phone_check.mobile": "Mobile · {number}",
   "phone_check.landline": "Landline · {number}",
   "phone_check.other": "Phone number · {number}",
-  "objects.field.must_be_unique": "Must be unique"
+  "objects.field.must_be_unique": "Must be unique",
+  "guided.contacts.address": "Which address?",
+  "guided.contacts.address_filled": "The address from Contacts is filled in. Check it before you go on.",
+  "guided.contacts.busy": "Contacts is already open. Pick a contact there, or close it.",
+  "guided.contacts.email": "Which email address?",
+  "guided.contacts.failed": "Contacts could not be opened. Type in the details, or try again.",
+  "guided.contacts.filled": "Filled in from Contacts. Check the details before you go on.",
+  "guided.contacts.labelled": "{value} ({label})",
+  "guided.contacts.phone": "Which phone number?",
+  "guided.contacts.pick": "Pick from Contacts",
+  "guided.matches.intro": "Choose one to use it instead of making a new one.",
+  "guided.matches.title": "Already in your contacts?"
 }

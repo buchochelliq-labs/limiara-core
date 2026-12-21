@@ -490,6 +490,30 @@ fn phone_address(
     )
 }
 
+/// One contact from the phone's Contacts, through the contacts plugin.
+#[cfg(target_os = "ios")]
+struct PhoneContacts(device_contacts::Contacts<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::contact_pick::ContactPicker for PhoneContacts {
+    fn pick(&self) -> Result<Option<device_contacts::Contact>, String> {
+        self.0.pick().map_err(|error| error.0)
+    }
+}
+
+/// Pick from Contacts on the phone: the system's contact picker.
+#[cfg(target_os = "ios")]
+fn phone_contact_pick(app: &tauri::App<tauri::Wry>) -> crate::contact_pick::ContactPicks {
+    use tauri::Manager as _;
+    let picker = app
+        .try_state::<device_contacts::Contacts<tauri::Wry>>()
+        .map(|contacts| {
+            Arc::new(PhoneContacts(contacts.inner().clone()))
+                as Arc<dyn crate::contact_pick::ContactPicker>
+        });
+    crate::contact_pick::ContactPicks::new(picker)
+}
+
 /// Writes the diagnostics the Settings app shows: how many local
 /// workspaces there are, when a synced one last synced, and how much the
 /// workspaces under `workspaces` take on the phone.
@@ -789,7 +813,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
         .plugin(device_browser::init())
         .plugin(device_push::init())
         .plugin(device_system::init())
-        .plugin(device_places::init());
+        .plugin(device_places::init())
+        .plugin(device_contacts::init());
     // The route probe is a test plugin (ADR 0034 §9): debug builds only.
     if cfg!(debug_assertions) {
         builder = builder.plugin(device_route_probe::init());
@@ -942,7 +967,9 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     opened.local_unavailable(reason);
                 }
                 apply_shell_preferences(&opened, &preferences);
-                let opened = opened.with_address(phone_address(app, &directory));
+                let opened = opened
+                    .with_address(phone_address(app, &directory))
+                    .with_contact_pick(phone_contact_pick(app));
                 let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {

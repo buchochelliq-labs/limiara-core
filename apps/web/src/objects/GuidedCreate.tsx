@@ -1,7 +1,7 @@
 import {createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Alert, Button, Modal, Skeleton, TextField} from '../components/ui';
 import {quote, useLanguage, useT} from '../i18n';
-import {canEditField, engineNamed, formatValue, isShown, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type ValidationIssue} from './api';
+import {canEditField, engineNamed, formatValue, isShown, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type RecordListQuery, type ValidationIssue} from './api';
 import {guidedComposite, isCause, MAIN_REFERENCE, type GuidedCreate, type GuidedStep, type PickedRecord, type StepAnswer} from './guided';
 import {FieldControl, recordRoute, type DraftValue} from './ObjectPages';
 import {toApiValue, toDraftValue} from './formValues';
@@ -14,6 +14,9 @@ import {BlockedDraft, CreateDraftChooser, DraftMessages, DraftStatus} from '../d
 import type {DraftDocument, DraftKey, StoredDraft} from '../drafts/types';
 import {guidedDraftStep, readGuidedDraft, restoreGuidedSteps} from './guidedDraft';
 import {issueMessage} from './issues';
+import {addressDraftValue, contactFields, contactValues, firstChoice, hasMatchQuery, matchQuery, type ContactChoice, type ContactKind, type MatchQuery} from './contactFill';
+import {ContactPickError, createContactPickClient, type ContactAddress, type ContactPickClient, type PickedContact} from '../device/contactPick';
+import {inDeviceShell} from '../device/session';
 
 type Navigate = (route: string) => void;
 type Draft = Record<string, DraftValue>;
@@ -35,6 +38,37 @@ type Made = {object: string; id: string; name: string};
 const SEARCH_DELAY_MS = 250;
 /** Records shown per object while searching. */
 const SEARCH_LIMIT = 5;
+
+/** How long to wait after typing before looking for records a new one may already be. */
+const MATCH_DELAY_MS = 400;
+/** Records offered as possible matches (ADR 0046 §5). */
+const MATCH_LIMIT = 3;
+
+/**
+ * The phone's contact picker, for Pick from Contacts: the native shell's,
+ * and none in a browser. Tests give their own.
+ */
+export const ContactPickContext = createContext<ContactPickClient | null>(inDeviceShell() ? createContactPickClient() : null);
+
+/** Whether each picker can be used, asked once. */
+const pickAvailable = new WeakMap<ContactPickClient, Promise<boolean>>();
+
+function useContactPick(): ContactPickClient | null {
+  const client = useContext(ContactPickContext);
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    if (!client) return;
+    let current = true;
+    let asked = pickAvailable.get(client);
+    if (!asked) {
+      asked = client.available().catch(() => false);
+      pickAvailable.set(client, asked);
+    }
+    void asked.then(yes => { if (current) setAvailable(yes); });
+    return () => { current = false; };
+  }, [client]);
+  return available ? client : null;
+}
 
 /** Every object a guided create names, so the wizard can describe their fields up front. */
 function namedObjects(guided: GuidedCreate): string[] {
@@ -145,6 +179,8 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
   const [countriesChosen, setCountriesChosen] = useState<ReadonlySet<string>>(() => new Set());
   const chosen = useMemo(() => ({has: (key: string) => countriesChosen.has(key), add: (key: string) => { change(); setCountriesChosen(current => current.has(key) ? current : new Set(current).add(key)); }}), [countriesChosen]); // A country chosen is kept in the draft too.
   const [problem, setProblem] = useState<Problem | null>(null);
+  /** The address of a contact picked from the phone, offered to the steps after that ask for an address, and the steps it filled. */
+  const [offered, setOffered] = useState<{address: ContactAddress; from: number; filled: string[]} | null>(null);
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState<{main: ObjectRecord; made: Made[]} | null>(null);
   const [closing, setClosing] = useState<false | 'discard' | 'draft'>(false);
@@ -283,6 +319,38 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
     if (target.kind === 'fields') required(mainObject, mainFields(target), main, '');
     if (target.kind === 'optional_record' && state.mode === 'new' && target.object) required(described?.[target.object], optionalFields(target), state.draft, '');
     return found;
+  };
+
+  // A contact's address fills in the first step after it that asks for an address, once, where it is still empty; the member edits it there.
+  useEffect(() => {
+    if (!offered || !step || !described || index <= offered.from || offered.filled.length > 0) return;
+    const country = (key: string) => { if (offered.address.country) chosen.add(key); };
+    if (step.kind === 'place' && step.object && step.addressField && step.canCreate && (states[step.name] ?? {mode: 'none'}).mode === 'none') {
+      const object = described[step.object];
+      const field = object?.fields.find(item => item.apiName === step.addressField);
+      if (!object || !field) return;
+      setState(step.name, {mode: 'new', draft: {...emptyDraft(object, placeFields(step)), [field.apiName]: addressDraftValue(field, offered.address)}});
+      country(`${object.apiName}:${field.apiName}`);
+      setOffered({...offered, filled: [step.name]});
+    } else if (step.kind === 'fields' && mainObject) {
+      const field = mainFields(step).map(name => mainObject.fields.find(item => item.apiName === name)).find(item => item?.type === 'address');
+      if (!field) return;
+      if (isEmpty(main[field.apiName])) {
+        setMainField(field.apiName, addressDraftValue(field, offered.address));
+        country(`${mainObject.apiName}:${field.apiName}`);
+      }
+      setOffered({...offered, filled: [step.name]});
+    }
+  }, [index, offered, described]);
+  const offerAddress = (address: ContactAddress | null) => setOffered(address ? {address, from: index, filled: []} : null);
+  /** A contact fills in a `fields` step standing in for a customer step: never the record's own name, which another step asks. */
+  const fillMain = (target: GuidedStep, contact: PickedContact, choice: ContactChoice, only?: readonly ContactKind[]) => {
+    if (!mainObject) return;
+    const fields = mainFields(target);
+    const values = contactValues(mainObject, fields, contact, choice, false, only);
+    if (Object.keys(values).length > 0) { change(); setMain(current => ({...current, ...values})); }
+    for (const name of Object.keys(values)) if (choice.address?.country && mainObject.fields.find(item => item.apiName === name)?.type === 'address') chosen.add(`${mainObject.apiName}:${name}`);
+    if (!only || only.includes('address')) offerAddress(choice.address);
   };
 
   const next = () => {
@@ -427,9 +495,11 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
           {problem.issues.length > 0 && <ul>{problem.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
         </Alert>}
         {errors[''] && <p className="ui-field__error" role="alert">{errors['']}</p>}
-        {(step.kind === 'pick_or_create' || step.kind === 'place') && <ChooseStep client={client} step={step} described={described} state={states[step.name] ?? {mode: 'none'}} errors={errors} placeFields={placeFields(step)} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} />}
+        {offered?.filled.includes(step.name) && <p className="guided__note" role="status">{t('guided.contacts.address_filled')}</p>}
+        {(step.kind === 'pick_or_create' || step.kind === 'place') && <ChooseStep client={client} step={step} described={described} state={states[step.name] ?? {mode: 'none'}} errors={errors} placeFields={placeFields(step)} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} onAddress={offerAddress} />}
         {step.kind === 'fields' && mainObject && <div className="guided__fields">
           {step.fallback && <p className="guided__note">{t('guided.fallback')}</p>}
+          {step.fallback && contactFields(mainObject, mainFields(step), false).length > 0 && <PickFromContacts onPicked={(contact, choice, only) => fillMain(step, contact, choice, only)} />}
           <Fields client={client} object={mainObject} fields={mainFields(step)} draft={main} errors={errors} prefix="" names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={setMainField} />
         </div>}
         {step.kind === 'optional_record' && step.object && described[step.object] && <OptionalStep client={client} object={described[step.object]} fields={optionalFields(step)} state={states[step.name] ?? {mode: 'none'}} errors={errors} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} />}
@@ -467,9 +537,28 @@ function Fields({client, object, fields, draft, fixed = {}, errors, prefix, name
 }
 
 /** A `pick_or_create` or `place` step: find an existing record, or make a new one. */
-function ChooseStep({client, step, described, state, errors, placeFields, names, onNames, onChange}: {client: ObjectsClient; step: GuidedStep; described: Record<string, ObjectDescription>; state: StepState; errors: Record<string, string>; placeFields: string[]; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (state: StepState) => void}) {
+function ChooseStep({client, step, described, state, errors, placeFields, names, onNames, onChange, onAddress}: {client: ObjectsClient; step: GuidedStep; described: Record<string, ObjectDescription>; state: StepState; errors: Record<string, string>; placeFields: string[]; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (state: StepState) => void; onAddress: (address: ContactAddress | null) => void}) {
   const t = useT();
+  const countriesChosen = useContext(CountriesChosen);
   const searched = (step.kind === 'place' ? [step.object ?? ''] : step.objects).filter(object => described[object]?.access.read);
+  /** The fields a contact fills in, per record of a create option. */
+  const contactRecords = (option: GuidedStep['createOptions'][number]) => option.records.filter(record => contactFields(described[record.object], askedFields(described[record.object], record.fields, record.values), true).length > 0);
+  // A contact fills in the chosen create option, or the first one asking for a person's or organisation's details.
+  const fillOption = state.mode === 'create' ? step.createOptions.find(option => option.name === state.option && contactRecords(option).length > 0) : step.createOptions.find(option => contactRecords(option).length > 0);
+  const fillFrom = (contact: PickedContact, choice: ContactChoice, only?: readonly ContactKind[]) => {
+    if (!fillOption) return;
+    const keep = state.mode === 'create' && state.option === fillOption.name ? state.drafts : {};
+    const drafts: Record<string, Draft> = {};
+    for (const record of fillOption.records) {
+      const object = described[record.object];
+      const fields = askedFields(object, record.fields, record.values);
+      const values = object ? contactValues(object, fields, contact, choice, true, only) : {};
+      drafts[record.name] = {...(keep[record.name] ?? emptyDraft(object, fields)), ...values};
+      for (const name of Object.keys(values)) if (choice.address?.country && object?.fields.find(item => item.apiName === name)?.type === 'address') countriesChosen.add(`${object.apiName}:${record.name}.${name}`);
+    }
+    onChange({mode: 'create', option: fillOption.name, drafts});
+    if (!only || only.includes('address')) onAddress(choice.address);
+  };
   if (state.mode === 'pick') {
     const object = described[state.record.object];
     return <div className="guided__chosen">
@@ -480,6 +569,7 @@ function ChooseStep({client, step, described, state, errors, placeFields, names,
   const options = step.createOptions;
   const canMakePlace = step.kind === 'place' && step.canCreate && step.object && described[step.object];
   return <div className="guided__choose">
+    {step.kind === 'pick_or_create' && fillOption && <PickFromContacts onPicked={fillFrom} />}
     {searched.length > 0 && state.mode === 'none' && <RecordSearch client={client} step={step} objects={searched} described={described} onPick={record => onChange({mode: 'pick', record})} />}
     {(options.length > 0 || canMakePlace) && <div className="guided__new" role="group" aria-label={t('guided.or_new')}>
       {searched.length > 0 && state.mode === 'none' && <p className="guided__heading">{t('guided.or_new')}</p>}
@@ -489,6 +579,7 @@ function ChooseStep({client, step, described, state, errors, placeFields, names,
       </div>
     </div>}
     {(state.mode === 'create' || state.mode === 'new') && searched.length > 0 && <Button type="button" size="small" variant="quiet" onClick={() => onChange({mode: 'none'})}>{t('guided.search_instead')}</Button>}
+    {state.mode === 'create' && searched.length > 0 && <Matches client={client} step={step} objects={searched} described={described} query={createQuery(options.find(entry => entry.name === state.option), state.drafts, described)} onPick={record => onChange({mode: 'pick', record})} />}
     {state.mode === 'create' && (() => {
       const option = options.find(entry => entry.name === state.option);
       return option?.records.map(record => {
@@ -536,16 +627,6 @@ function RecordSearch({client, step, objects, described, onPick}: {client: Objec
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [client, objects, query]);
 
-  /** What tells two results apart: the record a set reads from it, such as a contact's account. */
-  const detail = (record: PickedRecord, related: Record<string, string>): string | undefined => {
-    for (const set of step.sets) {
-      const field = set.fromFields[record.object];
-      const value = field ? record.values[field] : undefined;
-      if (typeof value === 'string' && related[value]) return related[value];
-    }
-    return undefined;
-  };
-
   return <div className="guided__search">
     <TextField label={t('guided.search_label', {objects: labels})} type="search" value={query} autoComplete="off" onChange={event => setQuery(event.target.value)} />
     <div aria-live="polite">
@@ -553,15 +634,152 @@ function RecordSearch({client, step, objects, described, onPick}: {client: Objec
       {found.status === 'failed' && <p className="ui-field__error">{t('guided.search_failed')}</p>}
       {found.status === 'ready' && found.records.length === 0 && <p className="guided__note">{t('guided.no_matches')}</p>}
     </div>
-    {found.status === 'ready' && found.records.length > 0 && <ul className="guided__results">
-      {found.records.map(record => {
-        const extra = detail(record, found.related);
-        return <li key={`${record.object}/${record.id}`}><button type="button" className="guided__result" onClick={() => onPick(record)}>
-          <strong>{record.name}</strong>
-          <span>{[described[record.object]?.label, extra].filter(Boolean).join(' · ')}</span>
-        </button></li>;
-      })}
-    </ul>}
+    {found.status === 'ready' && found.records.length > 0 && <RecordResults step={step} described={described} records={found.records} related={found.related} onPick={onPick} />}
+  </div>;
+}
+
+/** What tells two results apart: the record a set reads from it, such as a contact's account. */
+function resultDetail(step: GuidedStep, record: PickedRecord, related: Record<string, string>): string | undefined {
+  for (const set of step.sets) {
+    const field = set.fromFields[record.object];
+    const value = field ? record.values[field] : undefined;
+    if (typeof value === 'string' && related[value]) return related[value];
+  }
+  return undefined;
+}
+
+/** Records to pick, each with its object and what tells it apart. */
+function RecordResults({step, described, records, related, onPick}: {step: GuidedStep; described: Record<string, ObjectDescription>; records: PickedRecord[]; related: Record<string, string>; onPick: (record: PickedRecord) => void}) {
+  return <ul className="guided__results">
+    {records.map(record => {
+      const extra = resultDetail(step, record, related);
+      return <li key={`${record.object}/${record.id}`}><button type="button" className="guided__result" onClick={() => onPick(record)}>
+        <strong>{record.name}</strong>
+        <span>{[described[record.object]?.label, extra].filter(Boolean).join(' · ')}</span>
+      </button></li>;
+    })}
+  </ul>;
+}
+
+/** What the records a create option makes could already be: the first record's name, phones and emails, then the others'. */
+function createQuery(option: GuidedStep['createOptions'][number] | undefined, drafts: Record<string, Draft>, described: Record<string, ObjectDescription>): MatchQuery {
+  const query: MatchQuery = {name: '', phones: [], emails: []};
+  for (const record of option?.records ?? []) {
+    const found = matchQuery(described[record.object], drafts[record.name] ?? {});
+    if (!query.name) query.name = found.name;
+    query.phones.push(...found.phones.filter(phone => !query.phones.includes(phone)));
+    query.emails.push(...found.emails.filter(email => !query.emails.includes(email)));
+  }
+  return query;
+}
+
+/**
+ * Matching while making a new record (ADR 0046 §5): once typing pauses,
+ * the step's objects are searched as the member, by email and phone (a
+ * filter on an indexed field, which matches a phone in any form) and by
+ * name, and up to three records it may already be are offered. Choosing
+ * one picks it instead; nothing typed is lost until the member does.
+ */
+function Matches({client, step, objects, described, query, onPick}: {client: ObjectsClient; step: GuidedStep; objects: string[]; described: Record<string, ObjectDescription>; query: MatchQuery; onPick: (record: PickedRecord) => void}) {
+  const t = useT();
+  const [found, setFound] = useState<{records: PickedRecord[]; related: Record<string, string>} | null>(null);
+  const key = JSON.stringify(query);
+  const objectsKey = objects.join(',');
+  useEffect(() => {
+    if (!hasMatchQuery(query)) { setFound(null); return; }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const asks = objects.flatMap(object => {
+        const description = described[object];
+        /** A filter on the object's indexed field of `type` the member reads, or a search for the text. */
+        const by = (type: 'email' | 'phone', value: string): RecordListQuery => {
+          const field = description?.fields.find(item => item.type === type && item.indexed && item.access?.read !== false);
+          return field ? {filters: {[field.apiName]: value}, limit: MATCH_LIMIT} : {search: value, limit: MATCH_LIMIT};
+        };
+        const queries: RecordListQuery[] = [...query.emails.map(email => by('email', email)), ...query.phones.map(phone => by('phone', phone)), ...(query.name ? [{search: query.name, limit: MATCH_LIMIT}] : [])];
+        // One lookup that fails (a filter the object refuses) leaves the others.
+        return queries.map(ask => client.listRecords(object, ask, controller.signal).then(page => page.records.map(record => ({object, record}))).catch(() => []));
+      });
+      void Promise.all(asks).then(groups => {
+        if (controller.signal.aborted) return;
+        const related: Record<string, string> = {};
+        const records: PickedRecord[] = [];
+        for (const {object, record} of groups.flat()) {
+          if (records.some(item => item.object === object && item.id === record.id)) continue;
+          Object.assign(related, record.related);
+          records.push({object, id: record.id, name: record.name, values: record.values});
+        }
+        setFound({records: records.slice(0, MATCH_LIMIT), related});
+      });
+    }, MATCH_DELAY_MS);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [client, objectsKey, key]);
+  return <div aria-live="polite">
+    {found && found.records.length > 0 && <section className="guided__matches" aria-labelledby={`guided-matches-${step.name}`}>
+      <p className="guided__heading" id={`guided-matches-${step.name}`}>{t('guided.matches.title')}</p>
+      <p className="guided__note">{t('guided.matches.intro')}</p>
+      <RecordResults step={step} described={described} records={found.records} related={found.related} onPick={onPick} />
+    </section>}
+  </div>;
+}
+
+/** An address on one line, for choosing between a contact's addresses. */
+function addressLine(address: ContactAddress): string {
+  return [address.line1, [address.postcode, address.locality].filter(Boolean).join(' '), address.region, address.country].filter(Boolean).join(', ');
+}
+
+/**
+ * Pick from Contacts: shown only where the phone has a contact picker.
+ * The member picks one contact; the step fills in from it, and nothing is
+ * saved until they finish. A contact with several phone numbers, email
+ * addresses or addresses fills in the first of each, and the member can
+ * choose another.
+ */
+function PickFromContacts({onPicked}: {onPicked: (contact: PickedContact, choice: ContactChoice, only?: readonly ContactKind[]) => void}) {
+  const t = useT();
+  const picker = useContactPick();
+  const [picking, setPicking] = useState(false);
+  const [failure, setFailure] = useState<'busy' | 'failed' | null>(null);
+  const [picked, setPicked] = useState<{contact: PickedContact; choice: ContactChoice} | null>(null);
+  if (!picker) return null;
+  const pick = async () => {
+    setPicking(true);
+    setFailure(null);
+    try {
+      const contact = await picker.pick();
+      if (!contact) return;
+      const choice = firstChoice(contact);
+      setPicked({contact, choice});
+      onPicked(contact, choice);
+    } catch (reason) {
+      setFailure(reason instanceof ContactPickError && reason.code === 'contact_pick.busy' ? 'busy' : 'failed');
+    } finally {
+      setPicking(false);
+    }
+  };
+  const choose = (kind: ContactKind, change: Partial<ContactChoice>) => {
+    if (!picked) return;
+    const choice = {...picked.choice, ...change};
+    setPicked({...picked, choice});
+    onPicked(picked.contact, choice, [kind]);
+  };
+  const labelled = (value: string, label: string) => label ? t('guided.contacts.labelled', {value, label}) : value;
+  return <div className="guided__contacts">
+    <Button type="button" size="small" variant="secondary" loading={picking} onClick={() => void pick()}>{t('guided.contacts.pick')}</Button>
+    {failure && <p className="ui-field__error" role="alert">{t(failure === 'busy' ? 'guided.contacts.busy' : 'guided.contacts.failed')}</p>}
+    {picked && <p className="guided__note" role="status">{t('guided.contacts.filled')}</p>}
+    {picked && picked.contact.phones.length > 1 && <fieldset className="guided__contact-choice">
+      <legend>{t('guided.contacts.phone')}</legend>
+      {picked.contact.phones.map((phone, position) => <label key={position} className="object-checkbox"><input type="radio" name="guided-contact-phone" checked={picked.choice.phone === phone.value} onChange={() => choose('phone', {phone: phone.value})} />{labelled(phone.value, phone.label)}</label>)}
+    </fieldset>}
+    {picked && picked.contact.emails.length > 1 && <fieldset className="guided__contact-choice">
+      <legend>{t('guided.contacts.email')}</legend>
+      {picked.contact.emails.map((email, position) => <label key={position} className="object-checkbox"><input type="radio" name="guided-contact-email" checked={picked.choice.email === email.value} onChange={() => choose('email', {email: email.value})} />{labelled(email.value, email.label)}</label>)}
+    </fieldset>}
+    {picked && picked.contact.addresses.length > 1 && <fieldset className="guided__contact-choice">
+      <legend>{t('guided.contacts.address')}</legend>
+      {picked.contact.addresses.map((address, position) => <label key={position} className="object-checkbox"><input type="radio" name="guided-contact-address" checked={picked.choice.address === address} onChange={() => choose('address', {address})} />{labelled(addressLine(address), address.label)}</label>)}
+    </fieldset>}
   </div>;
 }
 

@@ -485,5 +485,16 @@
   "phone_check.mobile": "Telemóvel · {number}",
   "phone_check.landline": "Telefone fixo · {number}",
   "phone_check.other": "Número de telefone · {number}",
-  "objects.field.must_be_unique": "Tem de ser único"
+  "objects.field.must_be_unique": "Tem de ser único",
+  "guided.contacts.address": "Que morada?",
+  "guided.contacts.address_filled": "A morada dos Contactos foi preenchida. Confirme-a antes de continuar.",
+  "guided.contacts.busy": "Os Contactos já estão abertos. Escolha aí um contacto ou feche-os.",
+  "guided.contacts.email": "Que endereço de email?",
+  "guided.contacts.failed": "Não foi possível abrir os Contactos. Introduza os dados ou tente novamente.",
+  "guided.contacts.filled": "Preenchido a partir dos Contactos. Confirme os dados antes de continuar.",
+  "guided.contacts.labelled": "{value} ({label})",
+  "guided.contacts.phone": "Que número de telefone?",
+  "guided.contacts.pick": "Escolher dos Contactos",
+  "guided.matches.intro": "Escolha um para o usar em vez de criar um novo.",
+  "guided.matches.title": "Já está nos seus contactos?"
 }

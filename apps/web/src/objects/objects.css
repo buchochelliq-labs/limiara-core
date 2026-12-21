@@ -267,6 +267,11 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .guided__new { display: grid; gap: var(--space-2); }
 .guided__options { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .guided__search { display: grid; gap: var(--space-2); }
+.guided__contacts { display: grid; gap: var(--space-2); justify-items: start; }
+.guided__contact-choice { display: grid; gap: var(--space-1); margin: 0; padding: 0; border: 0; min-width: 0; }
+.guided__contact-choice legend { padding: 0; margin-bottom: var(--space-1); font-weight: 600; font-size: var(--text-sm); }
+.guided__contact-choice label { overflow-wrap: anywhere; }
+.guided__matches { display: grid; gap: var(--space-2); }
 .guided__results { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
 .guided__result { display: grid; gap: 2px; width: 100%; min-height: 44px; padding: var(--space-2) var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); color: inherit; background: var(--surface-raised); font: inherit; text-align: start; cursor: pointer; }
 .guided__result:hover { background: var(--surface-subtle); }
