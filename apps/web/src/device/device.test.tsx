@@ -1,6 +1,7 @@
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe, expect, it, vi} from 'vitest';
 import {DeviceSessionView, localMessage, type DeviceViewProps} from './DeviceGate';
+import {DeviceMenuExit, DeviceMenuSection} from './DeviceMenu';
 import {sourceText} from '../i18n';
 import {createDeviceSessionClient, DeviceSessionError, inDeviceShell, localListFromApi, statusFromApi, workspaceAddress, type DeviceStatus} from './session';
 
@@ -12,7 +13,7 @@ const now = Date.parse('2026-11-03T10:00:00Z');
 
 function render(status: DeviceStatus, extra: Partial<DeviceViewProps> = {}) {
   const noop = () => undefined;
-  return renderToStaticMarkup(<DeviceSessionView status={status} address="" now={now} onAddressChange={noop} onSignIn={noop} onDemo={noop} onCancel={noop} onAskSignOut={noop} onKeep={noop} onSignOut={noop} {...extra}><p>workspace content</p></DeviceSessionView>);
+  return renderToStaticMarkup(<DeviceSessionView status={status} address="" now={now} onAddressChange={noop} onSignIn={noop} onDemo={noop} onCancel={noop} onAskSignOut={noop} onKeep={noop} onSignOut={noop} {...extra}><p>workspace content</p><DeviceMenuSection /><DeviceMenuExit /></DeviceSessionView>);
 }
 
 function respond(status: number, body: unknown) {
@@ -138,7 +139,7 @@ describe('device sign-in', () => {
     const html = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}});
     expect(html).toContain('workspace content');
     expect(html).toContain('local workspace, only on this device');
-    expect(html).toContain('>Close<');
+    expect(html).toContain('>Close workspace<');
     expect(html).toContain('Delete this workspace…');
     expect(html).not.toContain('Sign out of this device');
     const confirming = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}, confirmingDelete: 'l1'});

@@ -12,10 +12,37 @@
 .device-gate__error { color: var(--text-danger) !important; font-size: var(--text-sm); }
 .device-app { display: flex; flex-direction: column; min-height: 100vh; }
 .device-app__workspace { flex: 1; min-height: 0; }
-.device-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--border-subtle); background: var(--surface-subtle); font-size: var(--text-sm); }
-.device-bar__summary { flex: 1; margin: 0; color: var(--text-secondary); }
-.device-bar__summary strong { color: var(--text-primary); }
-.device-bar .ui-alert { flex-basis: 100%; }
+/* Statuses that need attention, above the open workspace: slim, each hidden until it changes. */
+.device-notices { display: grid; }
+.device-notice { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4); border-bottom: 1px solid var(--border-warning); background: var(--surface-warning); color: var(--text-primary); font-size: var(--text-sm); }
+.device-notice--danger { border-bottom-color: var(--border-danger); background: var(--surface-danger); }
+.device-notice__text { flex: 1; min-width: 0; margin: 0; padding: var(--space-2) 0; line-height: var(--leading-body); overflow-wrap: anywhere; }
+.device-notice__hide { flex: none; min-width: var(--target-min); min-height: var(--target-min); }
+
+/* The open workspace's section of the app's menu, and the way out of it at the bottom. */
+.device-menu { display: grid; gap: var(--space-3); margin-top: var(--space-5); padding: var(--space-4); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--text-primary); font-size: var(--text-sm); }
+.device-menu__title { margin: 0; font-size: var(--text-md); }
+.device-menu__summary { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.device-menu__summary strong { color: var(--text-primary); }
+.device-menu .device-gate__error { margin: 0; }
+.device-menu__actions { display: grid; gap: var(--space-2); }
+.device-menu__actions > .ui-button, .device-menu-exit > .ui-button { width: 100%; min-height: var(--target-min); }
+.device-menu-exit { margin-top: var(--space-4); }
+.device-menu-exit .device-bar__confirm { padding: var(--space-3); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--text-primary); font-size: var(--text-sm); }
+
+/* The battery gauge on the sign-in screen: three parts, the current one marked by more than colour. */
+.battery-gauge { display: grid; gap: var(--space-2); justify-items: start; }
+.battery-gauge__meter { display: grid; gap: var(--space-2); width: 100%; }
+.battery-gauge__bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+.battery-gauge__segment { padding: var(--space-1) var(--space-2); border: 1px solid var(--border-subtle); color: var(--text-secondary); background: var(--surface-subtle); font-size: var(--text-xs, .75rem); text-align: center; }
+.battery-gauge__segment:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+.battery-gauge__segment:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.battery-gauge__segment[data-current] { font-weight: 700; color: var(--text-primary); border-width: 2px; }
+.battery-gauge__segment--low[data-current] { border-color: var(--border-success); background: var(--surface-success); }
+.battery-gauge__segment--moderate[data-current] { border-color: var(--border-warning); background: var(--surface-warning); }
+.battery-gauge__segment--high[data-current] { border-color: var(--border-danger); background: var(--surface-danger); }
+.battery-gauge__summary { margin: 0; font-size: var(--text-sm); }
+.battery-gauge > div:last-child { width: 100%; }
 .device-bar__confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .devices-address { display: grid; gap: var(--space-2); max-width: 40rem; margin-bottom: var(--space-4); padding: var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); }
 .devices-address h2 { margin: 0; font-size: var(--text-sm); }
