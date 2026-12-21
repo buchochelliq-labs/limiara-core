@@ -2850,6 +2850,38 @@ pub async fn lookup_candidates<H: ObjectsHost>(
     }
 }
 
+// --- Checking a typed value ------------------------------------------------
+
+/// The body of a value check: the value as a form holds it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckValueBody {
+    value: Value,
+}
+
+/// `POST .../fields/{field}/check`: whether a value typed into a field the
+/// caller may set is one the field takes, answered as a save would store it
+/// (a phone number with its kind and country), or the issue a save would
+/// raise. Nothing is saved.
+pub async fn check_value<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, field)): Path<(Uuid, String, String)>,
+    Extension(caller): Extension<Caller>,
+    body: Result<Json<CheckValueBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(input)) = body else {
+        return invalid_body();
+    };
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.check_value(&object, &field, &input.value).await {
+        Ok(checked) => Json(json!(checked)).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 // --- Sharing and ownership (ADR 0016) -------------------------------------
 
 fn share_json(share: &platform_objects::RecordShare, names: &BTreeMap<Uuid, String>) -> Value {
@@ -3389,5 +3421,34 @@ mod tests {
             value.get("data").is_none(),
             "custom values are flat, not nested"
         );
+    }
+
+    #[test]
+    fn value_checks_take_one_value_and_answer_phone_details() {
+        let body: CheckValueBody =
+            serde_json::from_value(json!({"value": "912 345 678"})).expect("body");
+        assert_eq!(body.value, json!("912 345 678"));
+        for bad in [json!({}), json!({"value": "1", "field": "x"}), json!("1")] {
+            assert!(
+                serde_json::from_value::<CheckValueBody>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        let checked = platform_objects::CheckedValue {
+            value: json!("+351 912 345 678"),
+            phone: Some(platform_objects::CheckedPhone {
+                kind: "mobile",
+                country: Some("PT".into()),
+            }),
+        };
+        assert_eq!(
+            json!(checked),
+            json!({"value": "+351 912 345 678", "phone": {"kind": "mobile", "country": "PT"}})
+        );
+        let plain = platform_objects::CheckedValue {
+            value: json!("name@example.com"),
+            phone: None,
+        };
+        assert_eq!(json!(plain), json!({"value": "name@example.com"}));
     }
 }

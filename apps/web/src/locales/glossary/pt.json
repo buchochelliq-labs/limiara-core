@@ -21,6 +21,8 @@
     {"source": "permission", "translation": "permissão", "note": "Name a permission by its label, after \"a permissão\", without quotes: \"a permissão Gerir dispositivos\", \"a permissão Gerir objetos\"."},
     {"source": "device", "translation": "dispositivo"},
     {"source": "phone", "translation": "telemóvel", "note": "Brazilian Portuguese uses celular."},
+    {"source": "phone number", "translation": "número de telefone", "note": "Any number, whatever its kind. A number's kind: mobile is telemóvel, landline is telefone fixo."},
+    {"source": "country code (of a phone number)", "translation": "indicativo do país"},
     {"source": "screen", "translation": "ecrã", "note": "Brazilian Portuguese uses tela."},
     {"source": "file", "translation": "ficheiro", "note": "Brazilian Portuguese uses arquivo."},
     {"source": "settings", "translation": "definições", "note": "Settings in the app and on the device. Brazilian Portuguese uses configurações."},

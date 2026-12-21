@@ -798,6 +798,11 @@ const ROUTES: &[(&str, &str, bool)] = &[
         true,
     ),
     (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/objects/:object/fields/:field/check",
+        true,
+    ),
+    (
         "GET",
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/history",
         true,
@@ -879,6 +884,80 @@ async fn only_the_allow_list_is_served_in_a_standalone_workspace() {
             "{method} {route}: {status} {body} (served: {served})"
         );
     }
+    world.finish().await;
+}
+
+/// A form checks what the owner types before saving it: a phone number
+/// comes back international with its kind and country, and a value the
+/// field does not take answers the issue a save would raise.
+#[tokio::test]
+async fn the_owner_checks_a_typed_value_before_saving_it() {
+    let world = World::new();
+    world
+        .ok(
+            "POST",
+            "/objects",
+            Some(json!({"name": "client", "label": "Client", "plural_label": "Clients"})),
+        )
+        .await;
+    world
+        .ok(
+            "POST",
+            "/objects/custom:client/fields",
+            Some(json!({"name": "phone", "label": "Phone", "field_type": "phone"})),
+        )
+        .await;
+    let check = world.path("/objects/custom:client/fields/custom:phone/check");
+    let checked = world
+        .ok(
+            "POST",
+            "/objects/custom:client/fields/custom:phone/check",
+            Some(json!({"value": "+351 912 345 678"})),
+        )
+        .await;
+    assert_eq!(
+        checked,
+        json!({"value": "+351 912 345 678", "phone": {"kind": "mobile", "country": "PT"}})
+    );
+    // A new workspace's time zone names no country, so a number needs
+    // its code.
+    for (typed, code) in [
+        ("912 345 678", "records.phone_country_code_needed"),
+        ("+351 123", "records.phone_invalid"),
+    ] {
+        let (status, refused) = world
+            .call("POST", &check, Some(json!({"value": typed})))
+            .await;
+        assert_eq!(status, 400, "{typed}: {refused}");
+        assert_eq!(refused["code"], "validation.failed");
+        assert_eq!(refused["errors"][0]["field"], "custom:phone");
+        assert_eq!(refused["errors"][0]["code"], code, "{typed}");
+    }
+    // The body holds the value and nothing else; an unknown field is
+    // refused as a save refuses it.
+    let (status, refused) = world
+        .call("POST", &check, Some(json!({"value": "1", "other": 2})))
+        .await;
+    assert_eq!(
+        (status, refused["errors"][0]["code"].clone()),
+        (400, json!("request.invalid"))
+    );
+    let (status, refused) = world
+        .call(
+            "POST",
+            &world.path("/objects/custom:client/fields/custom:nothing/check"),
+            Some(json!({"value": "1"})),
+        )
+        .await;
+    assert_eq!(
+        (status, refused["errors"][0]["code"].clone()),
+        (400, json!("records.field_unknown"))
+    );
+    // Nothing was saved.
+    let records = world
+        .ok("GET", "/objects/custom:client/records", None)
+        .await;
+    assert_eq!(records["data"], json!([]), "{records}");
     world.finish().await;
 }
 

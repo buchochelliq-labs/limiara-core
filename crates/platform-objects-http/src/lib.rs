@@ -341,6 +341,11 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
             "/api/v1/workspaces/:workspace_id/objects/:object/fields/:field/candidates",
             get(handlers::lookup_candidates::<H>),
         )
+        // A value typed into a form, checked as a save would check it.
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/fields/:field/check",
+            post(handlers::check_value::<H>),
+        )
         .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/history",
             get(handlers::record_history::<H>),

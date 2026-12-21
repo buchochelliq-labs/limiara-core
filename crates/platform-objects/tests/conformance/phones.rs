@@ -157,6 +157,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         other => panic!("expected a refusal, got {other:?}"),
     }
 
+    check_values(&store, tenant, &admin).await;
+
     // A time zone's older name gives its country too.
     let settings = admin.workspace_settings().await.expect("settings");
     admin
@@ -172,4 +174,121 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .await
         .expect("a Ukrainian number read in Ukraine");
     assert_eq!(record.values["custom:phone"], json!("+380 50 123 4567"));
+}
+
+fn issue_code(error: &ObjectError) -> &'static str {
+    match error {
+        ObjectError::Validation(issues) => issues[0].code,
+        ObjectError::Refused(code, _) => code,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+/// A form's check of one typed value: read as a save reads it, with a
+/// phone number's kind and country, and only for a field the member may
+/// set.
+async fn check_values(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &ObjectService) {
+    let checked = admin
+        .check_value("custom:client", "custom:phone", &json!("912345678"))
+        .await
+        .expect("a mobile");
+    assert_eq!(checked.value, json!("+351 912 345 678"));
+    let phone = checked.phone.expect("phone details");
+    assert_eq!(phone.kind, "mobile");
+    assert_eq!(phone.country.as_deref(), Some("PT"));
+    let checked = admin
+        .check_value("custom:client", "custom:office", &json!("213 456 789"))
+        .await
+        .expect("a landline");
+    assert_eq!(checked.value, json!("+351 21 345 6789"));
+    assert_eq!(checked.phone.map(|phone| phone.kind), Some("landline"));
+    // An empty value clears the field.
+    let checked = admin
+        .check_value("custom:client", "custom:phone", &json!("  "))
+        .await
+        .expect("empty");
+    assert_eq!(checked.value, serde_json::Value::Null);
+    assert_eq!(checked.phone, None);
+    for (field, typed, code) in [
+        ("custom:phone", json!("123"), "records.phone_invalid"),
+        ("custom:phone", json!(12), "records.value_type"),
+        ("custom:nothing", json!("1"), "records.field_unknown"),
+        ("name", json!("Ana"), "records.field_unknown"),
+    ] {
+        let error = admin
+            .check_value("custom:client", field, &typed)
+            .await
+            .expect_err("refused");
+        assert_eq!(issue_code(&error), code, "{field} {typed}");
+    }
+    let long = "9".repeat(platform_objects::value_check::CHECK_VALUE_MAX + 1);
+    let error = admin
+        .check_value("custom:client", "custom:phone", &json!(long))
+        .await
+        .expect_err("too long");
+    assert_eq!(issue_code(&error), "records.value_too_long");
+
+    // Field-level security and object permissions apply as on a save.
+    let mut desk = field("desk", FieldType::Phone);
+    desk.write_permission = Some("clients.desk.write".into());
+    let mut private = field("private", FieldType::Phone);
+    private.read_permission = Some("clients.private.read".into());
+    for definition in [desk, private] {
+        admin
+            .create_field("custom:client", definition, context())
+            .await
+            .expect("guarded field");
+    }
+    let (staff, viewers) = (Uuid::now_v7(), Uuid::now_v7());
+    for (role, flags) in [
+        (
+            staff,
+            AccessFlags {
+                read: true,
+                create: true,
+                ..AccessFlags::default()
+            },
+        ),
+        (
+            viewers,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+        ),
+    ] {
+        admin
+            .set_object_permission("custom:client", role, flags, context())
+            .await
+            .expect("access");
+    }
+    let member = service(store, caller(tenant, Uuid::now_v7(), &[], &[staff]));
+    member
+        .check_value("custom:client", "custom:phone", &json!("912345678"))
+        .await
+        .expect("a member who creates clients");
+    let error = member
+        .check_value("custom:client", "custom:desk", &json!("912345678"))
+        .await
+        .expect_err("not writable");
+    assert_eq!(issue_code(&error), FIELD_NOT_WRITABLE);
+    let error = member
+        .check_value("custom:client", "custom:private", &json!("912345678"))
+        .await
+        .expect_err("not readable");
+    assert_eq!(issue_code(&error), "records.field_unknown");
+    let viewer = service(store, caller(tenant, Uuid::now_v7(), &[], &[viewers]));
+    assert!(matches!(
+        viewer
+            .check_value("custom:client", "custom:phone", &json!("912345678"))
+            .await,
+        Err(ObjectError::PermissionDenied)
+    ));
+    let stranger = service(store, caller(tenant, Uuid::now_v7(), &[], &[]));
+    assert!(matches!(
+        stranger
+            .check_value("custom:client", "custom:phone", &json!("912345678"))
+            .await,
+        Err(ObjectError::NotFound)
+    ));
 }

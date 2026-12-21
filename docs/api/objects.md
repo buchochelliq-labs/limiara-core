@@ -671,6 +671,46 @@ The query language filters a related-to field by `=`, `!=`, `IN` and
 `NOT IN` on record ids, and `= null` or `!= null`; following it, as in
 `custom:regarding.name`, fails with `query.relationship_unsupported`.
 
+### Checking a typed value
+
+A form can check a value while the member types it, before anything is
+saved.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /objects/{api_name}/fields/{field}/check` | The value as a save would store it, or the issue a save would raise; nothing is saved |
+
+The body is `{"value": ...}`, the value as a create or update would send it
+for the field, and nothing else (another key is `400 request.invalid`). The
+value is read exactly as a save reads it, a phone number in the
+workspace's country, and answered as `200` with `value`, the normalised
+value (`null` for an empty one, which a save would clear). A valid phone
+number also has `phone`, with its `kind` (`mobile`, `landline` for a fixed
+line, or `other`: a number its country's plan cannot place as either, as in
+the United States, and toll-free, premium-rate, VoIP and other service
+numbers) and its `country`, the ISO 3166-1 alpha-2 code of its numbering
+plan (`null` for a code of no single country):
+
+```json
+{"value": "+351 912 345 678", "phone": {"kind": "mobile", "country": "PT"}}
+```
+
+A value the field does not take answers the usual
+`400 validation.failed` with the one issue under the field, such as
+`records.phone_invalid`, `records.phone_country_code_needed`,
+`records.email_invalid` or `records.url_invalid`. A text value longer than
+131,072 characters (the longest a long text field holds) is
+`records.value_too_long` before it is read.
+
+The check applies a save's permissions: the object must be one the caller
+reads (else `404`) and may create or edit records of (else
+`403 auth.permission_denied`); a field they cannot read, or that the object
+does not have, is `400` with `records.field_unknown`, and one they read but
+may not change is `403 records.field_not_writable`. The record name is not
+a field and is not checked here. Uniqueness, required fields and
+validation rules are checked only when the record is saved. A device
+answers the route from its replica, in a standalone workspace too.
+
 ### Related lists and lookup filters
 
 Related lists and lookup filters are described in ADR 0028.

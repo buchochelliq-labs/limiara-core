@@ -20,6 +20,9 @@ import {editableFields, splitTextListDraft, TEXT_LIST_MAX_CHARS, TEXT_LIST_MAX_V
 import {AddressDisplay, AddressInput} from './AddressField';
 import {GuidedCreateModal} from './GuidedCreate';
 import {useGuidedCreate} from './guidedContext';
+import {issueMessage} from './issues';
+import {PhoneInput} from './PhoneInput';
+import {useT} from '../i18n';
 import './objects.css';
 
 export {editableFields, toApiValue, toDraftValue, type DraftValue} from './formValues';
@@ -835,7 +838,8 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
   // Both buttons submit the form; the one pressed says what comes next.
   const next = useRef<AfterSave>('close');
   const initial = useMemo(() => initialDraft(object, base), [object, base]);
-  const issueFor = (field: string) => issues.find(issue => issue.field === field)?.detail;
+  const t = useT();
+  const issueFor = (field: string) => { const issue = issues.find(item => item.field === field); return issue ? issueMessage(issue, t) : undefined; };
   // A quick action (ADR 0032) asks only for its fields; a parent preset stays visible, read-only.
   // A composed name (ADR 0035 G17) or a numbered one (ADR 0045 E4) is the engine's to write.
   const showsName = (!only || only.includes('name')) && !engineNamed(object);
@@ -936,7 +940,7 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
     {phase.kind === 'restoring' && <Skeleton label="Restoring your draft" lines={2} />}
     <DraftMessages message={autosave.message} dropped={autosave.dropped} />
     {phase.kind === 'blocked' && <BlockedDraft onKeep={autosave.keepBlocked} onDiscard={() => void autosave.discard()} />}
-    {error && <Alert variant="danger" title={error}>{issues.length > 0 && <ul>{issues.map(issue => <li key={`${issue.field}-${issue.code}-${issue.detail}`}>{issue.field === 'record' ? issue.detail : <>{object.fields.find(field => field.apiName === issue.field)?.label ?? (issue.field === 'name' ? object.nameLabel : issue.field)}: {issue.detail}</>}</li>)}</ul>}</Alert>}
+    {error && <Alert variant="danger" title={error}>{issues.length > 0 && <ul>{issues.map(issue => <li key={`${issue.field}-${issue.code}-${issue.detail}`}>{issue.field === 'record' ? issueMessage(issue, t) : <>{object.fields.find(field => field.apiName === issue.field)?.label ?? (issue.field === 'name' ? object.nameLabel : issue.field)}: {issueMessage(issue, t)}</>}</li>)}</ul>}</Alert>}
     {showsName && <TextField label={object.nameLabel} required autoFocus={focusFirst} value={String(draft.name ?? '')} error={issueFor('name')} maxLength={255} onChange={event => set('name', event.target.value)} />}
     {visible.map(field => <FieldControl key={field.apiName} client={client} object={object} field={field} value={draft[field.apiName]} error={issueFor(field.apiName)} related={record?.related ?? {}} preset={record ? undefined : presets[field.apiName]} base={base} currentName={lookupNames[field.apiName] ?? base?.related[String(draft[field.apiName] ?? '')]} currentObject={chosenObjects[field.apiName] ?? base?.relatedObjects?.[String(draft[field.apiName] ?? '')]} onSet={next => set(field.apiName, next)} onReference={(next, name, chosen) => setReference(field.apiName, next, name, chosen)} />)}
     {cancelling
@@ -954,6 +958,7 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
 
 /** One field's input on a create or edit form, built from its metadata. */
 export function FieldControl({client, object, field, value, error, related = {}, preset, base, currentName, currentObject, address, onSet, onReference}: {client: ObjectsClient; object: ObjectDescription; field: ObjectField; value: Draft[string] | undefined; error?: string; related?: Record<string, string>; preset?: {value: string; label: string}; base?: ObjectRecord; currentName?: string; currentObject?: string; address?: {defaultCountry?: string; position?: boolean; countryChosen?: boolean; onCountryChosen?: () => void}; onSet: (value: Draft[string]) => void; onReference: (value: string, name?: string, object?: string) => void}) {
+  const t = useT();
   if (!canEditField(field)) return <TextField label={field.label} value={formatValue(field, toApiValue(field, value ?? ''), related)} readOnly description="You can see this field but not change it." error={error} />;
   if (field.type === 'boolean') return <label className="object-checkbox"><input type="checkbox" checked={value === true} onChange={event => onSet(event.target.checked)} />{field.label}{error && <span className="ui-field__error">{error}</span>}</label>;
   if (field.type === 'picklist') return <Select label={field.label} required={field.required} value={String(value ?? '')} error={error} onChange={event => onSet(event.target.value)}>
@@ -978,7 +983,8 @@ export function FieldControl({client, object, field, value, error, related = {},
     const tags = splitTextListDraft(value ?? []);
     return <TagInput label={field.label} required={field.required} values={tags.values} text={tags.text} error={error} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} description={`Press Enter after each value. Up to ${TEXT_LIST_MAX_VALUES}, of up to ${TEXT_LIST_MAX_CHARS} characters each.`} onChange={(next, text) => onSet(textListDraft(next, text))} />;
   }
-  return <TextField label={field.label} type={inputTypes[field.type] ?? 'text'} step={field.type === 'currency' ? '0.01' : field.type === 'number' || field.type === 'percent' ? 'any' : undefined} required={field.required} value={String(value ?? '')} error={error} description={field.unique ? 'Must be unique' : undefined} onChange={event => onSet(event.target.value)} />;
+  if (field.type === 'phone') return <PhoneInput client={client} objectApiName={object.apiName} field={field.apiName} label={field.label} required={field.required} value={String(value ?? '')} error={error} description={field.unique ? t('objects.field.must_be_unique') : undefined} onChange={next => onSet(next)} />;
+  return <TextField label={field.label} type={inputTypes[field.type] ?? 'text'} step={field.type === 'currency' ? '0.01' : field.type === 'number' || field.type === 'percent' ? 'any' : undefined} required={field.required} value={String(value ?? '')} error={error} description={field.unique ? t('objects.field.must_be_unique') : undefined} onChange={event => onSet(event.target.value)} />;
 }
 
 /** Why a path move was not saved, in words the member can act on. */

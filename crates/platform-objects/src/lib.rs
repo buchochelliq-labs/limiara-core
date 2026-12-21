@@ -61,6 +61,7 @@ pub mod source;
 pub mod store;
 pub mod sync;
 pub mod timeline;
+pub mod value_check;
 pub mod values;
 pub mod workspace_settings;
 
@@ -111,6 +112,7 @@ pub use sharing::{GranteeKind, RecordRights, RecordShare, ShareAccess, Visibilit
 pub use source::{Assistant, MutationSource, SourceDetail, SourceKind};
 pub use store::{ObjectStore, ObjectTx, RollupQuery};
 pub use timeline::{Timeline, TimelineDetail, TimelineItem};
+pub use value_check::{CheckedPhone, CheckedValue};
 pub use workspace_settings::{system_time_zone, Clock, UpdateWorkspaceSettings, WorkspaceSettings};
 
 use serde::Serialize;

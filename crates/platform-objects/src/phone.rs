@@ -53,6 +53,60 @@ fn parse(text: &str, region: Option<country::Id>) -> Option<PhoneNumber> {
     }
 }
 
+/// What kind of line a valid number is, as its country's numbering plan
+/// tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneKind {
+    Mobile,
+    /// A fixed line.
+    Landline,
+    /// Anything else: a number the plan cannot place as either (in some
+    /// countries, such as the United States, fixed and mobile numbers share
+    /// their ranges), toll-free, premium-rate, shared-cost, VoIP, pager and
+    /// other service numbers.
+    Other,
+}
+
+impl PhoneKind {
+    /// The kind's stable name: `mobile`, `landline` or `other`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mobile => "mobile",
+            Self::Landline => "landline",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// A valid number in international format, with its kind and the
+/// country (ISO 3166-1 alpha-2) its numbering plan belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneDetails {
+    pub international: String,
+    pub kind: PhoneKind,
+    /// `None` for the few codes of no single country, such as `+800`.
+    pub country: Option<String>,
+}
+
+/// [`international`] with the number's kind and country: read the same way
+/// and refused for the same reasons.
+pub fn details(text: &str, country: Option<&str>) -> Result<PhoneDetails, PhoneProblem> {
+    let international = international(text, country)?;
+    // The international form always carries its `+` code.
+    let number = parse(&international, None).ok_or(PhoneProblem::Invalid)?;
+    let kind = match number.number_type(&phonenumber::metadata::DATABASE) {
+        phonenumber::Type::Mobile => PhoneKind::Mobile,
+        phonenumber::Type::FixedLine => PhoneKind::Landline,
+        _ => PhoneKind::Other,
+    };
+    let country = number.country().id().map(|id| id.as_ref().to_owned());
+    Ok(PhoneDetails {
+        international,
+        kind,
+        country,
+    })
+}
+
 /// The country of an IANA time zone, for the zones `zone.tab` lists.
 pub fn country_of_zone(zone: &str) -> Option<&'static str> {
     ZONE_COUNTRIES
@@ -699,6 +753,32 @@ mod tests {
             international("00351912345678", None),
             Ok("+351 912 345 678".to_owned())
         );
+    }
+
+    #[test]
+    fn details_name_the_kind_and_country() {
+        let mobile = details("912 345 678", Some("PT")).expect("mobile");
+        assert_eq!(mobile.international, "+351 912 345 678");
+        assert_eq!(mobile.kind, PhoneKind::Mobile);
+        assert_eq!(mobile.country.as_deref(), Some("PT"));
+        let landline = details("213 456 789", Some("PT")).expect("landline");
+        assert_eq!(landline.kind, PhoneKind::Landline);
+        assert_eq!(landline.kind.as_str(), "landline");
+        let london = details("+44 20 7946 0958", Some("PT")).expect("london");
+        assert_eq!(london.kind, PhoneKind::Landline);
+        assert_eq!(london.country.as_deref(), Some("GB"));
+        // The United States' plan cannot tell fixed lines from mobiles.
+        let us = details("+1 201 555 0123", None).expect("us");
+        assert_eq!(us.kind, PhoneKind::Other);
+        assert_eq!(us.country.as_deref(), Some("US"));
+        // A toll-free number is neither.
+        let free = details("800 200 200", Some("PT")).expect("toll free");
+        assert_eq!(free.kind, PhoneKind::Other);
+        assert_eq!(
+            details("912345678", None),
+            Err(PhoneProblem::CountryCodeNeeded)
+        );
+        assert_eq!(details("123", Some("PT")), Err(PhoneProblem::Invalid));
     }
 
     #[test]

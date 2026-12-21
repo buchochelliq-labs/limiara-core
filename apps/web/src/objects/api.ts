@@ -308,6 +308,18 @@ export type RecordListQuery = {search?: string; status?: RecordListStatus; sort?
 
 export type ValidationIssue = {field: string; code: string; detail: string};
 
+/** What a phone number is, as its country's numbering plan tells it: `other` when the plan cannot place it as either, or for a service number. */
+export type PhoneKind = 'mobile' | 'landline' | 'other';
+
+/** A typed value as a save would store it; `phone` for a valid phone number. */
+export type CheckedValue = {value: unknown; phone: {kind: PhoneKind; country: string | null} | null};
+
+function checkedFromApi(body: {value?: unknown; phone?: unknown}): CheckedValue {
+  const phone = body.phone !== null && typeof body.phone === 'object' ? body.phone as {kind?: unknown; country?: unknown} : null;
+  const kind = phone && (phone.kind === 'mobile' || phone.kind === 'landline' || phone.kind === 'other') ? phone.kind : null;
+  return {value: body.value ?? null, phone: kind ? {kind, country: typeof phone?.country === 'string' ? phone.country : null} : null};
+}
+
 export type ObjectsErrorReason = 'missing' | 'denied' | 'invalid' | 'conflict' | 'unavailable';
 
 export class ObjectsApiError extends Error {
@@ -473,6 +485,11 @@ export type ObjectsClient = {
   /** The records a lookup may point at, within its filter; a related-to field names the `target` object to list. */
   /** `record` is the record being edited, which a filter's `$record.id` names (ADR 0045 E1); left out for a new record. */
   lookupCandidates(apiName: string, field: string, search: string, signal?: AbortSignal, target?: string, record?: string): Promise<{records: RecordLink[]; nextCursor: string | null}>;
+  /**
+   * Checks a value typed into a field the member may set, as a save would: the value it would store (a phone
+   * number in international format, with its kind and country), or an `invalid` error with the issue. Nothing is saved.
+   */
+  checkValue(apiName: string, field: string, value: unknown, signal?: AbortSignal): Promise<CheckedValue>;
   share(apiName: string, id: string, kind: 'user' | 'role', granteeId: string, access: 'read' | 'edit'): Promise<void>;
   unshare(apiName: string, id: string, kind: 'user' | 'role', granteeId: string): Promise<void>;
   changeOwner(apiName: string, id: string, ownerId: string, version: number): Promise<ObjectRecord>;
@@ -782,6 +799,9 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
       const query = params.toString() ? `?${params.toString()}` : '';
       const body = await request<{data: unknown[]; next_cursor: string | null}>(`${object(apiName)}/fields/${encodeURIComponent(field)}/candidates${query}`, {signal});
       return {records: linksFromApi(body.data ?? []), nextCursor: body.next_cursor ?? null};
+    },
+    async checkValue(apiName, field, value, signal) {
+      return checkedFromApi(await request<{value?: unknown; phone?: unknown}>(`${object(apiName)}/fields/${encodeURIComponent(field)}/check`, {method: 'POST', json: {value}, signal}));
     },
     async history(apiName, id, cursor, signal) {
       const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
@@ -1127,6 +1147,26 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
       const term = search.trim().toLowerCase();
       const matching = (records[target] ?? []).filter(row => !row.isDeleted && row.archivedAt === null && row.name.toLowerCase().includes(term)).sort((a, b) => a.name.localeCompare(b.name));
       return {records: matching.map(row => ({id: row.id, name: row.name})), nextCursor: null};
+    },
+    // A light imitation of the server's check, for the fixture's own fields: a phone number of nine digits is read as
+    // Portuguese (9… a mobile, 2… a landline), one with its `+` code is taken as typed; emails need an @ and a dot,
+    // web addresses http(s)://. Other values come back trimmed. It knows no numbering plan beyond that.
+    async checkValue(apiName, fieldName, value) {
+      const found = find(apiName).fields.find(item => item.apiName === fieldName);
+      if (!found) throw new ObjectsApiError('invalid', 'validation.failed', [{field: fieldName, code: 'records.field_unknown', detail: 'this object has no such field'}]);
+      const text = typeof value === 'string' ? value.trim() : value;
+      if (text === '' || text === null) return {value: null, phone: null};
+      const refuse = (code: string, detail: string) => new ObjectsApiError('invalid', 'validation.failed', [{field: fieldName, code, detail}]);
+      if (found.type === 'phone') {
+        const digits = String(text).replace(/\D/g, '');
+        if (String(text).startsWith('+') && digits.length >= 8 && digits.length <= 15) return {value: `+${digits}`, phone: {kind: 'other', country: null}};
+        if (digits.length !== 9) throw refuse('records.phone_invalid', 'enter a phone number that exists in its country, such as 912 345 678 or +44 20 7946 0958');
+        const kind: PhoneKind = digits.startsWith('9') ? 'mobile' : digits.startsWith('2') ? 'landline' : 'other';
+        return {value: `+351 ${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6)}`, phone: {kind, country: 'PT'}};
+      }
+      if (found.type === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(text))) throw refuse('records.email_invalid', 'enter an email address such as name@example.com');
+      if (found.type === 'url' && !/^https?:\/\/\S+$/i.test(String(text))) throw refuse('records.url_invalid', 'enter a web address starting with https:// or http://');
+      return {value: text, phone: null};
     },
     async history(apiName, id) {
       const found = record(apiName, id);

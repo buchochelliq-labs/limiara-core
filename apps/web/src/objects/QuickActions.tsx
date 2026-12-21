@@ -5,9 +5,10 @@ import {formatValue, holdsReference, quickActionsMax, referenceTargets, type Obj
 import {editableFields, inputTypes, toApiValue, toDraftValue, type DraftValue} from './ObjectPages';
 import {splitTextListDraft, TEXT_LIST_MAX_CHARS, TEXT_LIST_MAX_VALUES, textListDraft} from './formValues';
 import {Issues, issuesText} from './issues';
+import {PhoneInput} from './PhoneInput';
 import {suggestName} from './names';
 
-type Client = Pick<ObjectsClient, 'quickActions' | 'createQuickAction' | 'updateQuickAction' | 'deleteQuickAction' | 'listObjects' | 'describe'>;
+type Client = Pick<ObjectsClient, 'quickActions' | 'createQuickAction' | 'updateQuickAction' | 'deleteQuickAction' | 'listObjects' | 'describe' | 'checkValue'>;
 type ActionLoad = {status: 'loading'} | {status: 'ready'; actions: QuickAction[]} | {status: 'failed'};
 
 /** A child object that can take a create action: one of its lookup or master-detail fields points at this object. */
@@ -113,7 +114,7 @@ function presetValue(form: ObjectDescription, row: PresetRow): unknown {
   return field ? toApiValue(field, row.value) : row.value;
 }
 
-export function QuickActionForm({client, object, action, targets, onCancel, onSaved}: {client: Pick<ObjectsClient, 'createQuickAction' | 'updateQuickAction'>; object: ObjectDescription; action: QuickAction | null; targets: {status: 'loading' | 'ready'; targets: ActionTarget[]}; onCancel: () => void; onSaved: (message: string) => void}) {
+export function QuickActionForm({client, object, action, targets, onCancel, onSaved}: {client: Pick<ObjectsClient, 'createQuickAction' | 'updateQuickAction' | 'checkValue'>; object: ObjectDescription; action: QuickAction | null; targets: {status: 'loading' | 'ready'; targets: ActionTarget[]}; onCancel: () => void; onSaved: (message: string) => void}) {
   const [label, setLabel] = useState(action?.label ?? '');
   const [name, setName] = useState(action?.name ?? '');
   const [nameEdited, setNameEdited] = useState(false);
@@ -205,7 +206,7 @@ export function QuickActionForm({client, object, action, targets, onCancel, onSa
             {!used.has('name') && <option value="name">{nameLabel}</option>}
             {choices.filter(choice => !used.has(choice.apiName)).map(choice => <option key={choice.apiName} value={choice.apiName}>{choice.label}</option>)}
           </Select>
-          {row.field && <PresetInput label={`Value for preset ${number}`} field={row.field === 'name' ? null : field ?? null} value={row.value} error={rowError} onChange={value => setRows(current => current.map(item => item.id === row.id ? {...item, value} : item))} />}
+          {row.field && <PresetInput client={client} objectApiName={form.apiName} label={`Value for preset ${number}`} field={row.field === 'name' ? null : field ?? null} value={row.value} error={rowError} onChange={value => setRows(current => current.map(item => item.id === row.id ? {...item, value} : item))} />}
           <div className="object-page__actions"><Button type="button" size="small" variant="quiet" onClick={() => setRows(current => current.filter(item => item.id !== row.id))}>Remove preset {number}</Button></div>
         </div>;
       })}
@@ -221,7 +222,7 @@ export function QuickActionForm({client, object, action, targets, onCancel, onSa
 }
 
 /** One preset's value, entered as the field's own input would take it. */
-function PresetInput({label, field, value, error, onChange}: {label: string; field: ObjectField | null; value: DraftValue; error?: string; onChange: (value: DraftValue) => void}) {
+function PresetInput({client, objectApiName, label, field, value, error, onChange}: {client: Pick<ObjectsClient, 'checkValue'>; objectApiName: string; label: string; field: ObjectField | null; value: DraftValue; error?: string; onChange: (value: DraftValue) => void}) {
   if (field?.type === 'boolean') return <label className="object-checkbox"><input type="checkbox" checked={value === true} aria-invalid={error ? true : undefined} onChange={event => onChange(event.target.checked)} />{label}{error && <span className="ui-field__error">{error}</span>}</label>;
   if (field?.type === 'picklist') return <Select label={label} value={String(value)} error={error} onChange={event => onChange(event.target.value)}>
     <option value="">None</option>
@@ -239,6 +240,8 @@ function PresetInput({label, field, value, error, onChange}: {label: string; fie
     const tags = splitTextListDraft(value);
     return <TagInput label={label} description="Press Enter after each value." values={tags.values} text={tags.text} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} error={error} onChange={(next, text) => onChange(textListDraft(next, text))} />;
   }
+  // A preset phone number is checked as the record's own field is.
+  if (field?.type === 'phone') return <PhoneInput client={client} objectApiName={objectApiName} field={field.apiName} label={label} value={typeof value === 'string' ? value : ''} error={error} onChange={onChange} />;
   const targets = field && holdsReference(field.type) ? referenceTargets(field) : [];
   return <TextField label={label} type={field ? inputTypes[field.type] ?? 'text' : 'text'} step={field?.type === 'currency' ? '0.01' : field && ['number', 'percent'].includes(field.type) ? 'any' : undefined} description={field && holdsReference(field.type) ? `The ID of a ${targets.join(' or ') || 'related'} record.` : undefined} value={typeof value === 'string' ? value : ''} error={error} onChange={event => onChange(event.target.value)} />;
 }

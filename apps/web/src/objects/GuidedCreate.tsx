@@ -13,6 +13,7 @@ import {useFormDraft, type Restored} from '../drafts/useFormDraft';
 import {BlockedDraft, CreateDraftChooser, DraftMessages, DraftStatus} from '../drafts/components';
 import type {DraftDocument, DraftKey, StoredDraft} from '../drafts/types';
 import {guidedDraftStep, readGuidedDraft, restoreGuidedSteps} from './guidedDraft';
+import {issueMessage} from './issues';
 
 type Navigate = (route: string) => void;
 type Draft = Record<string, DraftValue>;
@@ -423,7 +424,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
         <p className="guided__progress">{t('guided.progress', {current: index + 1, total: steps.length, label: guided.label})}</p>
         <div className="guided__bar" aria-hidden="true">{steps.map((entry, position) => <span key={entry.name} className={position <= index ? 'guided__bar-step guided__bar-step--done' : 'guided__bar-step'} />)}</div>
         {problem?.step === step.name && <Alert variant="danger" title={problem.message}>
-          {problem.issues.length > 0 && <ul>{problem.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issue.detail}</li>)}</ul>}
+          {problem.issues.length > 0 && <ul>{problem.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
         </Alert>}
         {errors[''] && <p className="ui-field__error" role="alert">{errors['']}</p>}
         {(step.kind === 'pick_or_create' || step.kind === 'place') && <ChooseStep client={client} step={step} described={described} state={states[step.name] ?? {mode: 'none'}} errors={errors} placeFields={placeFields(step)} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} />}
