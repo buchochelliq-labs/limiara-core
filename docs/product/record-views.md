@@ -90,6 +90,14 @@ start minute to its end, and entries that overlap sit side by side. An
 entry that runs past midnight runs to the bottom of its first day and says
 when it ends.
 
+In the week and day views, an entry's bottom edge can be dragged to change
+when it ends, to the quarter hour, from a quarter hour after its start up to
+midnight. With the keyboard, focus the edge (its label is "Change when …
+ends"), press the up and down arrow keys to move the end a quarter hour at a
+time (past midnight too), then Enter to save or Escape to leave it. Only the
+end changes, through the ordinary record update; the edge is offered when
+the member may change both the start's and the end's fields.
+
 **Today**, **Previous** and **Next** move between periods. The entry
 title is the record's name, shown as text; choosing it opens the record.
 
@@ -167,7 +175,6 @@ sends them to the server on its next sync.
 - Drawing an entry on every day it covers: an entry that runs over several
   days is shown on its first day, and one that started before the shown
   days is not shown.
-- Resizing an entry to change its end.
 - Date fields that are not indexed, formula dates and roll-ups are not
   offered.
 - Recurring entries, several objects on one calendar, and resource

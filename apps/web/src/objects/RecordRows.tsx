@@ -6,7 +6,8 @@ import {isMaskedValue} from './address';
 import {formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {inputValue, parseDayKey, parseInstant, valueFromInput} from './calendarRange';
 import {pathFieldOf} from './RecordPath';
-import {movedEnd, rowActionsFor, runsOnFullSwipe, type RowAction, type RowSide} from './rowActions';
+import {movedEnd} from './calendarRange';
+import {rowActionsFor, runsOnFullSwipe, type RowAction, type RowSide} from './rowActions';
 import {ACTION_WIDTH, beginSwipe, endSwipe, moveSwipe, restingOffset, type SwipeLimits, type SwipeTracking} from './swipeGesture';
 
 type Navigate = (route: string) => void;
@@ -148,7 +149,7 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
     {rescheduling && <RescheduleDialog record={rescheduling.record} field={rescheduling.field} onClose={() => setRescheduling(null)} onSave={async value => {
       const {record, field, end} = rescheduling;
       // The end moves by as much as the start, in the same save, so the record keeps its length.
-      const ending = end && (field.type === 'date' || field.type === 'date_time') ? movedEnd(field.type, record.values[field.apiName], value, record.values[end.apiName]) : undefined;
+      const ending = end ? movedEnd(field, record.values[field.apiName], value, record.values[end.apiName]) : undefined;
       try {
         await client.updateRecord(object.apiName, record.id, record.version, {[field.apiName]: value, ...(end && ending ? {[end.apiName]: ending} : {})});
         setRescheduling(null);

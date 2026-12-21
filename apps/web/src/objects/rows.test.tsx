@@ -7,7 +7,8 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {ObjectDescription, ObjectRecord, ObjectsClient} from './api';
 import {ObjectHome} from './ObjectPages';
-import {completionOption, rowActionsFor, runsOnFullSwipe, movedEnd, scheduleEndOf, scheduleFieldOf, telHref} from './rowActions';
+import {movedEnd} from './calendarRange';
+import {completionOption, rowActionsFor, runsOnFullSwipe, scheduleEndOf, scheduleFieldOf, telHref} from './rowActions';
 import {createRowsFixtureClient, ROWS_ADDRESS, ROWS_ENDS, ROWS_OBJECT, ROWS_PHONE, ROWS_STARTS, ROWS_STATUS, rowsFixtureObject, rowsFixtureRecords} from './rowsFixture';
 import {ACTION_WIDTH, beginSwipe, endSwipe, moveSwipe, restingOffset, SWIPE_SLOP, type SwipeLimits} from './swipeGesture';
 
@@ -83,12 +84,15 @@ describe('row actions from metadata and rights', () => {
   });
 
   it('works out the end that keeps a schedule\'s length', () => {
-    expect(movedEnd('date_time', '2027-01-04T09:00:00.000Z', '2027-01-05T11:30:00.000Z', '2027-01-04T10:15:00.000Z')).toBe('2027-01-05T12:45:00.000Z');
-    expect(movedEnd('date', '2027-01-04', '2027-02-01', '2027-01-06')).toBe('2027-02-03');
+    expect(movedEnd({type: 'date_time'}, '2027-01-04T09:00:00.000Z', '2027-01-05T11:30:00.000Z', '2027-01-04T10:15:00.000Z')).toBe('2027-01-05T12:45:00.000Z');
+    expect(movedEnd({type: 'date'}, '2027-01-04', '2027-02-01', '2027-01-06')).toBe('2027-02-03');
     // Nothing to move without both old values, or with one that is not a time.
-    expect(movedEnd('date_time', null, '2027-01-05T11:30:00.000Z', '2027-01-04T10:15:00.000Z')).toBeUndefined();
-    expect(movedEnd('date_time', '2027-01-04T09:00:00.000Z', '2027-01-05T11:30:00.000Z', null)).toBeUndefined();
-    expect(movedEnd('date', 'soon', '2027-02-01', '2027-01-06')).toBeUndefined();
+    expect(movedEnd({type: 'date_time'}, null, '2027-01-05T11:30:00.000Z', '2027-01-04T10:15:00.000Z')).toBeUndefined();
+    expect(movedEnd({type: 'date_time'}, '2027-01-04T09:00:00.000Z', '2027-01-05T11:30:00.000Z', null)).toBeUndefined();
+    expect(movedEnd({type: 'date'}, 'soon', '2027-02-01', '2027-01-06')).toBeUndefined();
+    // Six fractional digits, as the server sends them, read the same in every engine; other types have no end to move.
+    expect(movedEnd({type: 'date_time'}, '2027-01-04T09:00:00.000000Z', '2027-01-05T09:00:00.000000Z', '2027-01-04T10:15:00.123456Z')).toBe('2027-01-05T10:15:00.123Z');
+    expect(movedEnd({type: 'text'}, 'a', 'b', 'c')).toBeUndefined();
   });
 
   it('hides writes the member cannot perform, and keeps the links', () => {

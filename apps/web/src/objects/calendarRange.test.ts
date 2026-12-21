@@ -2,7 +2,7 @@ import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {ObjectDescription, ObjectField} from './api';
 import {calendarFixtureObject, DUE_ON, ENDS_AT, STARTS_AT} from './calendarFixture';
 import {firstDayOfWeek, message, plural} from './calendarLocale';
-import {addDays, calendarEndOf, calendarFieldsOf, END_KEY, hoursCovered, movedEnd, timedLanes, timedPlace, parseInstant, sameValue, startOfDay, CalendarQueryError, dayKey, entriesByDay, entryFromRow, inputValue, likeContaining, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfWeek, valueFromInput, VALUE_KEY, viewRange} from './calendarRange';
+import {addDays, calendarEndOf, calendarFieldsOf, END_KEY, hoursCovered, movedEnd, nudgedEnd, resizedEnd, timedLanes, timedPlace, parseInstant, sameValue, startOfDay, CalendarQueryError, dayKey, entriesByDay, entryFromRow, inputValue, likeContaining, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfWeek, valueFromInput, VALUE_KEY, viewRange} from './calendarRange';
 
 // Paris changes the clock on 29 March and 25 October 2026.
 beforeAll(() => { vi.stubEnv('TZ', 'Europe/Paris'); });
@@ -242,14 +242,29 @@ describe('entries that end (ADR 0041 §4)', () => {
 
   it('keep their length when they move, by whole days for a date and exact time for a date-time', () => {
     const visit = entry(new Date(2026, 11, 9, 14), new Date(2026, 11, 9, 16, 30));
-    expect(movedEnd(start, visit, new Date(2026, 11, 15, 9).toISOString())).toBe(new Date(2026, 11, 15, 11, 30).toISOString());
+    expect(movedEnd(start, visit.value, new Date(2026, 11, 15, 9).toISOString(), visit.endValue)).toBe(new Date(2026, 11, 15, 11, 30).toISOString());
     // Across the October clock change an hour's visit stays an hour long.
     const hour = entry(new Date(2026, 9, 24, 9), new Date(2026, 9, 24, 10));
-    expect(Date.parse(movedEnd(start, hour, new Date(2026, 9, 26, 9).toISOString()) ?? '') - new Date(2026, 9, 26, 9).getTime()).toBe(3_600_000);
+    expect(Date.parse(movedEnd(start, hour.value, new Date(2026, 9, 26, 9).toISOString(), hour.endValue) ?? '') - new Date(2026, 9, 26, 9).getTime()).toBe(3_600_000);
     const due = entryFromRow(dueOn, {id: 'vis1', name: 'x', version: 1, [VALUE_KEY]: '2026-12-09', [END_KEY]: '2026-12-11'});
     expect(due?.end).toEqual(new Date(2026, 11, 11));
-    expect(movedEnd(dueOn, due as NonNullable<typeof due>, '2026-12-14')).toBe('2026-12-16');
-    expect(movedEnd(start, entry(new Date(2026, 11, 9, 9)), new Date(2026, 11, 10, 9).toISOString())).toBeUndefined();
+    expect(movedEnd(dueOn, due?.value, '2026-12-14', due?.endValue)).toBe('2026-12-16');
+    expect(movedEnd(start, entry(new Date(2026, 11, 9, 9)).value, new Date(2026, 11, 10, 9).toISOString(), undefined)).toBeUndefined();
+  });
+
+  it('take a new end from the hour rows, to the quarter hour, after the start and by midnight', () => {
+    const visit = entry(new Date(2026, 11, 9, 14), new Date(2026, 11, 9, 16, 30));
+    expect(resizedEnd(visit, 17.1)).toEqual(new Date(2026, 11, 9, 17));
+    expect(resizedEnd(visit, 17.4)).toEqual(new Date(2026, 11, 9, 17, 30));
+    expect(resizedEnd(visit, 13)).toEqual(new Date(2026, 11, 9, 14, 15));
+    expect(resizedEnd(visit, 26)).toEqual(new Date(2026, 11, 10));
+    // On the local clock: 03:30 on the day Paris skips 02:00 to 03:00 is 03:30.
+    expect(resizedEnd(entry(new Date(2026, 2, 29, 1), new Date(2026, 2, 29, 1, 30)), 3.5)).toEqual(new Date(2026, 2, 29, 3, 30));
+    // The keyboard moves it a quarter hour at a time, past midnight too.
+    expect(nudgedEnd(visit, 2)).toEqual(new Date(2026, 11, 9, 17));
+    expect(nudgedEnd(visit, -20)).toEqual(new Date(2026, 11, 9, 14, 15));
+    expect(nudgedEnd(entry(new Date(2026, 11, 9, 23), new Date(2026, 11, 9, 23, 45)), 1)).toEqual(new Date(2026, 11, 10));
+    expect(nudgedEnd(entry(new Date(2026, 11, 9, 9)), 1)).toBeUndefined();
   });
 
   it('cover the hours from their start to their end, never past midnight', () => {
