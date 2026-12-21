@@ -123,6 +123,56 @@ fn follow_push(app: &tauri::App<tauri::Wry>, controller: Arc<Controller>) {
         .spawn(follow);
 }
 
+/// The desktop window follows the member's appearance: its light or dark
+/// style, and the canvas behind the page.
+#[cfg(desktop)]
+struct WindowChrome<R: Runtime>(AppHandle<R>);
+
+#[cfg(desktop)]
+impl<R: Runtime> crate::appearance::Chrome for WindowChrome<R> {
+    fn apply(&self, appearance: &crate::appearance::NativeAppearance) -> Result<(), String> {
+        use crate::appearance::Mode;
+        let Some(window) = self.0.get_webview_window("main") else {
+            return Ok(());
+        };
+        let theme = match appearance.mode {
+            Mode::System => None,
+            Mode::Light => Some(tauri::Theme::Light),
+            Mode::Dark => Some(tauri::Theme::Dark),
+        };
+        window.set_theme(theme).map_err(|error| error.to_string())?;
+        let dark = match appearance.mode {
+            Mode::Dark => true,
+            Mode::Light => false,
+            Mode::System => matches!(window.theme(), Ok(tauri::Theme::Dark)),
+        };
+        let canvas = if dark {
+            appearance.dark.canvas
+        } else {
+            appearance.light.canvas
+        };
+        window
+            .set_background_color(Some(tauri::window::Color(
+                canvas.0, canvas.1, canvas.2, 255,
+            )))
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// The phone's chrome follows the member's appearance, through the system
+/// plugin: the window's light or dark style, its background and its tint.
+#[cfg(target_os = "ios")]
+struct PhoneChrome(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::appearance::Chrome for PhoneChrome {
+    fn apply(&self, appearance: &crate::appearance::NativeAppearance) -> Result<(), String> {
+        self.0
+            .appearance(appearance)
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// The phone's owner check, through the system plugin's `LAContext`.
 #[cfg(target_os = "ios")]
 struct PhoneOwnerCheck(device_system::System<tauri::Wry>);
@@ -828,7 +878,20 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
             #[cfg(target_os = "ios")]
             follow_push(app, controller.clone());
             let assets: Arc<dyn Assets> = Arc::new(Embedded(app.handle().clone()));
-            let opened = Shell::new(controller, assets, directory.join("demonstration"));
+            // The window behind the page, the light or dark style and the
+            // accent follow the member's theme (ADR 0047 §7). Android has no
+            // chrome yet: the page paints its own.
+            #[cfg(target_os = "ios")]
+            let chrome: Option<Arc<dyn crate::appearance::Chrome>> = system
+                .clone()
+                .map(|system| Arc::new(PhoneChrome(system)) as Arc<dyn crate::appearance::Chrome>);
+            #[cfg(desktop)]
+            let chrome: Option<Arc<dyn crate::appearance::Chrome>> =
+                Some(Arc::new(WindowChrome(app.handle().clone())));
+            #[cfg(target_os = "android")]
+            let chrome: Option<Arc<dyn crate::appearance::Chrome>> = None;
+            let opened = Shell::new(controller, assets, directory.join("demonstration"))
+                .with_appearance(Some(directory.clone()), chrome);
             #[cfg(target_os = "ios")]
             let opened = {
                 if let Some(reason) = local_unavailable {
@@ -884,6 +947,11 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
             #[cfg(desktop)]
             let window = window.inner_size(1200.0, 800.0);
             window.build()?;
+            // The app starts in the member's last theme, before the page
+            // sends it again.
+            if let Some(shell) = shell.get() {
+                shell.apply_remembered_appearance();
+            }
             Ok(())
         })
         .build(context);

@@ -417,6 +417,18 @@ class SystemPlugin: Plugin {
         }
     }
 
+    /// Applies the member's appearance to the app's windows.
+    @objc public func appearance(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(AppearanceArgs.self)
+        DispatchQueue.main.async {
+            if NativeChrome.apply(args) {
+                invoke.resolve()
+            } else {
+                invoke.reject("appearance_invalid")
+            }
+        }
+    }
+
     /// Writes the diagnostics the Settings app shows: a count, a time and
     /// a size.
     @objc public func report(_ invoke: Invoke) throws {

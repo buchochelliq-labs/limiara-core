@@ -664,6 +664,15 @@ mod ios {
                 .map_err(failed)
         }
 
+        /// Applies the member's appearance to the app's windows (ADR 0047
+        /// §7): the mode and four `#rrggbb` colours the shell checked.
+        pub fn appearance(&self, appearance: &impl Serialize) -> Result<(), SystemError> {
+            self.0
+                .run_mobile_plugin::<Done>("appearance", appearance)
+                .map(|_| ())
+                .map_err(failed)
+        }
+
         /// Writes the diagnostics the Settings app shows.
         pub fn report(&self, diagnostics: &Diagnostics) -> Result<(), SystemError> {
             self.0

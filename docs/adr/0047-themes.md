@@ -280,6 +280,20 @@ uses, with a shared table of test cases so the two cannot drift.
   same JSON the contributions carry, and the native code maps roles to
   `Color` and the type families to the fonts bundled with the app. Native
   code applies the same rules as §5.
+- **Native chrome** (slice 8). Until the app has screens of its own, the
+  native parts are the window behind the page, the light or dark style
+  and system sheets. The web shell sends the resolved mode and the
+  theme's `canvas` and `primary` by day and at night to
+  `PUT /api/device/appearance`. The shell refuses anything but a mode and
+  four `#rrggbb` colours with `device.appearance_invalid`, keeps the rest
+  in the app's directory so the next launch starts in it, and hands it to
+  the platform. On iOS the window takes the member's light or dark style
+  (the status bar, the keyboard and system sheets follow), the canvas
+  behind the page, so nothing flashes white before it paints, and the
+  primary as the accent of system sheets. The desktop window takes the
+  style and the canvas. The primary passes as a control colour against
+  the canvas (§5), so the accent needs no further check. Theme text never
+  reaches native code.
 
 ### 8. Choosing a theme
 
@@ -389,7 +403,9 @@ One pull request each, each based on main:
    each: the preference in the workspace, with its route and the web
    shell; the workspace default, with `workspace.settings.manage` and its
    audit; the preference in the replica, for devices.
-8. **Native.** The theme in SwiftUI's own screens and widgets.
+8. **Native.** The theme in the native chrome (the window, its light or
+   dark style and system sheets), and in SwiftUI's own screens and
+   widgets once the app has any.
 
 ## Alternatives considered
 

@@ -215,3 +215,23 @@ describe('Settings → Appearance (ADR 0047 §8)', () => {
     });
   });
 });
+
+describe('the native chrome (ADR 0047 §7)', () => {
+  const sent = () => (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.filter(([url]) => url === '/api/device/appearance');
+  beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => new Response(null, {status: 204}))); });
+  afterEach(() => { vi.unstubAllGlobals(); device.inShell = false; });
+
+  it('hands the theme to the device shell when it changes', async () => {
+    device.inShell = true;
+    await open([tuga]);
+    await click('input[value="platform.themes:tuga"]');
+    const bodies = sent().map(([, init]) => JSON.parse((init as RequestInit).body as string) as {mode: string; light: {primary: string}});
+    expect(bodies.at(-1)).toEqual(expect.objectContaining({mode: 'system', light: expect.objectContaining({primary: '#006b3c'})}));
+  });
+
+  it('sends nothing in a browser', async () => {
+    await open([tuga]);
+    await click('input[value="platform.themes:tuga"]');
+    expect(sent()).toHaveLength(0);
+  });
+});

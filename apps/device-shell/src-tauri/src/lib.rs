@@ -8,6 +8,9 @@
 //!   `platform_device::app::Controller`;
 //! - `/api/device/local` lists, creates, opens and deletes local workspaces
 //!   (`local`), each delete after the phone's own owner check;
+//! - `/api/device/appearance` takes the member's resolved appearance, keeps
+//!   it for the next launch and applies it to the native chrome
+//!   (`appearance`);
 //! - `/api/device/energy` answers the phone's battery reports, exports
 //!   them, and turns sharing their daily summaries with the signed-in
 //!   workspace on and off (`energy`);
@@ -31,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub mod app;
+pub mod appearance;
 pub mod backup;
 pub mod energy;
 pub mod extend;
@@ -94,6 +98,8 @@ pub struct Shell {
     /// An automatic backup after a change is on its way: later changes
     /// do not ask for another until it is done.
     backup_asked: Arc<std::sync::atomic::AtomicBool>,
+    /// Where the member's appearance is kept, and the platform's chrome.
+    appearance: appearance::AppearanceState,
 }
 
 /// What the platform told the shell.
@@ -194,7 +200,26 @@ impl Shell {
             energy: None,
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            appearance: appearance::AppearanceState::default(),
         }
+    }
+
+    /// Where `PUT /api/device/appearance` keeps the member's appearance for
+    /// the next launch, and the platform's chrome that applies it. Without
+    /// them it is answered and neither kept nor applied.
+    pub fn with_appearance(
+        mut self,
+        directory: Option<PathBuf>,
+        chrome: Option<Arc<dyn appearance::Chrome>>,
+    ) -> Self {
+        self.appearance = appearance::AppearanceState::new(directory, chrome);
+        self
+    }
+
+    /// Applies the appearance kept from the last launch, before the page
+    /// sends one, so the app starts in the member's theme.
+    pub fn apply_remembered_appearance(&self) {
+        self.appearance.apply_remembered();
     }
 
     /// After a change to the open local workspace, backs it up to its
@@ -323,6 +348,9 @@ impl Shell {
         let path = request.uri().path().to_owned();
         if path == SESSION_PATH {
             return secure(no_store(self.session(request).await));
+        }
+        if path == appearance::APPEARANCE_PATH {
+            return secure(no_store(self.appearance.respond(&request)));
         }
         if path == local::LOCAL_PATH || path.starts_with("/api/device/local/") {
             let unavailable = self
