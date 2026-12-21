@@ -277,3 +277,67 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .object-phone { display: grid; }
 /* The answer's live region stays in the page while empty, so a screen reader announces it when it fills. */
 .object-phone__check:not(:empty) { margin-top: var(--space-2); }
+
+/*
+ * Record rows on a phone, with swipe actions. Rows leave vertical panning to
+ * the browser (`touch-action: pan-y`); a sideways drag slides the row over
+ * its leading (right) or trailing (left) actions. Every action is also in
+ * the row's ••• menu.
+ */
+.record-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
+.record-row { position: relative; }
+.record-row:first-child .record-row__track { border-radius: var(--radius-md) var(--radius-md) 0 0; }
+.record-row:last-child .record-row__track { border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.record-row:only-child .record-row__track { border-radius: var(--radius-md); }
+.record-row__menu-anchor { position: relative; height: 0; }
+.record-row + .record-row { border-top: 1px solid var(--border-subtle); }
+.record-row__track { position: relative; overflow: hidden; }
+.record-row__content {
+  position: relative; z-index: 1; display: flex; align-items: center; gap: var(--space-3);
+  min-height: 4rem; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  background: var(--surface-raised); touch-action: pan-y; user-select: none; -webkit-user-select: none;
+  transition: transform var(--motion-standard) var(--ease-standard);
+}
+.record-row__content[data-dragging] { transition: none; }
+.record-row__text { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.record-row__name { font-weight: 650; color: var(--text-primary); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-touch-callout: none; }
+.record-row__name::after { content: ""; position: absolute; inset: 0; }
+.record-row__name:focus-visible { outline: none; }
+.record-row__name:focus-visible::after { box-shadow: inset var(--focus-shadow); border-radius: var(--radius-sm); }
+.record-row__summary { color: var(--text-muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.record-row__badge { flex: none; }
+.record-row__more { position: relative; z-index: 2; flex: none; }
+.record-row__more-button { min-width: var(--target-min); min-height: var(--target-min); }
+.record-row__menu {
+  position: absolute; right: var(--space-2); top: calc(-1 * var(--space-2)); z-index: 20; display: grid; min-width: 14rem; padding: var(--space-1);
+  border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-canvas); box-shadow: var(--shadow-overlay);
+}
+.record-row__menu-item {
+  display: flex; align-items: center; gap: var(--space-3); min-height: var(--target-min); padding: 0 var(--space-3);
+  border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-primary); font: inherit; text-align: left; text-decoration: none; cursor: pointer;
+}
+.record-row__menu-item svg { flex: none; font-size: 1.25rem; color: var(--text-action); }
+.record-row__menu-item:hover, .record-row__menu-item:focus-visible { background: var(--action-secondary-hover); outline: none; box-shadow: inset 0 0 0 var(--focus-width) var(--focus-ring); }
+.record-row__menu-item--danger, .record-row__menu-item--danger svg { color: var(--text-danger); }
+.record-row__menu-item:disabled { color: var(--text-disabled); cursor: not-allowed; }
+.record-row__actions { position: absolute; top: 0; bottom: 0; display: flex; }
+.record-row__actions--leading { left: 0; }
+.record-row__actions--trailing { right: 0; }
+.record-row__action {
+  flex: 1 0 88px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1);
+  min-width: 88px; min-height: var(--target-min); padding: 0 var(--space-1); text-align: center; line-height: 1.15; overflow-wrap: anywhere; border: 0; font: inherit; font-size: var(--text-sm); font-weight: 650;
+  text-decoration: none; cursor: pointer; color: var(--text-on-object);
+}
+.record-row__actions--leading .record-row__action:not(:first-child) { flex-grow: 0; }
+.record-row__action svg { font-size: 1.5rem; }
+.record-row__action--call { background: var(--action-primary); color: var(--text-on-accent); }
+.record-row__action--navigate { background: var(--object-calendar); }
+.record-row__action--done { background: var(--object-people); }
+.record-row__action--reschedule { background: var(--object-tasks); }
+.record-row__action--delete { background: var(--action-danger); color: var(--text-on-danger); }
+.record-row__action:disabled { opacity: .6; cursor: progress; }
+.record-row__confirm { margin: var(--space-2) var(--space-3) var(--space-3); }
+
+@media (prefers-reduced-motion: reduce) {
+  .record-row__content { transition: none; }
+}
