@@ -161,6 +161,23 @@ describe('entries that end (ADR 0041 §4)', () => {
       expect(update).toHaveBeenCalledWith(VISIT, expect.any(String), 1, {[ENDS_AT]: new Date(2026, 11, 9, 17, 30).toISOString()});
     });
 
+    it('follows the hour under the pointer when the grid scrolls during the drag', async () => {
+      const client = createCalendarFixtureClient({today, ends: true});
+      const update = vi.spyOn(client, 'updateRecord');
+      await calendar(client);
+      await click(button('Week'));
+      const at = (top: number) => ({top, height: 48, bottom: top + 48, left: 0, right: 100, width: 100, x: 0, y: top, toJSON: () => ({})});
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(at(0));
+      await pointer(handle(), 'pointerdown', 120);
+      // The wheel scrolls the grid up by two rows; the pointer stays where it was.
+      rect.mockReturnValue(at(-96));
+      await pointer(handle(), 'pointermove', 120);
+      expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 18:30');
+      await pointer(handle(), 'pointerup', 125);
+      rect.mockRestore();
+      expect(update).toHaveBeenCalledWith(VISIT, expect.any(String), 1, {[ENDS_AT]: new Date(2026, 11, 9, 18, 30).toISOString()});
+    });
+
     it('says why when the end cannot change, and puts it back', async () => {
       const client = createCalendarFixtureClient({today, ends: true, rejectUpdates: 'Visits end by six.'});
       await calendar(client);

@@ -117,7 +117,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const [dropTarget, setDropTarget] = useState('');
   // An end being dragged or nudged: drawn at once, saved on release or Enter.
   const [resizing, setResizing] = useState<{id: string; end: Date} | null>(null);
-  const resizeDrag = useRef<{entry: CalendarEntry; startY: number; top: number; firstRow: number; rowHeight: number} | null>(null);
+  const resizeDrag = useRef<{entry: CalendarEntry; startY: number; cell: HTMLElement; firstRow: number} | null>(null);
   const [focus, setFocus] = useState<Focus>({day: dayKey(today)});
   const focusPending = useRef(false);
   // Counts loads, so a move that settles after another load began leaves that load's entries alone.
@@ -270,10 +270,16 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     }
   };
 
-  /** Where the pointer is on the start day's hour rows, in local-clock hours. */
+  /**
+   * Where the pointer is on the start day's hour rows, in local-clock hours.
+   * The start cell is measured again each time, so scrolling the grid or the
+   * page while dragging still reads the hour under the pointer.
+   */
   const pointerHours = (event: PointerEvent<HTMLElement>) => {
     const drag = resizeDrag.current;
-    return drag && drag.rowHeight > 0 ? drag.firstRow + (event.clientY - drag.top) / drag.rowHeight : undefined;
+    if (!drag) return undefined;
+    const rect = drag.cell.getBoundingClientRect();
+    return rect.height > 0 ? drag.firstRow + (event.clientY - rect.top) / rect.height : undefined;
   };
 
   const resizeHandle = (entry: CalendarEntry, active: boolean) => <button type="button" className="record-calendar__resize" tabIndex={active ? 0 : -1} disabled={moving !== null}
@@ -283,8 +289,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
       if (event.button !== 0 || !cell || !entry.end) return;
       event.preventDefault();
       event.stopPropagation();
-      const rect = cell.getBoundingClientRect();
-      resizeDrag.current = {entry, startY: event.clientY, top: rect.top, firstRow: Number(cell.dataset.hour), rowHeight: rect.height};
+      resizeDrag.current = {entry, startY: event.clientY, cell, firstRow: Number(cell.dataset.hour)};
       event.currentTarget.setPointerCapture?.(event.pointerId);
       setResizing({id: entry.id, end: entry.end});
     }}
