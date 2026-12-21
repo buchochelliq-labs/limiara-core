@@ -339,8 +339,8 @@ workspace overrides of the limits come later.
 Note (2026-12-21, later): **on by default, chosen in Settings.** This
 replaces "Off until an administrator turns it on" above and the
 first-time question. Address lookup is on by default for every
-workspace, from each platform's own maps (Apple Maps on iPhone, the
-platform's own on Android when it comes). Settings → Address lookup
+workspace, from each platform's own maps: Apple Maps on iPhone, and Google Maps
+on Android when the Android app comes. Settings → Address lookup
 says, per platform, where suggestions come from: the platform's maps,
 marked as the default, or **Off**. Other providers join that list as
 they are added. Holders of `maps.settings.manage` change it, audited as
