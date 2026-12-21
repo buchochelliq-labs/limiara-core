@@ -2,7 +2,7 @@ import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {ObjectDescription, ObjectField} from './api';
 import {calendarFixtureObject, DUE_ON, ENDS_AT, STARTS_AT} from './calendarFixture';
 import {firstDayOfWeek, message, plural} from './calendarLocale';
-import {addDays, calendarEndOf, calendarFieldsOf, END_KEY, hoursCovered, movedEnd, nudgedEnd, resizedEnd, timedLanes, timedPlace, parseInstant, sameValue, startOfDay, CalendarQueryError, dayKey, entriesByDay, entryFromRow, inputValue, likeContaining, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfWeek, valueFromInput, VALUE_KEY, viewRange} from './calendarRange';
+import {addDays, calendarEndOf, calendarFieldsOf, continues, END_KEY, endsOn, firstHour, hoursCovered, movedEnd, nudgedEnd, resizedEnd, timedLanes, timedPlace, parseInstant, sameValue, startOfDay, CalendarQueryError, dayKey, entriesByDay, entryFromRow, inputValue, likeContaining, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfWeek, valueFromInput, VALUE_KEY, viewRange} from './calendarRange';
 
 // Paris changes the clock on 29 March and 25 October 2026.
 beforeAll(() => { vi.stubEnv('TZ', 'Europe/Paris'); });
@@ -228,8 +228,13 @@ describe('entries that end (ADR 0041 §4)', () => {
     expect(calendarEndOf({...ending, fields: ending.fields.map(item => item === end ? {...item, type: 'date' as const} : item)}, start)).toBeUndefined();
   });
 
-  it('are asked for in the range query, before the start', () => {
-    expect(rangeQuery(ending, start, range, {end})).toBe(`SELECT name, version, ${ENDS_AT} AS ${END_KEY}, ${STARTS_AT} AS ${VALUE_KEY} FROM custom:visit WHERE ${STARTS_AT} >= ${range.start.toISOString()} AND ${STARTS_AT} < ${range.end.toISOString()} ORDER BY ${STARTS_AT} ASC`);
+  it('are asked for in the range query, before the start, with those still going when the range starts', () => {
+    expect(rangeQuery(ending, start, range, {end})).toBe(`SELECT name, version, ${ENDS_AT} AS ${END_KEY}, ${STARTS_AT} AS ${VALUE_KEY} FROM custom:visit WHERE (${STARTS_AT} >= ${range.start.toISOString()} OR ${ENDS_AT} > ${range.start.toISOString()}) AND ${STARTS_AT} < ${range.end.toISOString()} ORDER BY ${STARTS_AT} ASC`);
+    // A date ends on its last day, so one ending on the range's first day is still going.
+    const dueEnd = {...end, type: 'date' as const};
+    expect(rangeQuery(ending, dueOn, range, {end: dueEnd})).toContain(`(${DUE_ON} >= 2026-12-07 OR ${ENDS_AT} >= 2026-12-07) AND ${DUE_ON} < 2026-12-14`);
+    // The query filters only on indexed fields, so an end without an index asks for starts in the range alone.
+    expect(rangeQuery(ending, start, range, {end: {...end, indexed: false}})).toContain(`WHERE ${STARTS_AT} >= ${range.start.toISOString()} AND`);
     expect(() => rangeQuery(ending, start, range, {end: {...end, apiName: 'ends; DROP'}})).toThrow(CalendarQueryError);
   });
 
@@ -265,6 +270,62 @@ describe('entries that end (ADR 0041 §4)', () => {
     expect(nudgedEnd(visit, -20)).toEqual(new Date(2026, 11, 9, 14, 15));
     expect(nudgedEnd(entry(new Date(2026, 11, 9, 23), new Date(2026, 11, 9, 23, 45)), 1)).toEqual(new Date(2026, 11, 10));
     expect(nudgedEnd(entry(new Date(2026, 11, 9, 9)), 1)).toBeUndefined();
+    // On the last day of an entry over several days, measured from that day and kept on it.
+    const overnight = entry(new Date(2026, 11, 9, 18), new Date(2026, 11, 10, 1));
+    const lastDay = new Date(2026, 11, 10);
+    expect(resizedEnd(overnight, 3.25, lastDay)).toEqual(new Date(2026, 11, 10, 3, 15));
+    expect(resizedEnd(overnight, -2, lastDay)).toEqual(new Date(2026, 11, 10, 0, 15));
+    expect(resizedEnd(overnight, 30, lastDay)).toEqual(new Date(2026, 11, 11));
+    expect(nudgedEnd(overnight, -8, lastDay)).toEqual(new Date(2026, 11, 10, 0, 15));
+    expect(nudgedEnd(overnight, 4, lastDay)).toEqual(new Date(2026, 11, 10, 2));
+    expect(endsOn(overnight, new Date(2026, 11, 9))).toBe(false);
+    expect(endsOn(overnight, lastDay)).toBe(true);
+    expect(endsOn(entry(new Date(2026, 11, 9, 22), new Date(2026, 11, 10)), new Date(2026, 11, 9))).toBe(true);
+  });
+
+  it('are on every shown day they cover, and only those', () => {
+    const days = Array.from({length: 7}, (_, index) => new Date(2026, 11, 7 + index));
+    const overnight = entry(new Date(2026, 11, 9, 18), new Date(2026, 11, 10, 1), 'overnight');
+    const toMidnight = entry(new Date(2026, 11, 9, 22), new Date(2026, 11, 10), 'toMidnight');
+    const earlier = entry(new Date(2026, 11, 1, 9), new Date(2026, 11, 8, 12), 'earlier');
+    const later = entry(new Date(2026, 11, 13, 9), new Date(2026, 11, 20, 9), 'later');
+    const instant = entry(new Date(2026, 11, 11, 9), new Date(2026, 11, 11, 9), 'instant');
+    const open = entry(new Date(2026, 11, 12, 9), undefined, 'open');
+    const byDay = entriesByDay([overnight, toMidnight, earlier, later, instant, open], days);
+    const ids = (key: string) => (byDay.get(key as ReturnType<typeof dayKey>) ?? []).map(item => item.id);
+    expect(ids('2026-12-07')).toEqual(['earlier']);
+    expect(ids('2026-12-08')).toEqual(['earlier']);
+    expect(ids('2026-12-09')).toEqual(['overnight', 'toMidnight']);
+    // Ending at midnight is not on the day that midnight starts.
+    expect(ids('2026-12-10')).toEqual(['overnight']);
+    expect(ids('2026-12-11')).toEqual(['instant']);
+    expect(ids('2026-12-12')).toEqual(['open']);
+    expect(ids('2026-12-13')).toEqual(['later']);
+    expect([...byDay.keys()]).not.toContain('2026-12-01');
+    // Without the days, each is on its start day alone.
+    expect(entriesByDay([overnight]).get('2026-12-10' as ReturnType<typeof dayKey>)).toBeUndefined();
+    // A date entry is on its last day too.
+    const due = entryFromRow(dueOn, {id: 'due', name: 'due', version: 1, [VALUE_KEY]: '2026-12-06', [END_KEY]: '2026-12-08'});
+    const dueDays = entriesByDay(due ? [due] : [], days);
+    expect([...dueDays.keys()]).toEqual(['2026-12-07', '2026-12-08']);
+  });
+
+  it('run from midnight on the days they carry on into', () => {
+    const overnight = entry(new Date(2026, 11, 9, 18), new Date(2026, 11, 10, 1, 30));
+    const next = new Date(2026, 11, 10);
+    expect(continues(overnight, next)).toBe(true);
+    expect(continues(overnight, new Date(2026, 11, 9))).toBe(false);
+    expect(firstHour(overnight, next)).toBe(0);
+    expect(firstHour(overnight)).toBe(18);
+    expect(timedPlace(overnight, next)).toEqual({offset: 0, length: 1.5});
+    expect(hoursCovered(overnight, next)).toBe(2);
+    const long = entry(new Date(2026, 11, 8, 9), new Date(2026, 11, 11, 9));
+    expect(timedPlace(long, next)).toEqual({offset: 0, length: 24});
+    // On the day it carries on into, it shares lanes with what it overlaps there.
+    const lanes = timedLanes([overnight, entry(new Date(2026, 11, 10, 1), new Date(2026, 11, 10, 2), 'early'), entry(new Date(2026, 11, 10, 9), new Date(2026, 11, 10, 10), 'late')], next);
+    expect(lanes.get('vis1')).toEqual({lane: 0, lanes: 2});
+    expect(lanes.get('early')).toEqual({lane: 1, lanes: 2});
+    expect(lanes.get('late')).toEqual({lane: 0, lanes: 1});
   });
 
   it('cover the hours from their start to their end, never past midnight', () => {
