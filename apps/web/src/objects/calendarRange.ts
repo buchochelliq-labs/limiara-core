@@ -308,6 +308,25 @@ export function timedLanes(entries: readonly CalendarEntry[]): Map<string, {lane
   return placed;
 }
 
+const QUARTER_MS = 15 * 60_000;
+
+/**
+ * The end a drag of an entry's bottom edge gives it: `hours` on its start
+ * day's local clock (the grid's rows), to the nearest quarter hour, no
+ * sooner than a quarter hour after the start and no later than midnight.
+ */
+export function resizedEnd(entry: Pick<CalendarEntry, 'at'>, hours: number): Date {
+  const day = startOfDay(entry.at);
+  const end = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, Math.round(hours * 4) * 15);
+  return new Date(Math.min(addDays(day, 1).getTime(), Math.max(entry.at.getTime() + QUARTER_MS, end.getTime())));
+}
+
+/** The end moved by whole quarter hours from the keyboard, no sooner than a quarter hour after the start; none without an end. */
+export function nudgedEnd(entry: Pick<CalendarEntry, 'at' | 'end'>, quarters: number): Date | undefined {
+  if (!entry.end) return undefined;
+  return new Date(Math.max(entry.at.getTime() + QUARTER_MS, entry.end.getTime() + quarters * QUARTER_MS));
+}
+
 /** The value a new record starts with from a slot: the day, or its local hour (09:00 when the slot has none). */
 export function slotValue(field: ObjectField, day: Date, hour?: number): string {
   if (field.type === 'date') return dayKey(day);

@@ -106,6 +106,84 @@ describe('entries that end (ADR 0041 §4)', () => {
     expect(onNew).toHaveBeenCalledWith({[STARTS_AT]: {value: from, label: from}, [ENDS_AT]: {value: to, label: to}});
   });
 
+  describe('resizing an entry', () => {
+    const handle = () => button('Change when Heat pump install, Delacroix ends') as HTMLButtonElement;
+    const key = async (target: HTMLElement, name: string) => { await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', {key: name, bubbles: true, cancelable: true})); }); await settle(); };
+    const pointer = async (target: HTMLElement, type: string, clientY: number) => {
+      await act(async () => {
+        const event = new MouseEvent(type, {bubbles: true, cancelable: true, button: 0, clientY});
+        Object.defineProperty(event, 'pointerId', {value: 1});
+        target.dispatchEvent(event);
+      });
+      await settle();
+    };
+
+    it('changes only the end from the keyboard, a quarter hour at a time', async () => {
+      const client = createCalendarFixtureClient({today, ends: true});
+      const update = vi.spyOn(client, 'updateRecord');
+      await calendar(client);
+      await click(button('Week'));
+      expect(handle().title).toBe('Drag, or press the up and down arrow keys and then Enter, to change when it ends.');
+      await key(handle(), 'ArrowDown');
+      await key(handle(), 'ArrowDown');
+      // Drawn at once, saved only on Enter.
+      expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 17:00');
+      expect(update).not.toHaveBeenCalled();
+      await key(handle(), 'Enter');
+      expect(update).toHaveBeenCalledWith(VISIT, expect.any(String), 1, {[ENDS_AT]: new Date(2026, 11, 9, 17).toISOString()});
+      expect(container.querySelector('[aria-live="polite"].sr-only')?.textContent).toBe('Heat pump install, Delacroix now runs Wednesday 9 December at 14:00 to 17:00.');
+    });
+
+    it('leaves the end as it was on Escape', async () => {
+      const client = createCalendarFixtureClient({today, ends: true});
+      const update = vi.spyOn(client, 'updateRecord');
+      await calendar(client);
+      await click(button('Week'));
+      await key(handle(), 'ArrowUp');
+      expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 16:15');
+      await key(handle(), 'Escape');
+      expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 16:30');
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('follows a drag of the bottom edge down the hour rows', async () => {
+      const client = createCalendarFixtureClient({today, ends: true});
+      const update = vi.spyOn(client, 'updateRecord');
+      await calendar(client);
+      await click(button('Week'));
+      // The start cell is the 14:00 row, 48 pixels tall, at the top of the page.
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({top: 0, height: 48, bottom: 48, left: 0, right: 100, width: 100, x: 0, y: 0, toJSON: () => ({})});
+      await pointer(handle(), 'pointerdown', 120);
+      await pointer(handle(), 'pointermove', 170);
+      expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 17:30');
+      await pointer(handle(), 'pointerup', 170);
+      rect.mockRestore();
+      expect(update).toHaveBeenCalledWith(VISIT, expect.any(String), 1, {[ENDS_AT]: new Date(2026, 11, 9, 17, 30).toISOString()});
+    });
+
+    it('says why when the end cannot change, and puts it back', async () => {
+      const client = createCalendarFixtureClient({today, ends: true, rejectUpdates: 'Visits end by six.'});
+      await calendar(client);
+      await click(button('Week'));
+      await key(handle(), 'ArrowDown');
+      await key(handle(), 'Enter');
+      expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 16:30');
+      expect(container.querySelector('.ui-alert')?.textContent).toContain('Visits end by six.');
+    });
+
+    it('is not offered without an end the member may change, nor in the month', async () => {
+      await calendar(createCalendarFixtureClient({today, ends: true}));
+      expect(container.querySelector('.record-calendar__resize')).toBeNull();
+      await click(button('Week'));
+      expect(container.querySelector('.record-calendar__resize')).not.toBeNull();
+      act(() => root.unmount());
+      root = createRoot(container);
+      await calendar(createCalendarFixtureClient({today, ends: 'readOnly'}));
+      await click(button('Week'));
+      expect(container.querySelector('.record-calendar__resize')).toBeNull();
+    });
+  });
+
   it('keeps entries in place when the member may read the end but not change it', async () => {
     await calendar(createCalendarFixtureClient({today, ends: 'readOnly'}));
     expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 16:30');
