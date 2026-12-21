@@ -396,6 +396,7 @@
   "shell.tabs.move_up": "Move {area} up",
   "shell.tabs.moved": "{area} is now {position} of {count}.",
   "shell.tabs.not_saved": "The tab bar could not be kept on this device.",
+  "shell.tabs.order_description": "Order the areas in the tab bar",
   "shell.tabs.saved": "Tab bar saved on this device.",
   "shell.tabs.swap_in": "Swap in",
   "shell.tabs.swap_in_label": "Put {area} in the tab bar in place of {replaced}",

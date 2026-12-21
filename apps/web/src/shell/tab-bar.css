@@ -89,3 +89,7 @@
   .edit-tabs { animation: none; }
   .edit-tabs__row[data-dragging] { scale: none; }
 }
+
+/* Edit tabs in Settings: a button drawn as the other settings links. */
+.settings-links .settings-links__button { display: grid; gap: var(--space-1); width: 100%; padding: var(--space-5); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.settings-links .settings-links__button:hover { border-color: var(--border-selected); }

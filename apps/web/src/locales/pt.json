@@ -396,6 +396,7 @@
   "shell.tabs.move_up": "Mover {area} para cima",
   "shell.tabs.moved": "{area} está agora na posição {position} de {count}.",
   "shell.tabs.not_saved": "Não foi possível guardar a barra de separadores neste dispositivo.",
+  "shell.tabs.order_description": "Ordene as áreas da barra de separadores",
   "shell.tabs.saved": "Barra de separadores guardada neste dispositivo.",
   "shell.tabs.swap_in": "Trocar",
   "shell.tabs.swap_in_label": "Pôr {area} na barra de separadores em vez de {replaced}",

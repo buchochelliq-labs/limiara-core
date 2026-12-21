@@ -3,7 +3,7 @@ import {ArrowDown, ArrowsClockwise, ArrowUp, DotsSixVertical, DotsThree, Info} f
 import {IconButton} from '../components/ui';
 import {useT} from '../i18n';
 import {objectTone} from './ObjectIcon';
-import {TabGlyph} from './TabBar';
+import {TabGlyph, type TabBarState} from './TabBar';
 import {maxTabs, moveTab, swapInTab, type TabArea, type TabLayout} from './tabBar';
 
 function Tile({area}: {area: TabArea}) {
@@ -26,6 +26,7 @@ function dropIndex(centres: readonly number[], index: number, dy: number): numbe
 /**
  * Edit tabs: a sheet that orders the bar's areas, by dragging a handle or
  * with Move up and Move down, and swaps an area from More into the bar.
+ * When every area fits there is no More: the sheet only orders the bar.
  * Nothing changes until Done; Cancel and Escape leave the bar as it was.
  */
 export function EditTabs({layout, onCancel, onDone}: {layout: TabLayout; onCancel: () => void; onDone: (ids: string[]) => void}) {
@@ -40,6 +41,8 @@ export function EditTabs({layout, onCancel, onDone}: {layout: TabLayout; onCance
   const [status, setStatus] = useState('');
   const inBar = order.map(id => byId.get(id)).filter((area): area is TabArea => area !== undefined);
   const inMore = all.filter(area => !order.includes(area.id));
+  // Without More every area fits, and the bar holds More's slot too.
+  const capacity = layout.more ? maxTabs : maxTabs + 1;
 
   const cancel = useRef(onCancel);
   cancel.current = onCancel;
@@ -104,7 +107,7 @@ export function EditTabs({layout, onCancel, onDone}: {layout: TabLayout; onCance
       </header>
       <div className="edit-tabs__body">
         <div className="sr-only" role="status" aria-live="polite">{status}</div>
-        <h3 className="more-tab__heading">{t('shell.tabs.in_bar', {count: inBar.length, max: maxTabs})}</h3>
+        <h3 className="more-tab__heading">{t('shell.tabs.in_bar', {count: inBar.length, max: capacity})}</h3>
         <ol className="more-tab__group edit-tabs__list">
           {inBar.map((area, index) => {
             const dragging = drag?.index === index;
@@ -118,11 +121,11 @@ export function EditTabs({layout, onCancel, onDone}: {layout: TabLayout; onCance
             </li>;
           })}
         </ol>
-        <div className="edit-tabs__row edit-tabs__row--fixed">
+        {layout.more && <div className="edit-tabs__row edit-tabs__row--fixed">
           <span className="edit-tabs__handle" aria-hidden="true"><DotsSixVertical weight="bold" /></span>
           <span className="object-tile object-tile--medium object-tile--app" aria-hidden="true"><DotsThree weight="bold" /></span>
           <span className="more-tab__text"><strong>{t('shell.tabs.more')}</strong><span>{t('shell.tabs.always_last')}</span></span>
-        </div>
+        </div>}
         {inMore.length > 0 && <>
           <h3 className="more-tab__heading">{t('shell.tabs.in_more')}</h3>
           <ul className="more-tab__group">
@@ -137,4 +140,31 @@ export function EditTabs({layout, onCancel, onDone}: {layout: TabLayout; onCance
       </div>
     </div>
   </div>;
+}
+
+/**
+ * The Settings entry for Edit tabs, on the compact layout where the bar is
+ * shown: it opens the same sheet as More, so a workspace whose areas all fit
+ * (and so has no More) can still order its bar.
+ */
+export function EditTabsSetting({tabs}: {tabs: TabBarState}) {
+  const t = useT();
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const [editing, setEditing] = useState(false);
+  const [status, setStatus] = useState('');
+  const close = () => {
+    setEditing(false);
+    window.requestAnimationFrame(() => buttonRef.current?.focus());
+  };
+  return <li>
+    <button ref={buttonRef} type="button" className="settings-links__button" onClick={() => setEditing(true)}>
+      <strong>{t('shell.tabs.edit')}</strong>
+      <span>{t(tabs.layout.more ? 'shell.tabs.edit_description' : 'shell.tabs.order_description')}</span>
+    </button>
+    <div className="sr-only" role="status" aria-live="polite">{status}</div>
+    {editing && <EditTabs layout={tabs.layout} onCancel={close} onDone={ids => {
+      setStatus(tabs.save(ids) ? t('shell.tabs.saved') : t('shell.tabs.not_saved'));
+      close();
+    }} />}
+  </li>;
 }

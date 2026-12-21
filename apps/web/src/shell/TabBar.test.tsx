@@ -132,3 +132,37 @@ describe('More and Edit tabs', () => {
     expect(window.localStorage.getItem(storedKey())).toBeNull();
   });
 });
+
+describe('Edit tabs in Settings', () => {
+  const settingsLink = (name: string) => Array.from(container?.querySelectorAll<HTMLElement>('.settings-links button, .settings-links a') ?? []).find(item => text(item.querySelector('strong')) === name);
+  const boats: NavigationContribution[] = [{id: 'other.plugin:boats', label: 'Boats', route: '/o/other.plugin:boats', icon: 'cube'}];
+
+  it('is offered on a phone whose areas all fit, and keeps the new order', async () => {
+    await mount(model(boats), '/settings');
+    expect(tabs()).toEqual(['Home', 'People', 'Organisations', 'Boats']);
+    await click(settingsLink('Edit tabs'));
+    const dialog = container?.querySelector('[role="dialog"]');
+    expect(text(dialog?.querySelector('h2'))).toBe('Edit tabs');
+    expect(Array.from(dialog?.querySelectorAll('h3') ?? []).map(text)).toEqual(['In the tab bar · 4 of 5']);
+    expect(text(dialog)).not.toContain('Always last');
+    await click(button('Move Boats up'));
+    await click(button('Done'));
+    expect(container?.querySelector('[role="dialog"]')).toBeNull();
+    expect(tabs()).toEqual(['Home', 'People', 'Boats', 'Organisations']);
+    const [people, organisations] = shellFixture('ready').navigation.map(item => item.id);
+    expect(JSON.parse(window.localStorage.getItem(storedKey()) ?? '[]')).toEqual([homeTabId, people, 'other.plugin:boats', organisations]);
+    expect(text(container?.querySelector('[role="status"]'))).toBe('Tab bar saved on this device.');
+  });
+
+  it('is offered in Settings when areas overflow into More too', async () => {
+    await mount(model(), '/settings');
+    await click(settingsLink('Edit tabs'));
+    expect(text(container?.querySelector('[role="dialog"] h3'))).toBe('In the tab bar · 4 of 4');
+  });
+
+  it('is not offered on a wide layout, which has no tab bar', async () => {
+    phone = false;
+    await mount(model(boats), '/settings');
+    expect(settingsLink('Edit tabs')).toBeUndefined();
+  });
+});
