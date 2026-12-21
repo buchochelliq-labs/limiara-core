@@ -152,7 +152,10 @@ instead:
    service, the step asks the client's name and phone.
 2. **Where is the work?** The site address, typed in or found.
 3. **What's the job?** The title, description and instructions.
-4. **Check and create.**
+4. **Book the first visit?** Optional: tick it to give the visit's title,
+   scheduled start and end. The visit is made with the job, for it.
+5. **Check and create**: the job, and its first visit if you booked one,
+   are made together.
 
 ## Visits
 

@@ -790,9 +790,53 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             fallback_customer.clone(),
             ("site", "fields", true, vec![field("site_address")]),
             job_work.clone(),
+            (
+                "first_visit",
+                "optional_record",
+                false,
+                vec![
+                    "name".to_owned(),
+                    SCHEDULED_START.to_owned(),
+                    SCHEDULED_END.to_owned()
+                ]
+            ),
             review.clone(),
         ]
     );
+    // The first visit is made after the job and points at it.
+    let first_visit = &new_job.steps[3];
+    assert_eq!(first_visit.object.as_deref(), Some(VISIT));
+    assert_eq!(
+        first_visit.main_field.as_deref(),
+        Some(field("job").as_str())
+    );
+    // As the wizard sends them: the job, then its visit linked to it.
+    let made = office
+        .composite(
+            &serde_json::from_value(json!({"all_or_none": true, "operations": [
+                {"method": "create", "reference": "main", "object": JOB,
+                 "values": {"name": "Fit radiators", field("client_name"): "Rita Lopes"}},
+                {"method": "create", "reference": "r2", "object": VISIT,
+                 "values": {"name": "First fix", field("job"): "@{main.id}",
+                            SCHEDULED_START: "2027-01-04T09:00:00Z",
+                            SCHEDULED_END: "2027-01-04T12:00:00Z"}},
+            ]}))
+            .expect("a composite"),
+            context(),
+        )
+        .await
+        .expect("made together");
+    let done: Vec<&Record> = made
+        .iter()
+        .filter_map(|(_, outcome)| match outcome {
+            CompositeOutcome::Done { record, .. } => Some(record.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let [radiators, first_fix] = done.as_slice() else {
+        panic!("both made: {made:?}");
+    };
+    assert_eq!(value(first_fix, "job"), Some(&json!(radiators.public_id)));
     // New visit picks its job, or makes one, then asks when and where.
     let new_visit = guided_create(&office, &manifest, "new_visit").await;
     assert_eq!(new_visit.object, VISIT);
