@@ -1,7 +1,7 @@
 {
   "src/contacts/PersonDetail.tsx": 1,
   "src/contacts/PersonForm.tsx": 9,
-  "src/device/BatteryReports.tsx": 39,
+  "src/device/BatteryReports.tsx": 38,
   "src/device/LocalBackups.tsx": 51,
   "src/devices/DeviceEnergyPage.tsx": 42,
   "src/drafts/DraftsPage.tsx": 32,
