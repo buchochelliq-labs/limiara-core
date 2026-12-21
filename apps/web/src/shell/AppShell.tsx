@@ -578,7 +578,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
 
-  return <AppearanceProvider scope={appearanceScope} themes={themes} client={appearanceClient}><DraftsContext.Provider value={drafts}><GuidedCreatesContext.Provider value={guidedCreates}><div className="shell" aria-label={shellLabel}>
+  return <AppearanceProvider scope={appearanceScope} themes={themes} client={appearanceClient}><DraftsContext.Provider value={drafts}><GuidedCreatesContext.Provider value={guidedCreates}><div className="shell" aria-label={shellLabel} data-tab-bar={shellFormFactor === 'compact' && model.status === 'ready' ? 'shown' : undefined}>
     <a className="skip-link" href="#main-content">{t('shell.skip_to_main')}</a>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{appAnnouncement}</div>

@@ -86,6 +86,14 @@ describe('the phone tab bar', () => {
     phone = false;
     await mount(model());
     expect(bar()).toBeNull();
+    expect(container?.querySelector('.shell')?.hasAttribute('data-tab-bar')).toBe(false);
+  });
+
+  // Marks the shell while the bar is drawn, so bottom-sticky content such as a
+  // form's actions can sit above it (by --shell-bottom-inset, in the CSS).
+  it('marks the shell while it is drawn', async () => {
+    await mount(model());
+    expect(container?.querySelector('.shell')?.getAttribute('data-tab-bar')).toBe('shown');
   });
 
   it('uses the order stored on this device', async () => {

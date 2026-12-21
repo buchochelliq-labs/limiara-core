@@ -32,10 +32,15 @@
 .tab-bar__tab:focus-visible { outline: 2px solid var(--border-selected); outline-offset: -4px; border-radius: var(--radius-md); }
 
 @media (max-width: 48rem) {
-  /* Nothing hides behind the bar. */
-  .shell:has(.tab-bar) .shell-main { padding-bottom: calc(3.0625rem + env(safe-area-inset-bottom, 0px)); }
+  /* While the bar is drawn, --shell-bottom-inset is the screen's bottom it
+     covers (its tabs, top border and the safe area). Content that sticks or
+     is fixed to the bottom, such as a form's actions, offsets by it with
+     `bottom: var(--shell-bottom-inset, ...)`; nothing hides behind the bar. */
+  .shell[data-tab-bar] { --shell-bottom-inset: calc(max(3.0625rem, var(--target-min)) + 1px + env(safe-area-inset-bottom, 0px)); }
+  .shell[data-tab-bar] .shell-main { padding-bottom: var(--shell-bottom-inset); }
   /* The on-screen keyboard is up while a field has focus: the bar steps aside. */
   .shell:has(input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"]):focus, textarea:focus, [contenteditable="true"]:focus) .tab-bar { display: none; }
+  .shell[data-tab-bar]:has(input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"]):focus, textarea:focus, [contenteditable="true"]:focus) { --shell-bottom-inset: env(safe-area-inset-bottom, 0px); }
 }
 @media (min-width: 48.0625rem) {
   .tab-bar { display: none; }
