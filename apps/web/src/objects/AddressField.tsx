@@ -23,7 +23,8 @@ import type {FoundAddress} from '../workspace/addressLookup';
  * Above the parts, the phone's address lookup finds the address as the
  * member types (ADR 0046 §4.3); it shows only in the device app, online,
  * while the workspace has it on. A found address fills the parts in for the
- * member to check, keeping a second line they typed. `find` false leaves it
+ * member to check, keeping a second line they typed and dropping a map
+ * position kept for the old address. `find` false leaves it
  * out, where the owner offers its own.
  */
 export function AddressInput({label, value, required = false, error, locale, defaultCountry, countryChosen: chosenByOwner, onCountryChosen, position = true, find = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; countryChosen?: boolean; onCountryChosen?: () => void; position?: boolean; find?: boolean; onChange: (draft: string[]) => void}) {
@@ -40,6 +41,8 @@ export function AddressInput({label, value, required = false, error, locale, def
   const fill = (found: FoundAddress) => {
     let next: unknown = value;
     for (const name of ['line1', 'postcode', 'locality', 'region'] as const) next = withDraftPart(next, name, found[name] ?? '');
+    // A map position kept for the old address is not the new one's: directions would go there.
+    for (const name of ['latitude', 'longitude'] as const) next = withDraftPart(next, name, '');
     if (found.country && COUNTRY_CODES.includes(found.country)) {
       next = withDraftPart(next, 'country', found.country);
       setChosenHere(true);
