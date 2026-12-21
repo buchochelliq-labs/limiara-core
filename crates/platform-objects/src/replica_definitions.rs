@@ -35,6 +35,10 @@ pub struct RemoteObject {
     pub in_navigation: bool,
     /// The picklist field the path and board use (ADR 0037 §2).
     pub path_field: Option<String>,
+    /// The fields that say when a record is scheduled (ADR 0041 §4), so the
+    /// device offers the same Reschedule.
+    pub calendar_start: Option<String>,
+    pub calendar_end: Option<String>,
     /// The fields the record name is composed from (ADR 0035 G17), so the
     /// device composes names offline as the server does.
     pub name_from: Option<NameFrom>,
@@ -116,6 +120,8 @@ impl RemoteObject {
             searchable: object.searchable,
             in_navigation: object.in_navigation,
             path_field: object.path_field.clone(),
+            calendar_start: object.calendar_start.clone(),
+            calendar_end: object.calendar_end.clone(),
             name_from: object.name_from.clone(),
             name_auto: object.name_auto.clone(),
             version: object.version,
@@ -550,6 +556,8 @@ async fn put_object(
                 searchable: remote.searchable,
                 in_navigation: remote.in_navigation,
                 path_field: remote.path_field.clone(),
+                calendar_start: remote.calendar_start.clone(),
+                calendar_end: remote.calendar_end.clone(),
                 name_from: remote.name_from.clone(),
                 name_auto: remote.name_auto.clone(),
                 status: DefinitionStatus::Active,
@@ -585,6 +593,8 @@ async fn put_object(
             object.searchable = remote.searchable;
             object.in_navigation = remote.in_navigation;
             object.path_field = remote.path_field.clone();
+            object.calendar_start = remote.calendar_start.clone();
+            object.calendar_end = remote.calendar_end.clone();
             // The server renames its records when this changes; the
             // renamed records reach the device through sync.
             object.name_from = remote.name_from.clone();

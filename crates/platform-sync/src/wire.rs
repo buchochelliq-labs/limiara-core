@@ -119,6 +119,11 @@ struct ObjectBody {
     /// Servers before ADR 0037 send none.
     #[serde(default)]
     path_field: Option<String>,
+    /// Servers before ADR 0041 §4's calendar fields send none.
+    #[serde(default)]
+    calendar_start: Option<String>,
+    #[serde(default)]
+    calendar_end: Option<String>,
     /// Servers before ADR 0035 G17 send none.
     #[serde(default)]
     name_from: Option<platform_objects::NameFrom>,
@@ -288,6 +293,8 @@ pub fn remote_object(
         searchable: body.searchable,
         in_navigation: body.in_navigation,
         path_field: body.path_field,
+        calendar_start: body.calendar_start,
+        calendar_end: body.calendar_end,
         name_from: body.name_from,
         name_auto: body.name_auto,
         version: body.version,
@@ -577,6 +584,8 @@ mod tests {
             "searchable": true,
             "in_navigation": true,
             "path_field": "custom:stage",
+            "calendar_start": "custom:starts",
+            "calendar_end": "custom:ends",
             "version": 1,
             "fields": [{
                 "api_name": "custom:stage",
@@ -598,6 +607,8 @@ mod tests {
         });
         let object = remote_object(&described, None, None).expect("object");
         assert_eq!(object.path_field.as_deref(), Some("custom:stage"));
+        assert_eq!(object.calendar_start.as_deref(), Some("custom:starts"));
+        assert_eq!(object.calendar_end.as_deref(), Some("custom:ends"));
         let options = &object.fields[0].options;
         assert_eq!(options[0].outcome, platform_objects::OptionOutcome::Open);
         assert_eq!(options[0].weight, Some(20));
@@ -605,16 +616,16 @@ mod tests {
             options[1].outcome,
             platform_objects::OptionOutcome::Positive
         );
-        // A server from before ADR 0037 sends neither.
+        // A server from before ADR 0037 sends neither, and one from before
+        // the calendar fields sends no schedule.
         if let Some(map) = described.as_object_mut() {
             map.remove("path_field");
+            map.remove("calendar_start");
+            map.remove("calendar_end");
         }
-        assert_eq!(
-            remote_object(&described, None, None)
-                .expect("object")
-                .path_field,
-            None
-        );
+        let older = remote_object(&described, None, None).expect("object");
+        assert_eq!(older.path_field, None);
+        assert_eq!((older.calendar_start, older.calendar_end), (None, None));
     }
 
     #[test]
