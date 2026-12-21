@@ -21,17 +21,184 @@ const CURRENT: &str = "(custom:start = null OR custom:start <= TODAY) \
 fn change(time_zone: Option<&str>, expected_version: i64) -> UpdateWorkspaceSettings {
     UpdateWorkspaceSettings {
         time_zone: Some(time_zone.map(str::to_owned)),
-        default_theme: None,
         expected_version,
+        ..UpdateWorkspaceSettings::default()
     }
 }
 
 fn theme(default_theme: Option<&str>, expected_version: i64) -> UpdateWorkspaceSettings {
     UpdateWorkspaceSettings {
-        time_zone: None,
         default_theme: Some(default_theme.map(str::to_owned)),
         expected_version,
+        ..UpdateWorkspaceSettings::default()
     }
+}
+
+fn lookup(change: Value, expected_version: i64) -> UpdateWorkspaceSettings {
+    UpdateWorkspaceSettings {
+        address_lookup: Some(Some(change).filter(|change| !change.is_null())),
+        expected_version,
+        ..UpdateWorkspaceSettings::default()
+    }
+}
+
+/// Address lookup per platform (ADR 0046 §4.3): undecided until a holder
+/// of `maps.settings.manage` decides, each platform apart, and kept apart
+/// from the other settings. Returns how many changes succeeded.
+async fn address_lookup(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &ObjectService) -> i64 {
+    let member = service(
+        store,
+        caller(tenant, Uuid::now_v7(), &[], &[Uuid::now_v7()]),
+    );
+    let mapper_id = Uuid::now_v7();
+    let mapper = service(
+        store,
+        caller(tenant, mapper_id, &[MAPS_SETTINGS_MANAGE_PERMISSION], &[]),
+    );
+    let themer = service(
+        store,
+        caller(
+            tenant,
+            Uuid::now_v7(),
+            &[WORKSPACE_SETTINGS_MANAGE_PERMISSION],
+            &[],
+        ),
+    );
+    let before = admin.workspace_settings().await.expect("read");
+    assert_eq!(before.address_lookup, AddressLookup::default());
+    assert_eq!(before.address_lookup.decision("ios"), None);
+    assert!(!before.address_lookup.on("ios"));
+
+    // Only `maps.settings.manage` decides: not a member, not
+    // `objects.manage`, not `workspace.settings.manage`; and it does not
+    // set the theme.
+    for refused in [
+        member
+            .update_workspace_settings(lookup(json!({"ios": true}), before.version), context())
+            .await,
+        admin
+            .update_workspace_settings(lookup(json!({"ios": true}), before.version), context())
+            .await,
+        themer
+            .update_workspace_settings(lookup(json!({"ios": true}), before.version), context())
+            .await,
+        mapper
+            .update_workspace_settings(
+                theme(Some("platform.themes:tuga"), before.version),
+                context(),
+            )
+            .await,
+    ] {
+        assert!(
+            matches!(refused, Err(ObjectError::PermissionDenied)),
+            "{refused:?}"
+        );
+    }
+    // A holder is told what is missing from an empty change.
+    match mapper
+        .update_workspace_settings(
+            UpdateWorkspaceSettings {
+                expected_version: before.version,
+                ..UpdateWorkspaceSettings::default()
+            },
+            context(),
+        )
+        .await
+    {
+        Err(error) => assert_eq!(codes(&error), ["settings.nothing_given"]),
+        Ok(settings) => panic!("{settings:?}"),
+    }
+    for bad in [
+        json!({}),
+        json!(true),
+        json!({"windows": true}),
+        json!({"ios": "on"}),
+        json!({"ios": true, "mars": false}),
+    ] {
+        match mapper
+            .update_workspace_settings(lookup(bad.clone(), before.version), context())
+            .await
+        {
+            Err(ObjectError::Validation(issues)) => {
+                assert_eq!(issues.len(), 1, "{bad}");
+                assert_eq!(issues[0].field, "address_lookup");
+                assert_eq!(issues[0].code, "settings.address_lookup_invalid");
+            }
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        mapper
+            .update_workspace_settings(lookup(json!({"ios": true}), before.version + 3), context())
+            .await,
+        Err(ObjectError::VersionConflict)
+    ));
+
+    // Turned on for the iPhone; every member reads it, and the other
+    // settings stay.
+    let on = mapper
+        .update_workspace_settings(lookup(json!({"ios": true}), before.version), context())
+        .await
+        .expect("on");
+    assert_eq!(on.address_lookup.ios, Some(true));
+    assert_eq!(on.address_lookup.android, None);
+    assert!(on.address_lookup.on("ios"));
+    assert_eq!(on.time_zone, before.time_zone);
+    assert_eq!(on.default_theme, before.default_theme);
+    assert_eq!(on.version, before.version + 1);
+    assert_eq!(on.updated_by, Some(mapper_id));
+    assert_eq!(member.workspace_settings().await.expect("read"), on);
+
+    // Another platform is decided apart; the iPhone's is kept.
+    let web = mapper
+        .update_workspace_settings(lookup(json!({"web": false}), on.version), context())
+        .await
+        .expect("web off");
+    assert_eq!(
+        (web.address_lookup.ios, web.address_lookup.web),
+        (Some(true), Some(false))
+    );
+    // Other settings changing keep it.
+    let zoned = admin
+        .update_workspace_settings(change(Some(AHEAD), web.version), context())
+        .await
+        .expect("zone");
+    assert_eq!(zoned.address_lookup, web.address_lookup);
+    // Off, then undecided again for one platform, then for all.
+    let off = mapper
+        .update_workspace_settings(lookup(json!({"ios": false}), zoned.version), context())
+        .await
+        .expect("off");
+    assert_eq!(off.address_lookup.decision("ios"), Some(false));
+    assert!(!off.address_lookup.on("ios"));
+    let ask = mapper
+        .update_workspace_settings(lookup(json!({"ios": null}), off.version), context())
+        .await
+        .expect("ios undecided");
+    assert_eq!(ask.address_lookup.ios, None);
+    assert_eq!(ask.address_lookup.web, Some(false));
+    let reset = mapper
+        .update_workspace_settings(lookup(Value::Null, ask.version), context())
+        .await
+        .expect("all undecided");
+    assert_eq!(reset.address_lookup, AddressLookup::default());
+    assert_eq!(
+        admin
+            .workspace_settings()
+            .await
+            .expect("read")
+            .address_lookup,
+        AddressLookup::default()
+    );
+    // Leave the zone as the suite found it.
+    admin
+        .update_workspace_settings(
+            change(before.time_zone.as_deref(), reset.version),
+            context(),
+        )
+        .await
+        .expect("zone back");
+    7
 }
 
 /// The workspace's default theme (ADR 0047 §8, §9): any member reads it,
@@ -410,6 +577,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> i64 {
     set_zone(&admin, None).await;
     changes += 1;
     changes += default_theme(&store, tenant, &admin).await;
+    changes += address_lookup(&store, tenant, &admin).await;
     let cleared = admin.workspace_settings().await.expect("read");
     assert_eq!(cleared.time_zone, None);
     assert_eq!(cleared.zone(), system_time_zone());

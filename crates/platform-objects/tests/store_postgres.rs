@@ -148,7 +148,8 @@ async fn postgres_store_passes_the_workspace_settings_conformance_suite() {
     let events: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox WHERE tenant_id = $1 \
          AND event_type = 'platform.objects.workspace-settings-updated.v1' \
-         AND envelope->'payload' ? 'time_zone' AND envelope->'payload' ? 'previous_time_zone'",
+         AND envelope->'payload' ? 'time_zone' AND envelope->'payload' ? 'previous_time_zone' \
+         AND envelope->'payload' ? 'previous_address_lookup'",
     )
     .bind(tenant)
     .fetch_one(&migrator)

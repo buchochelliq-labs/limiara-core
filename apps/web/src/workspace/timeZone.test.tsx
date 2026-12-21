@@ -19,8 +19,8 @@ describe('the workspace settings client', () => {
       .mockResolvedValueOnce(answer({time_zone: null, effective_time_zone: 'Europe/London', version: 0}))
       .mockResolvedValueOnce(answer({time_zone: 'Europe/Lisbon', effective_time_zone: 'Europe/Lisbon', version: 1}));
     const client = createWorkspaceSettingsClient(workspace, fetcher);
-    expect(await client.get()).toEqual({timeZone: null, effectiveTimeZone: 'Europe/London', defaultTheme: null, version: 0});
-    expect(await client.update('Europe/Lisbon', 0)).toEqual({timeZone: 'Europe/Lisbon', effectiveTimeZone: 'Europe/Lisbon', defaultTheme: null, version: 1});
+    expect(await client.get()).toEqual({timeZone: null, effectiveTimeZone: 'Europe/London', defaultTheme: null, addressLookup: {}, version: 0});
+    expect(await client.update('Europe/Lisbon', 0)).toEqual({timeZone: 'Europe/Lisbon', effectiveTimeZone: 'Europe/Lisbon', defaultTheme: null, addressLookup: {}, version: 1});
     const [url, init] = fetcher.mock.calls[1] ?? [];
     expect(url).toBe(`/api/v1/workspaces/${workspace}/objects/workspace-settings`);
     expect(init?.method).toBe('PUT');
@@ -46,6 +46,7 @@ describe('the workspace settings client', () => {
 
 // The time zone page never changes the default theme.
 const setDefaultTheme = async (): Promise<WorkspaceSettings> => { throw new Error('not the time zone page’s to change'); };
+const setAddressLookup = setDefaultTheme;
 
 describe('Settings → Time zone', () => {
   let container: HTMLDivElement;
@@ -54,18 +55,18 @@ describe('Settings → Time zone', () => {
   afterEach(() => { act(() => root.unmount()); container.remove(); });
 
   it('is shown only to holders of objects.manage', () => {
-    const client: WorkspaceSettingsClient = {get: async () => { throw new Error('x'); }, update: async () => { throw new Error('x'); }, setDefaultTheme};
+    const client: WorkspaceSettingsClient = {get: async () => { throw new Error('x'); }, update: async () => { throw new Error('x'); }, setDefaultTheme, setAddressLookup};
     expect(renderToStaticMarkup(<TimeZoneSettingsPage workspaceId={workspace} canManage={false} />)).toContain('Permission needed');
     expect(renderToStaticMarkup(<TimeZoneSettingsPage workspaceId={workspace} canManage client={client} />)).toContain('Loading the time zone setting');
   });
 
   it('starts at the system default, saves a choice and goes back', async () => {
-    let settings: WorkspaceSettings = {timeZone: null, effectiveTimeZone: 'Europe/London', defaultTheme: null, version: 0};
+    let settings: WorkspaceSettings = {timeZone: null, effectiveTimeZone: 'Europe/London', defaultTheme: null, addressLookup: {}, version: 0};
     const update = vi.fn(async (zone: string | null, version: number) => {
-      settings = {timeZone: zone, effectiveTimeZone: zone ?? 'Europe/London', defaultTheme: null, version: version + 1};
+      settings = {timeZone: zone, effectiveTimeZone: zone ?? 'Europe/London', defaultTheme: null, addressLookup: {}, version: version + 1};
       return settings;
     });
-    await act(async () => { root.render(<TimeZoneSettingsPage workspaceId={workspace} canManage client={{get: async () => settings, update, setDefaultTheme}} />); });
+    await act(async () => { root.render(<TimeZoneSettingsPage workspaceId={workspace} canManage client={{get: async () => settings, update, setDefaultTheme, setAddressLookup}} />); });
     const select = container.querySelector('select') as HTMLSelectElement;
     expect(select.value).toBe('');
     expect(select.options[0]?.textContent).toBe('System default');
@@ -83,9 +84,9 @@ describe('Settings → Time zone', () => {
   });
 
   it('says when someone else changed it first', async () => {
-    const settings: WorkspaceSettings = {timeZone: null, effectiveTimeZone: 'UTC', defaultTheme: null, version: 0};
+    const settings: WorkspaceSettings = {timeZone: null, effectiveTimeZone: 'UTC', defaultTheme: null, addressLookup: {}, version: 0};
     const update = async () => { throw new WorkspaceSettingsError('conflict'); };
-    await act(async () => { root.render(<TimeZoneSettingsPage workspaceId={workspace} canManage client={{get: async () => settings, update, setDefaultTheme}} />); });
+    await act(async () => { root.render(<TimeZoneSettingsPage workspaceId={workspace} canManage client={{get: async () => settings, update, setDefaultTheme, setAddressLookup}} />); });
     await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
     expect(text(container)).toContain('Someone changed this setting since you opened it.');
   });

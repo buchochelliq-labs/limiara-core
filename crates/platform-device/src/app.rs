@@ -1081,6 +1081,21 @@ impl Controller {
         self.bridge.read().ok().and_then(|bridge| bridge.clone())
     }
 
+    /// The open workspace's settings, read as its member as the bridge's
+    /// `GET .../objects/workspace-settings` would (any member reads them);
+    /// `None` when no workspace is open or the engine cannot answer. The
+    /// shell reads whether address lookup is on from them (ADR 0046 §4.3).
+    pub async fn workspace_settings(&self) -> Option<platform_objects::WorkspaceSettings> {
+        let bridge = self.bridge()?;
+        match bridge.host().engine().workspace_settings().await {
+            Ok(settings) => Some(settings),
+            Err(error) => {
+                tracing::warn!(%error, "workspace settings unavailable");
+                None
+            }
+        }
+    }
+
     /// The platform says whether the network is metered: mobile data or a
     /// personal hotspot. Desktops never say so.
     pub fn set_network(&self, metered: bool) {

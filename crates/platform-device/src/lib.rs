@@ -149,8 +149,9 @@ pub const OWNER_ROLE: &str = "Owner";
 
 /// The system permissions a standalone workspace's owner holds: an
 /// owner's on a server. Only [`DeviceHost::standalone`] gives them.
-const OWNER_PERMISSIONS: [&str; 6] = [
+const OWNER_PERMISSIONS: [&str; 7] = [
     platform_objects::WORKSPACE_SETTINGS_MANAGE_PERMISSION,
+    platform_objects::MAPS_SETTINGS_MANAGE_PERMISSION,
     platform_objects::OBJECTS_MANAGE_PERMISSION,
     platform_objects::RECORDS_VIEW_ALL_PERMISSION,
     platform_objects::RECORDS_MODIFY_ALL_PERMISSION,
@@ -515,8 +516,9 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         // Several record changes at once, all or none: how a guided create
         // makes its records (ADR 0046).
         ["composite"] => post,
-        // The workspace's time zone (ADR 0045 E2) and default theme (ADR
-        // 0047 §8) are its own to choose.
+        // The workspace's time zone (ADR 0045 E2), default theme (ADR
+        // 0047 §8) and address lookup (ADR 0046 §4.3) are its own to
+        // choose.
         ["objects", "workspace-settings"] => get || *method == Method::PUT,
         ["objects", name] if object(name) => get || patch || delete,
         ["objects", name, "fields"] if object(name) => post,
@@ -558,8 +560,9 @@ fn server_only() -> Response {
 
 /// The engine's permissions for changes only the server makes; the device
 /// leaves them out of its contributions so the shell hides those actions.
-const SERVER_ONLY_PERMISSIONS: [&str; 3] = [
+const SERVER_ONLY_PERMISSIONS: [&str; 4] = [
     platform_objects::WORKSPACE_SETTINGS_MANAGE_PERMISSION,
+    platform_objects::MAPS_SETTINGS_MANAGE_PERMISSION,
     platform_objects::OBJECTS_MANAGE_PERMISSION,
     platform_objects::REPORTS_MANAGE_PERMISSION,
 ];

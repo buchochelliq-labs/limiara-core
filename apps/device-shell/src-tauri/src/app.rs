@@ -468,11 +468,13 @@ impl crate::address::AddressSource for PhonePlaces {
 
 /// Address lookup on the phone: Apple Maps, with the limits in the
 /// plugin's configuration and today's count beside the app's data.
-/// It stays off until the workspace turns it on.
+/// It is on only while the open workspace's setting for the iPhone is
+/// (ADR 0046 §4.3).
 #[cfg(target_os = "ios")]
 fn phone_address(
     app: &tauri::App<tauri::Wry>,
     directory: &std::path::Path,
+    controller: Arc<Controller>,
 ) -> crate::address::Lookups {
     use tauri::Manager as _;
     let limits =
@@ -484,7 +486,7 @@ fn phone_address(
         });
     crate::address::Lookups::new(
         source,
-        Arc::new(crate::address::Off),
+        Arc::new(crate::address::WorkspaceSwitch::new(controller, "ios")),
         limits,
         Some(directory.join("address-lookups.json")),
     )
@@ -942,7 +944,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     opened.local_unavailable(reason);
                 }
                 apply_shell_preferences(&opened, &preferences);
-                let opened = opened.with_address(phone_address(app, &directory));
+                let controller = opened.controller().clone();
+                let opened = opened.with_address(phone_address(app, &directory, controller));
                 let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {

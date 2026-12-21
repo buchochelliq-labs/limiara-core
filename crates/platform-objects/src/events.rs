@@ -523,6 +523,8 @@ impl Change<'_> {
                     "previous_time_zone": previous.time_zone,
                     "default_theme": settings.default_theme,
                     "previous_default_theme": previous.default_theme,
+                    "address_lookup": settings.address_lookup,
+                    "previous_address_lookup": previous.address_lookup,
                     "version": settings.version,
                 }),
             ),

@@ -36,6 +36,18 @@ On a phone (48rem wide or less) the calendar is an agenda: a strip of the
 week's seven days with today selected, and below it the selected day and
 the days that have entries. Choosing a day in the strip selects it.
 
+### Entries that end
+
+An object can say which of its fields holds when a record starts and which
+holds when it ends (`calendar_start` and `calendar_end` in its plugin
+manifest); Field Service's visits name their scheduled start and end. When
+the calendar shows the start field, each entry shows its time from start to
+end, such as "14:00 – 16:30", or the day it ends when that is a later day.
+In the week and day views an entry runs down the hours it covers, from its
+start minute to its end, and entries that overlap sit side by side. An
+entry that runs past midnight runs to the bottom of its first day and says
+when it ends.
+
 **Today**, **Previous** and **Next** move between periods. The entry
 title is the record's name, shown as text; choosing it opens the record.
 
@@ -79,9 +91,20 @@ reason the server gave, such as a validation rule's message. When the date
 field is read-only for the member, entries cannot be dragged and have no
 Move button.
 
+For an entry that ends, a move takes the end along in the same update, as
+far as the start moved, so the entry keeps its length: a date moves by
+whole days, a date and time by the exact time between, so an hour's visit
+stays an hour across a daylight-saving change. The Move dialog says so.
+When the member may read the end but not change it, entries cannot be
+moved, so the end is never left behind. When the member cannot read the
+end, field-level security leaves it out, and the calendar shows and moves
+the start alone.
+
 The **+** button on a day (or an hour) opens the usual **New** form with
 the date field filled in: the day for a date field, the hour, or 09:00 in
-the month view, for a date-and-time field.
+the month view, for a date-and-time field. For an object whose entries end,
+the end is filled in too: an hour after the start, or the same day for a
+date field.
 
 ### Limits
 
@@ -97,11 +120,14 @@ sends them to the server on its next sync.
 
 ### Not yet
 
-- Entries show their start only. An end date-and-time (such as an Event's
-  `ends_at`) is not drawn as a span, and moving an entry does not move its
-  end, because object metadata does not yet say which field ends which.
-  A validation rule that compares the two reports its message when a move
-  breaks it.
+- Ends for objects that do not declare them: administrators setting the
+  start and end of a custom object in the Object Manager, and other
+  first-party objects declaring theirs (such as the Event's `starts_at` and
+  `ends_at`).
+- Drawing an entry on every day it covers: an entry that runs over several
+  days is shown on its first day, and one that started before the shown
+  days is not shown.
+- Resizing an entry to change its end.
 - Date fields that are not indexed, formula dates and roll-ups are not
   offered.
 - Recurring entries, several objects on one calendar, and resource
