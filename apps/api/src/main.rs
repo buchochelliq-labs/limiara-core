@@ -208,6 +208,13 @@ async fn main() -> anyhow::Result<()> {
             "/api/v1/workspaces/:workspace_id/apps/:app_id/cards/:report_id",
             axum::routing::delete(remove_app_card),
         )
+        // Each member's own arrangement of an app's Today (ADR 0048 §5).
+        .route(
+            "/api/v1/workspaces/:workspace_id/apps/:app_id/layout",
+            get(dashboard_layout)
+                .put(put_dashboard_layout)
+                .delete(reset_dashboard_layout),
+        )
         .route(
             "/api/v1/workspaces/:workspace_id/ui/pages/:page_id",
             get(ui_delivery::page),
@@ -547,6 +554,60 @@ async fn remove_app_card(
 ) -> axum::response::Response {
     debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
     platform_objects_http::remove_app_card(&state, &caller, &request_id, &app_id, report_id).await
+}
+
+/// The member's own arrangement of an app of the workspace's active plugins.
+async fn dashboard_layout(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, app_id)): Path<(Uuid, String)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::dashboard_layout(&state, &caller, &manifests, &app_id).await
+}
+
+/// Keeps the member's own arrangement of an app's Today.
+async fn put_dashboard_layout(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, app_id)): Path<(Uuid, String)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<
+        axum::Json<platform_objects::PutDashboardLayout>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::put_dashboard_layout(
+        &state,
+        &caller,
+        &request_id,
+        &manifests,
+        &app_id,
+        body,
+    )
+    .await
+}
+
+/// Forgets the member's own arrangement of an app's Today.
+async fn reset_dashboard_layout(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, app_id)): Path<(Uuid, String)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+    Extension(request_id): Extension<RequestId>,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::reset_dashboard_layout(&state, &caller, &request_id, &manifests, &app_id)
+        .await
 }
 
 async fn ui(

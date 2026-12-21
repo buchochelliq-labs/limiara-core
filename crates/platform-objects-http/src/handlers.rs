@@ -412,6 +412,107 @@ pub async fn remove_app_card<H: ObjectsHost>(
     }
 }
 
+fn dashboard_layout_json(
+    app_id: &str,
+    layout: Option<&platform_objects::DashboardLayout>,
+) -> Value {
+    match layout {
+        Some(layout) => json!({
+            "app": layout.app_id,
+            "arranged": true,
+            "widgets": layout.widgets,
+            "hidden": layout.hidden,
+            "updated_at": layout.updated_at,
+        }),
+        None => json!({
+            "app": app_id,
+            "arranged": false,
+            "widgets": [],
+            "hidden": [],
+            "updated_at": Value::Null,
+        }),
+    }
+}
+
+fn private_json(value: Value) -> Response {
+    (
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(value),
+    )
+        .into_response()
+}
+
+/// `GET .../apps/{app_id}/layout`: the caller's own arrangement of an
+/// app's Today (ADR 0048 §5), or `arranged: false` when they keep the
+/// app's. `plugins` are the manifests of the plugins the workspace has;
+/// an app none of them declares is `404`.
+pub async fn dashboard_layout<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    plugins: &[&plugin_contract::Manifest],
+    app_id: &str,
+) -> Response {
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.dashboard_layout(plugins, app_id).await {
+        Ok(layout) => private_json(dashboard_layout_json(app_id, layout.as_ref())),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `PUT .../apps/{app_id}/layout`: keeps the caller's arrangement of an
+/// app's Today, replacing theirs. Any member may; it is always their own.
+pub async fn put_dashboard_layout<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    request_id: &RequestId,
+    plugins: &[&plugin_contract::Manifest],
+    app_id: &str,
+    body: Result<
+        Json<platform_objects::PutDashboardLayout>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    let Ok(Json(input)) = body else {
+        return invalid_body();
+    };
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .put_dashboard_layout(plugins, app_id, input, context(request_id, caller))
+        .await
+    {
+        Ok(layout) => private_json(dashboard_layout_json(app_id, Some(&layout))),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `DELETE .../apps/{app_id}/layout`: back to the app's own arrangement
+/// (**Reset**). Answers `204` whether or not the caller kept one.
+pub async fn reset_dashboard_layout<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    request_id: &RequestId,
+    plugins: &[&plugin_contract::Manifest],
+    app_id: &str,
+) -> Response {
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .reset_dashboard_layout(plugins, app_id, context(request_id, caller))
+        .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 /// Engine objects follow feature navigation.
 const OBJECT_NAVIGATION_ORDER: i32 = 1000;
 /// Reports follow the objects they report on.

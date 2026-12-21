@@ -505,6 +505,21 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/dashboard-cards/:card_id",
         true,
     ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/apps/:app_id/layout",
+        true,
+    ),
+    (
+        "PUT",
+        "/api/v1/workspaces/:workspace_id/apps/:app_id/layout",
+        true,
+    ),
+    (
+        "DELETE",
+        "/api/v1/workspaces/:workspace_id/apps/:app_id/layout",
+        true,
+    ),
     ("POST", "/api/v1/workspaces/:workspace_id/ui/route", false),
     ("GET", "/api/v1/workspaces/:workspace_id/users", true),
     (
@@ -884,6 +899,56 @@ async fn only_the_allow_list_is_served_in_a_standalone_workspace() {
             "{method} {route}: {status} {body} (served: {served})"
         );
     }
+    world.finish().await;
+}
+
+/// The owner arranges an app's Today for themselves (ADR 0048 §10, slice
+/// 1): the arrangement is kept in the workspace's file, read back as kept,
+/// and reset to the app's own.
+#[tokio::test]
+async fn the_owner_keeps_an_arrangement_of_today_in_the_workspace() {
+    let world = World::new();
+    let app = "/apps/platform.fieldservice:jobs/layout";
+    let none = world.ok("GET", app, None).await;
+    assert_eq!(none["arranged"], false, "{none}");
+    let kept = world
+        .ok(
+            "PUT",
+            app,
+            Some(json!({
+                "widgets": [
+                    {"id": "platform.fieldservice:done_today", "size": "small"},
+                    {"id": "platform.fieldservice:todays_visits", "size": "large"},
+                ],
+                "hidden": ["platform.fieldservice:unscheduled_jobs"],
+            })),
+        )
+        .await;
+    assert_eq!(kept["arranged"], true, "{kept}");
+    let read = world.ok("GET", app, None).await;
+    assert_eq!(read["widgets"][1]["size"], "large", "{read}");
+    assert_eq!(
+        read["hidden"],
+        json!(["platform.fieldservice:unscheduled_jobs"])
+    );
+    // A size the platform does not know is refused as the wrong shape.
+    let (status, body) = world
+        .call(
+            "PUT",
+            &world.path(app),
+            Some(json!({"widgets": [{"id": "x", "size": "huge"}], "hidden": []})),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    // An app the carried plugins do not declare is missing.
+    let (status, _) = world
+        .call("GET", &world.path("/apps/elsewhere:app/layout"), None)
+        .await;
+    assert_eq!(status, 404);
+    let (status, _) = world.call("DELETE", &world.path(app), None).await;
+    assert_eq!(status, 204);
+    let reset = world.ok("GET", app, None).await;
+    assert_eq!(reset["arranged"], false, "{reset}");
     world.finish().await;
 }
 

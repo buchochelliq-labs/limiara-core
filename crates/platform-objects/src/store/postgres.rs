@@ -3274,6 +3274,74 @@ impl ObjectTx for PostgresObjectTx {
         Ok(())
     }
 
+    async fn dashboard_layout(
+        &mut self,
+        user_id: Uuid,
+        app_id: &str,
+    ) -> Result<Option<crate::DashboardLayout>, ObjectError> {
+        let row = sqlx::query(
+            "SELECT widgets, hidden, updated_at FROM dashboard_layouts \
+             WHERE tenant_id = $1 AND user_id = $2 AND app_id = $3",
+        )
+        .bind(self.tenant_id)
+        .bind(user_id)
+        .bind(app_id)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.map(|row| {
+            let widgets: Value = row.try_get("widgets")?;
+            let hidden: Value = row.try_get("hidden")?;
+            Ok(crate::DashboardLayout {
+                app_id: app_id.to_owned(),
+                widgets: serde_json::from_value(widgets).map_err(|_| ObjectError::Invariant)?,
+                hidden: serde_json::from_value(hidden).map_err(|_| ObjectError::Invariant)?,
+                updated_at: row.try_get("updated_at")?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn put_dashboard_layout(
+        &mut self,
+        user_id: Uuid,
+        layout: &crate::DashboardLayout,
+    ) -> Result<(), ObjectError> {
+        let widgets = serde_json::to_value(&layout.widgets).map_err(|_| ObjectError::Invariant)?;
+        let hidden = serde_json::to_value(&layout.hidden).map_err(|_| ObjectError::Invariant)?;
+        sqlx::query(
+            "INSERT INTO dashboard_layouts (tenant_id, user_id, app_id, widgets, hidden, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (tenant_id, user_id, app_id) DO UPDATE SET \
+             widgets = excluded.widgets, hidden = excluded.hidden, updated_at = excluded.updated_at",
+        )
+        .bind(self.tenant_id)
+        .bind(user_id)
+        .bind(&layout.app_id)
+        .bind(widgets)
+        .bind(hidden)
+        .bind(layout.updated_at)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_dashboard_layout(
+        &mut self,
+        user_id: Uuid,
+        app_id: &str,
+    ) -> Result<bool, ObjectError> {
+        let deleted = sqlx::query(
+            "DELETE FROM dashboard_layouts WHERE tenant_id = $1 AND user_id = $2 AND app_id = $3",
+        )
+        .bind(self.tenant_id)
+        .bind(user_id)
+        .bind(app_id)
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(deleted == 1)
+    }
+
     async fn delete_report(
         &mut self,
         id: Uuid,

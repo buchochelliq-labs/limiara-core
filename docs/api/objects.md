@@ -1980,6 +1980,35 @@ leaves every Today, its owner's included, until it is shared again, and a
 deleted report leaves every app. A report the plugin's own cards already
 show is not shown twice.
 
+### Today's arrangement
+
+Each member arranges an app's Today for themselves, and the arrangement is
+kept in the workspace rather than in the browser
+([ADR 0048](../adr/0048-dashboards.md) §5):
+
+- `GET /api/v1/workspaces/{id}/apps/{app id}/layout` answers
+  `{"app", "arranged", "widgets", "hidden", "updated_at"}`: `widgets` lists
+  `{"id", "size"}` in order, with `size` one of `small`, `medium` and
+  `large`, and `hidden` the widgets the member took off. `arranged` is
+  `false`, with empty lists, when the member has not arranged the app and
+  sees the app's own order.
+- `PUT` on the same path with `{"widgets": [...], "hidden": [...]}` replaces
+  the caller's arrangement and answers it. A widget id that is empty, longer
+  than 200 characters, holds control characters or appears twice, or more
+  than 30 widgets in either list, is `400 validation.failed` with
+  `dashboards.layout_invalid`. Widget ids are not checked against the
+  app's cards, so an arrangement outlives a card that comes and goes.
+- `DELETE` on the same path forgets the arrangement, bringing back the
+  app's own, and answers `204`.
+
+The app id is `<plugin id>:<name>` of an app a plugin of the workspace
+declares; any other is `404 resource.unavailable`. Every member may arrange
+their own Today and only their own: the member is always the caller.
+Taking a widget off hides it for that member and deletes nothing. API
+clients are refused. A local workspace on a device serves all three; a
+synced device answers `403 sync.server_only`, and the web app then keeps
+the arrangement in the browser.
+
 ## Appearance
 
 `GET /api/v1/workspaces/{workspace_id}/me/appearance` returns the theme and
@@ -2181,7 +2210,10 @@ report, chart and visibility but not the query), reports added to and
 taken off an app's Today (`platform.objects.app-card-added.v1`,
 `-removed.v1`, audited as `apps.card.added` and `apps.card.removed` on
 `app:<app id>`, naming the app, the report id and its position, never the
-report's name or query), the record draft expiry
+report's name or query), Today arrangements saved and reset
+(`platform.objects.dashboard-layout-saved.v1`, `-reset.v1`, audited as
+`apps.layout.saved` and `apps.layout.reset` on `app:<app id>`, naming the
+app and, when saved, how many widgets are shown and hidden), the record draft expiry
 (`platform.objects.draft-settings-updated.v1`, naming the old and new number
 of days), the workspace settings
 (`platform.objects.workspace-settings-updated.v1`, naming the old and new

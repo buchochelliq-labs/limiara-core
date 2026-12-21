@@ -583,6 +583,26 @@ pub trait ObjectTx: Send {
     ) -> Result<bool, ObjectError>;
     /// Takes a deleted report off every app's Today.
     async fn delete_report_cards(&mut self, report_id: Uuid) -> Result<(), ObjectError>;
+    /// A member's own arrangement of an app's Today (ADR 0048 §5), if
+    /// they keep one.
+    async fn dashboard_layout(
+        &mut self,
+        user_id: Uuid,
+        app_id: &str,
+    ) -> Result<Option<crate::DashboardLayout>, ObjectError>;
+    /// Keeps a member's arrangement of an app's Today, replacing theirs.
+    async fn put_dashboard_layout(
+        &mut self,
+        user_id: Uuid,
+        layout: &crate::DashboardLayout,
+    ) -> Result<(), ObjectError>;
+    /// Forgets a member's arrangement of an app's Today; whether there was
+    /// one.
+    async fn delete_dashboard_layout(
+        &mut self,
+        user_id: Uuid,
+        app_id: &str,
+    ) -> Result<bool, ObjectError>;
     /// The object serving a record resource (ADR 0035 G6), if any.
     async fn object_by_resource(
         &mut self,

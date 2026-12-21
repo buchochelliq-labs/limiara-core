@@ -55,7 +55,7 @@ pub mod route;
 
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Extension, Path, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -67,7 +67,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tower::ServiceExt;
-use tower_http::request_id::{MakeRequestUuid, SetRequestIdLayer};
+use tower_http::request_id::{MakeRequestUuid, RequestId, SetRequestIdLayer};
 use uuid::Uuid;
 
 pub use platform_storage::keys::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
@@ -509,6 +509,9 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         | ["search"]
         | ["query"] => get,
         ["objects"] => get || post,
+        // The member's own arrangement of an app's Today (ADR 0048 §10,
+        // slice 1), kept in the workspace's file.
+        ["apps", _, "layout"] => get || *method == Method::PUT || delete,
         // Several record changes at once, all or none: how a guided create
         // makes its records (ADR 0046).
         ["composite"] => post,
@@ -852,6 +855,65 @@ async fn dashboard_card(
     .await
 }
 
+/// `GET .../apps/{app_id}/layout`: the member's own arrangement of an app
+/// of the carried plugins (ADR 0048 §5). Served in a local workspace; a
+/// synced device leaves arrangements to the server until they sync (slice
+/// 5), so the boundary refuses the route there.
+async fn dashboard_layout(
+    State(host): State<DeviceHost>,
+    Path((_workspace, app_id)): Path<(Uuid, String)>,
+) -> Response {
+    // The replica holds no copy of the server's, so it answers none
+    // rather than "not arranged".
+    if host.0.mode == Mode::Replica {
+        return server_only();
+    }
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    platform_objects_http::dashboard_layout(&host, host.caller(), &manifests, &app_id).await
+}
+
+/// `PUT .../apps/{app_id}/layout`.
+async fn put_dashboard_layout(
+    State(host): State<DeviceHost>,
+    Path((_workspace, app_id)): Path<(Uuid, String)>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<
+        Json<platform_objects::PutDashboardLayout>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    platform_objects_http::put_dashboard_layout(
+        &host,
+        host.caller(),
+        &request_id,
+        &manifests,
+        &app_id,
+        body,
+    )
+    .await
+}
+
+/// `DELETE .../apps/{app_id}/layout`.
+async fn reset_dashboard_layout(
+    State(host): State<DeviceHost>,
+    Path((_workspace, app_id)): Path<(Uuid, String)>,
+    Extension(request_id): Extension<RequestId>,
+) -> Response {
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    platform_objects_http::reset_dashboard_layout(
+        &host,
+        host.caller(),
+        &request_id,
+        &manifests,
+        &app_id,
+    )
+    .await
+}
+
 /// Objects a plugin keeps out of navigation because, on a server, its own
 /// pages serve them (Contacts, until ADR 0035 slice 6 moves those pages to
 /// the engine's). A local workspace has no plugin pages, so the engine's
@@ -991,6 +1053,12 @@ impl Bridge {
             .route(
                 "/api/v1/workspaces/:workspace_id/dashboard-cards/:card_id",
                 get(dashboard_card),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/apps/:app_id/layout",
+                get(dashboard_layout)
+                    .put(put_dashboard_layout)
+                    .delete(reset_dashboard_layout),
             )
             .route(
                 "/api/v1/workspaces/:workspace_id/ui/route",

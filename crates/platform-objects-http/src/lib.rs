@@ -21,9 +21,9 @@ use tower_http::request_id::RequestId;
 use uuid::Uuid;
 
 pub use handlers::{
-    add_app_card, app_contributions, dashboard_card, draft_expiry_days,
-    guided_create_contributions, remove_app_card, ui_contributions, workspace_default_theme,
-    AddAppCard,
+    add_app_card, app_contributions, dashboard_card, dashboard_layout, draft_expiry_days,
+    guided_create_contributions, put_dashboard_layout, remove_app_card, reset_dashboard_layout,
+    ui_contributions, workspace_default_theme, AddAppCard,
 };
 pub use themes::{theme_contributions, themes_revision_part};
 

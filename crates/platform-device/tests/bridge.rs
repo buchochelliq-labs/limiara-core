@@ -728,6 +728,14 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
             "/objects/draft-settings",
             json!({"expiry_days": 30, "expected_version": 0}),
         ),
+        // A member's arrangement of Today is the server's until synced
+        // devices carry it (ADR 0048 §10, slice 5).
+        (
+            "PUT",
+            "/apps/platform.sales:sales/layout",
+            json!({"widgets": [], "hidden": []}),
+        ),
+        ("GET", "/apps/platform.sales:sales/layout", json!({})),
     ] {
         let (status, refused) = world.call(method, &world.path(path), Some(body)).await;
         assert_eq!(status, 403, "{method} {path}: {refused}");

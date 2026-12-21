@@ -55,6 +55,10 @@ pub const REPORT_DELETED_V1: &str = "platform.objects.report-deleted.v1";
 /// report on which app, never its rows.
 pub const APP_CARD_ADDED_V1: &str = "platform.objects.app-card-added.v1";
 pub const APP_CARD_REMOVED_V1: &str = "platform.objects.app-card-removed.v1";
+/// A member arranged an app's Today for themselves, or reset it (ADR 0048
+/// §5): the app and how many widgets, never what they show.
+pub const DASHBOARD_LAYOUT_SAVED_V1: &str = "platform.objects.dashboard-layout-saved.v1";
+pub const DASHBOARD_LAYOUT_RESET_V1: &str = "platform.objects.dashboard-layout-reset.v1";
 
 /// Quick actions (ADR 0032): definitions only, never preset values.
 pub const QUICK_ACTION_CREATED_V1: &str = "platform.objects.quick-action-created.v1";
@@ -70,7 +74,7 @@ pub const DRAFT_SETTINGS_UPDATED_V1: &str = "platform.objects.draft-settings-upd
 /// The workspace settings changed (ADR 0045 E2).
 pub const WORKSPACE_SETTINGS_UPDATED_V1: &str = "platform.objects.workspace-settings-updated.v1";
 
-pub const ENGINE_EVENT_TYPES: [&str; 39] = [
+pub const ENGINE_EVENT_TYPES: [&str; 41] = [
     OBJECT_CREATED_V1,
     OBJECT_UPDATED_V1,
     OBJECT_DELETED_V1,
@@ -104,6 +108,8 @@ pub const ENGINE_EVENT_TYPES: [&str; 39] = [
     REPORT_DELETED_V1,
     APP_CARD_ADDED_V1,
     APP_CARD_REMOVED_V1,
+    DASHBOARD_LAYOUT_SAVED_V1,
+    DASHBOARD_LAYOUT_RESET_V1,
     QUICK_ACTION_CREATED_V1,
     QUICK_ACTION_UPDATED_V1,
     QUICK_ACTION_DELETED_V1,
@@ -202,6 +208,10 @@ pub enum Change<'a> {
     AppCardAdded(&'a crate::AppReportCard),
     /// An administrator took a report off an app's Today.
     AppCardRemoved(&'a crate::AppReportCard),
+    /// A member kept their own arrangement of an app's Today (ADR 0048 §5).
+    DashboardLayoutSaved(&'a crate::DashboardLayout),
+    /// A member went back to the app's own arrangement; names the app.
+    DashboardLayoutReset(&'a str),
     QuickActionCreated(&'a ObjectDefinition, &'a crate::QuickAction),
     QuickActionUpdated(&'a ObjectDefinition, &'a crate::QuickAction),
     QuickActionDeleted(&'a ObjectDefinition, &'a crate::QuickAction),
@@ -443,6 +453,22 @@ impl Change<'_> {
                 "apps.card.removed",
                 app_card_target(card),
                 app_card_payload(card),
+            ),
+            Self::DashboardLayoutSaved(layout) => (
+                DASHBOARD_LAYOUT_SAVED_V1,
+                "apps.layout.saved",
+                format!("app:{}", layout.app_id),
+                json!({
+                    "app": layout.app_id,
+                    "widgets": layout.widgets.len(),
+                    "hidden": layout.hidden.len(),
+                }),
+            ),
+            Self::DashboardLayoutReset(app_id) => (
+                DASHBOARD_LAYOUT_RESET_V1,
+                "apps.layout.reset",
+                format!("app:{app_id}"),
+                json!({"app": app_id}),
             ),
             Self::QuickActionCreated(object, action) => (
                 QUICK_ACTION_CREATED_V1,
