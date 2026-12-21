@@ -545,6 +545,8 @@ impl ObjectService {
             in_navigation: input.in_navigation.unwrap_or(true),
             // A new object has no fields yet; its path field is chosen later.
             path_field: None,
+            calendar_start: None,
+            calendar_end: None,
             name_from: None,
             name_auto: None,
             status: DefinitionStatus::Active,
@@ -1596,10 +1598,14 @@ impl ObjectService {
             return Err(ObjectError::VersionConflict);
         }
         // A roll-up summary that reads the field keeps it (ADR 0026), and
-        // so do the object's path (ADR 0037 §2) and a field shown for some
-        // of its values (ADR 0045 E5).
+        // so do the object's path (ADR 0037 §2), its calendar fields
+        // (ADR 0041 §4) and a field shown for some of its values (ADR 0045
+        // E5).
+        let named = |name: &Option<String>| name.as_deref() == Some(field.api_name.as_str());
         if rollup_uses(tx.as_mut(), &object, Some(field.id)).await?
-            || object.path_field.as_deref() == Some(field.api_name.as_str())
+            || named(&object.path_field)
+            || named(&object.calendar_start)
+            || named(&object.calendar_end)
             // A field shown only for some of its values (ADR 0045 E5).
             || object.fields.iter().any(|other| {
                 other.is_active()
