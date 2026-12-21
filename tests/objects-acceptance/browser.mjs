@@ -548,7 +548,7 @@ try {
   const board = page.getByRole('region', {name: 'Projects by status'});
   await board.getByRole('region', {name: /^Open/}).waitFor();
   if (await board.getByRole('region', {name: /^Won/}).count() !== 0) throw new Error('closing columns stay hidden until asked for');
-  await page.getByLabel('Show closed status columns').check();
+  await page.getByLabel('Show closed columns').check();
   await board.getByRole('region', {name: /^Won/}).getByRole('button', {name: 'Path project'}).waitFor();
   await shot(page, '22d-board');
   await page.getByRole('group', {name: 'View'}).getByRole('button', {name: 'Table'}).click();
