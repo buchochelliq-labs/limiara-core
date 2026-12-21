@@ -269,6 +269,23 @@ describe('entries that end (ADR 0041 §4)', () => {
     expect(timedPlace(entry(new Date(2026, 11, 9, 9, 15)))).toEqual({offset: 0, length: 1});
   });
 
+  it('are as tall as the hour rows they cover on the local clock, across a clock change', () => {
+    // Paris skips 02:00 to 03:00 on 29 March and repeats it on 25 October; the grid has a row for each local hour.
+    expect(timedPlace(entry(new Date(2026, 2, 29, 1, 30), new Date(2026, 2, 29, 3, 30)))).toEqual({offset: 0.5, length: 2});
+    expect(timedPlace(entry(new Date(2026, 9, 25, 1, 30), new Date(2026, 9, 25, 3, 30)))).toEqual({offset: 0.5, length: 2});
+  });
+
+  it('share no lane when one ends as the next starts within the hour', () => {
+    const lanes = timedLanes([
+      entry(new Date(2026, 11, 9, 9), new Date(2026, 11, 9, 9, 30), 'a'),
+      entry(new Date(2026, 11, 9, 9, 30), new Date(2026, 11, 9, 10), 'b'),
+      entry(new Date(2026, 11, 9, 9, 45), new Date(2026, 11, 9, 10, 15), 'c'),
+    ]);
+    expect(lanes.get('a')).toEqual({lane: 0, lanes: 1});
+    expect(lanes.get('b')).toEqual({lane: 0, lanes: 2});
+    expect(lanes.get('c')).toEqual({lane: 1, lanes: 2});
+  });
+
   it('sit side by side only where they overlap', () => {
     const lanes = timedLanes([
       entry(new Date(2026, 11, 9, 9), new Date(2026, 11, 9, 11), 'a'),

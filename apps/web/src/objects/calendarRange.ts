@@ -250,27 +250,37 @@ export function movedEnd(field: ObjectField, entry: Pick<CalendarEntry, 'at' | '
   return new Date(entry.end.getTime() + (to.getTime() - entry.at.getTime())).toISOString();
 }
 
+/** A moment as its place on the grid's local clock, in hours from midnight. */
+const clockHours = (date: Date) => date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;
+
 /**
- * The hour rows a timed entry covers on its start day: from its start hour
- * to the hour its end falls in (an end on the hour closes the row before),
- * at least one, never past midnight. An entry without an end covers one.
+ * Where a timed entry runs on its start day's grid, in local-clock hours
+ * from midnight: the hour rows are the local clock's, so a clock change
+ * never stretches or shrinks an entry. It runs to its end, or to midnight
+ * when it ends on a later day, and is at least half an hour tall so its
+ * label fits; without an end it fills its start hour's row.
  */
-export function hoursCovered(entry: Pick<CalendarEntry, 'at' | 'end'>): number {
-  if (!entry.end) return 1;
-  const startHour = entry.at.getHours();
+function localSpan(entry: Pick<CalendarEntry, 'at' | 'end'>): {from: number; to: number} {
+  if (!entry.end) {
+    const hour = entry.at.getHours();
+    return {from: hour, to: hour + 1};
+  }
+  const from = clockHours(entry.at);
   const midnight = addDays(startOfDay(entry.at), 1);
-  if (entry.end.getTime() >= midnight.getTime()) return 24 - startHour;
-  const lastMinute = new Date(entry.end.getTime() - 1);
-  return Math.max(1, Math.min(24 - startHour, lastMinute.getHours() - startHour + 1));
+  const to = entry.end.getTime() >= midnight.getTime() ? 24 : clockHours(entry.end);
+  return {from, to: Math.min(24, Math.max(to, from + 0.5))};
 }
 
-/** Where a timed entry sits in its first hour row and how many rows tall it is, in hours: to the minute, never past midnight, at least half an hour so its label fits. */
+/** The hour rows a timed entry covers on its start day: from its start hour's row to its end's (an end on the hour closes the row before), at least one. */
+export function hoursCovered(entry: Pick<CalendarEntry, 'at' | 'end'>): number {
+  const {from, to} = localSpan(entry);
+  return Math.max(1, Math.ceil(to) - Math.floor(from));
+}
+
+/** Where a timed entry sits in its first hour row and how many rows tall it is, in local-clock hours. */
 export function timedPlace(entry: Pick<CalendarEntry, 'at' | 'end'>): {offset: number; length: number} {
-  const offset = entry.at.getMinutes() / 60;
-  if (!entry.end) return {offset: 0, length: 1};
-  const midnight = addDays(startOfDay(entry.at), 1).getTime();
-  const length = (Math.min(entry.end.getTime(), midnight) - entry.at.getTime()) / 3_600_000;
-  return {offset, length: Math.max(0.5, Math.min(length, 24 - entry.at.getHours() - offset))};
+  const {from, to} = localSpan(entry);
+  return {offset: from - Math.floor(from), length: to - from};
 }
 
 /**
@@ -285,8 +295,8 @@ export function timedLanes(entries: readonly CalendarEntry[]): Map<string, {lane
   let laneEnds: number[] = [];
   const close = () => { for (const item of group) placed.set(item.id, {lane: item.lane, lanes: laneEnds.length}); group = []; laneEnds = []; };
   for (const entry of sorted) {
-    const from = entry.at.getHours();
-    const to = from + hoursCovered(entry);
+    // To the minute, as they are drawn: one ending as the next starts does not overlap it.
+    const {from, to} = localSpan(entry);
     // A start after every lane has ended begins a new group.
     if (laneEnds.length && laneEnds.every(end => end <= from)) close();
     let lane = laneEnds.findIndex(end => end <= from);
