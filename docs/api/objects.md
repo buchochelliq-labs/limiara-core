@@ -1306,14 +1306,16 @@ workspace's expiry and each browser's key.
 `GET /objects/workspace-settings` returns the workspace's settings to any
 member; `PUT /objects/workspace-settings` with `{"time_zone":
 "Europe/Lisbon", "expected_version": 0}` changes them. Each setting has
-its own permission: the time zone needs `objects.manage`, and the default
-theme needs `workspace.settings.manage`.
+its own permission: the time zone needs `objects.manage`, the default
+theme `workspace.settings.manage`, and address lookup
+`maps.settings.manage`.
 
 ```json
 {
   "time_zone": "Europe/Lisbon",
   "effective_time_zone": "Europe/Lisbon",
   "default_theme": "platform.themes:tuga",
+  "address_lookup": {"ios": true},
   "version": 1,
   "updated_at": "2026-12-20T09:30:00Z",
   "updated_by": {"id": "…", "name": "Hannah Okafor"}
@@ -1336,6 +1338,18 @@ theme needs `workspace.settings.manage`.
   as the default until it comes back. Anything but a theme id returns
   `400 validation.failed` with `settings.default_theme_invalid` on
   `default_theme`.
+- `address_lookup` says whether guided create's address box suggests
+  addresses from the platform's maps ([ADR 0046](../adr/0046-guided-create.md)
+  §4.3), per platform: `ios`, `android` and `web`. `true` is on, `false`
+  off, and a platform left out has not been decided yet, which keeps
+  lookup off and lets the place step ask a member who can decide. A
+  change such as `{"address_lookup": {"ios": true}}` decides the platforms
+  it names and keeps the others; `null` for a platform makes it undecided
+  again, and `"address_lookup": null` makes every platform undecided.
+  Another platform, a value other than `true`, `false` or `null`, or an
+  empty object returns `400 validation.failed` with
+  `settings.address_lookup_invalid` on `address_lookup`. Only the iPhone
+  has a provider yet (Apple Maps).
 - A change names only the settings it changes: one left out keeps its
   value, and one given as null goes back to its default. The caller needs
   the permission of each setting given, or gets `403`. A change that gives
@@ -1346,8 +1360,8 @@ theme needs `workspace.settings.manage`.
   does not know returns `400 validation.failed` with
   `settings.time_zone_invalid` on `time_zone`; unknown fields are refused.
 - A change writes an audit record (`objects.workspace_settings.updated`,
-  target `workspace_settings`, with the old and new time zone and default
-  theme) and
+  target `workspace_settings`, with the old and new time zone, default
+  theme and address lookup) and
   `platform.objects.workspace-settings-updated.v1` in the same transaction,
   and moves the workspace `metadata_version`. It writes no change-log entry.
 - The setting is engine metadata in both stores (`workspace_settings`,
@@ -1357,9 +1371,11 @@ theme needs `workspace.settings.manage`.
   the server's choice does not reach the device yet, so a synced device
   reads `TODAY` in its own time zone and the server checks again on sync.
 - The web shell offers the time zone as Settings → Time zone to holders of
-  `objects.manage`, and the default theme in Settings → Appearance to
-  holders of `workspace.settings.manage`. The owner of a local workspace
-  on a device holds both.
+  `objects.manage`, the default theme in Settings → Appearance to
+  holders of `workspace.settings.manage`, and address lookup in Settings →
+  Address lookup to holders of `maps.settings.manage`, where every other
+  member sees what was decided. The owner of a local workspace on a device
+  holds all three.
 - `NOW()`, `DATEVALUE`, `YEAR`, `MONTH`, `DAY` and `WEEKDAY` of a date-time
   still read it in UTC.
 
@@ -2132,10 +2148,12 @@ workspaces, this is not part of the server's HTTP API: the app shell
 serves it to its own web view only, and plugins cannot reach it.
 
 - `GET /api/device/address-lookup` answers `{"available", "on",
-  "provider", "pauseMs", "minChars", "remainingToday"}`: `available` is
-  false where the device has no maps to ask (then only `on: false`
-  follows), `on` says whether the workspace has turned lookup on, and
-  `pauseMs` is how long to wait after the member's last key.
+  "decided", "provider", "pauseMs", "minChars", "remainingToday"}`:
+  `available` is false where the device has no maps to ask (then only
+  `on: false` follows), `on` says whether the open workspace has turned
+  lookup on for this platform, `decided` is false while it has not
+  decided at all (so the place step can ask rather than say it is off),
+  and `pauseMs` is how long to wait after the member's last key.
 - `GET /api/device/address-lookup/suggestions?text=` answers
   `{"suggestions": [{"title", "subtitle"}], "provider"}`, at most 10.
 - `GET /api/device/address-lookup/place?text=` answers `{"place",
@@ -2143,9 +2161,14 @@ serves it to its own web view only, and plugins cannot reach it.
   "locality", "region", "country", "latitude", "longitude",
   "business"}`. `line1` puts the number where the country writes it
   ("Rua das Flores 12", "12 Main Street").
-- **Off until turned on.** Until the workspace setting arrives, lookup
-  stays off on every device and both lookups answer
-  `403 address_lookup.off`, sending nothing.
+- **Off until turned on.** Lookup is on only while the open workspace's
+  `address_lookup` setting ([workspace settings](#workspace-settings)) is
+  `true` for the platform (`ios` on the iPhone). The shell reads it from
+  the open workspace as its member for every request, so a change applies
+  at once. Off, not yet decided, or with no workspace open, both lookups
+  answer `403 address_lookup.off`, sending nothing. A synced device reads
+  its replica's copy, which does not receive the server's choice yet (as
+  for the other workspace settings), so lookup stays off there.
 - **Only what was typed is sent:** text of 3 to 200 characters without
   control characters, else `400 address_lookup.text_invalid`.
 - **Paced and capped.** At most a few lookups a second
@@ -2185,7 +2208,7 @@ report's name or query), the record draft expiry
 (`platform.objects.draft-settings-updated.v1`, naming the old and new number
 of days), the workspace settings
 (`platform.objects.workspace-settings-updated.v1`, naming the old and new
-time zone), and quick actions created,
+time zone, default theme and address lookup), and quick actions created,
 updated and deleted (`platform.objects.quick-action-created.v1`,
 `-updated.v1`, `-deleted.v1`, naming the object, the action, its kind and
 target, its fields and the fields it presets, never the preset values), and

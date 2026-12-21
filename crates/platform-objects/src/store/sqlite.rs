@@ -1218,6 +1218,20 @@ ALTER TABLE object_definitions ADD COLUMN calendar_end TEXT
   CHECK (calendar_end IS NULL OR (calendar_start IS NOT NULL AND length(calendar_end) BETWEEN 1 AND 255));
 "#,
     },
+    // Whether address lookup is on, per platform (ADR 0046 §4.3): 1 on,
+    // 0 off, NULL undecided.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0059_workspace_address_lookup",
+        sql: r#"
+ALTER TABLE workspace_settings ADD COLUMN address_lookup_ios INTEGER
+  CHECK (address_lookup_ios IS NULL OR address_lookup_ios IN (0, 1));
+ALTER TABLE workspace_settings ADD COLUMN address_lookup_android INTEGER
+  CHECK (address_lookup_android IS NULL OR address_lookup_android IN (0, 1));
+ALTER TABLE workspace_settings ADD COLUMN address_lookup_web INTEGER
+  CHECK (address_lookup_web IS NULL OR address_lookup_web IN (0, 1));
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -3444,7 +3458,8 @@ impl ObjectTx for SqliteObjectTx {
         &mut self,
     ) -> Result<Option<crate::WorkspaceSettings>, ObjectError> {
         let row = sqlx::query(
-            "SELECT time_zone, default_theme, version, updated_at, updated_by \
+            "SELECT time_zone, default_theme, address_lookup_ios, address_lookup_android, \
+             address_lookup_web, version, updated_at, updated_by \
              FROM workspace_settings WHERE tenant_id = ?1",
         )
         .bind(&self.tenant)
@@ -3454,6 +3469,11 @@ impl ObjectTx for SqliteObjectTx {
             Ok(crate::WorkspaceSettings {
                 time_zone: row.try_get("time_zone")?,
                 default_theme: row.try_get("default_theme")?,
+                address_lookup: crate::AddressLookup {
+                    ios: row.try_get("address_lookup_ios")?,
+                    android: row.try_get("address_lookup_android")?,
+                    web: row.try_get("address_lookup_web")?,
+                },
                 version: row.try_get("version")?,
                 updated_at: Some(time(&row, "updated_at")?),
                 updated_by: optional_uuid(&row, "updated_by")?,
@@ -3471,12 +3491,16 @@ impl ObjectTx for SqliteObjectTx {
         let result = if expected_version == 0 {
             sqlx::query(
                 "INSERT INTO workspace_settings \
-                 (tenant_id, time_zone, default_theme, version, updated_at, updated_by) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (tenant_id) DO NOTHING",
+                 (tenant_id, time_zone, default_theme, address_lookup_ios, \
+                 address_lookup_android, address_lookup_web, version, updated_at, updated_by) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (tenant_id) DO NOTHING",
             )
             .bind(&self.tenant)
             .bind(settings.time_zone.as_deref())
             .bind(settings.default_theme.as_deref())
+            .bind(settings.address_lookup.ios)
+            .bind(settings.address_lookup.android)
+            .bind(settings.address_lookup.web)
             .bind(settings.version)
             .bind(timestamp(updated_at))
             .bind(text(settings.updated_by))
@@ -3485,11 +3509,15 @@ impl ObjectTx for SqliteObjectTx {
         } else {
             sqlx::query(
                 "UPDATE workspace_settings SET time_zone = ?1, default_theme = ?2, \
-                 version = ?3, updated_at = ?4, updated_by = ?5 \
-                 WHERE tenant_id = ?6 AND version = ?7",
+                 address_lookup_ios = ?3, address_lookup_android = ?4, \
+                 address_lookup_web = ?5, version = ?6, updated_at = ?7, updated_by = ?8 \
+                 WHERE tenant_id = ?9 AND version = ?10",
             )
             .bind(settings.time_zone.as_deref())
             .bind(settings.default_theme.as_deref())
+            .bind(settings.address_lookup.ios)
+            .bind(settings.address_lookup.android)
+            .bind(settings.address_lookup.web)
             .bind(settings.version)
             .bind(timestamp(updated_at))
             .bind(text(settings.updated_by))
