@@ -113,7 +113,10 @@ pub use source::{Assistant, MutationSource, SourceDetail, SourceKind};
 pub use store::{ObjectStore, ObjectTx, RollupQuery};
 pub use timeline::{Timeline, TimelineDetail, TimelineItem};
 pub use value_check::{CheckedPhone, CheckedValue};
-pub use workspace_settings::{system_time_zone, Clock, UpdateWorkspaceSettings, WorkspaceSettings};
+pub use workspace_settings::{
+    system_time_zone, AddressLookup, Clock, UpdateWorkspaceSettings, WorkspaceSettings,
+    ADDRESS_LOOKUP_PLATFORMS,
+};
 
 use serde::Serialize;
 use thiserror::Error;
@@ -126,6 +129,9 @@ pub const OBJECTS_MANAGE_PERMISSION: &str = "objects.manage";
 /// System permission to change the workspace's own settings, such as its
 /// default theme (ADR 0047 §9, ADR 0042 §1).
 pub const WORKSPACE_SETTINGS_MANAGE_PERMISSION: &str = "workspace.settings.manage";
+/// System permission to change the workspace's map settings, such as
+/// whether address lookup is on (ADR 0041 §12, ADR 0046 §4.3).
+pub const MAPS_SETTINGS_MANAGE_PERMISSION: &str = "maps.settings.manage";
 /// System permission to read every record of every object.
 pub const RECORDS_VIEW_ALL_PERMISSION: &str = "records.view_all";
 /// System permission to read, change and delete every record.
