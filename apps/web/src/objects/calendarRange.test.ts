@@ -242,14 +242,14 @@ describe('entries that end (ADR 0041 §4)', () => {
 
   it('keep their length when they move, by whole days for a date and exact time for a date-time', () => {
     const visit = entry(new Date(2026, 11, 9, 14), new Date(2026, 11, 9, 16, 30));
-    expect(movedEnd(start, visit, new Date(2026, 11, 15, 9).toISOString())).toBe(new Date(2026, 11, 15, 11, 30).toISOString());
+    expect(movedEnd(start, visit.value, new Date(2026, 11, 15, 9).toISOString(), visit.endValue)).toBe(new Date(2026, 11, 15, 11, 30).toISOString());
     // Across the October clock change an hour's visit stays an hour long.
     const hour = entry(new Date(2026, 9, 24, 9), new Date(2026, 9, 24, 10));
-    expect(Date.parse(movedEnd(start, hour, new Date(2026, 9, 26, 9).toISOString()) ?? '') - new Date(2026, 9, 26, 9).getTime()).toBe(3_600_000);
+    expect(Date.parse(movedEnd(start, hour.value, new Date(2026, 9, 26, 9).toISOString(), hour.endValue) ?? '') - new Date(2026, 9, 26, 9).getTime()).toBe(3_600_000);
     const due = entryFromRow(dueOn, {id: 'vis1', name: 'x', version: 1, [VALUE_KEY]: '2026-12-09', [END_KEY]: '2026-12-11'});
     expect(due?.end).toEqual(new Date(2026, 11, 11));
-    expect(movedEnd(dueOn, due as NonNullable<typeof due>, '2026-12-14')).toBe('2026-12-16');
-    expect(movedEnd(start, entry(new Date(2026, 11, 9, 9)), new Date(2026, 11, 10, 9).toISOString())).toBeUndefined();
+    expect(movedEnd(dueOn, due?.value, '2026-12-14', due?.endValue)).toBe('2026-12-16');
+    expect(movedEnd(start, entry(new Date(2026, 11, 9, 9)).value, new Date(2026, 11, 10, 9).toISOString(), undefined)).toBeUndefined();
   });
 
   it('cover the hours from their start to their end, never past midnight', () => {

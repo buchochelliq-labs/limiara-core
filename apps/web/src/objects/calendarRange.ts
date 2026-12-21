@@ -238,16 +238,19 @@ export function movedValue(field: ObjectField, entry: Pick<CalendarEntry, 'at'>,
 }
 
 /**
- * Where an entry ends once its start moves to `value`: as far on as the
- * start went, so the entry keeps its length. A date moves by whole days; a
+ * Where a schedule ends once its start moves from `from` to `to`: as far on
+ * as the start went, so it keeps its length. A date moves by whole days; a
  * date-time by the exact time between, so an hour's visit stays an hour
- * across a daylight-saving change. Undefined when the entry has no end.
+ * across a daylight-saving change. List rows' Reschedule and the calendar
+ * both use it. Undefined without both old values, or for another type.
  */
-export function movedEnd(field: ObjectField, entry: Pick<CalendarEntry, 'at' | 'end'>, value: string): string | undefined {
-  const to = momentOf(field, value);
-  if (!entry.end || !to) return undefined;
-  if (field.type === 'date') return dayKey(addDays(entry.end, Math.round((to.getTime() - entry.at.getTime()) / 86_400_000)));
-  return new Date(entry.end.getTime() + (to.getTime() - entry.at.getTime())).toISOString();
+export function movedEnd(field: Pick<ObjectField, 'type'>, from: unknown, to: string, end: unknown): string | undefined {
+  if ((field.type !== 'date' && field.type !== 'date_time') || typeof from !== 'string' || typeof end !== 'string') return undefined;
+  const [before, after, ending] = [momentOf(field, from), momentOf(field, to), momentOf(field, end)];
+  if (!before || !after || !ending) return undefined;
+  const shift = after.getTime() - before.getTime();
+  if (field.type === 'date') return dayKey(addDays(ending, Math.round(shift / 86_400_000)));
+  return new Date(ending.getTime() + shift).toISOString();
 }
 
 /** A moment as its place on the grid's local clock, in hours from midnight. */

@@ -63,24 +63,6 @@ export function scheduleEndOf(object: ObjectDescription): ObjectField | undefine
   return field?.type === start.type ? field : undefined;
 }
 
-const dayMs = 24 * 60 * 60 * 1000;
-const asTime = (type: 'date' | 'date_time', value: unknown): number | undefined => {
-  if (typeof value !== 'string') return undefined;
-  const time = type === 'date' ? (/^\d{4}-\d{2}-\d{2}$/.test(value.slice(0, 10)) ? Date.parse(`${value.slice(0, 10)}T00:00:00Z`) : NaN) : Date.parse(value);
-  return Number.isNaN(time) ? undefined : time;
-};
-
-/**
- * The end that keeps a schedule's length when its start moves from `from`
- * to `to`: the old end moved by as much. None without both old values.
- */
-export function movedEnd(type: 'date' | 'date_time', from: unknown, to: string, end: unknown): string | undefined {
-  const [before, after, ending] = [asTime(type, from), asTime(type, to), asTime(type, end)];
-  if (before === undefined || after === undefined || ending === undefined) return undefined;
-  const moved = new Date(ending + (type === 'date' ? Math.round((after - before) / dayMs) * dayMs : after - before)).toISOString();
-  return type === 'date' ? moved.slice(0, 10) : moved;
-}
-
 /**
  * The actions one row offers, in the order they are shown: leading Call,
  * Navigate and Done, then trailing Reschedule and Delete. Actions the member

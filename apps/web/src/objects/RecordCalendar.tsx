@@ -212,7 +212,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const move = async (entry: CalendarEntry, value: string, fromDialog = false): Promise<string> => {
     if (moving || sameValue(field, value, entry.value)) return '';
     // The end moves as far as the start, in the same update.
-    const endValue = end ? movedEnd(field, entry, value) : undefined;
+    const endValue = end ? movedEnd(field, entry.value, value, entry.endValue) : undefined;
     const optimistic = entryFromRow(field, {id: entry.id, name: entry.name, version: entry.version, [VALUE_KEY]: value, [END_KEY]: endValue});
     if (!optimistic) return t('invalidDate');
     setError('');
