@@ -94,7 +94,7 @@ may read requests sees them all.
 | Client name, Client phone | Who asked, and how to reach them. |
 | Description | The details, as long text. |
 | Address | Where the work is asked for. |
-| Preferred dates | When the client would like the work done, as text. |
+| Preferred date, Preferred time | The day the client would like the work done, with a date picker, and Morning, Afternoon or Any time. |
 | Source | Phone, Email, Web form, Referral or Other. |
 | Converted at | When the request was marked Converted. |
 | Converted job | The job the request became. |
@@ -107,7 +107,7 @@ always there instead:
 
 1. **Who is the customer?** The client's name and phone.
 2. **Where is the work?** The address, typed in.
-3. **What's needed?** The title, description, preferred dates and source.
+3. **What's needed?** The title, description, preferred date and time, and source.
 4. **Check and create**: each answer with **Change**, then the request is
    made.
 

@@ -2625,8 +2625,16 @@ impl Controller {
                 other => LocalError::Storage(other.to_string()),
             });
         }
+        // What a newer app changed in the carried plugins reaches the
+        // workspace as it opens. A refusal leaves the workspace as it was,
+        // still usable, and is tried again on the next open.
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
+        if let Err(error) = crate::plugins::upgrade(&store, workspace.id, workspace.owner_id).await
+        {
+            tracing::warn!(error = %error, "carried plugins not upgraded");
+        }
         let host = DeviceHost::standalone(
-            Arc::new(SqliteObjectStore::new(files.clone())),
+            store,
             workspace.id,
             crate::LocalOwner {
                 user_id: workspace.owner_id,

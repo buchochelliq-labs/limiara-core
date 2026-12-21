@@ -922,6 +922,14 @@ Contacts and Activities, whose manifests are compiled into the app.
   that are on. Nothing goes around the object service: permissions,
   history and validation are the same as for the owner's own objects, and
   a plugin's labels and flags stay the plugin's.
+- **Upgraded on opening.** Each time a local workspace is opened, its
+  enabled plugins are brought up to the manifests this version of the app
+  carries, as enabling them again would: a newer app's fields, picklist
+  values and objects arrive, and nothing the owner changed is undone.
+  Plugins the workspace has not enabled are left alone. A refused upgrade
+  is logged, leaves the workspace as it was and still usable, and is tried
+  again on the next opening. A field a newer manifest no longer declares
+  stays in the workspace, with its values.
 - **Only what the app carries.** The shell refuses any other plugin id
   (`local.plugin_unknown`), refuses a change while no local workspace is
   open (`local.not_open`), and a workspace whose plugins could not be set

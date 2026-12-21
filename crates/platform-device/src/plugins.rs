@@ -169,34 +169,77 @@ pub async fn set(
         let engine = installer(store, workspace, owner, &manifest.id);
         let context = MutationContext::new(Uuid::now_v7());
         if *enabled {
-            engine.install_plugin_objects(manifest, context).await?;
-            engine.resume_plugin_objects(&manifest.id, context).await?;
-            // App items naming a dependency's object or report the workspace
-            // lacks are never shown (ADR 0041 §6); say which.
-            for issue in engine.check_plugin_apps(manifest).await? {
-                tracing::warn!(plugin_id = %manifest.id, app = %issue.app, item = %issue.item, code = issue.code, "plugin app item unresolved");
-            }
-            // So are what its guided creates name of a dependency (ADR 0046 §8).
-            for issue in engine.check_plugin_guided_creates(manifest).await? {
-                tracing::warn!(plugin_id = %manifest.id, guided_create = %issue.guided_create, item = %issue.item, code = issue.code, "plugin guided create item unresolved");
-            }
-            let dormant: Vec<String> = manifest
-                .objects
-                .iter()
-                .filter(|object| object.dormant)
-                .map(|object| format!("{}:{}", manifest.id, object.name))
-                .collect();
-            if !dormant.is_empty() {
-                let names: Vec<&str> = dormant.iter().map(String::as_str).collect();
-                engine
-                    .wake_plugin_objects(&manifest.id, &names, context)
-                    .await?;
-            }
+            enable(&engine, manifest, context).await?;
         } else {
             engine.suspend_plugin_objects(&manifest.id, context).await?;
         }
     }
     Ok(Some(()))
+}
+
+/// Brings the open workspace's enabled carried plugins up to the manifests
+/// this app carries, as enabling them again would: a newer app's fields,
+/// options and objects are installed, and nothing the workspace changed
+/// is undone. Plugins it has not enabled are left alone. Idempotent, so it
+/// runs each time a local workspace is opened.
+pub async fn upgrade(
+    store: &Arc<dyn ObjectStore>,
+    workspace: Uuid,
+    owner: Uuid,
+) -> Result<(), ObjectError> {
+    upgrade_with(&manifests(), store, workspace, owner).await
+}
+
+async fn upgrade_with(
+    manifests: &[Manifest],
+    store: &Arc<dyn ObjectStore>,
+    workspace: Uuid,
+    owner: Uuid,
+) -> Result<(), ObjectError> {
+    for manifest in manifests
+        .iter()
+        .filter(|manifest| !manifest.objects.is_empty())
+    {
+        let engine = installer(store, workspace, owner, &manifest.id);
+        if engine.plugin_objects_in_service(&manifest.id).await? {
+            enable(&engine, manifest, MutationContext::new(Uuid::now_v7())).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Installs or upgrades a plugin's objects, wakes those its manifest marks
+/// dormant (a local workspace has no earlier data for them to wait for) and
+/// brings them into service.
+async fn enable(
+    engine: &ObjectService,
+    manifest: &Manifest,
+    context: MutationContext,
+) -> Result<(), ObjectError> {
+    engine.install_plugin_objects(manifest, context).await?;
+    engine.resume_plugin_objects(&manifest.id, context).await?;
+    // App items naming a dependency's object or report the workspace
+    // lacks are never shown (ADR 0041 §6); say which.
+    for issue in engine.check_plugin_apps(manifest).await? {
+        tracing::warn!(plugin_id = %manifest.id, app = %issue.app, item = %issue.item, code = issue.code, "plugin app item unresolved");
+    }
+    // So are what its guided creates name of a dependency (ADR 0046 §8).
+    for issue in engine.check_plugin_guided_creates(manifest).await? {
+        tracing::warn!(plugin_id = %manifest.id, guided_create = %issue.guided_create, item = %issue.item, code = issue.code, "plugin guided create item unresolved");
+    }
+    let dormant: Vec<String> = manifest
+        .objects
+        .iter()
+        .filter(|object| object.dormant)
+        .map(|object| format!("{}:{}", manifest.id, object.name))
+        .collect();
+    if !dormant.is_empty() {
+        let names: Vec<&str> = dormant.iter().map(String::as_str).collect();
+        engine
+            .wake_plugin_objects(&manifest.id, &names, context)
+            .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -233,6 +276,81 @@ mod tests {
                 manifest.id
             );
         }
+    }
+
+    /// The request's fields, as the workspace has them.
+    async fn request_fields(
+        store: &Arc<dyn ObjectStore>,
+        workspace: Uuid,
+        owner: Uuid,
+    ) -> Vec<String> {
+        let admin = ObjectCaller::new(
+            workspace,
+            owner,
+            [platform_objects::OBJECTS_MANAGE_PERMISSION.to_owned()].into(),
+            Vec::new(),
+        );
+        let (request, _) = ObjectService::new(store.clone(), admin)
+            .describe("platform.fieldservice:request")
+            .await
+            .expect("the request object");
+        request
+            .fields
+            .into_iter()
+            .map(|field| field.api_name)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn opening_brings_enabled_plugins_up_to_the_carried_manifests() {
+        let directory = tempfile::tempdir().expect("directory");
+        let files = Arc::new(platform_storage::sqlite::SqliteTenantDatabases::new(
+            directory.path(),
+            platform_objects::store::sqlite::SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(
+            platform_objects::store::sqlite::SqliteObjectStore::new(files.clone()),
+        );
+        let (workspace, owner) = (Uuid::now_v7(), Uuid::now_v7());
+        // A workspace made by an older app, whose Field Service had no
+        // preferred time.
+        let carried = manifests();
+        let mut older = carried.clone();
+        for manifest in &mut older {
+            for object in &mut manifest.objects {
+                object.fields.retain(|field| field.name != "preferred_time");
+            }
+        }
+        for manifest in older.iter().filter(|manifest| {
+            manifest.id == "platform.contacts" || manifest.id == "platform.fieldservice"
+        }) {
+            let engine = installer(&store, workspace, owner, &manifest.id);
+            enable(&engine, manifest, MutationContext::new(Uuid::now_v7()))
+                .await
+                .expect("enabled");
+        }
+        let time = "platform.fieldservice:preferred_time".to_owned();
+        assert!(!request_fields(&store, workspace, owner)
+            .await
+            .contains(&time));
+
+        upgrade_with(&carried, &store, workspace, owner)
+            .await
+            .expect("upgraded");
+        assert!(request_fields(&store, workspace, owner)
+            .await
+            .contains(&time));
+        // A plugin the workspace never enabled stays out.
+        let sales = installer(&store, workspace, owner, "platform.sales");
+        assert!(!sales
+            .plugin_objects_in_service("platform.sales")
+            .await
+            .expect("checked"));
+        // Opening again changes nothing.
+        upgrade_with(&carried, &store, workspace, owner)
+            .await
+            .expect("upgraded again");
+        files.close_all().await;
     }
 
     #[test]
