@@ -200,7 +200,8 @@ impl ObjectService {
             updated_at: now,
             updated_by: actor,
         };
-        let issues = check_action(&mut quick, &host, Some(object));
+        let country = crate::workspace_settings::workspace_country(tx).await?;
+        let issues = check_action(&mut quick, &host, Some(object), country);
         if let Some(first) = issues.first() {
             self.skip_related_action(tx, object, field, action, &host, first.code, context)
                 .await?;

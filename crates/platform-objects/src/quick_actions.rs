@@ -85,6 +85,7 @@ pub(crate) fn check_action(
     action: &mut QuickAction,
     object: &ObjectDefinition,
     target: Option<&ObjectDefinition>,
+    country: Option<&str>,
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     if !crate::rules::valid_name(&action.name) {
@@ -173,7 +174,7 @@ pub(crate) fn check_action(
         } else {
             match form.field(api_name) {
                 Some(field) => {
-                    values::normalise(field, raw).map(|value| value.unwrap_or(Value::Null))
+                    values::normalise(field, raw, country).map(|value| value.unwrap_or(Value::Null))
                 }
                 None => continue,
             }
@@ -344,7 +345,8 @@ impl ObjectService {
             updated_at: now,
             updated_by: actor,
         };
-        issues.extend(check_action(&mut action, &object, target.as_ref()));
+        let country = crate::workspace_settings::workspace_country(tx.as_mut()).await?;
+        issues.extend(check_action(&mut action, &object, target.as_ref(), country));
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
@@ -405,7 +407,8 @@ impl ObjectService {
                 "the object this action creates records of no longer exists",
             ));
         }
-        issues.extend(check_action(&mut action, &object, target.as_ref()));
+        let country = crate::workspace_settings::workspace_country(tx.as_mut()).await?;
+        issues.extend(check_action(&mut action, &object, target.as_ref(), country));
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }

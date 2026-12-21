@@ -2732,16 +2732,23 @@ impl ObjectTx for SqliteObjectTx {
                 .push_bind(self.tenant.clone())
                 .push(" AND i.field_id = ")
                 .push_bind(filter.field_id.to_string());
-            match &filter.value {
-                IndexValue::Text(value) => {
-                    sql.push(" AND i.text_value = ").push_bind(value.clone())
+            sql.push(" AND (");
+            for (index, value) in filter.values.iter().enumerate() {
+                if index > 0 {
+                    sql.push(" OR ");
                 }
-                IndexValue::Number(value) => sql.push(" AND i.number_value = ").push_bind(*value),
-                IndexValue::Time(value) => sql
-                    .push(" AND i.time_value = ")
-                    .push_bind(timestamp(*value)),
-            };
-            sql.push(")");
+                match value {
+                    IndexValue::Text(value) => sql.push("i.text_value = ").push_bind(value.clone()),
+                    IndexValue::Number(value) => sql.push("i.number_value = ").push_bind(*value),
+                    IndexValue::Time(value) => {
+                        sql.push("i.time_value = ").push_bind(timestamp(*value))
+                    }
+                };
+            }
+            if filter.values.is_empty() {
+                sql.push("1 = 0");
+            }
+            sql.push("))");
         }
         let column = match query.sort {
             RecordSort::Name => "r.name_key",

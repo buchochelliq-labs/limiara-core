@@ -879,6 +879,7 @@ async fn put_quick_actions(
     applied: &mut DefinitionsApplied,
 ) -> Result<(), ObjectError> {
     let now = Utc::now();
+    let country = crate::workspace_settings::workspace_country(tx).await?;
     let local: BTreeMap<String, QuickAction> = tx
         .quick_actions(object.id)
         .await?
@@ -923,7 +924,7 @@ async fn put_quick_actions(
             updated_by: Some(actor),
         };
         let usable = (candidate.kind == QuickActionKind::Create) == target.is_some()
-            && crate::quick_actions::check_action(&mut candidate, object, target.as_ref())
+            && crate::quick_actions::check_action(&mut candidate, object, target.as_ref(), country)
                 .is_empty();
         if usable {
             kept.insert(candidate.name.clone(), candidate);
