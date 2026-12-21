@@ -297,7 +297,10 @@ uses, with a shared table of test cases so the two cannot drift.
     is a preference, so it is not audited.
   - A choice is saved in both places. A device with no choice of its own
     follows the workspace's copy without making it its own, so it keeps
-    following until someone chooses there.
+    following until someone chooses there. An open page reads the copy
+    again when it comes back into view and every 15 seconds, as the
+    shell does its contributions, so a sync or another device's choice
+    shows without a reload.
   - **The replica carries it.** A device's token reaches
     `/me/appearance`; an API client's does not.
     - Each sync first sends a choice made on the device, then takes the
