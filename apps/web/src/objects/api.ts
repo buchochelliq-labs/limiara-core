@@ -354,7 +354,7 @@ const messages: Record<ObjectsErrorReason, string> = {
 
 export type NewObject = {name: string; label: string; plural_label: string; description?: string; name_label?: string; in_navigation?: boolean; sharing_model?: SharingModel; grant_hierarchy?: boolean; track_history?: boolean};
 export type NameFrom = {fields: string[]; separator: string};
-export type ObjectChanges = {sharing_model?: SharingModel; grant_hierarchy?: boolean; in_navigation?: boolean; track_history?: boolean; path_field?: string | null};
+export type ObjectChanges = {sharing_model?: SharingModel; grant_hierarchy?: boolean; in_navigation?: boolean; track_history?: boolean; path_field?: string | null; calendar_start?: string | null; calendar_end?: string | null};
 export type FieldChanges = {track_history?: boolean; label?: string; required?: boolean; lookup_filter?: string | null; shown_for?: ShownFor | null; reference_objects?: string[]; read_permission?: string | null; write_permission?: string | null; options?: PicklistOption[]};
 export type NewField = {name: string; label: string; field_type: FieldType; required?: boolean; unique?: boolean; indexed?: boolean; track_history?: boolean; options?: {value: string; label: string; default?: boolean}[]; reference_object?: string; reference_objects?: string[]; delete_behaviour?: 'clear' | 'restrict'; hierarchy?: boolean; shown_for?: ShownFor; lookup_filter?: string; formula?: string; formula_type?: FieldType; scale?: number; rollup?: {function: RollupFunction; object: string; relationship: string; field?: string}; read_permission?: string; write_permission?: string};
 export type RolePermission = {roleId: string; roleName: string; access: ObjectAccess};
@@ -1015,6 +1015,16 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
       if (changes.path_field) {
         const path = object.fields.find(item => item.apiName === changes.path_field);
         if (!path || path.type !== 'picklist') throw new ObjectsApiError('invalid', 'objects.path_field_invalid');
+      }
+      if (changes.calendar_start !== undefined || changes.calendar_end !== undefined) {
+        // As the server checks them (ADR 0041 §4): a date or date-time start, an end of its type, and clearing the start clears the end.
+        const start = changes.calendar_start === undefined ? object.calendarStart ?? null : changes.calendar_start;
+        const end = start === null ? (changes.calendar_end ? changes.calendar_end : null) : changes.calendar_end === undefined ? object.calendarEnd ?? null : changes.calendar_end;
+        const startField = start === null ? undefined : object.fields.find(item => item.apiName === start);
+        if (start !== null && (!startField || (startField.type !== 'date' && startField.type !== 'date_time'))) throw new ObjectsApiError('invalid', 'validation.failed', [{field: 'calendar_start', code: 'objects.calendar_field_invalid', detail: 'the calendar start must be one of the object\'s active date or date-time fields'}]);
+        const endField = end === null ? undefined : object.fields.find(item => item.apiName === end);
+        if (end !== null && (!startField || !endField || endField.type !== startField.type || end === start)) throw new ObjectsApiError('invalid', 'validation.failed', [{field: 'calendar_end', code: 'objects.calendar_field_invalid', detail: 'the calendar end must be another of the object\'s active fields of the start\'s type'}]);
+        Object.assign(object, {calendarStart: start ?? undefined, calendarEnd: end ?? undefined});
       }
       Object.assign(object, {version: object.version + 1}, changes.path_field === undefined ? {} : {pathField: changes.path_field}, changes.track_history === undefined ? {} : {trackHistory: changes.track_history}, changes.sharing_model ? {sharingModel: changes.sharing_model} : {}, changes.grant_hierarchy === undefined ? {} : {grantHierarchy: changes.grant_hierarchy}, changes.in_navigation === undefined ? {} : {inNavigation: changes.in_navigation});
       return structuredClone(object);

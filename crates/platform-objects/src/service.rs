@@ -592,7 +592,9 @@ impl ObjectService {
                 || input.in_navigation.is_some()
                 || input.path_field.is_some()
                 || input.name_from.is_some()
-                || input.name_auto.is_some())
+                || input.name_auto.is_some()
+                || input.calendar_start.is_some()
+                || input.calendar_end.is_some())
         {
             return Err(ObjectError::Conflict(PLUGIN_OWNED));
         }
@@ -634,6 +636,13 @@ impl ObjectService {
                         "the path field must be one of the object's active single-value picklist fields",
                     )),
                 },
+            }
+        }
+        if input.calendar_start.is_some() || input.calendar_end.is_some() {
+            if let Err(issue) =
+                calendar_fields(&mut object, input.calendar_start, input.calendar_end)
+            {
+                issues.push(issue);
             }
         }
         let renaming = match input.name_from {
@@ -4905,4 +4914,73 @@ pub(crate) fn stored_index(
         index.uniques.clear();
     }
     index
+}
+
+/// Sets the fields an object's records start and end on, as a manifest's
+/// `calendar_start` and `calendar_end` are checked (ADR 0041 §4): the start
+/// is one of the object's active date or date-time fields, and the end,
+/// when there is one, another of the start's type. Clearing the start
+/// clears the end.
+fn calendar_fields(
+    object: &mut ObjectDefinition,
+    start: Option<Option<String>>,
+    end: Option<Option<String>>,
+) -> Result<(), ValidationIssue> {
+    let start = match start {
+        Some(start) => start,
+        None => object.calendar_start.clone(),
+    };
+    let end = match (&start, end) {
+        // An end asked for without a start is refused below; otherwise
+        // clearing the start clears the end.
+        (None, Some(Some(end))) => Some(end),
+        (None, _) => None,
+        (Some(_), Some(end)) => end,
+        (Some(_), None) => object.calendar_end.clone(),
+    };
+    let start_type = match &start {
+        None => None,
+        Some(name) => match object.field(name) {
+            Some(field)
+                if field.is_active()
+                    && matches!(field.field_type, FieldType::Date | FieldType::DateTime) =>
+            {
+                Some((field.api_name.clone(), field.field_type))
+            }
+            _ => return Err(ValidationIssue::new(
+                "calendar_start",
+                "objects.calendar_field_invalid",
+                "the calendar start must be one of the object's active date or date-time fields",
+            )),
+        },
+    };
+    let end = match (&start_type, end) {
+        (_, None) => None,
+        (None, Some(_)) => {
+            return Err(ValidationIssue::new(
+                "calendar_end",
+                "objects.calendar_field_invalid",
+                "the calendar end needs a calendar start",
+            ))
+        }
+        (Some((start_name, start_type)), Some(name)) => match object.field(&name) {
+            Some(field)
+                if field.is_active()
+                    && field.field_type == *start_type
+                    && field.api_name != *start_name =>
+            {
+                Some(field.api_name.clone())
+            }
+            _ => {
+                return Err(ValidationIssue::new(
+                    "calendar_end",
+                    "objects.calendar_field_invalid",
+                    "the calendar end must be another of the object's active fields of the start's type",
+                ))
+            }
+        },
+    };
+    object.calendar_start = start_type.map(|(name, _)| name);
+    object.calendar_end = end;
+    Ok(())
 }

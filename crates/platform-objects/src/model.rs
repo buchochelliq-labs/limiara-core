@@ -675,6 +675,14 @@ pub struct UpdateObject {
     /// names again (ADR 0045 E4).
     #[serde(default, deserialize_with = "crate::model::present")]
     pub name_auto: Option<Option<NameAuto>>,
+    /// The date or date-time field records start on, or `null` for none,
+    /// which clears the end too (ADR 0041 §4).
+    #[serde(default, deserialize_with = "crate::model::present")]
+    pub calendar_start: Option<Option<String>>,
+    /// Another field of the start's type that records end on, or `null`
+    /// for none (ADR 0041 §4).
+    #[serde(default, deserialize_with = "crate::model::present")]
+    pub calendar_end: Option<Option<String>>,
 }
 
 /// Characters in an auto-numbered name's prefix.

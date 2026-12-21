@@ -18,6 +18,8 @@ fn update(version: i64, path_field: Option<Option<&str>>) -> UpdateObject {
         path_field: path_field.map(|field| field.map(str::to_owned)),
         name_from: None,
         name_auto: None,
+        calendar_start: None,
+        calendar_end: None,
         expected_version: version,
         label: None,
         plural_label: None,

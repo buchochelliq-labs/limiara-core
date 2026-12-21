@@ -648,5 +648,22 @@
   "objects.rows.conflict": "{name} changed since the list was loaded. Reload the list, then try again.",
   "objects.rows.denied": "You do not have permission to change {name}.",
   "objects.rows.save_failed": "{name} could not be saved.",
-  "objects.rows.saved": "{name} was saved."
+  "objects.rows.saved": "{name} was saved.",
+  "objects.calendar_fields.heading": "Start and end",
+  "objects.calendar_fields.intro": "Say which fields records start and end on. The calendar draws each record from its start to its end, moving or rescheduling a record takes its end along, and the end can be dragged to change it.",
+  "objects.calendar_fields.no_dates": "Add a date or date and time field to say when records start.",
+  "objects.calendar_fields.start": "Starts on",
+  "objects.calendar_fields.end": "Ends on",
+  "objects.calendar_fields.none": "None",
+  "objects.calendar_fields.plugin": "Set by the plugin that provides this object.",
+  "objects.calendar_fields.start_hint": "A date or date and time field. Choose None for no start or end.",
+  "objects.calendar_fields.end_hint_date": "Another date field, or None for no end.",
+  "objects.calendar_fields.end_hint_date_time": "Another date and time field, or None for no end.",
+  "objects.calendar_fields.end_needs_start": "Choose a start first.",
+  "objects.calendar_fields.not_indexed": "The calendar offers indexed fields only. Index {field} in its field settings to show records on the calendar.",
+  "objects.calendar_fields.save": "Save start and end",
+  "objects.calendar_fields.save_failed": "The start and end could not be saved.",
+  "objects.calendar_fields.saved_range": "{objects} now run from {start} to {end}.",
+  "objects.calendar_fields.saved_start": "{objects} now start on {start}, with no end.",
+  "objects.calendar_fields.saved_none": "{objects} no longer say when they start and end."
 }

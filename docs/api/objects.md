@@ -65,7 +65,7 @@ can read returns `403 auth.permission_denied`.
 | `GET /objects` | Objects the caller can read, with their effective `access`, plus `can_manage` |
 | `POST /objects` | Create an object: `name`, `label`, `plural_label`, optional `description`, `name_label`, `sharing_model` (`private`, `read`, `read_write`), `grant_hierarchy`, `searchable`, `in_navigation` |
 | `GET /objects/{api_name}` | Describe an object with its active fields in order |
-| `PATCH /objects/{api_name}` | Change labels and settings, including `path_field`, `name_from` and `name_auto`; send `expected_version` |
+| `PATCH /objects/{api_name}` | Change labels and settings, including `path_field`, `name_from`, `name_auto`, `calendar_start` and `calendar_end`; send `expected_version` |
 | `DELETE /objects/{api_name}?expected_version=` | Delete an object; refused with `409 objects.object_referenced` while lookups, or related-to fields that allow nothing else, point to it, and `409 objects.object_in_use` while an automation creates its records |
 | `POST /objects/{api_name}/fields` | Create a field |
 | `PATCH /objects/{api_name}/fields/{field}` | Change a field; send `expected_version` |
@@ -355,6 +355,18 @@ cannot read the field (field permissions) is described an object with no
 `path_field`. Describing an object always returns `path_field`; device
 replicas carry it with the rest of the definition.
 
+An object's `calendar_start` and `calendar_end` (ADR 0041 §4) name the
+fields its records start and end on, for the calendar view and Reschedule.
+`PATCH /objects/...` sets them: `calendar_start` is one of the object's
+active date or date-time fields, and `calendar_end`, when there is one,
+another of its active fields of the start's type. Anything else, or an end
+without a start, answers `400 objects.calendar_field_invalid` with the
+setting as the issue's `field`. Leaving either out keeps it, `null` clears
+it, and clearing the start clears the end. A field is not deleted while it
+is named (`409 objects.field_in_use`). A member who cannot read the end is
+described an object without it. A plugin's objects take theirs from the
+plugin's manifest.
+
 ### Composed names
 
 An object's `name_from` (ADR 0035 G17) makes the engine write every
@@ -436,7 +448,8 @@ administrators add.
   `reference_objects` changes its allowlist (see Related-to fields).
 - `PATCH /objects/{api_name}` on a plugin object may change only
   `sharing_model` and `grant_hierarchy`; any other setting, `path_field`,
-  `name_from` and `name_auto` included, answers `409 objects.plugin_owned`.
+  `name_from`, `name_auto`, `calendar_start` and `calendar_end` included,
+  answers `409 objects.plugin_owned`.
 - Custom fields, validation rules, automations, quick actions and object
   permissions on plugin objects work as on any object. Role permissions
   start empty, as for a new workspace object.

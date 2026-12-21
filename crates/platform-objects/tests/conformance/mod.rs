@@ -12,6 +12,7 @@ pub mod assistant_policy;
 pub mod assistant_policy_replicas;
 pub mod automations;
 pub mod bulk;
+pub mod calendar_fields;
 pub mod catch_up;
 pub mod client_ids;
 pub mod composed_text;
@@ -1203,6 +1204,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant_a: Uuid, tenant_b: Uuid) ->
                 path_field: None,
                 name_from: None,
                 name_auto: None,
+                calendar_start: None,
+                calendar_end: None,
                 expected_version: deal_definition.version,
                 label: None,
                 plural_label: None,

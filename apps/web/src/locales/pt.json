@@ -648,5 +648,22 @@
   "objects.rows.conflict": "{name} mudou desde que a lista foi carregada. Recarregue a lista e tente novamente.",
   "objects.rows.denied": "Não tem permissão para alterar {name}.",
   "objects.rows.save_failed": "Não foi possível guardar {name}.",
-  "objects.rows.saved": "O registo {name} foi guardado."
+  "objects.rows.saved": "O registo {name} foi guardado.",
+  "objects.calendar_fields.heading": "Início e fim",
+  "objects.calendar_fields.intro": "Indique os campos em que os registos começam e terminam. O calendário desenha cada registo do início ao fim, mover ou reagendar um registo leva o fim consigo, e o fim pode ser arrastado para o alterar.",
+  "objects.calendar_fields.no_dates": "Adicione um campo de data ou de data e hora para indicar quando os registos começam.",
+  "objects.calendar_fields.start": "Começa em",
+  "objects.calendar_fields.end": "Termina em",
+  "objects.calendar_fields.none": "Nenhum",
+  "objects.calendar_fields.plugin": "Definido pelo plugin que fornece este objeto.",
+  "objects.calendar_fields.start_hint": "Um campo de data ou de data e hora. Escolha Nenhum para não ter início nem fim.",
+  "objects.calendar_fields.end_hint_date": "Outro campo de data, ou Nenhum para não ter fim.",
+  "objects.calendar_fields.end_hint_date_time": "Outro campo de data e hora, ou Nenhum para não ter fim.",
+  "objects.calendar_fields.end_needs_start": "Escolha primeiro um início.",
+  "objects.calendar_fields.not_indexed": "O calendário só oferece campos indexados. Indexe {field} nas definições do campo para mostrar os registos no calendário.",
+  "objects.calendar_fields.save": "Guardar início e fim",
+  "objects.calendar_fields.save_failed": "Não foi possível guardar o início e o fim.",
+  "objects.calendar_fields.saved_range": "{objects} decorrem agora de {start} a {end}.",
+  "objects.calendar_fields.saved_start": "{objects} começam agora em {start}, sem fim.",
+  "objects.calendar_fields.saved_none": "{objects} deixaram de indicar quando começam e terminam."
 }
