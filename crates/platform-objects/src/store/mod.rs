@@ -10,7 +10,7 @@ use crate::{
     RecordActivity, RecordChange, RecordIndex, RecordQuery, RecordShare, RolePermission,
     ShareAccess, ValidationRule,
 };
-use crate::{RemoteVersion, ReplicaDirectory, ReplicaLease, SyncPositions};
+use crate::{RemoteVersion, ReplicaAppearance, ReplicaDirectory, ReplicaLease, SyncPositions};
 use async_trait::async_trait;
 use platform_audit::AuditEvent;
 use platform_events::EventEnvelope;
@@ -773,6 +773,15 @@ pub trait ObjectTx: Send {
     async fn replace_replica_directory(
         &mut self,
         directory: &ReplicaDirectory,
+    ) -> Result<(), ObjectError>;
+
+    /// The member's appearance the replica keeps; `None` before any.
+    async fn replica_appearance(&mut self) -> Result<Option<ReplicaAppearance>, ObjectError>;
+
+    /// Keeps the member's appearance, or forgets it with `None`.
+    async fn put_replica_appearance(
+        &mut self,
+        appearance: Option<&ReplicaAppearance>,
     ) -> Result<(), ObjectError>;
 
     /// The records a replica holds as the server sent them, recycle bin

@@ -444,7 +444,7 @@ tables.
 what a client asks for.
 
 - title (the record name), client (lookup to Person), organisation
-  (lookup to Organisation), description, address, preferred dates (text),
+  (lookup to Organisation), description, address, preferred date (a date) and preferred time (morning, afternoon, any time; first declared as one "preferred dates" text field),
   source (phone, email, web form, referral, other);
 - status, the path field: new, assessing; converted (positive), declined
   (negative);

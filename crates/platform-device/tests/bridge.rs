@@ -131,6 +131,8 @@ struct World {
     device_files: Arc<SqliteTenantDatabases>,
     /// The server's routes, for requests the device does not make.
     server: axum::Router,
+    /// What the server's `/me/appearance` keeps for the member.
+    server_appearance: Arc<std::sync::Mutex<Value>>,
 }
 
 impl World {
@@ -297,7 +299,27 @@ impl World {
             {"id": colleague, "name": "Grace Hopper", "manager_id": null},
         ], "can_manage": false});
         let roles = json!({"data": [{"id": role, "name": "Sales"}]});
+        // The member's appearance, as the API's `/me/appearance` keeps it.
+        let server_appearance = Arc::new(std::sync::Mutex::new(
+            json!({"chosen": false, "theme": null, "mode": "system"}),
+        ));
+        let (read, write) = (server_appearance.clone(), server_appearance.clone());
         let app = platform_objects_http::routes::<Server>()
+            .route(
+                "/api/v1/workspaces/:workspace_id/me/appearance",
+                axum::routing::get(move || {
+                    let read = read.clone();
+                    async move { axum::Json(read.lock().expect("appearance").clone()) }
+                })
+                .put(move |axum::Json(change): axum::Json<Value>| {
+                    let write = write.clone();
+                    async move {
+                        let kept = json!({"chosen": true, "theme": change["theme"], "mode": change["mode"]});
+                        *write.lock().expect("appearance") = kept.clone();
+                        axum::Json(kept)
+                    }
+                }),
+            )
             .route(
                 "/api/v1/workspaces/:workspace_id/users",
                 axum::routing::get(move || async move { axum::Json(users) }),
@@ -375,6 +397,7 @@ impl World {
             bridge,
             device_files,
             server: server_app,
+            server_appearance,
         }
     }
 
@@ -765,6 +788,68 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
         globex.values.get("custom:notes"),
         Some(&json!("met at the fair"))
     );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn the_members_appearance_reaches_the_device_and_goes_back() {
+    let world = World::new().await;
+    let path = world.path("/me/appearance");
+    let unchosen = json!({"chosen": false, "theme": null, "mode": "system"});
+    let (status, read) = world.call("GET", &path, None).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read, unchosen);
+
+    // Chosen in a browser: the next sync brings it.
+    *world.server_appearance.lock().expect("appearance") =
+        json!({"chosen": true, "theme": "platform.themes:avo", "mode": "light"});
+    world.client.sync_once(context()).await.expect("sync");
+    let (_, read) = world.call("GET", &path, None).await;
+    assert_eq!(
+        read,
+        json!({"chosen": true, "theme": "platform.themes:avo", "mode": "light"})
+    );
+
+    // Chosen on the phone: answered at once, sent with the next sync.
+    let (status, chosen) = world
+        .call(
+            "PUT",
+            &path,
+            Some(json!({"theme": "platform.themes:tuga", "mode": "dark"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{chosen}");
+    assert_eq!(
+        chosen,
+        json!({"chosen": true, "theme": "platform.themes:tuga", "mode": "dark"})
+    );
+    assert_eq!(world.call("GET", &path, None).await.1, chosen);
+    world.client.sync_once(context()).await.expect("sync");
+    assert_eq!(*world.server_appearance.lock().expect("appearance"), chosen);
+
+    // A bad choice is refused as the server refuses it.
+    for bad in [
+        json!({"theme": "tuga;color:red", "mode": "dark"}),
+        json!({"theme": null, "mode": "sepia"}),
+        json!({"mode": "dark"}),
+        json!({"theme": null, "mode": "dark", "user_id": world.colleague}),
+    ] {
+        let (status, refused) = world.call("PUT", &path, Some(bad.clone())).await;
+        assert_eq!(status, 400, "{bad}");
+        assert_eq!(refused["code"], "appearance.invalid", "{bad}");
+    }
+    assert_eq!(world.call("GET", &path, None).await.1, chosen);
+
+    // A locked replica answers nothing, as for the rest of the workspace.
+    world
+        .client
+        .engine()
+        .record_contact_at(chrono::Utc::now() - chrono::Duration::hours(2))
+        .await
+        .expect("contact two hours ago");
+    let (status, locked) = world.call("GET", &path, None).await;
+    assert_eq!(status, 409, "{locked}");
+    assert_eq!(locked["code"], "sync.lease_expired");
     world.finish().await;
 }
 

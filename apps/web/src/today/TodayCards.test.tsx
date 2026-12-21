@@ -84,6 +84,17 @@ const sections = () => Array.from(container?.querySelectorAll<HTMLElement>('sect
 const section = (name: string) => sections().find(element => element.dataset.card === `platform.fieldservice:${name}`);
 const headings = () => sections().map(element => element.querySelector('h2')?.textContent);
 
+describe('the hero’s ornament (ADR 0047 §4)', () => {
+  it('draws the theme’s ornament on the next card only', async () => {
+    await mount([card('next_visit', 'next', {label: 'Next visit'}), card('done_today', 'count')]);
+    // Without a chosen theme the shell shows Original, whose ornament is the elephant.
+    const next = section('next_visit');
+    expect(next?.classList.contains('today-card--ornament')).toBe(true);
+    expect(next?.querySelector('svg.hero-ornament--elephant')).not.toBeNull();
+    expect(section('done_today')?.querySelector('svg.hero-ornament')).toBeNull();
+  });
+});
+
 describe('Today (ADR 0041 §5)', () => {
   it('puts a next card first, and the others in the app\'s order', async () => {
     expect(orderCards([card('a', 'count'), card('b', 'next'), card('c', 'list'), card('d', 'next')]).map(item => item.label)).toEqual(['b', 'd', 'a', 'c']);

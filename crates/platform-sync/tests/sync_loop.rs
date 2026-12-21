@@ -157,6 +157,11 @@ struct LocalTransport {
     down: AtomicBool,
     /// The workspace's members and roles, as `GET /users` and `/roles` list them.
     directory: std::sync::Mutex<ReplicaDirectory>,
+    /// The member's appearance as `/me/appearance` keeps it: `None` until
+    /// chosen (ADR 0047 §8).
+    appearance: std::sync::Mutex<Option<MemberAppearanceChoice>>,
+    /// The server has no `/me/appearance`, like one older than the route.
+    no_appearance: AtomicBool,
 }
 
 impl LocalTransport {
@@ -470,6 +475,29 @@ impl SyncTransport for LocalTransport {
         Ok(self.directory.lock().expect("directory").clone())
     }
 
+    async fn appearance(&self) -> Result<Option<MemberAppearanceChoice>, SyncError> {
+        self.check()?;
+        if self.no_appearance.load(Ordering::Relaxed) {
+            return Err(SyncError::Server {
+                status: 404,
+                code: "resource.unavailable".into(),
+            });
+        }
+        Ok(self.appearance.lock().expect("appearance").clone())
+    }
+
+    async fn set_appearance(&self, choice: &MemberAppearanceChoice) -> Result<(), SyncError> {
+        self.check()?;
+        if self.no_appearance.load(Ordering::Relaxed) {
+            return Err(SyncError::Server {
+                status: 404,
+                code: "resource.unavailable".into(),
+            });
+        }
+        *self.appearance.lock().expect("appearance") = Some(choice.clone());
+        Ok(())
+    }
+
     async fn revocations(
         &self,
         records: &BTreeMap<String, Vec<String>>,
@@ -596,6 +624,8 @@ impl World {
                     members: BTreeMap::from([(member_id, "Ada Lovelace".to_owned())]),
                     roles: BTreeMap::from([(role, "Sales".to_owned())]),
                 }),
+                appearance: std::sync::Mutex::new(None),
+                no_appearance: AtomicBool::new(false),
             },
         ));
         Self {
@@ -1670,6 +1700,111 @@ async fn a_connected_device_renews_its_lease_while_the_stream_stays_open() {
 }
 
 #[tokio::test]
+async fn the_members_appearance_follows_them_to_the_device_and_back() {
+    let world = World::new().await;
+    let transport = world.client.transport();
+    let choice = |theme: Option<&str>, mode: &str| MemberAppearanceChoice {
+        theme: theme.map(str::to_owned),
+        mode: mode.to_owned(),
+    };
+    let kept = |theme: Option<&str>, mode: &str, pending: bool| {
+        Some(ReplicaAppearance {
+            choice: choice(theme, mode),
+            pending,
+        })
+    };
+
+    // Nothing chosen anywhere.
+    world.sync().await;
+    assert_eq!(
+        world.device().replica_appearance().await.expect("read"),
+        None
+    );
+
+    // Chosen in a browser: the next sync takes it.
+    *transport.appearance.lock().expect("appearance") =
+        Some(choice(Some("platform.themes:tuga"), "dark"));
+    world.sync().await;
+    assert_eq!(
+        world.device().replica_appearance().await.expect("read"),
+        kept(Some("platform.themes:tuga"), "dark", false)
+    );
+
+    // Chosen on the device: kept here at once, waiting to be sent.
+    let chosen = world
+        .device()
+        .choose_appearance(choice(None, "light"))
+        .await
+        .expect("choose");
+    assert_eq!(Some(chosen), kept(None, "light", true));
+    // The next sync sends it, and the server's older copy does not replace it.
+    world.sync().await;
+    assert_eq!(
+        *transport.appearance.lock().expect("appearance"),
+        Some(choice(None, "light"))
+    );
+    assert_eq!(
+        world.device().replica_appearance().await.expect("read"),
+        kept(None, "light", false)
+    );
+
+    // A bad choice is refused and keeps nothing.
+    for bad in [
+        choice(Some("tuga;color:red"), "dark"),
+        choice(None, "sepia"),
+    ] {
+        match world.device().choose_appearance(bad.clone()).await {
+            Err(ObjectError::Validation(issues)) => {
+                assert_eq!(issues[0].code, "appearance.invalid", "{bad:?}");
+            }
+            other => panic!("{bad:?}: {other:?}"),
+        }
+    }
+    assert_eq!(
+        world.device().replica_appearance().await.expect("read"),
+        kept(None, "light", false)
+    );
+
+    // Offline, a choice waits; it is sent once the device is back.
+    transport.down.store(true, Ordering::Relaxed);
+    world
+        .device()
+        .choose_appearance(choice(Some("original"), "system"))
+        .await
+        .expect("choose offline");
+    assert!(world.client.sync_once(context()).await.is_err());
+    transport.down.store(false, Ordering::Relaxed);
+    world.sync().await;
+    assert_eq!(
+        *transport.appearance.lock().expect("appearance"),
+        Some(choice(Some("original"), "system"))
+    );
+    assert_eq!(
+        world.device().replica_appearance().await.expect("read"),
+        kept(Some("original"), "system", false)
+    );
+
+    // A server without the route: the sync goes on, and a choice keeps waiting.
+    transport.no_appearance.store(true, Ordering::Relaxed);
+    world
+        .device()
+        .choose_appearance(choice(None, "dark"))
+        .await
+        .expect("choose");
+    world.sync().await;
+    assert_eq!(
+        world.device().replica_appearance().await.expect("read"),
+        kept(None, "dark", true)
+    );
+
+    // Only a replica keeps one.
+    assert!(matches!(
+        world.admin.replica_appearance().await,
+        Err(ObjectError::PermissionDenied)
+    ));
+}
+
+#[tokio::test]
 async fn every_sync_takes_the_member_directory() {
     let world = World::new().await;
     let report = world.sync().await;
@@ -1785,4 +1920,50 @@ async fn each_sync_step_is_marked_while_it_runs() {
     let all = marks.0.lock().expect("marks");
     let begun = all.iter().filter(|(begin, _, _)| *begin).count();
     assert_eq!(begun * 2, all.len(), "{all:?}");
+}
+
+/// A choice made on a device that is online goes with the next push, not
+/// the next full sync (review on #428).
+#[tokio::test]
+async fn a_choice_made_while_following_goes_with_the_next_push() {
+    let world = World::new().await;
+    world.sync().await;
+    let choice = MemberAppearanceChoice {
+        theme: Some("platform.themes:tuga".to_owned()),
+        mode: "dark".to_owned(),
+    };
+    following(&world, async {
+        eventually("the stream opens", || async {
+            world.client.transport().streams.load(Ordering::Relaxed) == 1
+        })
+        .await;
+        world
+            .device()
+            .choose_appearance(choice.clone())
+            .await
+            .expect("choose");
+        world.client.local_change();
+        eventually("the choice reaches the server", || async {
+            *world
+                .client
+                .transport()
+                .appearance
+                .lock()
+                .expect("appearance")
+                == Some(choice.clone())
+        })
+        .await;
+        eventually("the choice is no longer pending", || async {
+            world
+                .device()
+                .replica_appearance()
+                .await
+                .expect("read")
+                .is_some_and(|kept| !kept.pending)
+        })
+        .await;
+    })
+    .await;
+    // Still only the one stream: no full sync carried it.
+    assert_eq!(world.client.transport().streams.load(Ordering::Relaxed), 1);
 }

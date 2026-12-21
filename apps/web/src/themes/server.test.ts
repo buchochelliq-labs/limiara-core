@@ -1,7 +1,18 @@
 import {describe, expect, it, vi} from 'vitest';
-import {createAppearanceClient} from './server';
+import {createAppearanceClient, workspaceKeepsAppearance} from './server';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
+
+describe('where the workspace keeps a copy (ADR 0047 §8)', () => {
+  it('is every browser, and a device only in a synced workspace', () => {
+    expect(workspaceKeepsAppearance(false, undefined)).toBe(true);
+    expect(workspaceKeepsAppearance(true, 'replica')).toBe(true);
+    // A local workspace has no server to keep it.
+    expect(workspaceKeepsAppearance(true, 'local')).toBe(false);
+    expect(workspaceKeepsAppearance(true, undefined)).toBe(false);
+    expect(workspaceKeepsAppearance(true, 'Replica')).toBe(false);
+  });
+});
 
 describe('the appearance kept in the workspace (ADR 0047 §8)', () => {
   it('reads the member’s own choice', async () => {

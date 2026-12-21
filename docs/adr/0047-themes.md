@@ -182,6 +182,16 @@ and the host adds new ones in its own releases. An ornament never sits
 under text in a way that lowers its contrast: the host lays out the card
 around it, as the flag band does in Tuga.
 
+- **Where it is drawn.** Every ornament is a band of pattern down the
+  hero's leading edge. The card's content starts beside the band, so no
+  text or button sits on it.
+- **Its colour.** The host picks the first of `ornament_1` and
+  `ornament_2` that stands apart from `hero` (1.5:1), else `on_hero`. The
+  flag uses `ornament_1` for its band and `ornament_2` for the armillary
+  sphere.
+- **When it is off.** With more contrast (§5) or forced colours there is
+  no band, and the card keeps its usual padding.
+
 ### 5. What a theme can never change
 
 These stay with the host, whatever the theme says:
@@ -297,7 +307,21 @@ uses, with a shared table of test cases so the two cannot drift.
     is a preference, so it is not audited.
   - A choice is saved in both places. A device with no choice of its own
     follows the workspace's copy without making it its own, so it keeps
-    following until someone chooses there.
+    following until someone chooses there. An open page reads the copy
+    again when it comes back into view and every 15 seconds, as the
+    shell does its contributions, so a sync or another device's choice
+    shows without a reload.
+  - **The replica carries it.** A device's token reaches
+    `/me/appearance`; an API client's does not.
+    - Each sync first sends a choice made on the device, then takes the
+      workspace's copy into the replica, unless a newer choice was made
+      on the device meanwhile. While the device is online, a choice made
+      there goes with the next push instead of waiting for a sync.
+    - The bridge answers `/me/appearance` from the replica, so the shell
+      on a synced device saves and follows it as a browser does.
+    - A server that refuses the route leaves the replica's copy as it is,
+      and the sync goes on.
+    - A local workspace serves no such route.
 - **The workspace default** is a workspace setting, changed by an
   administrator holding `workspace.settings.manage` (ADR 0042 §1), and
   audited. A standalone workspace starts on Original.

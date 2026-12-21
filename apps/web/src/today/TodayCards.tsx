@@ -11,6 +11,8 @@ import type {AppCardContribution} from '../shell/types';
 import {DashboardCardsError, WorkspaceCardError, type CardCompare, type DashboardCardsClient, type WorkspaceCardFailure, type WorkspaceCardsClient} from './api';
 import {countTrend, prepareCard, type CardLookups, type ShownCard, type ShownRecord} from './format';
 import {arrangeCards, layoutOf, moveCard, readCardLayout, setCardHidden, writeCardLayout, type ArrangedCard, type CardLayout, type CardLayoutScope} from './layout';
+import {useAppearance} from '../themes/AppearanceProvider';
+import {HeroOrnament} from '../themes/ornaments';
 import './today.css';
 
 type Navigate = (route: string) => void;
@@ -286,6 +288,7 @@ type CardState = {status: 'loading'} | {status: 'missing'} | {status: 'error'} |
 
 function TodayCard({card, client, lookups, onNavigate}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate}) {
   const t = useT();
+  const {active} = useAppearance();
   const headingId = useId();
   const errorId = useId();
   const [state, setState] = useState<CardState>({status: 'loading'});
@@ -305,7 +308,10 @@ function TodayCard({card, client, lookups, onNavigate}: {card: AppCardContributi
   const retry = useCallback(() => setAttempt(value => value + 1), []);
   // A card the member cannot use reads exactly like one that does not exist: neither is shown.
   if (state.status === 'missing') return null;
-  return <section className={`today-card today-card--${card.presentation}`} aria-labelledby={headingId} aria-busy={state.status === 'loading' || undefined} data-card={card.id}>
+  // The next card is the hero: it carries the theme's ornament (ADR 0047 §4).
+  const ornament = card.presentation === 'next' ? active.theme.ornament : 'none';
+  return <section className={`today-card today-card--${card.presentation}${ornament === 'none' ? '' : ' today-card--ornament'}`} aria-labelledby={headingId} aria-busy={state.status === 'loading' || undefined} data-card={card.id}>
+    <HeroOrnament name={ornament} />
     <header className="today-card__header">
       <h2 id={headingId} className="today-card__title">{card.route ? <ShellLink route={card.route} onNavigate={onNavigate}>{card.label}</ShellLink> : card.label}</h2>
       {card.description && <p className="today-card__description">{card.description}</p>}
