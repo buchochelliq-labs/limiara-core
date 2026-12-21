@@ -1,8 +1,8 @@
 import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {ObjectDescription, ObjectField} from './api';
-import {calendarFixtureObject, DUE_ON, STARTS_AT} from './calendarFixture';
+import {calendarFixtureObject, DUE_ON, ENDS_AT, STARTS_AT} from './calendarFixture';
 import {firstDayOfWeek, message, plural} from './calendarLocale';
-import {addDays, calendarFieldsOf, parseInstant, sameValue, startOfDay, CalendarQueryError, dayKey, entriesByDay, entryFromRow, inputValue, likeContaining, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfWeek, valueFromInput, VALUE_KEY, viewRange} from './calendarRange';
+import {addDays, calendarEndOf, calendarFieldsOf, END_KEY, hoursCovered, movedEnd, timedLanes, timedPlace, parseInstant, sameValue, startOfDay, CalendarQueryError, dayKey, entriesByDay, entryFromRow, inputValue, likeContaining, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfWeek, valueFromInput, VALUE_KEY, viewRange} from './calendarRange';
 
 // Paris changes the clock on 29 March and 25 October 2026.
 beforeAll(() => { vi.stubEnv('TZ', 'Europe/Paris'); });
@@ -208,5 +208,83 @@ describe('the Move dialog keeps what the member did not change (#369)', () => {
     expect(unchanged && sameValue(startsAt, unchanged, entry.value)).toBe(true);
     expect(valueFromInput(startsAt, '2026-12-10T09:30', entry)).toBe('2026-12-10T08:30:45.123Z');
     expect(valueFromInput(startsAt, '2026-12-10T10:00', entry)).toBe('2026-12-10T09:00:00.000Z');
+  });
+});
+
+describe('entries that end (ADR 0041 §4)', () => {
+  const ending = calendarFixtureObject(false, true);
+  const start = ending.fields.find(item => item.apiName === STARTS_AT) as ObjectField;
+  const end = ending.fields.find(item => item.apiName === ENDS_AT) as ObjectField;
+  const range = {start: new Date(2026, 11, 7), end: new Date(2026, 11, 14)};
+  const entry = (from: Date, to?: Date, id = 'vis1') => entryFromRow(start, {id, name: id, version: 1, [VALUE_KEY]: from.toISOString(), ...(to ? {[END_KEY]: to.toISOString()} : {})}) as NonNullable<ReturnType<typeof entryFromRow>>;
+
+  it('pair the scheduled start with its end, and nothing else', () => {
+    expect(calendarEndOf(ending, start)).toBe(end);
+    expect(calendarEndOf(ending, ending.fields.find(item => item.apiName === DUE_ON) as ObjectField)).toBeUndefined();
+    expect(calendarEndOf(object, startsAt)).toBeUndefined();
+    // An end the member cannot read is not described, so starts show alone.
+    expect(calendarEndOf(calendarFixtureObject(false, 'hidden'), start)).toBeUndefined();
+    // An end of another type is not one.
+    expect(calendarEndOf({...ending, fields: ending.fields.map(item => item === end ? {...item, type: 'date' as const} : item)}, start)).toBeUndefined();
+  });
+
+  it('are asked for in the range query, before the start', () => {
+    expect(rangeQuery(ending, start, range, {end})).toBe(`SELECT name, version, ${ENDS_AT} AS ${END_KEY}, ${STARTS_AT} AS ${VALUE_KEY} FROM custom:visit WHERE ${STARTS_AT} >= ${range.start.toISOString()} AND ${STARTS_AT} < ${range.end.toISOString()} ORDER BY ${STARTS_AT} ASC`);
+    expect(() => rangeQuery(ending, start, range, {end: {...end, apiName: 'ends; DROP'}})).toThrow(CalendarQueryError);
+  });
+
+  it('read the end from the row, and leave out an end before the start', () => {
+    const nine = new Date(2026, 11, 9, 9);
+    expect(entry(nine, new Date(2026, 11, 9, 10, 30)).end).toEqual(new Date(2026, 11, 9, 10, 30));
+    expect(entry(nine, new Date(2026, 11, 9, 8)).end).toBeUndefined();
+    expect(entry(nine).end).toBeUndefined();
+  });
+
+  it('keep their length when they move, by whole days for a date and exact time for a date-time', () => {
+    const visit = entry(new Date(2026, 11, 9, 14), new Date(2026, 11, 9, 16, 30));
+    expect(movedEnd(start, visit, new Date(2026, 11, 15, 9).toISOString())).toBe(new Date(2026, 11, 15, 11, 30).toISOString());
+    // Across the October clock change an hour's visit stays an hour long.
+    const hour = entry(new Date(2026, 9, 24, 9), new Date(2026, 9, 24, 10));
+    expect(Date.parse(movedEnd(start, hour, new Date(2026, 9, 26, 9).toISOString()) ?? '') - new Date(2026, 9, 26, 9).getTime()).toBe(3_600_000);
+    const due = entryFromRow(dueOn, {id: 'vis1', name: 'x', version: 1, [VALUE_KEY]: '2026-12-09', [END_KEY]: '2026-12-11'});
+    expect(due?.end).toEqual(new Date(2026, 11, 11));
+    expect(movedEnd(dueOn, due as NonNullable<typeof due>, '2026-12-14')).toBe('2026-12-16');
+    expect(movedEnd(start, entry(new Date(2026, 11, 9, 9)), new Date(2026, 11, 10, 9).toISOString())).toBeUndefined();
+  });
+
+  it('cover the hours from their start to their end, never past midnight', () => {
+    expect(hoursCovered(entry(new Date(2026, 11, 9, 9)))).toBe(1);
+    expect(hoursCovered(entry(new Date(2026, 11, 9, 9), new Date(2026, 11, 9, 10)))).toBe(1);
+    expect(hoursCovered(entry(new Date(2026, 11, 9, 9, 30), new Date(2026, 11, 9, 10, 30)))).toBe(2);
+    expect(hoursCovered(entry(new Date(2026, 11, 9, 14), new Date(2026, 11, 9, 16, 30)))).toBe(3);
+    expect(hoursCovered(entry(new Date(2026, 11, 9, 18), new Date(2026, 11, 10, 1)))).toBe(6);
+    expect(hoursCovered(entry(new Date(2026, 11, 9, 9), new Date(2026, 11, 9, 9)))).toBe(1);
+  });
+
+  it('sit at their start minute and are as tall as they are long', () => {
+    expect(timedPlace(entry(new Date(2026, 11, 9, 9, 30), new Date(2026, 11, 9, 10, 30)))).toEqual({offset: 0.5, length: 1});
+    expect(timedPlace(entry(new Date(2026, 11, 9, 14), new Date(2026, 11, 9, 16, 30)))).toEqual({offset: 0, length: 2.5});
+    expect(timedPlace(entry(new Date(2026, 11, 9, 18), new Date(2026, 11, 10, 1)))).toEqual({offset: 0, length: 6});
+    expect(timedPlace(entry(new Date(2026, 11, 9, 9), new Date(2026, 11, 9, 9, 10)))).toEqual({offset: 0, length: 0.5});
+    expect(timedPlace(entry(new Date(2026, 11, 9, 9, 15)))).toEqual({offset: 0, length: 1});
+  });
+
+  it('sit side by side only where they overlap', () => {
+    const lanes = timedLanes([
+      entry(new Date(2026, 11, 9, 9), new Date(2026, 11, 9, 11), 'a'),
+      entry(new Date(2026, 11, 9, 10), new Date(2026, 11, 9, 11), 'b'),
+      entry(new Date(2026, 11, 9, 11), new Date(2026, 11, 9, 12), 'c'),
+      entry(new Date(2026, 11, 9, 14), undefined, 'd'),
+      entry(new Date(2026, 11, 9, 15), new Date(2026, 11, 9, 17), 'e'),
+      entry(new Date(2026, 11, 9, 16), new Date(2026, 11, 9, 17), 'f'),
+      entry(new Date(2026, 11, 9, 16), new Date(2026, 11, 9, 18), 'g'),
+    ]);
+    expect(lanes.get('a')).toEqual({lane: 0, lanes: 2});
+    expect(lanes.get('b')).toEqual({lane: 1, lanes: 2});
+    // c starts as a and b end, so it overlaps nothing and has the whole width.
+    expect(lanes.get('c')).toEqual({lane: 0, lanes: 1});
+    expect(lanes.get('d')).toEqual({lane: 0, lanes: 1});
+    // Three at 16:00: each its own lane.
+    expect([lanes.get('e'), lanes.get('f'), lanes.get('g')]).toEqual([{lane: 0, lanes: 3}, {lane: 1, lanes: 3}, {lane: 2, lanes: 3}]);
   });
 });
