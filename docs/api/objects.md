@@ -2084,6 +2084,49 @@ it to its own web view only, under `/api/device/local`:
   file is gone answers `409 storage.workspace_missing`, and one that
   arrives while the phone is locked answers `409 storage.workspace_locked`.
 
+## Address lookup on a device
+
+Guided create's place step can fill in an address from the phone's own
+maps (ADR 0046 §4): Apple Maps on iPhone, through MapKit. Like local
+workspaces, this is not part of the server's HTTP API: the app shell
+serves it to its own web view only, and plugins cannot reach it.
+
+- `GET /api/device/address-lookup` answers `{"available", "on",
+  "provider", "pauseMs", "minChars", "remainingToday"}`: `available` is
+  false where the device has no maps to ask (then only `on: false`
+  follows), `on` says whether the workspace has turned lookup on, and
+  `pauseMs` is how long to wait after the member's last key.
+- `GET /api/device/address-lookup/suggestions?text=` answers
+  `{"suggestions": [{"title", "subtitle"}], "provider"}`, at most 10.
+- `GET /api/device/address-lookup/place?text=` answers `{"place",
+  "provider"}`, where `place` is `null` or `{"line1", "postcode",
+  "locality", "region", "country", "latitude", "longitude",
+  "business"}`. `line1` puts the number where the country writes it
+  ("Rua das Flores 12", "12 Main Street").
+- **Off until turned on.** Until the workspace setting arrives, lookup
+  stays off on every device and both lookups answer
+  `403 address_lookup.off`, sending nothing.
+- **Only what was typed is sent:** text of 3 to 200 characters without
+  control characters, else `400 address_lookup.text_invalid`.
+- **Paced and capped.** At most a few lookups a second
+  (`429 address_lookup.too_fast`) and a daily cap for the device's member
+  (`429 address_lookup.daily_limit`), counted across restarts. The cap,
+  the rate and the pause are configuration, under `plugins.device-places`
+  in the app's `tauri.conf.json` (`dailyCap` 1,000, ceiling 2,000;
+  `perSecond` 3, ceiling 5; `pauseMs` 300, from 200 to 2,000). A value
+  that is missing, unreadable or outside its bounds falls back to the
+  default.
+- **Results are untrusted.** Every part is trimmed, stripped of control
+  characters and cut to the address field's limits; the country is
+  checked against ISO 3166-1 and dropped when unknown; coordinates out of
+  range are dropped. The coordinates are for showing the pin only: Apple's
+  terms do not let them be stored (ADR 0046 §4.4).
+- **Nothing is kept** but today's count: no text, suggestion or result.
+- **Error codes:** `address_lookup.off`, `address_lookup.unavailable`
+  (`503`, the device has no maps), `address_lookup.text_invalid`,
+  `address_lookup.too_fast`, `address_lookup.daily_limit` and
+  `address_lookup.failed` (`502`, the provider did not answer).
+
 ## Events and audit
 
 Every mutation writes an audit record and a `platform.objects.*.v1` event in

@@ -1,0 +1,843 @@
+//! Address lookup for guided create (ADR 0046 §4): suggestions while the
+//! member types, and the parts of the address they pick, from the
+//! platform's own maps (Apple Maps on iOS, through `device-places`).
+//!
+//! - `GET /api/device/address-lookup` answers whether lookup can be used
+//!   here, who provides it, the pause to wait after typing, and how many
+//!   lookups are left today.
+//! - `GET /api/device/address-lookup/suggestions?text=` answers
+//!   suggestions for what the member typed.
+//! - `GET /api/device/address-lookup/place?text=` answers the address the
+//!   text names, part by part, or `null`.
+//!
+//! The shell guards every lookup, whatever the web asks (§4.3, §4.4):
+//!
+//! - **Off until turned on** for the workspace ([`LookupSwitch`]).
+//! - **Only what the member typed is sent**: text of at least three
+//!   characters, at most 200, with no control characters.
+//! - **Paced and capped**: at most a few lookups a second, and a daily
+//!   cap for the device's member, counted across restarts. The cap, the
+//!   rate and the pause are configuration ([`Limits`]), read from the
+//!   app's `tauri.conf.json`, never constants in code.
+//! - **Results are untrusted**: each part is trimmed, stripped of control
+//!   characters and cut to the address field's limits, the country is
+//!   checked against ISO 3166-1, and coordinates out of range are dropped.
+//!   The coordinates are for showing the pin only: Apple's terms do not
+//!   let them be stored (§4.4), which the caller must respect.
+//! - Nothing is kept: no suggestion, query or result is written anywhere.
+//!   Only today's count is.
+
+use chrono::{Local, NaiveDate};
+use http::{Method, Request, Response, StatusCode};
+use platform_objects::address::{is_country, LINE_MAX, LOCALITY_MAX, POSTCODE_MAX};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The shell route for lookup's state.
+pub const LOOKUP_PATH: &str = "/api/device/address-lookup";
+/// The shell route for suggestions.
+pub const SUGGESTIONS_PATH: &str = "/api/device/address-lookup/suggestions";
+/// The shell route for one address.
+pub const PLACE_PATH: &str = "/api/device/address-lookup/place";
+
+/// The fewest characters sent: lookups start after three (§4.3).
+pub const MIN_CHARS: usize = 3;
+/// The most characters sent.
+pub const MAX_CHARS: usize = 200;
+/// The most suggestions answered for one text.
+pub const MOST_SUGGESTIONS: usize = 10;
+
+/// One address as the platform found it, before it is checked.
+pub use device_places::Place;
+/// One suggestion, as the platform words it.
+pub use device_places::Suggestion;
+
+/// Where addresses come from: the phone's maps. Calls block.
+pub trait AddressSource: Send + Sync {
+    /// The provider's name, as the step shows it ("Suggestions from Apple
+    /// Maps").
+    fn provider(&self) -> &'static str;
+    fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, String>;
+    fn find(&self, text: &str) -> Result<Option<Place>, String>;
+}
+
+/// Whether the workspace has turned address lookup on.
+pub trait LookupSwitch: Send + Sync {
+    fn on(&self) -> bool;
+}
+
+/// Lookup stays off: nothing can turn it on yet. The workspace's choice,
+/// asked the first time it is needed, comes with its setting.
+pub struct Off;
+
+impl LookupSwitch for Off {
+    fn on(&self) -> bool {
+        false
+    }
+}
+
+/// How lookups are paced and capped: configuration, not code (§4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Lookups the device's member may make in a day.
+    pub daily_cap: u32,
+    /// Lookups in any one second.
+    pub per_second: u32,
+    /// How long the web waits after the last key before asking.
+    pub pause_ms: u32,
+}
+
+impl Limits {
+    /// The platform's starting values.
+    pub const DEFAULT: Self = Self {
+        daily_cap: 1_000,
+        per_second: 3,
+        pause_ms: 300,
+    };
+
+    /// The most each value may be. A smaller pause is not allowed either:
+    /// it is a floor (see [`Limits::from_config`]).
+    pub const CEILING: Self = Self {
+        daily_cap: 2_000,
+        per_second: 5,
+        pause_ms: 2_000,
+    };
+
+    /// The shortest pause.
+    pub const LEAST_PAUSE_MS: u32 = 200;
+
+    /// The limits in the plugin's configuration (`plugins.device-places`
+    /// in `tauri.conf.json`): `dailyCap`, `perSecond` and `pauseMs`. A
+    /// value that is missing, unreadable or outside its bounds falls back
+    /// to the default.
+    pub fn from_config(config: Option<&Value>) -> Self {
+        let read = |key: &str, least: u32, most: u32, default: u32| match config
+            .and_then(|config| config.get(key))
+        {
+            None => default,
+            Some(value) => {
+                match value.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(n) if (least..=most).contains(&n) => n,
+                    _ => {
+                        eprintln!("address lookup: {key} is not between {least} and {most}; using {default}");
+                        default
+                    }
+                }
+            }
+        };
+        Self {
+            daily_cap: read(
+                "dailyCap",
+                1,
+                Self::CEILING.daily_cap,
+                Self::DEFAULT.daily_cap,
+            ),
+            per_second: read(
+                "perSecond",
+                1,
+                Self::CEILING.per_second,
+                Self::DEFAULT.per_second,
+            ),
+            pause_ms: read(
+                "pauseMs",
+                Self::LEAST_PAUSE_MS,
+                Self::CEILING.pause_ms,
+                Self::DEFAULT.pause_ms,
+            ),
+        }
+    }
+}
+
+/// Today's count, kept across restarts so a restart does not reset the
+/// cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Count {
+    day: NaiveDate,
+    lookups: u32,
+}
+
+#[derive(Debug)]
+struct Ledger {
+    count: Count,
+    recent: VecDeque<Instant>,
+}
+
+/// Why a lookup was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    TooFast,
+    DailyLimit,
+}
+
+/// The shell's address lookup: the source, the switch, the limits and
+/// today's count.
+pub struct Lookups {
+    source: Option<Arc<dyn AddressSource>>,
+    switch: Arc<dyn LookupSwitch>,
+    limits: Limits,
+    ledger: Mutex<Ledger>,
+    /// Where today's count is kept; `None` keeps it in memory only.
+    file: Option<PathBuf>,
+}
+
+impl Lookups {
+    /// Lookup through `source`, when the device has one, turned on by
+    /// `switch`, with today's count kept in `file`.
+    pub fn new(
+        source: Option<Arc<dyn AddressSource>>,
+        switch: Arc<dyn LookupSwitch>,
+        limits: Limits,
+        file: Option<PathBuf>,
+    ) -> Self {
+        let today = Local::now().date_naive();
+        let count = file
+            .as_ref()
+            .and_then(|file| std::fs::read(file).ok())
+            .and_then(|bytes| serde_json::from_slice::<Count>(&bytes).ok())
+            .filter(|count| count.day == today)
+            .unwrap_or(Count {
+                day: today,
+                lookups: 0,
+            });
+        Self {
+            source,
+            switch,
+            limits,
+            ledger: Mutex::new(Ledger {
+                count,
+                recent: VecDeque::new(),
+            }),
+            file,
+        }
+    }
+
+    /// A device with no maps: lookup is never available.
+    pub fn none() -> Self {
+        Self::new(None, Arc::new(Off), Limits::DEFAULT, None)
+    }
+
+    /// Lookups left today.
+    fn remaining(&self, today: NaiveDate) -> u32 {
+        self.ledger
+            .lock()
+            .map(|ledger| {
+                let used = if ledger.count.day == today {
+                    ledger.count.lookups
+                } else {
+                    0
+                };
+                self.limits.daily_cap.saturating_sub(used)
+            })
+            .unwrap_or(0)
+    }
+
+    /// Counts one lookup made now, or says why it may not be.
+    fn admit(&self, today: NaiveDate, now: Instant) -> Result<(), Refusal> {
+        let mut ledger = self.ledger.lock().map_err(|_| Refusal::TooFast)?;
+        if ledger.count.day != today {
+            ledger.count = Count {
+                day: today,
+                lookups: 0,
+            };
+        }
+        if ledger.count.lookups >= self.limits.daily_cap {
+            return Err(Refusal::DailyLimit);
+        }
+        let second = Duration::from_secs(1);
+        while ledger
+            .recent
+            .front()
+            .is_some_and(|then| now.saturating_duration_since(*then) >= second)
+        {
+            ledger.recent.pop_front();
+        }
+        if ledger.recent.len() >= self.limits.per_second as usize {
+            return Err(Refusal::TooFast);
+        }
+        ledger.recent.push_back(now);
+        ledger.count.lookups += 1;
+        // Kept while the ledger is held, so counts are written in the
+        // order they were made and the last one written is the latest.
+        if let Some(file) = &self.file {
+            if let Err(error) = keep(file, &ledger.count) {
+                eprintln!("address lookup: today's count could not be kept: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Answers one request to the lookup routes.
+    pub async fn respond(self: &Arc<Self>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+        if !matches!(*request.method(), Method::GET) {
+            return crate::plain(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let path = request.uri().path();
+        let today = Local::now().date_naive();
+        let Some(source) = self.source.clone() else {
+            return match path {
+                LOOKUP_PATH => {
+                    crate::json_response(StatusCode::OK, &json!({"available": false, "on": false}))
+                }
+                _ => unavailable(),
+            };
+        };
+        if path == LOOKUP_PATH {
+            return crate::json_response(
+                StatusCode::OK,
+                &json!({
+                    "available": true,
+                    "on": self.switch.on(),
+                    "provider": source.provider(),
+                    "pauseMs": self.limits.pause_ms,
+                    "minChars": MIN_CHARS,
+                    "remainingToday": self.remaining(today),
+                }),
+            );
+        }
+        if path != SUGGESTIONS_PATH && path != PLACE_PATH {
+            return crate::plain(StatusCode::NOT_FOUND);
+        }
+        if !self.switch.on() {
+            return crate::problem(
+                StatusCode::FORBIDDEN,
+                "address_lookup.off",
+                "address lookup is turned off for this workspace; type the address",
+            );
+        }
+        let Some(text) = typed(request) else {
+            return crate::problem(
+                StatusCode::BAD_REQUEST,
+                "address_lookup.text_invalid",
+                "type at least 3 characters of the address, without line breaks",
+            );
+        };
+        match self.admit(today, Instant::now()) {
+            Ok(()) => {}
+            Err(Refusal::TooFast) => {
+                return crate::problem(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "address_lookup.too_fast",
+                    "wait a moment, then try again",
+                )
+            }
+            Err(Refusal::DailyLimit) => {
+                return crate::problem(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "address_lookup.daily_limit",
+                    "today's address lookups are used up; type the address",
+                )
+            }
+        }
+        let provider = source.provider();
+        let suggesting = path == SUGGESTIONS_PATH;
+        let answered = tokio::task::spawn_blocking(move || {
+            if suggesting {
+                source
+                    .suggest(&text)
+                    .map(|found| json!({"suggestions": suggestions(found), "provider": provider}))
+            } else {
+                source
+                    .find(&text)
+                    .map(|found| json!({"place": found.and_then(checked), "provider": provider}))
+            }
+        })
+        .await;
+        match answered {
+            Ok(Ok(body)) => crate::json_response(StatusCode::OK, &body),
+            Ok(Err(error)) => {
+                eprintln!("address lookup failed: {error}");
+                failed(provider)
+            }
+            Err(error) => {
+                eprintln!("address lookup failed: {error}");
+                failed(provider)
+            }
+        }
+    }
+}
+
+/// Writes `count` to `file` whole: into a file beside it, then renamed
+/// over it, so a restart reads either the old count or the new one and
+/// never a half-written one.
+fn keep(file: &std::path::Path, count: &Count) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(count).map_err(std::io::Error::other)?;
+    let mut beside = file.as_os_str().to_owned();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
+    std::fs::write(&beside, bytes)?;
+    std::fs::rename(&beside, file)
+}
+
+fn unavailable() -> Response<Vec<u8>> {
+    crate::problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "address_lookup.unavailable",
+        "this device cannot look up addresses; type the address",
+    )
+}
+
+fn failed(provider: &str) -> Response<Vec<u8>> {
+    crate::problem(
+        StatusCode::BAD_GATEWAY,
+        "address_lookup.failed",
+        &format!("{provider} could not be reached; type the address, or try again"),
+    )
+}
+
+/// The member's text from `?text=`, when it may be sent.
+fn typed(request: &Request<Vec<u8>>) -> Option<String> {
+    let query = request.uri().query()?;
+    let text = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == "text")
+        .map(|(_, value)| value.trim().to_owned())?;
+    let length = text.chars().count();
+    ((MIN_CHARS..=MAX_CHARS).contains(&length) && !text.chars().any(char::is_control))
+        .then_some(text)
+}
+
+/// `value` trimmed, without control characters, cut to `most` characters;
+/// `None` when nothing is left.
+fn part(value: Option<String>, most: usize) -> Option<String> {
+    let cleaned: String = value?
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let cut: String = cleaned.trim().chars().take(most).collect();
+    let cut = cut.trim_end().to_owned();
+    (!cut.is_empty()).then_some(cut)
+}
+
+fn suggestions(found: Vec<Suggestion>) -> Vec<Value> {
+    found
+        .into_iter()
+        .filter_map(|suggestion| {
+            let title = part(Some(suggestion.title), LINE_MAX)?;
+            let subtitle = part(Some(suggestion.subtitle), LINE_MAX).unwrap_or_default();
+            Some(json!({"title": title, "subtitle": subtitle}))
+        })
+        .take(MOST_SUGGESTIONS)
+        .collect()
+}
+
+/// Countries that write the house number before the street.
+const NUMBER_FIRST: [&str; 11] = [
+    "AU", "CA", "FR", "GB", "IE", "IN", "NZ", "PH", "SG", "US", "ZA",
+];
+
+/// The street line as the country writes it: "Rua das Flores 12" in
+/// Portugal, "12 Main Street" in the United States.
+fn line1(street: Option<String>, number: Option<String>, country: Option<&str>) -> Option<String> {
+    let line = match (street, number) {
+        (Some(street), Some(number))
+            if country.is_some_and(|code| NUMBER_FIRST.contains(&code)) =>
+        {
+            format!("{number} {street}")
+        }
+        (Some(street), Some(number)) => format!("{street} {number}"),
+        (Some(street), None) => street,
+        // A number alone is no street line.
+        (None, _) => return None,
+    };
+    part(Some(line), LINE_MAX)
+}
+
+/// A place's parts checked as untrusted data, in the shape the step
+/// fills in; `None` when nothing usable is left.
+fn checked(place: Place) -> Option<Value> {
+    let country = place
+        .country
+        .map(|code| code.trim().to_ascii_uppercase())
+        .filter(|code| is_country(code));
+    let street = part(place.street, LINE_MAX);
+    let number = part(place.number, LINE_MAX);
+    let line1 = line1(street, number, country.as_deref());
+    let postcode = part(place.postcode, POSTCODE_MAX);
+    let locality = part(place.locality, LOCALITY_MAX);
+    let region = part(place.region, LOCALITY_MAX);
+    let (latitude, longitude) = match (place.latitude, place.longitude) {
+        (Some(latitude), Some(longitude))
+            if latitude.is_finite()
+                && longitude.is_finite()
+                && (-90.0..=90.0).contains(&latitude)
+                && (-180.0..=180.0).contains(&longitude) =>
+        {
+            (Some(latitude), Some(longitude))
+        }
+        _ => (None, None),
+    };
+    if line1.is_none() && postcode.is_none() && locality.is_none() {
+        return None;
+    }
+    Some(json!({
+        "line1": line1,
+        "postcode": postcode,
+        "locality": locality,
+        "region": region,
+        "country": country,
+        "latitude": latitude,
+        "longitude": longitude,
+        "business": place.business,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake {
+        suggestions: Vec<Suggestion>,
+        place: Option<Place>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl AddressSource for Fake {
+        fn provider(&self) -> &'static str {
+            "Apple Maps"
+        }
+        fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, String> {
+            self.asked.lock().expect("asked").push(text.to_owned());
+            Ok(self.suggestions.clone())
+        }
+        fn find(&self, text: &str) -> Result<Option<Place>, String> {
+            self.asked.lock().expect("asked").push(text.to_owned());
+            Ok(self.place.clone())
+        }
+    }
+
+    struct On;
+    impl LookupSwitch for On {
+        fn on(&self) -> bool {
+            true
+        }
+    }
+
+    fn fake() -> Arc<Fake> {
+        Arc::new(Fake {
+            suggestions: vec![Suggestion {
+                title: "Rua das Flores 12".into(),
+                subtitle: "1200-195 Lisboa, Portugal".into(),
+            }],
+            place: Some(Place {
+                street: Some("Rua das Flores".into()),
+                number: Some("12".into()),
+                postcode: Some("1200-195".into()),
+                locality: Some("Lisboa".into()),
+                region: Some("Lisboa".into()),
+                country: Some("pt".into()),
+                latitude: Some(38.7101),
+                longitude: Some(-9.1427),
+                business: false,
+            }),
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn get(uri: &str) -> Request<Vec<u8>> {
+        Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .body(Vec::new())
+            .expect("request")
+    }
+
+    async fn answer(lookups: &Arc<Lookups>, uri: &str) -> (StatusCode, Value) {
+        let response = lookups.respond(&get(uri)).await;
+        let body = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        (response.status(), body)
+    }
+
+    fn lookups(source: Arc<Fake>, switch: Arc<dyn LookupSwitch>, limits: Limits) -> Arc<Lookups> {
+        Arc::new(Lookups::new(Some(source), switch, limits, None))
+    }
+
+    #[tokio::test]
+    async fn lookup_stays_off_until_the_workspace_turns_it_on() {
+        let source = fake();
+        let off = lookups(source.clone(), Arc::new(Off), Limits::DEFAULT);
+        let (status, body) = answer(&off, LOOKUP_PATH).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["available"], json!(true));
+        assert_eq!(body["on"], json!(false));
+        assert_eq!(body["provider"], json!("Apple Maps"));
+        let (status, body) = answer(
+            &off,
+            "/api/device/address-lookup/suggestions?text=Rua%20das",
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], json!("address_lookup.off"));
+        assert!(
+            source.asked.lock().expect("asked").is_empty(),
+            "nothing sent"
+        );
+
+        // A device with no maps never offers it.
+        let none = Arc::new(Lookups::none());
+        let (_, body) = answer(&none, LOOKUP_PATH).await;
+        assert_eq!(body, json!({"available": false, "on": false}));
+        let (status, body) = answer(&none, "/api/device/address-lookup/place?text=Rua%20das").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], json!("address_lookup.unavailable"));
+    }
+
+    #[tokio::test]
+    async fn only_typed_text_of_three_characters_or_more_is_sent() {
+        let source = fake();
+        let on = lookups(source.clone(), Arc::new(On), Limits::DEFAULT);
+        let long = "a".repeat(MAX_CHARS + 1);
+        for uri in [
+            "/api/device/address-lookup/suggestions".to_owned(),
+            "/api/device/address-lookup/suggestions?text=Ru".to_owned(),
+            "/api/device/address-lookup/suggestions?text=%20%20Ru%20%20".to_owned(),
+            "/api/device/address-lookup/suggestions?text=Rua%0Adas".to_owned(),
+            format!("/api/device/address-lookup/suggestions?text={long}"),
+        ] {
+            let (status, body) = answer(&on, &uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(body["code"], json!("address_lookup.text_invalid"));
+        }
+        assert!(source.asked.lock().expect("asked").is_empty());
+        let (status, body) = answer(
+            &on,
+            "/api/device/address-lookup/suggestions?text=%20Rua%20das%20",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({"suggestions": [{"title": "Rua das Flores 12", "subtitle": "1200-195 Lisboa, Portugal"}], "provider": "Apple Maps"})
+        );
+        assert_eq!(*source.asked.lock().expect("asked"), ["Rua das"]);
+        // Writes are refused.
+        let response = on
+            .respond(
+                &Request::builder()
+                    .method(Method::POST)
+                    .uri(SUGGESTIONS_PATH)
+                    .body(Vec::new())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn a_place_is_checked_and_its_line_composed() {
+        let on = lookups(fake(), Arc::new(On), Limits::DEFAULT);
+        let (status, body) = answer(
+            &on,
+            "/api/device/address-lookup/place?text=Rua%20das%20Flores%2012",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["place"],
+            json!({
+                "line1": "Rua das Flores 12", "postcode": "1200-195", "locality": "Lisboa",
+                "region": "Lisboa", "country": "PT", "latitude": 38.7101, "longitude": -9.1427,
+                "business": false
+            })
+        );
+    }
+
+    #[test]
+    fn results_are_untrusted() {
+        let place = Place {
+            street: Some(format!("  Main\u{0}Street{}", "x".repeat(LINE_MAX))),
+            number: Some("12".into()),
+            postcode: Some("9".repeat(POSTCODE_MAX + 5)),
+            locality: Some("   ".into()),
+            region: None,
+            country: Some("XX".into()),
+            latitude: Some(91.0),
+            longitude: Some(0.0),
+            business: true,
+        };
+        let checked = checked(place).expect("something usable");
+        // No control characters, and every part within its limit.
+        let line = checked["line1"].as_str().expect("line");
+        assert!(line.starts_with("Main") && !line.contains('\u{0}'));
+        assert_eq!(line.chars().count(), LINE_MAX);
+        assert_eq!(
+            checked["postcode"].as_str().map(str::len),
+            Some(POSTCODE_MAX)
+        );
+        // A blank part is none, an unknown country none, and coordinates
+        // out of range are dropped together.
+        assert_eq!(checked["locality"], Value::Null);
+        assert_eq!(checked["country"], Value::Null);
+        assert_eq!(
+            (checked["latitude"].clone(), checked["longitude"].clone()),
+            (Value::Null, Value::Null)
+        );
+        assert_eq!(checked["business"], json!(true));
+        // Nothing usable is no place.
+        assert!(super::checked(Place {
+            number: Some("12".into()),
+            country: Some("PT".into()),
+            ..Place::default()
+        })
+        .is_none());
+        assert!(super::checked(Place {
+            latitude: Some(f64::NAN),
+            ..Place::default()
+        })
+        .is_none());
+    }
+
+    #[test]
+    fn the_street_line_follows_the_country() {
+        let line = |country| line1(Some("Main Street".into()), Some("12".into()), country);
+        assert_eq!(line(Some("US")).as_deref(), Some("12 Main Street"));
+        assert_eq!(line(Some("PT")).as_deref(), Some("Main Street 12"));
+        assert_eq!(line(None).as_deref(), Some("Main Street 12"));
+        assert_eq!(
+            line1(Some("Rua Augusta".into()), None, Some("PT")).as_deref(),
+            Some("Rua Augusta")
+        );
+        assert_eq!(line1(None, Some("12".into()), Some("PT")), None);
+    }
+
+    #[test]
+    fn lookups_are_paced_and_capped_each_day() {
+        let limits = Limits {
+            daily_cap: 4,
+            per_second: 2,
+            pause_ms: 300,
+        };
+        let lookups = Lookups::new(Some(fake()), Arc::new(On), limits, None);
+        let day = NaiveDate::from_ymd_opt(2026, 12, 21).expect("day");
+        let start = Instant::now();
+        assert_eq!(lookups.admit(day, start), Ok(()));
+        assert_eq!(lookups.admit(day, start), Ok(()));
+        // A third within the same second waits.
+        assert_eq!(
+            lookups.admit(day, start + Duration::from_millis(500)),
+            Err(Refusal::TooFast)
+        );
+        let later = start + Duration::from_secs(1);
+        assert_eq!(lookups.admit(day, later), Ok(()));
+        assert_eq!(lookups.admit(day, later), Ok(()));
+        assert_eq!(lookups.remaining(day), 0);
+        // The day's cap holds, however slowly.
+        assert_eq!(
+            lookups.admit(day, later + Duration::from_secs(60)),
+            Err(Refusal::DailyLimit)
+        );
+        // A new day starts again.
+        let tomorrow = day.succ_opt().expect("tomorrow");
+        assert_eq!(lookups.remaining(tomorrow), 4);
+        assert_eq!(
+            lookups.admit(tomorrow, later + Duration::from_secs(120)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn the_count_for_today_survives_a_restart() {
+        let directory = tempfile::tempdir().expect("directory");
+        let file = directory.path().join("address-lookups.json");
+        let limits = Limits {
+            daily_cap: 2,
+            ..Limits::DEFAULT
+        };
+        let today = Local::now().date_naive();
+        let first = Lookups::new(Some(fake()), Arc::new(On), limits, Some(file.clone()));
+        assert_eq!(first.admit(today, Instant::now()), Ok(()));
+        assert_eq!(first.admit(today, Instant::now()), Ok(()));
+        drop(first);
+        let again = Lookups::new(Some(fake()), Arc::new(On), limits, Some(file.clone()));
+        assert_eq!(again.remaining(today), 0);
+        assert_eq!(again.admit(today, Instant::now()), Err(Refusal::DailyLimit));
+        // A count from another day, or a damaged file, starts at zero.
+        std::fs::write(&file, br#"{"day":"2020-01-01","lookups":2}"#).expect("old");
+        let fresh = Lookups::new(Some(fake()), Arc::new(On), limits, Some(file.clone()));
+        assert_eq!(fresh.remaining(today), 2);
+        std::fs::write(&file, b"not json").expect("damaged");
+        let fresh = Lookups::new(Some(fake()), Arc::new(On), limits, Some(file));
+        assert_eq!(fresh.remaining(today), 2);
+    }
+
+    #[test]
+    fn the_kept_count_matches_every_lookup_made_at_once() {
+        let directory = tempfile::tempdir().expect("directory");
+        let file = directory.path().join("address-lookups.json");
+        let limits = Limits {
+            daily_cap: 2_000,
+            per_second: u32::MAX,
+            pause_ms: 300,
+        };
+        let today = Local::now().date_naive();
+        let lookups = Arc::new(Lookups::new(
+            Some(fake()),
+            Arc::new(On),
+            limits,
+            Some(file.clone()),
+        ));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Whenever it is read, the kept count is whole: a restart never
+        // finds it half written and starts again from zero.
+        let reader = {
+            let (done, file) = (done.clone(), file.clone());
+            std::thread::spawn(move || {
+                let mut damaged = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(bytes) = std::fs::read(&file) {
+                        if serde_json::from_slice::<Count>(&bytes).is_err() {
+                            damaged += 1;
+                        }
+                    }
+                }
+                damaged
+            })
+        };
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let lookups = lookups.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..120 {
+                        assert_eq!(lookups.admit(today, Instant::now()), Ok(()));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("thread");
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(reader.join().expect("reader"), 0, "a half-written count");
+        // The last count kept is the last one made.
+        let again = Lookups::new(Some(fake()), Arc::new(On), limits, Some(file));
+        assert_eq!(again.remaining(today), 2_000 - 1_920);
+    }
+
+    #[test]
+    fn limits_come_from_configuration_within_their_bounds() {
+        assert_eq!(Limits::from_config(None), Limits::DEFAULT);
+        assert_eq!(
+            Limits::from_config(Some(
+                &json!({"dailyCap": 500, "perSecond": 2, "pauseMs": 400})
+            )),
+            Limits {
+                daily_cap: 500,
+                per_second: 2,
+                pause_ms: 400
+            }
+        );
+        // Over the ceiling, under the floor or unreadable: the default.
+        assert_eq!(
+            Limits::from_config(Some(
+                &json!({"dailyCap": 5000, "perSecond": 0, "pauseMs": "fast"})
+            )),
+            Limits::DEFAULT
+        );
+        assert_eq!(
+            Limits::from_config(Some(&json!({"pauseMs": 50}))).pause_ms,
+            Limits::DEFAULT.pause_ms
+        );
+    }
+}

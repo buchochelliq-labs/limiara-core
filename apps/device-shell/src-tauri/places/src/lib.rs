@@ -1,0 +1,199 @@
+//! Address suggestions and lookups from the platform's own maps, for the
+//! shell's guided create (ADR 0046 §4.2): MapKit on iOS. There is no
+//! native half elsewhere yet, so other platforms have no handle.
+//!
+//! The native half is thin. It hands back what MapKit answers, as plain
+//! parts, and holds no business logic: the shell (`src/address.rs`) paces
+//! and caps lookups, checks every part and composes the address lines.
+//! It is not a capability plugins can declare or be granted: only the
+//! shell calls it.
+
+use serde::{Deserialize, Serialize};
+use tauri::plugin::{Builder, TauriPlugin};
+use tauri::Runtime;
+
+/// The plugin's name; Tauri derives the `links` key from it.
+pub const NAME: &str = "device-places";
+
+/// The platform's message when the native half could not be reached or
+/// the lookup failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacesError(pub String);
+
+impl std::fmt::Display for PlacesError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PlacesError {}
+
+/// One suggestion for what the member typed, as the platform words it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Suggestion {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+}
+
+/// One address as the platform found it, part by part. Every part is
+/// untrusted and may be missing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Place {
+    pub street: Option<String>,
+    pub number: Option<String>,
+    pub postcode: Option<String>,
+    pub locality: Option<String>,
+    pub region: Option<String>,
+    /// ISO 3166-1 alpha-2, as the platform gives it.
+    pub country: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    /// The result is a business or other point of interest.
+    pub business: bool,
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(Serialize)]
+struct Text<'a> {
+    text: &'a str,
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(Deserialize)]
+struct Suggestions {
+    #[serde(default)]
+    suggestions: Vec<Suggestion>,
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(Deserialize)]
+struct Found {
+    #[serde(default)]
+    place: Option<Place>,
+}
+
+#[cfg(target_os = "ios")]
+mod mobile {
+    use super::{Found, Place, PlacesError, Suggestion, Suggestions, Text};
+    use tauri::Runtime;
+
+    /// The plugin's handle. Calls block until MapKit answers.
+    pub struct Places<R: Runtime>(pub(crate) tauri::plugin::PluginHandle<R>);
+
+    impl<R: Runtime> std::fmt::Debug for Places<R> {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("Places")
+        }
+    }
+
+    impl<R: Runtime> Clone for Places<R> {
+        fn clone(&self) -> Self {
+            Self(self.0.clone())
+        }
+    }
+
+    impl<R: Runtime> Places<R> {
+        /// Addresses that complete `text`, as MapKit's completer suggests.
+        pub fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, PlacesError> {
+            self.0
+                .run_mobile_plugin::<Suggestions>("suggest", Text { text })
+                .map(|found| found.suggestions)
+                .map_err(|error| PlacesError(error.to_string()))
+        }
+
+        /// The address `text` names, with its parts, or `None` when MapKit
+        /// finds none.
+        pub fn find(&self, text: &str) -> Result<Option<Place>, PlacesError> {
+            self.0
+                .run_mobile_plugin::<Found>("find", Text { text })
+                .map(|found| found.place)
+                .map_err(|error| PlacesError(error.to_string()))
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub use mobile::Places;
+
+/// The Swift entry point the iOS half exports. Tauri's binding declares it
+/// through FFI, the crate's only `unsafe`, as in `device-push`.
+#[cfg(target_os = "ios")]
+#[allow(unsafe_code)]
+mod ios_binding {
+    tauri::ios_plugin_binding!(init_plugin_device_places);
+
+    /// The generated binding is private to this module; Tauri calls it.
+    pub(super) fn entry_point() -> unsafe fn() -> *const std::ffi::c_void {
+        init_plugin_device_places
+    }
+}
+
+/// The plugin. On iOS it registers the native half and manages a
+/// [`Places`]; elsewhere it manages nothing.
+///
+/// Its configuration (`plugins.device-places` in `tauri.conf.json`) holds
+/// the lookup limits, which the shell reads and checks: the plugin takes
+/// it as any JSON so a value the shell would refuse never stops the app.
+pub fn init<R: Runtime>() -> TauriPlugin<R, serde_json::Value> {
+    Builder::<R, serde_json::Value>::new(NAME)
+        .setup(|_app, _api| {
+            #[cfg(target_os = "ios")]
+            {
+                use tauri::Manager;
+                let handle = _api.register_ios_plugin(ios_binding::entry_point())?;
+                _app.manage(mobile::Places(handle));
+            }
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn suggestions_arrive_as_title_and_subtitle() {
+        let found: Suggestions = serde_json::from_value(json!({
+            "suggestions": [{"title": "Rua das Flores 12", "subtitle": "1200-195 Lisboa, Portugal"}]
+        }))
+        .expect("suggestions");
+        assert_eq!(
+            found.suggestions,
+            [Suggestion {
+                title: "Rua das Flores 12".into(),
+                subtitle: "1200-195 Lisboa, Portugal".into(),
+            }]
+        );
+        // A missing list or part reads as empty, not as a failure.
+        let empty: Suggestions = serde_json::from_value(json!({})).expect("none");
+        assert!(empty.suggestions.is_empty());
+        let partial: Suggestion = serde_json::from_value(json!({"title": "Lisboa"})).expect("part");
+        assert_eq!(partial.subtitle, "");
+    }
+
+    #[test]
+    fn a_place_arrives_part_by_part() {
+        let found: Found = serde_json::from_value(json!({"place": {
+            "street": "Rua das Flores", "number": "12", "postcode": "1200-195",
+            "locality": "Lisboa", "region": "Lisboa", "country": "PT",
+            "latitude": 38.7101, "longitude": -9.1427, "business": false
+        }}))
+        .expect("place");
+        let place = found.place.expect("a place");
+        assert_eq!(place.street.as_deref(), Some("Rua das Flores"));
+        assert_eq!(place.country.as_deref(), Some("PT"));
+        assert_eq!(place.latitude, Some(38.7101));
+        // Nothing found is `null`, and parts may be missing.
+        let none: Found = serde_json::from_value(json!({"place": null})).expect("none");
+        assert!(none.place.is_none());
+        let bare: Place = serde_json::from_value(json!({"locality": "Porto"})).expect("bare");
+        assert_eq!(bare.locality.as_deref(), Some("Porto"));
+        assert!(!bare.business);
+    }
+}

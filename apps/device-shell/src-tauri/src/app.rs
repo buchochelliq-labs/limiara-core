@@ -447,6 +447,49 @@ impl crate::energy::EnergySource for PhoneEnergy {
     }
 }
 
+/// Addresses from Apple Maps, through the places plugin.
+#[cfg(target_os = "ios")]
+struct PhonePlaces(device_places::Places<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::address::AddressSource for PhonePlaces {
+    fn provider(&self) -> &'static str {
+        "Apple Maps"
+    }
+
+    fn suggest(&self, text: &str) -> Result<Vec<device_places::Suggestion>, String> {
+        self.0.suggest(text).map_err(|error| error.0)
+    }
+
+    fn find(&self, text: &str) -> Result<Option<device_places::Place>, String> {
+        self.0.find(text).map_err(|error| error.0)
+    }
+}
+
+/// Address lookup on the phone: Apple Maps, with the limits in the
+/// plugin's configuration and today's count beside the app's data.
+/// It stays off until the workspace turns it on.
+#[cfg(target_os = "ios")]
+fn phone_address(
+    app: &tauri::App<tauri::Wry>,
+    directory: &std::path::Path,
+) -> crate::address::Lookups {
+    use tauri::Manager as _;
+    let limits =
+        crate::address::Limits::from_config(app.config().plugins.0.get(device_places::NAME));
+    let source = app
+        .try_state::<device_places::Places<tauri::Wry>>()
+        .map(|places| {
+            Arc::new(PhonePlaces(places.inner().clone())) as Arc<dyn crate::address::AddressSource>
+        });
+    crate::address::Lookups::new(
+        source,
+        Arc::new(crate::address::Off),
+        limits,
+        Some(directory.join("address-lookups.json")),
+    )
+}
+
 /// Writes the diagnostics the Settings app shows: how many local
 /// workspaces there are, when a synced one last synced, and how much the
 /// workspaces under `workspaces` take on the phone.
@@ -745,7 +788,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
         .plugin(device_keystore::init())
         .plugin(device_browser::init())
         .plugin(device_push::init())
-        .plugin(device_system::init());
+        .plugin(device_system::init())
+        .plugin(device_places::init());
     // The route probe is a test plugin (ADR 0034 §9): debug builds only.
     if cfg!(debug_assertions) {
         builder = builder.plugin(device_route_probe::init());
@@ -898,6 +942,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     opened.local_unavailable(reason);
                 }
                 apply_shell_preferences(&opened, &preferences);
+                let opened = opened.with_address(phone_address(app, &directory));
                 let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {
