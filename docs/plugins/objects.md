@@ -627,7 +627,8 @@ values = { account = "@{household.id}" }
 | `kind` | `pick_or_create`, `place`, `fields`, `optional_record` or `review`. Each kind takes only its own keys (below). |
 | `objects` | `pick_or_create` only: 1 to 4 objects it searches, the plugin's own or a dependency's or optional dependency's (`<plugin id>:<name>`). |
 | `create_options` | `pick_or_create` only: up to 4 of the guided create's create options, by name. Each create option is offered by exactly one step. |
-| `object`, `address_field`, `relationship` | `place`: the object it finds or makes, its address field, and optionally the relationship object made with it, with its `role_field` and the place's `primary_field`. `optional_record`: `object` only, another plugin's object. |
+| `object`, `address_field`, `relationship` | `place`: the object it finds or makes, its address field, and optionally the relationship object made with it, with its `role_field` and the place's `primary_field`. `optional_record`: `object` only, another plugin's object, or one of its own with a `main_field`. |
+| `main_field` | `optional_record` only: a lookup on its object to the record being made. The optional record is then made after it, pointing at it; it is not asked, the step sets no `sets`, and no step's `sets` reads it. Leave it out for another plugin's object. |
 | `fields` | `fields`: 1 to 12 fields of the record being made. `optional_record`: up to 12 fields of its object. |
 | `sets` | Fields of the record being made, each a lookup or related-to field set once across the journey, from `@{<step>.id}` or `@{<step>.<field>}` of this step or an earlier one that picks or makes a record (`pick_or_create`, `place` or `optional_record`). A `<field>` must be declared by the step's object when that is one of the plugin's own; a dependency's is checked when the plugin is enabled. |
 | `fallback_fields` | Fields of the record being made that the step asks for instead when one of its objects is not in service in the workspace. |
@@ -701,13 +702,15 @@ phone, one step at a time, with Back, the step's title as its heading, and
 - **`place`** finds an existing record, or, with `can_create`, makes a new
   one from a typed address.
 - **`fields`**, fallbacks included, ask for fields of the main record.
-- **`optional_record`** is made only when the member ticks it.
+- **`optional_record`** is made only when the member ticks it; one with a
+  `main_field` is made after the main record, pointing at it.
 - **The review** shows what each step will do, with Change on each.
 
 Nothing is made until the member selects Create. Then everything goes in one
 all-or-none composite, as the member: the records of each create option,
 each new place and each optional record, in step order, then the main
-record with its fields and every step's `sets`. If the composite fails,
+record with its fields and every step's `sets`, then each optional record
+with a `main_field`. If the composite fails,
 nothing is kept, and the step that owns the failing record opens with the
 error and what the member typed. A guided create the shell cannot read in
 full is not offered: New opens the full form instead.

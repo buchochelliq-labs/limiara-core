@@ -2433,6 +2433,116 @@ items = [
     }
 
     #[test]
+    fn an_optional_record_can_be_made_after_the_record_and_point_at_it() {
+        const OBJECTS: &str = r#"
+[dependencies."example.crm"]
+version = ">=0.1.0"
+
+[[objects]]
+name = "job"
+label = "Job"
+plural_label = "Jobs"
+key_prefix = "job"
+
+[[objects.fields]]
+name = "description"
+label = "Description"
+field_type = "long_text"
+
+[[objects]]
+name = "visit"
+label = "Visit"
+plural_label = "Visits"
+key_prefix = "vis"
+
+[[objects.fields]]
+name = "job"
+label = "Job"
+field_type = "lookup"
+reference_object = "example.work:job"
+
+[[objects.fields]]
+name = "starts"
+label = "Starts"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "notes"
+label = "Notes"
+field_type = "text"
+"#;
+        const GUIDED: &str = r#"
+[[guided_creates]]
+name = "new_job"
+label = "New job"
+object = "job"
+
+[[guided_creates.steps]]
+name = "work"
+kind = "fields"
+title = "What's needed?"
+fields = ["name", "description"]
+
+[[guided_creates.steps]]
+name = "first_visit"
+kind = "optional_record"
+title = "Book the first visit?"
+object = "visit"
+main_field = "job"
+fields = ["starts"]
+"#;
+        let manifest =
+            |guided: &str| objects_manifest("example.work", &format!("{OBJECTS}{guided}"));
+        let parsed = manifest(GUIDED).expect("a visit linked to the job being made");
+        assert_eq!(
+            parsed.guided_creates[0].steps[1].main_field.as_deref(),
+            Some("job")
+        );
+        let refused = |guided: &str| match manifest(guided) {
+            Err(ManifestError::InvalidGuidedCreate { reason, .. }) => reason,
+            other => panic!("expected a guided create error, got {other:?}"),
+        };
+        let swap = |from: &str, to: &str| {
+            assert!(GUIDED.contains(from), "{from}");
+            GUIDED.replacen(from, to, 1)
+        };
+        // The plugin's own object needs the link; without it, an optional
+        // record is an optional dependency's.
+        assert!(refused(&swap("main_field = \"job\"\n", "")).contains("links its own"));
+        // The link is a lookup to the record being made.
+        assert!(
+            refused(&swap("main_field = \"job\"", "main_field = \"notes\""))
+                .contains("lookup to the record being made")
+        );
+        assert!(
+            refused(&swap("main_field = \"job\"", "main_field = \"customer\""))
+                .contains("does not declare")
+        );
+        // The step sets it; it does not ask for it, nor set anything else.
+        assert!(refused(&swap(
+            "fields = [\"starts\"]",
+            "fields = [\"starts\", \"job\"]"
+        ))
+        .contains("does not ask"));
+        assert!(refused(&swap(
+            "fields = [\"starts\"]",
+            "fields = [\"starts\"]\nsets = { description = \"@{first_visit.id}\" }"
+        ))
+        .contains("sets none"));
+        // Only an optional record takes one.
+        assert!(refused(&swap(
+            "fields = [\"name\", \"description\"]",
+            "fields = [\"name\", \"description\"]\nmain_field = \"job\""
+        ))
+        .contains("kind does not take"));
+        // A dependency cannot point at this plugin's objects.
+        assert!(
+            refused(&swap("object = \"visit\"", "object = \"example.crm:task\""))
+                .contains("lookup to the record being made")
+        );
+    }
+
+    #[test]
     fn guided_creates_are_validated_when_the_manifest_is_read() {
         const JOB: &str = r#"
 [dependencies."example.crm"]

@@ -480,7 +480,10 @@ it per country, starting with Portugal:
 
 - **One composite, all or none** (ADR 0023): the records from create
   options, the relationships, the main record with its `sets`, and any
-  optional record, with references between them. The usual audit,
+  optional record, with references between them. An optional record of
+  the plugin's own object that names a `main_field`, a lookup to the
+  record being made (a job's first visit), is made after it and points
+  at it (decided 2026-12-21); no step's `sets` may read it. The usual audit,
   events, validation rules and automations apply, exactly as if the
   member had made each record by hand. If the composite fails, the step
   that owns the failing record opens with the error.

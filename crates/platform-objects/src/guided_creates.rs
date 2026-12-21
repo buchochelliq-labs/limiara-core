@@ -97,6 +97,10 @@ pub struct ResolvedGuidedStep {
     /// made.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<ResolvedSet>,
+    /// `optional_record`: the optional record's lookup to the record being
+    /// made, when it is made after it and points at it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_field: Option<String>,
     /// The step asks its fallback fields because one of its objects is
     /// not in service.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -495,13 +499,32 @@ impl Resolver<'_> {
                 if !usable.create() {
                     return None;
                 }
+                // A record made after the one being made, pointing at it:
+                // only when the member may set that link themselves. It
+                // offers nothing to `sets`, being made last.
+                let main_field = match &step.main_field {
+                    Some(field) => {
+                        let field = field_api(&object, field);
+                        if !usable.sets(&field) {
+                            return None;
+                        }
+                        Some(field)
+                    }
+                    None => None,
+                };
+                let offers = if main_field.is_some() {
+                    Vec::new()
+                } else {
+                    vec![object.clone()]
+                };
                 Some((
                     ResolvedGuidedStep {
                         fields: self.catalog.settable(&object, &step.fields),
-                        object: Some(object.clone()),
+                        object: Some(object),
+                        main_field,
                         ..bare(step, step.kind)
                     },
-                    vec![object],
+                    offers,
                 ))
             }
             GuidedStepKind::Review => Some((bare(step, step.kind), Vec::new())),
@@ -565,6 +588,7 @@ fn bare(step: &GuidedStepDecl, kind: GuidedStepKind) -> ResolvedGuidedStep {
         fields: Vec::new(),
         create_options: Vec::new(),
         sets: Vec::new(),
+        main_field: None,
         fallback: false,
     }
 }

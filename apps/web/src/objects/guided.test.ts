@@ -93,6 +93,25 @@ describe('the composite a guided create sends (ADR 0046 §6)', () => {
     expect(composite.owners).toMatchObject({r1: 'customer', r2: 'customer', r3: 'property', r4: 'sales', [MAIN_REFERENCE]: ''});
   });
 
+  it('makes an optional record that points at the main record after it, whatever was typed for the link', () => {
+    const linked = {...served, steps: [served.steps[2], {name: 'first_visit', kind: 'optional_record', title: 'Book the first visit?', object: 'example.service:visit', main_field: 'example.service:request', fields: ['example.service:starts']}]};
+    const guided = parsed(linked);
+    expect(guided.steps[1]).toMatchObject({kind: 'optional_record', mainField: 'example.service:request'});
+    const composite = guidedComposite(guided, {
+      first_visit: {kind: 'new', values: {'example.service:starts': '2026-12-22T09:00:00Z', 'example.service:request': 'forged'}},
+    }, {name: 'Boiler leaking'});
+    expect(composite.operations).toEqual([
+      {method: 'create', reference: MAIN_REFERENCE, object: 'example.service:request', values: {name: 'Boiler leaking'}},
+      {method: 'create', reference: 'r2', object: 'example.service:visit', values: {'example.service:starts': '2026-12-22T09:00:00Z', 'example.service:request': `@{${MAIN_REFERENCE}.id}`}},
+    ]);
+    expect(composite.owners).toMatchObject({r2: 'first_visit', [MAIN_REFERENCE]: ''});
+    // Skipped: only the main record.
+    expect(guidedComposite(guided, {first_visit: {kind: 'skip'}}, {name: 'Boiler leaking'}).operations).toHaveLength(1);
+    // Only an optional record links back to the main record.
+    expect(guidedCreatesFromApi([{...linked, steps: [{...served.steps[2], main_field: 'example.service:request'}]}])).toEqual([]);
+    expect(guidedCreatesFromApi([{...linked, steps: [{...linked.steps[1], main_field: '<script>'}]}])).toEqual([]);
+  });
+
   it('only takes the fields an option asks for from what was typed', () => {
     const composite = guidedComposite(parsed(), {
       customer: {kind: 'create', option: 'new_individual', values: {account: {name: 'Silva', 'example.people:owner_only': 'x'}, contact: {name: 'Ana'}}},
