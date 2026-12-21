@@ -34,6 +34,8 @@ export type GuidedStep = {
   /** What a `place` or `optional_record` step makes. */
   object?: string;
   addressField?: string;
+  /** An `optional_record` step's lookup to the record being made: its record is made after it, pointing at it. */
+  mainField?: string;
   /** Whether a `place` step may make a new record. */
   canCreate: boolean;
   fields: string[];
@@ -123,6 +125,7 @@ function stepFromApi(value: unknown): GuidedStep | undefined {
   if (!objects || !fields) return undefined;
   if (value.object !== undefined && !isApiName(value.object)) return undefined;
   if (value.address_field !== undefined && !isApiName(value.address_field)) return undefined;
+  if (value.main_field !== undefined && (kind !== 'optional_record' || !isApiName(value.main_field))) return undefined;
   const options = value.create_options === undefined ? [] : value.create_options;
   const sets = value.sets === undefined ? [] : value.sets;
   if (!Array.isArray(options) || options.length > MAX_OPTIONS || !Array.isArray(sets) || sets.length > MAX_FIELDS) return undefined;
@@ -136,6 +139,7 @@ function stepFromApi(value: unknown): GuidedStep | undefined {
     objects,
     ...(typeof value.object === 'string' ? {object: value.object} : {}),
     ...(typeof value.address_field === 'string' ? {addressField: value.address_field} : {}),
+    ...(typeof value.main_field === 'string' ? {mainField: value.main_field} : {}),
     canCreate: value.can_create === true,
     fields,
     createOptions: createOptions as GuidedCreateOption[],
@@ -219,7 +223,8 @@ export const MAIN_REFERENCE = 'main';
  * The composite of a finished guided create (ADR 0046 §6): the records
  * of each create option, new place and optional record, in step order,
  * then the main record with its fields and every step's `sets`, so a set
- * can always name a record made before it. `literal`
+ * can always name a record made before it; last, the optional records
+ * that point at the main record through their `mainField`. `literal`
  * turns a create option's fixed value into the field's API value.
  */
 export function guidedComposite(guided: GuidedCreate, answers: Readonly<Record<string, StepAnswer>>, mainValues: Readonly<Record<string, unknown>>, literal: (object: string, field: string, value: string) => unknown = (_object, _field, value) => value): GuidedComposite {
@@ -234,8 +239,14 @@ export function guidedComposite(guided: GuidedCreate, answers: Readonly<Record<s
     return reference;
   };
 
+  // Optional records made after the main record, pointing at it.
+  const after: {step: string; object: string; values: Record<string, unknown>}[] = [];
   for (const step of guided.steps) {
     const answer = answers[step.name];
+    if (step.kind === 'optional_record' && step.mainField && answer?.kind === 'new' && step.object) {
+      after.push({step: step.name, object: step.object, values: {...answer.values, [step.mainField]: `@{${MAIN_REFERENCE}.id}`}});
+      continue;
+    }
     if (step.kind === 'pick_or_create' && answer?.kind === 'create') {
       const option = step.createOptions.find(entry => entry.name === answer.option);
       if (!option) continue;
@@ -269,6 +280,7 @@ export function guidedComposite(guided: GuidedCreate, answers: Readonly<Record<s
   }
   operations.push({method: 'create', reference: MAIN_REFERENCE, object: guided.object, values: {...mainValues, ...sets}});
   owners[MAIN_REFERENCE] = '';
+  for (const record of after) add(record.step, record.object, record.values);
   return {operations, owners, main: MAIN_REFERENCE};
 }
 

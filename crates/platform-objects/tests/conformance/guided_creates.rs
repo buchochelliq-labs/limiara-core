@@ -18,6 +18,7 @@ const CUSTOMER: &str = "example.guided:customer";
 const PERSON: &str = "example.guided:person";
 const SITE: &str = "example.guided:site";
 const SITE_CONTACT: &str = "example.guided:site_contact";
+const VISIT: &str = "example.guided:visit";
 const NOTES: &str = "example.notes";
 const NOTE: &str = "example.notes:note";
 const PRIORITY_WRITE: &str = "guided.priority.write";
@@ -155,6 +156,24 @@ name = "site"
 label = "Site"
 field_type = "lookup"
 reference_object = "example.guided:site"
+
+[[objects]]
+name = "visit"
+label = "Visit"
+plural_label = "Visits"
+key_prefix = "gvi"
+
+[[objects.fields]]
+name = "request"
+label = "Request"
+field_type = "lookup"
+reference_object = "example.guided:request"
+write_permission = "guided.priority.write"
+
+[[objects.fields]]
+name = "starts"
+label = "Starts"
+field_type = "date_time"
 
 [[guided_creates]]
 name = "new_request"
@@ -484,6 +503,31 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(serialised["steps"][1]["fallback"], true);
     assert!(serialised["steps"][0].get("fallback").is_none());
 
+    // --- A record made after the request, pointing at it ---------------------
+    let mut linked = manifest.clone();
+    let mut first_visit = linked.guided_creates[0].steps[4].clone();
+    first_visit.name = "first_visit".into();
+    first_visit.object = Some("visit".into());
+    first_visit.fields = vec!["starts".into()];
+    first_visit.main_field = Some("request".into());
+    linked.guided_creates[0].steps.insert(5, first_visit);
+    // A later step naming it in `sets` gets nothing from it: it does not
+    // exist when the request is made. (The contract refuses this too.)
+    linked.guided_creates[0].steps[6]
+        .sets
+        .insert("description".into(), "@{first_visit.id}".into());
+    let linked_plugins: [&Manifest; 1] = [&linked];
+    let resolved = one(&admin, &linked_plugins).await;
+    let visit = step(&resolved, "first_visit").expect("first visit");
+    assert_eq!(visit.kind, "optional_record");
+    assert_eq!(visit.object.as_deref(), Some(VISIT));
+    assert_eq!(visit.main_field.as_deref(), Some(f("request").as_str()));
+    assert_eq!(visit.fields, [f("starts")]);
+    assert!(step(&resolved, "check").expect("check").sets.is_empty());
+    let serialised = serde_json::to_value(&resolved).expect("json");
+    assert_eq!(serialised["steps"][5]["main_field"], f("request"));
+    assert!(serialised["steps"][4].get("main_field").is_none());
+
     // --- A member who may only read requests gets none -----------------------
     let reader_role = Uuid::now_v7();
     admin
@@ -504,6 +548,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         (CUSTOMER, flags(true, false)),
         (PERSON, flags(true, false)),
         (SITE, flags(true, true)),
+        (VISIT, flags(true, true)),
     ] {
         admin
             .set_object_permission(object, desk_role, access, context())
@@ -522,6 +567,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert!(place.can_create);
     // They may not create site contacts: no relationship.
     assert!(place.relationship.is_none());
+    // They may make visits but not set a visit's request (it needs a write
+    // permission they do not hold), so the linked visit is left out.
+    assert!(step(&one(&desk, &linked_plugins).await, "first_visit").is_none());
     // Priority needs a write permission they do not hold.
     assert_eq!(
         step(&limited, "work").expect("work").fields,

@@ -22,6 +22,10 @@
 //!   that step, or an earlier one, picked or made;
 //! - in a create option's record `values`, `@{<record>.id}` names a record
 //!   made earlier in the same option.
+//!
+//! An `optional_record` step with a `main_field` makes its record after the
+//! record being made, with that lookup pointing at it; no step's `sets`
+//! may name it, since it does not exist yet when the main record is made.
 
 use crate::objects::{valid_object_name, ObjectDecl, ObjectFieldType};
 use serde::{Deserialize, Serialize};
@@ -102,6 +106,11 @@ pub struct GuidedStepDecl {
     /// when one of its objects is not in service in the workspace.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallback_fields: Vec<String>,
+    /// `optional_record`: the optional record's lookup to the record being
+    /// made. The optional record is then made after it and points at it;
+    /// it is one of the plugin's own objects (a job's first visit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_field: Option<String>,
 }
 
 /// The step kinds the platform runs. A plugin combines them; it cannot add
@@ -428,6 +437,9 @@ fn validate_one(declared: &GuidedCreateDecl, scope: &GuidedScope<'_>) -> Result<
             if matches!(source.kind, GuidedStepKind::Fields | GuidedStepKind::Review) {
                 return Err("a step's sets name a step that picks or makes a record");
             }
+            if source.main_field.is_some() {
+                return Err("a step's sets name a record made after the one being made");
+            }
             if reference.part != "id" {
                 check_reference_field(source, reference.part, scope)?;
             }
@@ -471,6 +483,20 @@ fn check_reference_field(
     }
 }
 
+/// Whether `field` of `object` is a lookup to `main`, the plugin's object
+/// being made.
+fn links_to(object: &ObjectDecl, field: &str, plugin_id: &str, main: &ObjectDecl) -> bool {
+    let qualified = format!("{plugin_id}:{}", main.name);
+    object.fields.iter().any(|declared| {
+        declared.name == field
+            && declared.field_type == ObjectFieldType::Lookup
+            && declared
+                .reference_object
+                .as_deref()
+                .is_some_and(|target| target == qualified || target == main.name)
+    })
+}
+
 /// Checks a step's shape for its kind, returning how many records the
 /// step itself may make besides its create options.
 fn check_step_shape(
@@ -491,6 +517,9 @@ fn check_step_shape(
             Ok(())
         }
     };
+    if step.main_field.is_some() && step.kind != GuidedStepKind::OptionalRecord {
+        return Err("a step declares something its kind does not take");
+    }
     match step.kind {
         GuidedStepKind::PickOrCreate => {
             only(true, false, false, false, true)?;
@@ -550,13 +579,35 @@ fn check_step_shape(
                 return Err("an optional_record step names its object");
             };
             let named = resolve(object, scope)?;
-            if matches!(named, Named::Own(_)) {
-                return Err("an optional_record step makes another plugin's object");
-            }
             if step.fields.len() > MAX_STEP_FIELDS {
                 return Err("an optional_record step asks for at most 12 fields");
             }
             check_fields(step.fields.iter().map(String::as_str), &named)?;
+            match &step.main_field {
+                // Without a link, it is an optional dependency's record,
+                // offered while that object is in service.
+                None if matches!(named, Named::Own(_)) => {
+                    return Err("an optional_record step makes another plugin's object, or links its own to the record being made");
+                }
+                None => {}
+                Some(field) => {
+                    check_fields([field.as_str()], &named)?;
+                    if step.fields.contains(field) {
+                        return Err("an optional_record step sets its main_field itself; it does not ask for it");
+                    }
+                    if !step.sets.is_empty() {
+                        return Err("an optional_record step made after the record being made sets none of its fields");
+                    }
+                    // A dependency cannot point at its dependent's objects,
+                    // so the record is always one of the plugin's own.
+                    let Named::Own(declared) = named else {
+                        return Err("an optional_record step's main_field is a lookup to the record being made");
+                    };
+                    if !links_to(declared, field, scope.plugin_id, main) {
+                        return Err("an optional_record step's main_field is a lookup to the record being made");
+                    }
+                }
+            }
             Ok(1)
         }
         GuidedStepKind::Review => {
