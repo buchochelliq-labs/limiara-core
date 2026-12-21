@@ -290,32 +290,32 @@ impl<T: SyncTransport> SyncClient<T> {
     /// refuses it, or has no such route, leaves the replica's copy as it is
     /// and the sync goes on.
     async fn sync_appearance(&self) -> Result<(), SyncError> {
-        let preference = |result: Result<(), SyncError>| match result {
-            Err(SyncError::Server { status, code }) => {
-                tracing::debug!(status, %code, "the member's appearance was not synced");
-                Ok(false)
-            }
-            Err(SyncError::Protocol(error)) => {
-                tracing::debug!(%error, "the member's appearance was not synced");
-                Ok(false)
-            }
-            other => other.map(|()| true),
-        };
-        if let Some(kept) = self.engine.replica_appearance().await? {
-            if kept.pending {
-                if !preference(self.net(self.transport.set_appearance(&kept.choice)).await)? {
-                    return Ok(());
-                }
-                self.engine.appearance_sent(&kept.choice).await?;
-            }
+        if !self.send_appearance().await? {
+            return Ok(());
         }
         match self.net(self.transport.appearance()).await {
             Ok(server) => self.engine.take_appearance(server.as_ref()).await?,
             Err(error) => {
-                preference(Err(error))?;
+                appearance_skipped(Err(error))?;
             }
         }
         Ok(())
+    }
+
+    /// Sends a choice made on the device, if one waits. A foreground push
+    /// sends it too, so it need not wait for the next sync (review on
+    /// #428). `false` when the server would not take it.
+    async fn send_appearance(&self) -> Result<bool, SyncError> {
+        if let Some(kept) = self.engine.replica_appearance().await? {
+            if kept.pending {
+                if !appearance_skipped(self.net(self.transport.set_appearance(&kept.choice)).await)?
+                {
+                    return Ok(false);
+                }
+                self.engine.appearance_sent(&kept.choice).await?;
+            }
+        }
+        Ok(true)
     }
 
     async fn net<R>(
@@ -392,6 +392,8 @@ impl<T: SyncTransport> SyncClient<T> {
                         let _marked = self.mark(SyncStep::Push);
                         let mut report = SyncReport::default();
                         self.push(&mut report, context).await?;
+                        // A choice of appearance made here goes now too.
+                        self.send_appearance().await?;
                         observe(&report);
                     }
                     event = stream.next() => match event {
@@ -764,5 +766,22 @@ impl<T: SyncTransport> SyncClient<T> {
                 _ => return Ok(()),
             }
         }
+    }
+}
+
+/// Whether a request for the member's appearance went through. A server
+/// that refuses it, or answers in a shape this device cannot read, skips it
+/// (`false`); other failures stop the sync as before.
+fn appearance_skipped(result: Result<(), SyncError>) -> Result<bool, SyncError> {
+    match result {
+        Err(SyncError::Server { status, code }) => {
+            tracing::debug!(status, %code, "the member's appearance was not synced");
+            Ok(false)
+        }
+        Err(SyncError::Protocol(error)) => {
+            tracing::debug!(%error, "the member's appearance was not synced");
+            Ok(false)
+        }
+        other => other.map(|()| true),
     }
 }

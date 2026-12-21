@@ -305,7 +305,8 @@ uses, with a shared table of test cases so the two cannot drift.
     `/me/appearance`; an API client's does not.
     - Each sync first sends a choice made on the device, then takes the
       workspace's copy into the replica, unless a newer choice was made
-      on the device meanwhile.
+      on the device meanwhile. While the device is online, a choice made
+      there goes with the next push instead of waiting for a sync.
     - The bridge answers `/me/appearance` from the replica, so the shell
       on a synced device saves and follows it as a browser does.
     - A server that refuses the route leaves the replica's copy as it is,

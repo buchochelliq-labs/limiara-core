@@ -1921,3 +1921,49 @@ async fn each_sync_step_is_marked_while_it_runs() {
     let begun = all.iter().filter(|(begin, _, _)| *begin).count();
     assert_eq!(begun * 2, all.len(), "{all:?}");
 }
+
+/// A choice made on a device that is online goes with the next push, not
+/// the next full sync (review on #428).
+#[tokio::test]
+async fn a_choice_made_while_following_goes_with_the_next_push() {
+    let world = World::new().await;
+    world.sync().await;
+    let choice = MemberAppearanceChoice {
+        theme: Some("platform.themes:tuga".to_owned()),
+        mode: "dark".to_owned(),
+    };
+    following(&world, async {
+        eventually("the stream opens", || async {
+            world.client.transport().streams.load(Ordering::Relaxed) == 1
+        })
+        .await;
+        world
+            .device()
+            .choose_appearance(choice.clone())
+            .await
+            .expect("choose");
+        world.client.local_change();
+        eventually("the choice reaches the server", || async {
+            *world
+                .client
+                .transport()
+                .appearance
+                .lock()
+                .expect("appearance")
+                == Some(choice.clone())
+        })
+        .await;
+        eventually("the choice is no longer pending", || async {
+            world
+                .device()
+                .replica_appearance()
+                .await
+                .expect("read")
+                .is_some_and(|kept| !kept.pending)
+        })
+        .await;
+    })
+    .await;
+    // Still only the one stream: no full sync carried it.
+    assert_eq!(world.client.transport().streams.load(Ordering::Relaxed), 1);
+}
