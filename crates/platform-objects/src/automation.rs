@@ -1281,12 +1281,14 @@ impl ObjectService {
                     None => continue,
                 };
             }
-            let change = apply_values(object, &record.values, &body, false).map_err(|issues| {
-                failed(
-                    automation,
-                    format!("could not set the record's fields: {}", describe(&issues)),
-                )
-            })?;
+            let country = crate::workspace_settings::workspace_country(tx).await?;
+            let change =
+                apply_values(object, &record.values, &body, false, country).map_err(|issues| {
+                    failed(
+                        automation,
+                        format!("could not set the record's fields: {}", describe(&issues)),
+                    )
+                })?;
             if let Some(name) = change.name {
                 if name != record.name {
                     changed.push("name".into());

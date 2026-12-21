@@ -173,7 +173,7 @@ pub(crate) fn check_action(
         } else {
             match form.field(api_name) {
                 Some(field) => {
-                    values::normalise(field, raw).map(|value| value.unwrap_or(Value::Null))
+                    values::normalise(field, raw, None).map(|value| value.unwrap_or(Value::Null))
                 }
                 None => continue,
             }

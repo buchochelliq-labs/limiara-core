@@ -2191,8 +2191,9 @@ impl ObjectService {
         if let Some(access) = access {
             Self::check_readable_input(access, object, body)?;
         }
-        let change =
-            apply_values(object, &BTreeMap::new(), body, true).map_err(ObjectError::Validation)?;
+        let country = crate::workspace_settings::workspace_country(tx).await?;
+        let change = apply_values(object, &BTreeMap::new(), body, true, country)
+            .map_err(ObjectError::Validation)?;
         if let Some(access) = access {
             Self::check_writable_input(access, object, body, &change.changed, true)?;
         } else {
@@ -2552,8 +2553,9 @@ impl ObjectService {
         if let Some(access) = access {
             Self::check_readable_input(access, object, body)?;
         }
-        let change =
-            apply_values(object, &current.values, body, false).map_err(ObjectError::Validation)?;
+        let country = crate::workspace_settings::workspace_country(tx).await?;
+        let change = apply_values(object, &current.values, body, false, country)
+            .map_err(ObjectError::Validation)?;
         if let Some(access) = access {
             Self::check_writable_input(access, object, body, &change.changed, false)?;
         } else {
@@ -4213,13 +4215,14 @@ impl ObjectService {
             return Err(ObjectError::NotFound);
         }
         let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
+        let country = crate::workspace_settings::workspace_country(tx.as_mut()).await?;
         let mut issues = Vec::new();
         let mut filters = Vec::new();
         for (key, raw) in &request.filters {
             // A field the caller cannot read is filtered on as one the
             // object does not have (G5).
             match object.field(key).filter(|_| !hidden.contains(key)) {
-                Some(field) if field.is_indexed() => match filter_value(field, raw) {
+                Some(field) if field.is_indexed() => match filter_value(field, raw, country) {
                     Ok(value) => filters.push(RecordFilter {
                         field_id: field.id,
                         value,
@@ -4815,7 +4818,7 @@ fn default_value(
             "lookup and related-to fields have no default value",
         ));
     }
-    values::normalise(field, value).map_err(|issue| {
+    values::normalise(field, value, None).map_err(|issue| {
         ObjectError::Validation(vec![ValidationIssue::new(
             "default_value",
             issue.code,

@@ -506,7 +506,9 @@ fn valid_email(value: &str) -> bool {
         && !domain.contains('@')
 }
 
-fn valid_phone(value: &str) -> bool {
+/// Digits and the characters phone numbers are written with, as numbers
+/// were checked before the country check, for imports.
+fn loose_phone(value: &str) -> bool {
     let digits = value.chars().filter(char::is_ascii_digit).count();
     value.len() <= 40
         && digits >= 3
@@ -536,7 +538,11 @@ fn decimal_places(number: &Number) -> usize {
 
 /// Normalises one raw value for a field. `None` means the value is empty and
 /// the field should be cleared.
-pub fn normalise(field: &FieldDefinition, value: &Value) -> Result<Option<Value>, ValidationIssue> {
+pub fn normalise(
+    field: &FieldDefinition,
+    value: &Value,
+    country: Option<&str>,
+) -> Result<Option<Value>, ValidationIssue> {
     if field.field_type == FieldType::Formula {
         return Err(issue(
             field,
@@ -565,13 +571,23 @@ pub fn normalise(field: &FieldDefinition, value: &Value) -> Result<Option<Value>
             )),
             None => Ok(None),
         },
+        // Checked against its country's numbering plan and kept in
+        // international format, read in the workspace's country when typed
+        // without its code.
         FieldType::Phone => match text_value(field, value)? {
-            Some(phone) if valid_phone(&phone) => Ok(Some(Value::String(phone))),
-            Some(_) => Err(issue(
-                field,
-                "records.phone_invalid",
-                "enter a phone number using digits, spaces and + ( ) - .",
-            )),
+            Some(phone) => match crate::phone::international(&phone, country) {
+                Ok(number) => Ok(Some(Value::String(number))),
+                Err(crate::phone::PhoneProblem::Invalid) => Err(issue(
+                    field,
+                    "records.phone_invalid",
+                    "enter a phone number that exists in its country, such as 912 345 678 or +44 20 7946 0958",
+                )),
+                Err(crate::phone::PhoneProblem::CountryCodeNeeded) => Err(issue(
+                    field,
+                    "records.phone_country_code_needed",
+                    "start the number with + and its country code, such as +351 912 345 678",
+                )),
+            },
             None => Ok(None),
         },
         FieldType::Url => match text_value(field, value)? {
@@ -895,8 +911,9 @@ pub fn apply_values(
     existing: &BTreeMap<String, Value>,
     body: &serde_json::Map<String, Value>,
     creating: bool,
+    country: Option<&str>,
 ) -> Result<ValueChange, Vec<ValidationIssue>> {
-    apply(object, existing, body, creating, false)
+    apply(object, existing, body, creating, false, country)
 }
 
 /// As [`apply_values`] for a record brought in from elsewhere (ADR 0035
@@ -904,8 +921,9 @@ pub fn apply_values(
 pub fn apply_imported_values(
     object: &ObjectDefinition,
     body: &serde_json::Map<String, Value>,
+    country: Option<&str>,
 ) -> Result<ValueChange, Vec<ValidationIssue>> {
-    apply(object, &BTreeMap::new(), body, true, true)
+    apply(object, &BTreeMap::new(), body, true, true, country)
 }
 
 fn apply(
@@ -914,6 +932,7 @@ fn apply(
     body: &serde_json::Map<String, Value>,
     creating: bool,
     imported: bool,
+    country: Option<&str>,
 ) -> Result<ValueChange, Vec<ValidationIssue>> {
     let mut issues = Vec::new();
     // Values of fields out of service with their plugin (ADR 0035 G6) are
@@ -957,7 +976,20 @@ fn apply(
             ));
             continue;
         };
-        match normalise(field, raw) {
+        let normalised = match normalise(field, raw, country) {
+            // A record brought in from elsewhere keeps a number its
+            // country's plan does not have, as written, when it is at
+            // least made of a phone number's characters: refusing it would
+            // stop the import over data the member never typed here.
+            Err(issue) if imported && field.field_type == FieldType::Phone => {
+                match raw.as_str().map(str::trim).filter(|text| loose_phone(text)) {
+                    Some(text) => Ok(Some(Value::String(text.to_owned()))),
+                    None => Err(issue),
+                }
+            }
+            other => other,
+        };
+        match normalised {
             Ok(Some(value)) => {
                 if values.get(key) != Some(&value) {
                     changed.push(key.clone());
@@ -993,7 +1025,7 @@ fn apply(
                     .map(|option| Value::String(option.value.clone()))
             });
             if let Some(default) = default {
-                if let Ok(Some(value)) = normalise(field, &default) {
+                if let Ok(Some(value)) = normalise(field, &default, country) {
                     values.insert(field.api_name.clone(), value);
                     changed.push(field.api_name.clone());
                 }
@@ -1137,7 +1169,11 @@ pub fn index_values(field: &FieldDefinition, value: &Value) -> Vec<IndexValue> {
 
 /// The index value an equality filter on `field` compares with, from a
 /// query-string value.
-pub fn filter_value(field: &FieldDefinition, raw: &str) -> Result<IndexValue, ValidationIssue> {
+pub fn filter_value(
+    field: &FieldDefinition,
+    raw: &str,
+    country: Option<&str>,
+) -> Result<IndexValue, ValidationIssue> {
     let value = match field.field_type {
         FieldType::Boolean => match raw {
             "true" => Value::Bool(true),
@@ -1166,7 +1202,7 @@ pub fn filter_value(field: &FieldDefinition, raw: &str) -> Result<IndexValue, Va
         }
         _ => Value::String(raw.to_owned()),
     };
-    let normalised = normalise(field, &value)?
+    let normalised = normalise(field, &value, country)?
         .ok_or_else(|| issue(field, "records.filter_value", "filter with a value"))?;
     index_values(field, &normalised)
         .into_iter()
@@ -1327,6 +1363,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn phone_numbers_are_kept_in_international_format() {
+        let phone = field("custom:phone", FieldType::Phone);
+        let object = object(vec![phone.clone()]);
+        let body = |value: &str| {
+            let mut body = serde_json::Map::new();
+            body.insert("name".into(), json!("Ana"));
+            body.insert("custom:phone".into(), json!(value));
+            body
+        };
+        let change = apply_values(
+            &object,
+            &BTreeMap::new(),
+            &body("912345678"),
+            true,
+            Some("PT"),
+        )
+        .expect("a Portuguese mobile");
+        assert_eq!(change.values["custom:phone"], json!("+351 912 345 678"));
+        // A workspace with no country needs the code.
+        let issues = apply_values(&object, &BTreeMap::new(), &body("912345678"), true, None)
+            .err()
+            .expect("no country");
+        assert_eq!(issues[0].code, "records.phone_country_code_needed");
+        let issues = apply_values(
+            &object,
+            &BTreeMap::new(),
+            &body("91234567"),
+            true,
+            Some("PT"),
+        )
+        .err()
+        .expect("eight digits");
+        assert_eq!(issues[0].code, "records.phone_invalid");
+        // An import keeps a number the check refuses, when it looks like one.
+        let change = apply_imported_values(&object, &body("(555) 0100"), Some("PT"))
+            .expect("kept as written");
+        assert_eq!(change.values["custom:phone"], json!("(555) 0100"));
+        let issues = apply_imported_values(&object, &body("call me"), Some("PT"))
+            .err()
+            .expect("not a number");
+        assert_eq!(issues[0].code, "records.phone_invalid");
+        // A filter is read the same way.
+        let mut indexed = phone;
+        indexed.indexed = true;
+        assert_eq!(
+            filter_value(&indexed, "912 345 678", Some("PT")).expect("filter"),
+            index_values(&indexed, &json!("+351 912 345 678"))[0]
+        );
+    }
+
     fn object(fields: Vec<FieldDefinition>) -> ObjectDefinition {
         ObjectDefinition {
             path_field: None,
@@ -1397,18 +1484,20 @@ mod tests {
         let mut email = field("custom:email", FieldType::Email);
         email.max_length = None;
         assert_eq!(
-            normalise(&email, &json!(long)).expect_err("default").code,
+            normalise(&email, &json!(long), Some("PT"))
+                .expect_err("default")
+                .code,
             "records.value_too_long"
         );
         email.max_length = Some(EMAIL_LIMIT);
         assert_eq!(
-            normalise(&email, &json!(long)).expect("320"),
+            normalise(&email, &json!(long), Some("PT")).expect("320"),
             Some(json!(long))
         );
         // The parts keep RFC 5321's limits.
         let local = format!("{}@example.com", "a".repeat(65));
         assert_eq!(
-            normalise(&email, &json!(local))
+            normalise(&email, &json!(local), Some("PT"))
                 .expect_err("local part")
                 .code,
             "records.email_invalid"
@@ -1489,7 +1578,7 @@ mod tests {
             (FieldType::Lookup, json!("per000000000016a1b"), None),
         ];
         for (kind, raw, expected) in cases {
-            let result = normalise(&field("custom:f", kind), &raw);
+            let result = normalise(&field("custom:f", kind), &raw, Some("PT"));
             match expected {
                 Some(expected) => assert_eq!(result.expect("valid"), Some(expected), "{kind:?}"),
                 None if kind == FieldType::Lookup => assert!(result.is_err(), "bad public id"),
@@ -1518,7 +1607,7 @@ mod tests {
             (FieldType::Phone, json!("call me"), "records.phone_invalid"),
         ];
         for (kind, raw, code) in cases {
-            let error = normalise(&field("custom:f", kind), &raw).expect_err("invalid");
+            let error = normalise(&field("custom:f", kind), &raw, Some("PT")).expect_err("invalid");
             assert_eq!(error.code, code, "{kind:?}");
             assert_eq!(error.field, "custom:f");
         }
@@ -1532,7 +1621,7 @@ mod tests {
         budget.required = true;
         let object = object(vec![status, budget]);
         let body = json!({"custom:nope": 1}).as_object().cloned().unwrap();
-        let issues = apply_values(&object, &BTreeMap::new(), &body, true)
+        let issues = apply_values(&object, &BTreeMap::new(), &body, true, Some("PT"))
             .err()
             .unwrap();
         let codes: Vec<_> = issues.iter().map(|issue| issue.code).collect();
@@ -1544,7 +1633,8 @@ mod tests {
             .as_object()
             .cloned()
             .unwrap();
-        let change = apply_values(&object, &BTreeMap::new(), &body, true).expect("valid");
+        let change =
+            apply_values(&object, &BTreeMap::new(), &body, true, Some("PT")).expect("valid");
         assert_eq!(change.name.as_deref(), Some("Apollo"));
         assert_eq!(
             change.values["custom:status"],
