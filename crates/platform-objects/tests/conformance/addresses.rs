@@ -57,7 +57,26 @@ async fn query_code(service: &ObjectService, q: &str) -> &'static str {
 /// change-log entry may carry (ADR 0041; ADR 0015 §5).
 pub const PART_TEXTS: [&str; 6] = ["Rivoli", "75001", "EC3N", "Tower Hill", "48.8606", "2.3376"];
 
+/// Whether `text`, one of [`PART_TEXTS`], appears in `row` on its own: not
+/// as digits inside a longer number, such as a timestamp's fraction of a
+/// second (`…:01.775001319Z` holds `75001`) or an id.
+pub fn leaks(row: &str, text: &str) -> bool {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    row.match_indices(text).any(|(at, _)| {
+        !digit(row[..at].chars().next_back()) && !digit(row[at + text.len()..].chars().next())
+    })
+}
+
 pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    // A part's text counts on its own, not inside a timestamp or an id.
+    assert!(!leaks(
+        "\"occurred_at\": \"2026-12-21T18:04:01.775001319Z\"",
+        "75001"
+    ));
+    assert!(!leaks("18:04:02.337612Z", "2.3376"));
+    assert!(leaks("Rue de Rivoli, Paris 75001, FR", "75001"));
+    assert!(leaks("{\"longitude\":2.3376}", "2.3376"));
+    assert!(leaks("Rivoli", "Rivoli"));
     let admin = service(
         &store,
         caller(
@@ -197,7 +216,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .all(|change| change.fields == [HOME.to_owned()]));
     let logged = format!("{:?}", log.changes);
     for text in PART_TEXTS {
-        assert!(!logged.contains(text), "{text} in the change log");
+        assert!(!leaks(&logged, text), "{text} in the change log");
     }
 
     // --- Refusals, each with a stable code ---------------------------------

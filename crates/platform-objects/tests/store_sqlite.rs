@@ -337,7 +337,7 @@ async fn sqlite_store_keeps_addresses() {
         assert!(!rows.is_empty(), "{query}");
         for row in &rows {
             for text in conformance::addresses::PART_TEXTS {
-                assert!(!row.contains(text), "{text} in {row}");
+                assert!(!conformance::addresses::leaks(row, text), "{text} in {row}");
             }
         }
     }

@@ -46,14 +46,21 @@ fn value<'a>(record: &'a Record, name: &str) -> Option<&'a Value> {
         .filter(|value| !value.is_null())
 }
 
-/// Field Service's one guided create, as `who` may use it.
-async fn only_guided_create(who: &ObjectService, manifest: &Manifest) -> ResolvedGuidedCreate {
-    let mut guided = who
+/// One of Field Service's guided creates, `name`, as `who` may use it.
+async fn guided_create(
+    who: &ObjectService,
+    manifest: &Manifest,
+    name: &str,
+) -> ResolvedGuidedCreate {
+    let guided = who
         .resolve_guided_creates(&[manifest])
         .await
         .expect("guided creates");
-    assert_eq!(guided.len(), 1, "{guided:?}");
-    guided.remove(0)
+    let id = format!("{PLUGIN}:{name}");
+    guided
+        .into_iter()
+        .find(|guided| guided.id == id)
+        .unwrap_or_else(|| panic!("{id} is served"))
 }
 
 /// Each step's name, kind, whether it is a fallback, and the fields it asks.
@@ -72,14 +79,27 @@ fn step_shapes(guided: &ResolvedGuidedCreate) -> Vec<(&str, &str, bool, Vec<Stri
         .collect()
 }
 
-/// What enabling Field Service reports its guided create lacks.
-async fn unresolved(installer: &ObjectService, manifest: &Manifest) -> Vec<String> {
+/// What enabling Field Service reports its guided creates lack, as
+/// (guided create, item).
+async fn unresolved(installer: &ObjectService, manifest: &Manifest) -> Vec<(String, String)> {
     installer
         .check_plugin_guided_creates(manifest)
         .await
         .expect("checked")
         .into_iter()
-        .map(|issue| issue.item)
+        .map(|issue| (issue.guided_create, issue.item))
+        .collect()
+}
+
+/// `items` reported for each of New request and New job.
+fn for_both(items: &[&str]) -> Vec<(String, String)> {
+    ["new_request", "new_job"]
+        .iter()
+        .flat_map(|guided| {
+            items
+                .iter()
+                .map(|item| ((*guided).to_owned(), (*item).to_owned()))
+        })
         .collect()
 }
 
@@ -716,7 +736,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     // service, so the customer and place steps ask the request's fallback
     // fields.
     let manifest = field_service();
-    let new_request = only_guided_create(&office, &manifest).await;
+    let new_request = guided_create(&office, &manifest, "new_request").await;
     assert_eq!(new_request.id, "platform.fieldservice:new_request");
     assert_eq!(new_request.label, "New request");
     assert_eq!(new_request.object, REQUEST);
@@ -750,10 +770,105 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         ]
     );
     assert!(new_request.steps.iter().all(|step| step.sets.is_empty()));
+    // New job asks the same way: the job's own name, phone and site.
+    let new_job = guided_create(&office, &manifest, "new_job").await;
+    assert_eq!(new_job.label, "New job");
+    assert_eq!(new_job.object, JOB);
+    let job_work = (
+        "work",
+        "fields",
+        false,
+        vec![
+            "name".to_owned(),
+            field("description"),
+            field("instructions"),
+        ],
+    );
+    assert_eq!(
+        step_shapes(&new_job),
+        vec![
+            fallback_customer.clone(),
+            ("site", "fields", true, vec![field("site_address")]),
+            job_work.clone(),
+            review.clone(),
+        ]
+    );
+    // New visit picks its job, or makes one, then asks when and where.
+    let new_visit = guided_create(&office, &manifest, "new_visit").await;
+    assert_eq!(new_visit.object, VISIT);
+    assert_eq!(
+        step_shapes(&new_visit),
+        vec![
+            ("job", "pick_or_create", false, vec![]),
+            (
+                "when",
+                "fields",
+                false,
+                vec![SCHEDULED_START.to_owned(), SCHEDULED_END.to_owned()]
+            ),
+            (
+                "visit",
+                "fields",
+                false,
+                vec!["name".to_owned(), field("address")]
+            ),
+            review.clone(),
+        ]
+    );
+    let pick_job = &new_visit.steps[0];
+    assert_eq!(pick_job.objects, [JOB]);
+    assert_eq!(pick_job.sets.len(), 1);
+    assert_eq!(
+        (
+            pick_job.sets[0].field.as_str(),
+            pick_job.sets[0].part.as_str()
+        ),
+        (field("job").as_str(), "id")
+    );
+    let new_job_option = &pick_job.create_options[0];
+    assert_eq!(new_job_option.name, "new_job");
+    assert_eq!(
+        new_job_option.records[0].fields,
+        [
+            "name".to_owned(),
+            field("client_name"),
+            field("client_phone"),
+            field("site_address"),
+        ]
+    );
+    // New visit with a new job: the job and the visit together, as the
+    // wizard sends them.
+    let made = office
+        .composite(
+            &serde_json::from_value(json!({"all_or_none": true, "operations": [
+                {"method": "create", "reference": "r1", "object": JOB,
+                 "values": {"name": "Replace boiler", field("client_name"): "Rui Costa"}},
+                {"method": "create", "reference": "main", "object": VISIT,
+                 "values": {"name": "Survey", field("job"): "@{r1.id}",
+                            SCHEDULED_START: "2026-12-28T09:00:00Z",
+                            SCHEDULED_END: "2026-12-28T10:00:00Z"}},
+            ]}))
+            .expect("a composite"),
+            context(),
+        )
+        .await
+        .expect("made together");
+    let done: Vec<&Record> = made
+        .iter()
+        .filter_map(|(_, outcome)| match outcome {
+            CompositeOutcome::Done { record, .. } => Some(record.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let [new_job_record, survey] = done.as_slice() else {
+        panic!("both made: {made:?}");
+    };
+    assert_eq!(value(survey, "job"), Some(&json!(new_job_record.public_id)));
+    assert_eq!(value(new_job_record, "status"), Some(&json!("unscheduled")));
     // Enabling reports the Contacts objects the workspace lacks, and goes on.
     assert_eq!(
         unresolved(&installer, &manifest).await,
-        vec![ORGANISATION, PERSON, "platform.contacts:property"]
+        for_both(&[ORGANISATION, PERSON, "platform.contacts:property"])
     );
 
     // --- New request searches Contacts' people and organisations -----------
@@ -774,17 +889,31 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("enable Contacts");
     // Installed but dormant until the workspace's cutover: still the
     // fallback, and only the property is missing now.
-    let dormant = only_guided_create(&office, &manifest).await;
+    let dormant = guided_create(&office, &manifest, "new_request").await;
     assert_eq!(step_shapes(&dormant)[0], fallback_customer);
     assert_eq!(
         unresolved(&installer, &manifest).await,
-        vec!["platform.contacts:property"]
+        for_both(&["platform.contacts:property"])
     );
     // The cutover wakes them, and the request's Customer takes them.
     let woken = contacts_installer
         .wake_plugin_objects(CONTACTS, &[PERSON, ORGANISATION], context())
         .await
         .expect("wake Contacts' objects");
+    let mut job_joined: Vec<_> = woken
+        .joined
+        .iter()
+        .filter(|entry| entry.object == JOB)
+        .map(|entry| (entry.field.as_str(), entry.target.as_str()))
+        .collect();
+    job_joined.sort();
+    assert_eq!(
+        job_joined,
+        [
+            (field("customer").as_str(), ORGANISATION),
+            (field("customer").as_str(), PERSON)
+        ]
+    );
     let mut joined: Vec<_> = woken
         .joined
         .iter()
@@ -807,7 +936,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     targets.sort();
     assert_eq!(targets, [ORGANISATION, PERSON]);
 
-    let new_request = only_guided_create(&office, &manifest).await;
+    let new_request = guided_create(&office, &manifest, "new_request").await;
     assert_eq!(
         step_shapes(&new_request),
         vec![
@@ -816,6 +945,15 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             work,
             review,
         ]
+    );
+    // New job's customer step takes them too.
+    let new_job = guided_create(&office, &manifest, "new_job").await;
+    assert_eq!(new_job.steps[0].kind, "pick_or_create");
+    assert_eq!(new_job.steps[0].objects, [PERSON, ORGANISATION]);
+    assert_eq!(
+        new_job.steps[0].sets[0].field,
+        field("customer"),
+        "the job's Customer"
     );
     let customer_step = &new_request.steps[0];
     assert_eq!(customer_step.objects, [PERSON, ORGANISATION]);
