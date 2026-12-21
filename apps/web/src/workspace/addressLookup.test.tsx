@@ -77,26 +77,30 @@ const click = async (label: string) => {
   await act(async () => { button?.dispatchEvent(new MouseEvent('click', {bubbles: true})); });
 };
 
+const choose = async (select: HTMLSelectElement, value: string) => {
+  await act(async () => { select.value = value; select.dispatchEvent(new Event('change', {bubbles: true})); });
+};
+
 describe('Settings → Address lookup', () => {
   it('offers the iPhone’s own maps, on by default, or off, and says what is sent and to whom', async () => {
     const {state, client} = workspace();
     await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} />); });
-    const fieldset = container.querySelector('fieldset');
-    expect(text(fieldset?.querySelector('legend') as Element)).toBe('Suggestions on iPhone');
-    const described = container.querySelector(`#${CSS.escape(fieldset?.getAttribute('aria-describedby') ?? '')}`);
+    const select = container.querySelector('select') as HTMLSelectElement;
+    expect(container.querySelector('input[type="radio"]')).toBeNull();
+    expect(text(container.querySelector(`label[for="${CSS.escape(select.id)}"]`) as Element)).toBe('Suggestions on iPhone');
+    const described = container.querySelector(`#${CSS.escape(select.getAttribute('aria-describedby') ?? '')}`);
     expect(text(described as Element)).toBe('Only what is typed in the address box is sent to Apple. Names, phone numbers, notes and other fields are never sent.');
-    const radios = [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
-    expect(radios.map(radio => text(container.querySelector(`label[for="${CSS.escape(radio.id)}"]`) as Element))).toEqual(['Apple Maps (default)', 'Off']);
+    expect([...select.options].map(option => text(option))).toEqual(['Apple Maps (default)', 'Off']);
     // Nothing chosen yet is the default: on.
-    expect(radios.map(radio => radio.checked)).toEqual([true, false]);
+    expect(select.value).toBe('platform');
 
-    await act(async () => { radios[1]?.click(); });
+    await choose(select, 'off');
     await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
     expect(client.setAddressLookup).toHaveBeenLastCalledWith({ios: false}, 3);
     expect(container.querySelector('[role="status"]')?.textContent).toBe('Address lookup is saved.');
 
     // Back to Apple Maps is back to the default.
-    await act(async () => { radios[0]?.click(); });
+    await choose(select, 'platform');
     await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
     expect(client.setAddressLookup).toHaveBeenLastCalledWith({ios: null}, 4);
     expect(state.settings.addressLookup).toEqual({});
@@ -105,8 +109,7 @@ describe('Settings → Address lookup', () => {
   it('reads a workspace that turned it on as Apple Maps, and saves nothing unchanged', async () => {
     const {client} = workspace({ios: true});
     await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} />); });
-    const radios = [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
-    expect(radios.map(radio => radio.checked)).toEqual([true, false]);
+    expect((container.querySelector('select') as HTMLSelectElement).value).toBe('platform');
     await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
     expect(client.setAddressLookup).not.toHaveBeenCalled();
   });
@@ -115,12 +118,12 @@ describe('Settings → Address lookup', () => {
     const {state, client} = workspace();
     await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} />); });
     state.settings = {...state.settings, addressLookup: {ios: false}, version: 7};
-    const radios = [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
-    await act(async () => { radios[1]?.click(); });
+    const select = container.querySelector('select') as HTMLSelectElement;
+    await choose(select, 'off');
     await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('Someone changed the workspace’s settings');
     // The page now shows what is there: off.
-    expect(radios.map(radio => radio.checked)).toEqual([false, true]);
+    expect(select.value).toBe('off');
   });
 
   it('shows others where suggestions come from, without changing it', async () => {
