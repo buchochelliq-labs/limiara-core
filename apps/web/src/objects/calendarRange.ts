@@ -126,6 +126,20 @@ function boundary(field: ObjectField, day: Date): string {
 
 /** The alias the query gives the calendar's field, so rows read it the same way whatever its API name. */
 export const VALUE_KEY = 'calendar_value';
+/** The alias the query gives the field where an entry ends, when the object declares one. */
+export const END_KEY = 'calendar_end_value';
+
+/**
+ * The field where entries end when the calendar shows the field the object
+ * is scheduled by (`calendar_start` and `calendar_end`, ADR 0041 §4): of the
+ * start's type and readable, else none. An end the member cannot read is
+ * not described at all, so the calendar shows starts alone.
+ */
+export function calendarEndOf(object: ObjectDescription, field: ObjectField): ObjectField | undefined {
+  if (!object.calendarStart || object.calendarStart !== field.apiName || !object.calendarEnd) return undefined;
+  const end = object.fields.find(item => item.apiName === object.calendarEnd);
+  return end && end.type === field.type && canReadField(end) ? end : undefined;
+}
 
 export type CalendarStatus = 'active' | 'archived' | 'all';
 
@@ -134,13 +148,14 @@ export type CalendarStatus = 'active' | 'archived' | 'all';
  * order the calendar lists them. Every name is an API name the server sent
  * and checked here; the only member text, the search, is an escaped literal.
  */
-export function rangeQuery(object: ObjectDescription, field: ObjectField, range: Pick<CalendarRange, 'start' | 'end'>, options: {search?: string; status?: CalendarStatus} = {}): string {
-  if (!apiNamePattern.test(object.apiName) || !apiNamePattern.test(field.apiName)) throw new CalendarQueryError('The calendar cannot query this object.');
+export function rangeQuery(object: ObjectDescription, field: ObjectField, range: Pick<CalendarRange, 'start' | 'end'>, options: {search?: string; status?: CalendarStatus; end?: ObjectField} = {}): string {
+  if (!apiNamePattern.test(object.apiName) || !apiNamePattern.test(field.apiName) || (options.end && !apiNamePattern.test(options.end.apiName))) throw new CalendarQueryError('The calendar cannot query this object.');
   const conditions = [`${field.apiName} >= ${boundary(field, range.start)}`, `${field.apiName} < ${boundary(field, range.end)}`];
   const search = options.search?.trim();
   if (search) conditions.push(`name LIKE ${likeContaining(search)}`);
   if (options.status === 'archived') conditions.push('archived_at != null');
-  return `SELECT name, version, ${field.apiName} AS ${VALUE_KEY} FROM ${object.apiName} WHERE ${conditions.join(' AND ')} ORDER BY ${field.apiName} ASC`;
+  const end = options.end ? `${options.end.apiName} AS ${END_KEY}, ` : '';
+  return `SELECT name, version, ${end}${field.apiName} AS ${VALUE_KEY} FROM ${object.apiName} WHERE ${conditions.join(' AND ')} ORDER BY ${field.apiName} ASC`;
 }
 
 // An RFC 3339 date-time, as the server sends it: up to nine fractional digits, and `Z` or an offset.
@@ -176,11 +191,29 @@ export function sameValue(field: ObjectField, a: string, b: string): boolean {
   return first && second ? first.getTime() === second.getTime() : a === b;
 }
 
-/** One record on the calendar. `at` is the local moment for a date-time, the local midnight for a date. */
-export type CalendarEntry = {id: string; name: string; version: number; value: string; day: DayKey; at: Date; allDay: boolean};
+/**
+ * One record on the calendar. `at` is the local moment for a date-time, the
+ * local midnight for a date. `end` and `endValue` are where it ends, when
+ * the object declares an end and the record has one no earlier than `at`.
+ */
+export type CalendarEntry = {id: string; name: string; version: number; value: string; day: DayKey; at: Date; allDay: boolean; end?: Date; endValue?: string};
+
+/** A field's value as its moment: the local midnight of a date, the instant of a date-time. */
+function momentOf(field: Pick<ObjectField, 'type'>, value: string): Date | undefined {
+  return field.type === 'date' ? parseDayKey(value.slice(0, 10)) : parseInstant(value);
+}
 
 /** A query row as an entry; a row without an id or a usable value is left out. Names are data, shown as text. */
 export function entryFromRow(field: ObjectField, row: Record<string, unknown>): CalendarEntry | undefined {
+  const entry = startEntry(field, row);
+  const endValue = row[END_KEY];
+  if (!entry || typeof endValue !== 'string') return entry;
+  const end = momentOf(field, endValue);
+  // An end before the start is drawn as the start alone; validation is the server's.
+  return end && end.getTime() >= entry.at.getTime() ? {...entry, end, endValue} : entry;
+}
+
+function startEntry(field: ObjectField, row: Record<string, unknown>): CalendarEntry | undefined {
   const id = row.id;
   const value = row[VALUE_KEY];
   if (typeof id !== 'string' || !id || typeof value !== 'string') return undefined;
@@ -202,6 +235,77 @@ export function movedValue(field: ObjectField, entry: Pick<CalendarEntry, 'at'>,
   if (field.type === 'date') return dayKey(day);
   const moved = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour ?? entry.at.getHours(), entry.at.getMinutes(), hour === undefined ? entry.at.getSeconds() : 0);
   return moved.toISOString();
+}
+
+/**
+ * Where an entry ends once its start moves to `value`: as far on as the
+ * start went, so the entry keeps its length. A date moves by whole days; a
+ * date-time by the exact time between, so an hour's visit stays an hour
+ * across a daylight-saving change. Undefined when the entry has no end.
+ */
+export function movedEnd(field: ObjectField, entry: Pick<CalendarEntry, 'at' | 'end'>, value: string): string | undefined {
+  const to = momentOf(field, value);
+  if (!entry.end || !to) return undefined;
+  if (field.type === 'date') return dayKey(addDays(entry.end, Math.round((to.getTime() - entry.at.getTime()) / 86_400_000)));
+  return new Date(entry.end.getTime() + (to.getTime() - entry.at.getTime())).toISOString();
+}
+
+/** A moment as its place on the grid's local clock, in hours from midnight. */
+const clockHours = (date: Date) => date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;
+
+/**
+ * Where a timed entry runs on its start day's grid, in local-clock hours
+ * from midnight: the hour rows are the local clock's, so a clock change
+ * never stretches or shrinks an entry. It runs to its end, or to midnight
+ * when it ends on a later day, and is at least half an hour tall so its
+ * label fits; without an end it fills its start hour's row.
+ */
+function localSpan(entry: Pick<CalendarEntry, 'at' | 'end'>): {from: number; to: number} {
+  if (!entry.end) {
+    const hour = entry.at.getHours();
+    return {from: hour, to: hour + 1};
+  }
+  const from = clockHours(entry.at);
+  const midnight = addDays(startOfDay(entry.at), 1);
+  const to = entry.end.getTime() >= midnight.getTime() ? 24 : clockHours(entry.end);
+  return {from, to: Math.min(24, Math.max(to, from + 0.5))};
+}
+
+/** The hour rows a timed entry covers on its start day: from its start hour's row to its end's (an end on the hour closes the row before), at least one. */
+export function hoursCovered(entry: Pick<CalendarEntry, 'at' | 'end'>): number {
+  const {from, to} = localSpan(entry);
+  return Math.max(1, Math.ceil(to) - Math.floor(from));
+}
+
+/** Where a timed entry sits in its first hour row and how many rows tall it is, in local-clock hours. */
+export function timedPlace(entry: Pick<CalendarEntry, 'at' | 'end'>): {offset: number; length: number} {
+  const {from, to} = localSpan(entry);
+  return {offset: from - Math.floor(from), length: to - from};
+}
+
+/**
+ * Lanes for one day's timed entries, so entries that overlap sit side by
+ * side: each entry's lane and how many lanes its group of overlapping
+ * entries needs. An entry that overlaps nothing has the whole width.
+ */
+export function timedLanes(entries: readonly CalendarEntry[]): Map<string, {lane: number; lanes: number}> {
+  const placed = new Map<string, {lane: number; lanes: number}>();
+  const sorted = [...entries].sort((a, b) => a.at.getTime() - b.at.getTime() || a.name.localeCompare(b.name));
+  let group: {id: string; lane: number}[] = [];
+  let laneEnds: number[] = [];
+  const close = () => { for (const item of group) placed.set(item.id, {lane: item.lane, lanes: laneEnds.length}); group = []; laneEnds = []; };
+  for (const entry of sorted) {
+    // To the minute, as they are drawn: one ending as the next starts does not overlap it.
+    const {from, to} = localSpan(entry);
+    // A start after every lane has ended begins a new group.
+    if (laneEnds.length && laneEnds.every(end => end <= from)) close();
+    let lane = laneEnds.findIndex(end => end <= from);
+    if (lane === -1) lane = laneEnds.push(to) - 1;
+    else laneEnds[lane] = to;
+    group.push({id: entry.id, lane});
+  }
+  close();
+  return placed;
 }
 
 /** The value a new record starts with from a slot: the day, or its local hour (09:00 when the slot has none). */

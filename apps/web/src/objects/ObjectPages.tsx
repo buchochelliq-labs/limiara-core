@@ -6,7 +6,7 @@ import {SharingPanel} from './SharingPanel';
 import {HistoryPanel} from './HistoryPanel';
 import {ActivityTimeline} from './ActivityTimeline';
 import {pathFieldOf, RecordPath} from './RecordPath';
-import {boardFieldOf, RecordBoard} from './RecordBoard';
+import {boardFieldOf, RecordBoard, type BoardFormRequest} from './RecordBoard';
 import {preferenceKey, RecordCalendar, type PreferenceScope} from './RecordCalendar';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
 import {calendarFieldsOf} from './calendarRange';
@@ -198,7 +198,8 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
       {object.access.delete && <Button type="button" variant="quiet" aria-pressed={bin} onClick={() => { setCursor(undefined); setBin(value => !value); }}>{bin ? 'Back to records' : 'Recycle bin'}</Button>}
       {!compact && viewSwitch}
     </form>
-    {showBoard && boardField && <RecordBoard key={`${submitted}|${shown}|${attempt}`} client={client} object={object} field={boardField} search={submitted} status={shown} onOpen={record => onNavigate(recordRoute(object.apiName, record.id))} />}
+    {showBoard && boardField && <RecordBoard key={`${submitted}|${shown}|${attempt}`} client={client} object={object} field={boardField} search={submitted} status={shown} onOpen={record => onNavigate(recordRoute(object.apiName, record.id))}
+      renderMoveForm={request => <BoardMoveForm client={client} object={object} field={boardField} request={request} onNavigate={onNavigate} />} />}
     {showCalendar && <RecordCalendar key={`${submitted}|${shown}|${attempt}`} client={client} object={object} fields={calendarFields} search={submitted} status={shown} onOpen={id => onNavigate(recordRoute(object.apiName, id))} onNew={presets => setCreating({presets})} preferenceScope={preferenceScope} />}
     {showTable && <>
     {page.status !== 'ready' && <LoadState load={page} noun="record list" onRetry={() => setAttempt(value => value + 1)} />}
@@ -226,6 +227,13 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     </div>}
     </>}
   </div>;
+}
+
+/** The record form for a board move that needs it (ADR 0037 §2): the new value set, so rules that need more fields are met in one save. */
+function BoardMoveForm({client, object, field, request, onNavigate}: {client: ObjectsClient; object: ObjectDescription; field: ObjectField; request: BoardFormRequest; onNavigate: Navigate}) {
+  const t = useT();
+  const closing = optionOutcome(request.option) !== 'open';
+  return <RecordModal client={client} object={object} record={request.record} title={t(closing ? 'board.form.close_title' : 'board.form.move_title', {stage: request.option.label})} changes={{[field.apiName]: request.option.value}} offerNew={false} onNavigate={onNavigate} onClose={request.onClose} onSaved={saved => request.onSaved(saved)} />;
 }
 
 export type ObjectView = 'table' | 'board' | 'calendar';

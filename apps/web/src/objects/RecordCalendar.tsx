@@ -1,10 +1,10 @@
-import {useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode} from 'react';
+import {useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode} from 'react';
 import {ArrowsOutCardinal, CaretLeft, CaretRight, Plus} from '@phosphor-icons/react';
 import {Alert, Button, EmptyState, IconButton, Modal, Select, Skeleton, TextField} from '../components/ui';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
 import {canEditField, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectsClient} from './api';
 import {firstDayOfWeek, memberLocale, message, plural, usableLocale} from './calendarLocale';
-import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_MAX_PAGES, CALENDAR_PAGE, dayKey, entriesByDay, entryFromRow, inputValue, movedValue, parseDayKey, rangeQuery, sameValue, shiftAnchor, slotValue, startOfDay, startOfWeek, valueFromInput, VALUE_KEY, viewRange, type CalendarEntry, type CalendarStatus, type CalendarView, type DayKey} from './calendarRange';
+import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_MAX_PAGES, CALENDAR_PAGE, calendarEndOf, dayKey, END_KEY, entriesByDay, entryFromRow, hoursCovered, inputValue, movedEnd, movedValue, parseDayKey, rangeQuery, sameValue, shiftAnchor, slotValue, startOfDay, startOfWeek, timedLanes, timedPlace, valueFromInput, VALUE_KEY, viewRange, type CalendarEntry, type CalendarStatus, type CalendarView, type DayKey} from './calendarRange';
 
 /** Values a new record starts with; the same shape the record form takes as presets. */
 type SlotPresets = Record<string, {value: string; label: string}>;
@@ -71,6 +71,7 @@ function formatsFor(locale: string) {
     weekdayNarrow: format({weekday: 'narrow'}),
     dayNumber: format({day: 'numeric'}),
     time: format({hour: 'numeric', minute: '2-digit'}),
+    shortDay: format({day: 'numeric', month: 'short'}),
     // Engines without formatRange show both days in the range message.
     range: (start: Date, end: Date) => typeof shortRange.formatRange === 'function' ? shortRange.formatRange(start, end) : message(locale, 'range', {start: shortRange.format(start), end: shortRange.format(end)}),
   };
@@ -85,7 +86,10 @@ function formatsFor(locale: string) {
  * Move button and dialog, which keyboard and touch users get too; either
  * saves an ordinary update with the record's version, so validation,
  * field-level security, sharing and audit apply, and a refused move puts
- * the entry back.
+ * the entry back. When the field is the one the object is scheduled by and
+ * the object declares where entries end, each entry spans its start to its
+ * end, and a move takes the end along in the same update, keeping the
+ * entry's length.
  */
 export function RecordCalendar({client, object, fields, search, status = 'active', onOpen, onNew, today: givenToday, locale: givenLocale, preferenceScope}: RecordCalendarProps) {
   const locale = useMemo(() => usableLocale(givenLocale ?? memberLocale()), [givenLocale]);
@@ -97,6 +101,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const stored = useMemo(() => storedCalendar(storageKey), [storageKey]);
   const [fieldName, setFieldName] = useState(() => fields.some(item => item.apiName === stored.field) ? stored.field : fields[0]?.apiName);
   const field = fields.find(item => item.apiName === fieldName) ?? fields[0];
+  const end = field ? calendarEndOf(object, field) : undefined;
   const [wideView, setWideView] = useState<WideView>(stored.view);
   const view: CalendarView = compact ? 'agenda' : wideView;
   const today = useMemo(() => startOfDay(givenToday ?? new Date()), [givenToday]);
@@ -126,7 +131,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     loadGeneration.current += 1;
     setLoad({status: 'loading'});
     (async () => {
-      const q = rangeQuery(object, field, range, {search, status});
+      const q = rangeQuery(object, field, range, {search, status, end});
       const entries: CalendarEntry[] = [];
       let cursor: string | undefined;
       let truncated = false;
@@ -146,7 +151,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     })().catch(reason => { if (!controller.signal.aborted) setLoad(failedLoad(reason)); });
     return () => controller.abort();
     // `range` is keyed by its first and last day.
-  }, [client, object, field, startKey, endKey, search, status, attempt]);
+  }, [client, object, field, end, startKey, endKey, search, status, attempt]);
 
   // The grid keeps one cell in the tab order: the focused day while it is shown, else today or the first day.
   const shownKeys = useMemo(() => new Set(range.days.map(dayKey)), [range]);
@@ -167,7 +172,8 @@ export function RecordCalendar({client, object, fields, search, status = 'active
 
   if (!field) return null;
 
-  const editable = object.access.edit && canEditField(field);
+  // An end the member may read but not change would be left behind by a move, so the entry cannot move.
+  const editable = object.access.edit && canEditField(field) && (!end || canEditField(end));
   const creatable = onNew !== undefined && object.access.create && canEditField(field);
   const objects = object.pluralLabel.toLowerCase();
   const entries = load.status === 'ready' ? load.value.entries : [];
@@ -180,7 +186,20 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     if (hour === undefined) return count ? t('dayWithEntries', values) : values.day;
     return t(count ? 'dayAtHourWithEntries' : 'dayAtHour', values);
   };
-  const moment = (entry: CalendarEntry) => entry.allDay ? formats.longDay(entry.at) : t('dayAt', {day: formats.longDay(entry.at), time: formats.time(entry.at)});
+  const moment = (entry: CalendarEntry) => {
+    const start = entry.allDay ? formats.longDay(entry.at) : t('dayAt', {day: formats.longDay(entry.at), time: formats.time(entry.at)});
+    if (!entry.end || entry.end.getTime() === entry.at.getTime()) return start;
+    const sameDay = dayKey(entry.end) === entry.day;
+    if (entry.allDay) return sameDay ? start : t('untilDay', {start, end: formats.longDay(entry.end)});
+    return t('untilDay', {start, end: sameDay ? formats.time(entry.end) : t('dayAt', {day: formats.longDay(entry.end), time: formats.time(entry.end)})});
+  };
+  /** The entry's time as its label shows it: the start, or the start to the end; a date entry shows its last day when it runs past its first. */
+  const shownTime = (entry: CalendarEntry) => {
+    const later = entry.end && entry.end.getTime() !== entry.at.getTime() ? entry.end : undefined;
+    if (entry.allDay) return later && dayKey(later) !== entry.day ? t('untilShort', {end: formats.shortDay(later)}) : '';
+    if (!later) return formats.time(entry.at);
+    return t('timeRange', {start: formats.time(entry.at), end: dayKey(later) === entry.day ? formats.time(later) : `${formats.shortDay(later)} ${formats.time(later)}`});
+  };
   function formatHour(hour: number) { return formats.time(new Date(2000, 0, 1, hour)); }
 
   const chooseField = (apiName: string) => { setFieldName(apiName); rememberCalendar(storageKey, {field: apiName, view: wideView}); };
@@ -192,7 +211,9 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   /** Saves a move; resolves to the problem, or an empty string when it saved. A drag shows the problem above the calendar; the dialog shows its own. */
   const move = async (entry: CalendarEntry, value: string, fromDialog = false): Promise<string> => {
     if (moving || sameValue(field, value, entry.value)) return '';
-    const optimistic = entryFromRow(field, {id: entry.id, name: entry.name, version: entry.version, [VALUE_KEY]: value});
+    // The end moves as far as the start, in the same update.
+    const endValue = end ? movedEnd(field, entry, value) : undefined;
+    const optimistic = entryFromRow(field, {id: entry.id, name: entry.name, version: entry.version, [VALUE_KEY]: value, [END_KEY]: endValue});
     if (!optimistic) return t('invalidDate');
     setError('');
     setMoving(entry.id);
@@ -200,9 +221,11 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     const generation = loadGeneration.current;
     const settle = (next: CalendarEntry) => { if (loadGeneration.current === generation) replace(entry.id, next); };
     try {
-      const saved = await client.updateRecord(object.apiName, entry.id, entry.version, {[field.apiName]: value});
+      const values = end && endValue !== undefined ? {[field.apiName]: value, [end.apiName]: endValue} : {[field.apiName]: value};
+      const saved = await client.updateRecord(object.apiName, entry.id, entry.version, values);
       const savedValue = saved.values[field.apiName];
-      const next = entryFromRow(field, {id: saved.id, name: saved.name, version: saved.version, [VALUE_KEY]: typeof savedValue === 'string' ? savedValue : value}) ?? optimistic;
+      const savedEnd = end ? saved.values[end.apiName] : undefined;
+      const next = entryFromRow(field, {id: saved.id, name: saved.name, version: saved.version, [VALUE_KEY]: typeof savedValue === 'string' ? savedValue : value, [END_KEY]: typeof savedEnd === 'string' ? savedEnd : endValue}) ?? optimistic;
       settle(next);
       setAnnouncement(t('moved', {name: next.name, when: moment(next)}));
       return '';
@@ -219,7 +242,9 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const newAt = (day: Date, hour?: number) => {
     if (!creatable) return;
     const value = slotValue(field, day, hour);
-    onNew({[field.apiName]: {value, label: value}});
+    // A new entry with an end the member may set ends an hour after it starts, or on the same day.
+    const endValue = end && canEditField(end) ? field.type === 'date' ? value : new Date(new Date(value).getTime() + 3_600_000).toISOString() : undefined;
+    onNew(end && endValue ? {[field.apiName]: {value, label: value}, [end.apiName]: {value: endValue, label: endValue}} : {[field.apiName]: {value, label: value}});
   };
 
   const onGridKey = (event: KeyboardEvent<HTMLElement>) => {
@@ -281,12 +306,14 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     };
   };
 
-  const entryItem = (entry: CalendarEntry, active: boolean) => <li key={entry.id} className="record-calendar__entry" data-all-day={entry.allDay || undefined}
+  const entryItem = (entry: CalendarEntry, active: boolean, place?: {lane: number; lanes: number}) => <li key={entry.id} className="record-calendar__entry" data-all-day={entry.allDay || undefined}
+    data-span={place ? hoursCovered(entry) : undefined}
+    style={place ? {'--calendar-span': hoursCovered(entry), '--calendar-offset': timedPlace(entry).offset, '--calendar-length': timedPlace(entry).length, '--calendar-lane': place.lane, '--calendar-lanes': place.lanes} as CSSProperties : undefined}
     draggable={editable && moving === null && !compact} aria-busy={moving === entry.id || undefined} data-dragging={dragging?.id === entry.id || undefined}
     onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', entry.id); setDragging(entry); }}
     onDragEnd={() => { setDragging(null); setDropTarget(''); }}>
     <button type="button" className="record-calendar__open" title={entry.name} tabIndex={active ? 0 : -1} onClick={() => onOpen(entry.id)}>
-      {!entry.allDay && <span className="record-calendar__time">{formats.time(entry.at)}</span>}
+      {shownTime(entry) && <span className="record-calendar__time">{shownTime(entry)}</span>}
       <span className="record-calendar__name" dir="auto">{entry.name}</span>
     </button>
     {editable && <IconButton className="record-calendar__move" variant="quiet" tabIndex={active ? 0 : -1} disabled={moving !== null} label={t('moveEntry', {name: entry.name})} icon={<ArrowsOutCardinal aria-hidden="true" />} onClick={() => setMoveDialog(entry)} />}
@@ -338,8 +365,10 @@ export function RecordCalendar({client, object, fields, search, status = 'active
 
   const timeGrid = () => {
     const hours = timed ? Array.from({length: 24}, (_, hour) => hour) : [undefined];
+    // With ends, timed entries are drawn down the hours they cover, overlapping ones side by side.
+    const lanes = timed && end ? new Map(range.days.map(day => [dayKey(day), timedLanes(byDay.get(dayKey(day)) ?? [])])) : undefined;
     return <div className="record-calendar__scroll" ref={scrollRef} data-timed={timed || undefined}>
-      <table ref={gridRef} className={`record-calendar__grid record-calendar__grid--${view}`} role="grid" aria-labelledby={titleId} onKeyDown={onGridKey}>
+      <table ref={gridRef} className={`record-calendar__grid record-calendar__grid--${view}`} role="grid" aria-labelledby={titleId} onKeyDown={onGridKey} data-spans={lanes ? true : undefined}>
         <thead><tr>
           <th scope="col" className="record-calendar__corner"><span className="sr-only">{timed ? t('time') : t('dayColumn')}</span></th>
           {range.days.map(day => <th key={dayKey(day)} scope="col" role="columnheader" aria-current={dayKey(day) === dayKey(today) ? 'date' : undefined}>
@@ -353,7 +382,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
             const list = (byDay.get(dayKey(day)) ?? []).filter(entry => hour === undefined || entry.at.getHours() === hour);
             return <td key={dayKey(day)} {...props} className="record-calendar__cell record-calendar__slot">
               <span className="sr-only">{dayLabel(day, list.length, hour)}</span>
-              {list.length > 0 && <ul className="record-calendar__entries">{list.map(entry => entryItem(entry, active))}</ul>}
+              {list.length > 0 && <ul className="record-calendar__entries">{list.map(entry => entryItem(entry, active, lanes?.get(dayKey(day))?.get(entry.id)))}</ul>}
               {newButton(day, active, hour)}
             </td>;
           })}
@@ -434,7 +463,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     <div className="sr-only" aria-live="polite">{announcement}</div>
     {error && <Alert variant="danger" title={error} />}
     {body}
-    {moveDialog && <MoveDialog locale={locale} field={field} entry={moveDialog} onClose={() => setMoveDialog(null)} onMove={async value => {
+    {moveDialog && <MoveDialog locale={locale} field={field} end={end} entry={moveDialog} onClose={() => setMoveDialog(null)} onMove={async value => {
       const problem = await move(moveDialog, value, true);
       if (!problem) setMoveDialog(null);
       return problem;
@@ -443,7 +472,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
 }
 
 /** The keyboard and touch way to move an entry: a date (and time) input, saved as one update. */
-function MoveDialog({locale, field, entry, onClose, onMove}: {locale: string; field: ObjectField; entry: CalendarEntry; onClose: () => void; onMove: (value: string) => Promise<string>}) {
+function MoveDialog({locale, field, end, entry, onClose, onMove}: {locale: string; field: ObjectField; end?: ObjectField; entry: CalendarEntry; onClose: () => void; onMove: (value: string) => Promise<string>}) {
   const shown = inputValue(field, entry);
   const [text, setText] = useState(shown);
   const [problem, setProblem] = useState('');
@@ -464,6 +493,7 @@ function MoveDialog({locale, field, entry, onClose, onMove}: {locale: string; fi
       {problem && <Alert variant="danger" title={problem} />}
       <TextField label={field.label} type={field.type === 'date' ? 'date' : 'datetime-local'} required value={text} onChange={event => setText(event.target.value)}
         description={field.type === 'date_time' && zone ? message(locale, 'inputZone', {zone}) : undefined} />
+      {end && entry.end && <p className="object-page__hint">{message(locale, 'endMoves', {end: end.label})}</p>}
       <div className="object-page__actions">
         <Button type="submit" loading={saving}>{message(locale, 'move')}</Button>
         <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>{message(locale, 'cancel')}</Button>

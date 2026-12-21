@@ -2,7 +2,8 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {BatteryReports, BatteryUse, duration, ShareWithWorkspace, sharingRereadMs, size} from './BatteryReports';
+import {BatteryGauge} from './BatteryGauge';
+import {BatteryReports, duration, ShareWithWorkspace, sharingRereadMs, size} from './BatteryReports';
 import {createEnergyClient, energyExportFromApi, energyReportsFromApi, energySharingFromApi, EnergyError, type EnergyClient, type EnergyReports, type EnergySharing} from './energy';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -208,17 +209,20 @@ describe('the battery use page', () => {
     expect(container.textContent).toContain('<img src=x onerror=alert(1)>');
   });
 
-  it('opens and closes from its button, and is absent without the shell', async () => {
-    await render(<BatteryUse client={client()} />);
+  it('rates the last days on the sign-in screen, with the full reports behind Details, and is absent without the shell', async () => {
+    await render(<BatteryGauge client={client()} now={Date.parse('2026-12-07T12:00:00Z')} />);
+    const meter = container.querySelector('[role="meter"]');
+    expect(meter?.getAttribute('aria-valuetext')).toBe('High');
+    expect(container.textContent).toContain('Battery use: High');
     expect(container.querySelector('.device-battery')).toBeNull();
-    await act(async () => button('Battery use').click());
+    await act(async () => button('Details').click());
     await act(async () => { await Promise.resolve(); });
-    expect(button('Battery use').getAttribute('aria-expanded')).toBe('true');
-    expect(container.querySelector('.device-battery')).not.toBeNull();
+    expect(button('Details').getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelectorAll('.device-battery__day')).toHaveLength(2);
     await act(async () => button('Done').click());
     expect(container.querySelector('.device-battery')).toBeNull();
 
-    await render(<BatteryUse />);
+    await render(<BatteryGauge />);
     expect(container.textContent).toBe('');
   });
 });

@@ -129,35 +129,10 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 /* Table or board on an object home (ADR 0037 §3). */
 .object-view-switch { display: inline-flex; gap: var(--space-1); margin-inline-start: auto; }
 
-/* The board view: columns side by side on wide screens; on a phone a strip
-   that swipes one column at a time. */
-.record-board { margin-top: var(--space-4); }
-.record-board__toolbar { display: flex; justify-content: flex-end; margin-bottom: var(--space-3); }
-.record-board__columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(16rem, 1fr); gap: var(--space-3); overflow-x: auto; padding-bottom: var(--space-2); scroll-snap-type: x mandatory; overscroll-behavior-x: contain; }
-.record-board__column { display: flex; flex-direction: column; gap: var(--space-2); min-height: 8rem; padding: var(--space-3); border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); scroll-snap-align: start; }
-.record-board__column[data-outcome="positive"] { border-top: 3px solid var(--border-selected); }
-.record-board__column[data-outcome="negative"] { border-top: 3px solid var(--text-danger); }
-.record-board__heading { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); margin: 0; font-size: var(--text-sm); font-weight: 700; }
-.record-board__count { color: var(--text-muted); font-weight: 600; }
-.record-board__cards { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.record-board__card { display: grid; gap: var(--space-2); padding: var(--space-3); border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-raised); box-shadow: var(--shadow-sm, none); }
-.record-board__card[draggable="true"] { cursor: grab; }
-.record-board__card[aria-busy="true"] { opacity: .6; }
-.record-board__open { padding: 0; border: 0; color: var(--text-link); background: none; font: inherit; font-weight: 700; text-align: left; text-decoration: underline; text-underline-offset: .2em; cursor: pointer; min-height: var(--target-min); }
-.record-board__fields { display: grid; gap: var(--space-1); margin: 0; font-size: var(--text-sm); }
-.record-board__fields > div { display: flex; gap: var(--space-2); }
-.record-board__fields dt { color: var(--text-muted); }
-.record-board__fields dd { margin: 0; overflow-wrap: anywhere; }
-.record-board__move select { width: 100%; min-height: var(--target-min); padding: var(--space-1) var(--space-2); border: var(--border-width) solid var(--border-control); border-radius: var(--radius-sm); color: var(--text-secondary); background: var(--surface-canvas); font: inherit; font-size: var(--text-sm); }
-.record-board__empty, .record-board__failed p { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+/* The board view has its own stylesheet, RecordBoard.css. */
 
 @media (max-width: 48rem) {
   .object-view-switch { margin-inline-start: 0; }
-  .record-board__columns { grid-auto-columns: 86%; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .record-board__columns { scroll-snap-type: none; }
 }
 
 /* Address fields (ADR 0041). Logical properties only, so right-to-left
@@ -220,7 +195,10 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 }
 .record-calendar__scroll { max-height: 38rem; overflow-y: auto; border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); }
 .record-calendar__scroll:not([data-timed]) { max-height: none; }
-.record-calendar__scroll thead th { position: sticky; top: 0; z-index: 1; }
+.record-calendar__scroll thead th { position: sticky; top: 0; z-index: 2; }
+/* With ends, a timed entry runs down the hours it covers, beside the entries it overlaps. */
+.record-calendar__grid[data-spans] .record-calendar__slot .record-calendar__entry { position: absolute; z-index: 1; top: calc(var(--calendar-offset) * 3rem + 2px); inset-inline-start: calc(2px + (100% - 4px) * var(--calendar-lane) / var(--calendar-lanes)); width: calc((100% - 4px) / var(--calendar-lanes) - 2px); height: calc(var(--calendar-length) * 3rem - 4px); align-items: flex-start; overflow: hidden; }
+.record-calendar__grid[data-spans] .record-calendar__slot .record-calendar__open { flex-direction: column; gap: 0; align-self: stretch; }
 .record-calendar__corner, .record-calendar__hour { width: 5rem; }
 .record-calendar__hour { vertical-align: top; font-variant-numeric: tabular-nums; }
 .record-calendar__slot { height: 3rem; }

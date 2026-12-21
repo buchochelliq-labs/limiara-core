@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useId, useMemo, useRef, useState} from 'react';
 import {
   ArrowRight,
   Buildings,
@@ -36,6 +36,8 @@ import {quote, useT, type MessageId} from '../i18n';
 import {LanguageSettingsPage, languageSettingsRoute} from './LanguageSettings';
 import {AboutPage, aboutRoute} from './About';
 import {AppearanceSettingsPage, appearanceSettingsRoute} from './AppearanceSettings';
+import {BatterySettingsPage, batterySettingsRoute} from './BatterySettings';
+import {DeviceMenuExit, DeviceMenuSection, useDeviceMenu} from '../device/DeviceMenu';
 import {AppearanceProvider} from '../themes/AppearanceProvider';
 import {themesFromApi} from '../themes/contributions';
 import {createAppearanceClient, workspaceKeepsAppearance} from '../themes/server';
@@ -342,6 +344,8 @@ function SettingsLink({route, title, description, onNavigate}: {route: string; t
 
 function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEnergy}: Pick<AppShellProps, 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>; canManageObjects: boolean; canReadDeviceEnergy: boolean}) {
   const t = useT();
+  // The member's own battery use, where the device shell keeps reports.
+  const ownBattery = useDeviceMenu()?.battery !== undefined;
   return <div className="content-canvas">
     <header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{t('settings.title')}</h1></div></header>
     <ul className="settings-links">
@@ -354,6 +358,7 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
       {canManageObjects && <SettingsLink route={timeZoneSettingsRoute} title={t('settings.time_zone.title')} description={t('settings.time_zone.description')} onNavigate={onNavigate} />}
       <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t('settings.language.description')} onNavigate={onNavigate} />
       <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t('settings.appearance.description')} onNavigate={onNavigate} />
+      {ownBattery && <SettingsLink route={batterySettingsRoute} title={t('settings.battery.title')} description={t('settings.battery.description')} onNavigate={onNavigate} />}
       <SettingsLink route={aboutRoute} title={t('settings.about.title')} description={t('settings.about.description')} onNavigate={onNavigate} />
     </ul>
   </div>;
@@ -406,7 +411,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   const detailPersonName = detailPersonId ? detailPersonId.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') : '';
   const organisationName = (editOrganisationId ?? detailOrganisationId)?.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') ?? '';
   const draftId = new URLSearchParams(search).get('draft') ?? undefined;
-  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
+  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
   const subtitle = activeContribution ? t.rich('shell.page.manage_feature', {feature: quote(activeContribution.label)}) : t('shell.page.route_unavailable_here');
   const headingRef = useRef<HTMLHeadingElement>(null);
   const hasMounted = useRef(false);
@@ -419,6 +424,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
 
   if (route === '/settings') return <SettingsHome onNavigate={onNavigate} headingRef={headingRef} canManageObjects={callerPermissions.has('objects.manage')} canReadDeviceEnergy={callerPermissions.has(energyReadPermission)} />;
   if (route === languageSettingsRoute) return <LanguageSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
+  if (route === batterySettingsRoute) return <BatterySettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === aboutRoute) return <AboutPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === appearanceSettingsRoute) return <AppearanceSettingsPage onNavigate={onNavigate} headingRef={headingRef} workspaceDefault={callerPermissions.has('workspace.settings.manage') ? {workspaceId: model.activeWorkspaceId, onChanged: readThemesAgain} : undefined} />;
   if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
@@ -472,6 +478,34 @@ function decodeRouteSegment(segment: string): string {
   }
 }
 
+/**
+ * Keeps focus inside an open modal panel: focus moves into it as it opens,
+ * Tab cycles within it, and Escape closes it unless it is held open.
+ */
+function useModalFocus(open: boolean, ref: React.RefObject<HTMLDivElement | null>, held: boolean, onClose: () => void) {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const heldRef = useRef(held);
+  heldRef.current = held;
+  useEffect(() => {
+    if (!open) return;
+    ref.current?.querySelector<HTMLElement>('a, button:not(:disabled), select, input')?.focus();
+    const keys = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !heldRef.current) closeRef.current();
+      if (event.key === 'Tab' && ref.current) {
+        const focusable = Array.from(ref.current.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled)'));
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (!first || !last) return;
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+    };
+    document.addEventListener('keydown', keys);
+    return () => document.removeEventListener('keydown', keys);
+  }, [open, ref]);
+}
+
 export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, onSignOut, draftRuntime}: AppShellProps) {
   const t = useT();
   // A workspace with no navigation yet still opens its pages, and their
@@ -480,6 +514,14 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const built = useDraftRuntime(draftRuntime === undefined ? model.drafts : null, model.user.id, model.activeWorkspaceId, pagesOpen);
   const drafts = draftRuntime === undefined ? built : draftRuntime;
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // The open workspace's controls, in the device shell (DeviceMenu.tsx).
+  const deviceMenu = useDeviceMenu();
+  const [workspaceSheetOpen, setWorkspaceSheetOpen] = useState(false);
+  // While a recovery key is shown in the menu, nothing may close it.
+  const holdOpen = deviceMenu?.holdOpen ?? false;
+  const attentionId = useId();
+  const workspaceSheetRef = useRef<HTMLDivElement>(null);
+  const workspaceButtonRef = useRef<HTMLButtonElement>(null);
   const shellFormFactor = useResponsiveFormFactor();
   const drawerRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -494,27 +536,28 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     if (moved) onNavigate(moved, {replace: true});
   }, [moved, onNavigate]);
 
-  useEffect(() => {
-    if (!drawerOpen) return;
-    drawerRef.current?.querySelector<HTMLElement>('a, button, select')?.focus();
-    const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { setDrawerOpen(false); menuButtonRef.current?.focus(); }
-      if (event.key === 'Tab' && drawerRef.current) {
-        const focusable = Array.from(drawerRef.current.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), select:not(:disabled)'));
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (!first || !last) return;
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-      }
-    };
-    document.addEventListener('keydown', close);
-    return () => document.removeEventListener('keydown', close);
-  }, [drawerOpen]);
+  const closeDrawer = () => {
+    if (holdOpen) return;
+    setDrawerOpen(false);
+    menuButtonRef.current?.focus();
+  };
+  const closeWorkspaceSheet = () => {
+    if (holdOpen) return;
+    setWorkspaceSheetOpen(false);
+    workspaceButtonRef.current?.focus();
+  };
+  useModalFocus(drawerOpen, drawerRef, holdOpen, closeDrawer);
+  useModalFocus(workspaceSheetOpen, workspaceSheetRef, holdOpen, closeWorkspaceSheet);
 
   useEffect(() => {
+    if (holdOpen) return;
     if (shellFormFactor === 'wide') setDrawerOpen(false);
-  }, [shellFormFactor]);
+    else setWorkspaceSheetOpen(false);
+  }, [shellFormFactor, holdOpen]);
+  // Outside a workspace's device shell there is no sheet to show.
+  useEffect(() => {
+    if (!deviceMenu) setWorkspaceSheetOpen(false);
+  }, [deviceMenu]);
 
   useEffect(() => {
     if (model.status !== 'ready' || focusedWorkspaceRef.current === model.activeWorkspaceId) return;
@@ -569,7 +612,12 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   // The home of a workspace without apps stays as it was.
   const homeApp = offersApps ? currentApp : undefined;
 
-  const navigate = (nextRoute: string) => { setDrawerOpen(false); onNavigate(nextRoute); };
+  const navigate = (nextRoute: string) => {
+    if (holdOpen) return;
+    setDrawerOpen(false);
+    setWorkspaceSheetOpen(false);
+    onNavigate(nextRoute);
+  };
   const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
 
@@ -581,10 +629,23 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     <aside className="shell-rail density-fixed">
       <a className="brand" href="/" aria-label={t('shell.brand_home')} onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a>
       <ShellNavigation model={model} route={route} search={search} app={currentApp} onNavigate={navigate} />
+      {deviceMenu && <div className="shell-rail__workspace">
+        <button ref={workspaceButtonRef} type="button" className="shell-nav__link" aria-expanded={workspaceSheetOpen} aria-controls="workspace-sheet"
+          aria-describedby={deviceMenu.attention ? `${attentionId}-rail` : undefined} onClick={() => setWorkspaceSheetOpen(true)}>
+          <span className="shell-nav__icon"><Buildings aria-hidden="true" />{deviceMenu.attention && <span className="attention-dot" aria-hidden="true" />}</span>
+          <span className="shell-nav__caption" aria-hidden="true">{t('shell.breadcrumb.workspace')}</span>
+          <span className="shell-nav__label">{t('shell.breadcrumb.workspace')}</span>
+        </button>
+        {deviceMenu.attention && <span id={`${attentionId}-rail`} className="sr-only">{t('device.menu.attention')}</span>}
+      </div>}
     </aside>
 
     <header className="shell-topbar density-fixed">
-      <button ref={menuButtonRef} className="mobile-menu-button" aria-label={t('shell.nav.open')} aria-expanded={drawerOpen} aria-controls="mobile-navigation" onClick={() => setDrawerOpen(true)}><List aria-hidden="true" /></button>
+      <button ref={menuButtonRef} className="mobile-menu-button" aria-label={t('shell.nav.open')} aria-expanded={drawerOpen} aria-controls="mobile-navigation"
+        aria-describedby={deviceMenu?.attention ? attentionId : undefined} onClick={() => setDrawerOpen(true)}>
+        <List aria-hidden="true" />{deviceMenu?.attention && <span className="attention-dot" aria-hidden="true" />}
+      </button>
+      {deviceMenu?.attention && <span id={attentionId} className="sr-only">{t('device.menu.attention')}</span>}
       <div className="topbar-context">
         <WorkspaceControl model={model} onWorkspaceChange={onWorkspaceChange} />
         {offersApps && switcherProps && <AppSwitcher {...switcherProps} />}
@@ -593,7 +654,28 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
       <div className="topbar-actions">{model.status === 'ready' && <GlobalNew key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} />}<IconButton label={t('shell.help')} variant="quiet" icon={<Question aria-hidden="true" />} /><UserMenu model={model} onNavigate={navigate} onSignOut={onSignOut} /></div>
     </header>
 
-    {drawerOpen && <div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" aria-label={t('shell.nav.close')} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /><div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label={t('shell.nav.menu')}><div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a><IconButton label={t('shell.nav.close')} variant="quiet" icon={<X aria-hidden="true" />} onClick={() => { setDrawerOpen(false); menuButtonRef.current?.focus(); }} /></div><WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} />{offersApps && switcherProps && <DrawerApps {...switcherProps} onChoose={app => { setDrawerOpen(false); chooseApp(app); }} />}<ShellNavigation mobile model={model} route={route} search={search} app={currentApp} onNavigate={navigate} /></div></div>}
+    {/* Held open, the menu stays on screen at any width: the wide layout
+        would hide it, and with it the recovery key that holds it open. */}
+    {drawerOpen && <div className={holdOpen ? 'mobile-drawer-layer mobile-drawer-layer--held' : 'mobile-drawer-layer'}>
+      <button className="mobile-drawer-backdrop" aria-label={t('shell.nav.close')} disabled={holdOpen} onClick={closeDrawer} />
+      <div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label={t('shell.nav.menu')}>
+        <div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a><IconButton label={t('shell.nav.close')} variant="quiet" icon={<X aria-hidden="true" />} disabled={holdOpen} onClick={closeDrawer} /></div>
+        <WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} />
+        {offersApps && switcherProps && <DrawerApps {...switcherProps} onChoose={app => { if (holdOpen) return; setDrawerOpen(false); chooseApp(app); }} />}
+        <ShellNavigation mobile model={model} route={route} search={search} app={currentApp} onNavigate={navigate} />
+        <DeviceMenuSection />
+        <DeviceMenuExit />
+      </div>
+    </div>}
+
+    {workspaceSheetOpen && deviceMenu && <div className="workspace-sheet-layer">
+      <button className="workspace-sheet-backdrop" aria-label={t('common.close')} disabled={holdOpen} onClick={closeWorkspaceSheet} />
+      <div ref={workspaceSheetRef} className="workspace-sheet" id="workspace-sheet" role="dialog" aria-modal="true" aria-label={t('shell.breadcrumb.workspace')}>
+        <div className="workspace-sheet__header"><IconButton label={t('common.close')} variant="quiet" icon={<X aria-hidden="true" />} disabled={holdOpen} onClick={closeWorkspaceSheet} /></div>
+        <DeviceMenuSection />
+        <DeviceMenuExit />
+      </div>
+    </div>}
 
     <main ref={mainRef} id="main-content" className="shell-main">
       {pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
