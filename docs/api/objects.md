@@ -1340,12 +1340,12 @@ theme `workspace.settings.manage`, and address lookup
   `default_theme`.
 - `address_lookup` says whether guided create's address box suggests
   addresses from the platform's maps ([ADR 0046](../adr/0046-guided-create.md)
-  §4.3), per platform: `ios`, `android` and `web`. `true` is on, `false`
-  off, and a platform left out has not been decided yet, which keeps
-  lookup off and lets the place step ask a member who can decide. A
-  change such as `{"address_lookup": {"ios": true}}` decides the platforms
-  it names and keeps the others; `null` for a platform makes it undecided
-  again, and `"address_lookup": null` makes every platform undecided.
+  §4.3), per platform: `ios`, `android` and `web`. Lookup is on by
+  default, from the platform's own maps: a platform left out keeps the
+  default, `false` turns it off and `true` is on. A change such as
+  `{"address_lookup": {"ios": false}}` sets the platforms it names and
+  keeps the others; `null` for a platform returns it to the default, and
+  `"address_lookup": null` returns every platform to it.
   Another platform, a value other than `true`, `false` or `null`, or an
   empty object returns `400 validation.failed` with
   `settings.address_lookup_invalid` on `address_lookup`. Only the iPhone
@@ -1374,7 +1374,7 @@ theme `workspace.settings.manage`, and address lookup
   `objects.manage`, the default theme in Settings → Appearance to
   holders of `workspace.settings.manage`, and address lookup in Settings →
   Address lookup to holders of `maps.settings.manage`, where every other
-  member sees what was decided. The owner of a local workspace on a device
+  member sees what was chosen. The owner of a local workspace on a device
   holds all three.
 - `NOW()`, `DATEVALUE`, `YEAR`, `MONTH`, `DAY` and `WEEKDAY` of a date-time
   still read it in UTC.
@@ -2177,12 +2177,11 @@ workspaces, this is not part of the server's HTTP API: the app shell
 serves it to its own web view only, and plugins cannot reach it.
 
 - `GET /api/device/address-lookup` answers `{"available", "on",
-  "decided", "provider", "pauseMs", "minChars", "remainingToday"}`:
-  `available` is false where the device has no maps to ask (then only
-  `on: false` follows), `on` says whether the open workspace has turned
-  lookup on for this platform, `decided` is false while it has not
-  decided at all (so the place step can ask rather than say it is off),
-  and `pauseMs` is how long to wait after the member's last key.
+  "provider", "pauseMs", "minChars", "remainingToday"}`: `available` is
+  false where the device has no maps to ask (then only `on: false`
+  follows), `on` says whether lookup is on for this platform in the open
+  workspace, and `pauseMs` is how long to wait after the member's last
+  key.
 - `GET /api/device/address-lookup/suggestions?text=` answers
   `{"suggestions": [{"title", "subtitle"}], "provider"}`, at most 10.
 - `GET /api/device/address-lookup/place?text=` answers `{"place",
@@ -2190,14 +2189,15 @@ serves it to its own web view only, and plugins cannot reach it.
   "locality", "region", "country", "latitude", "longitude",
   "business"}`. `line1` puts the number where the country writes it
   ("Rua das Flores 12", "12 Main Street").
-- **Off until turned on.** Lookup is on only while the open workspace's
-  `address_lookup` setting ([workspace settings](#workspace-settings)) is
-  `true` for the platform (`ios` on the iPhone). The shell reads it from
-  the open workspace as its member for every request, so a change applies
-  at once. Off, not yet decided, or with no workspace open, both lookups
-  answer `403 address_lookup.off`, sending nothing. A synced device reads
-  its replica's copy, which does not receive the server's choice yet (as
-  for the other workspace settings), so lookup stays off there.
+- **On by default, off where the workspace turns it off.** Lookup is on
+  unless the open workspace's `address_lookup` setting
+  ([workspace settings](#workspace-settings)) is `false` for the platform
+  (`ios` on the iPhone). The shell reads it from the open workspace as its
+  member for every request, so a change applies at once. Turned off, or
+  with no workspace open, both lookups answer `403 address_lookup.off`,
+  sending nothing. A synced device reads its replica's copy, which does
+  not receive the server's choice yet (as for the other workspace
+  settings), so it uses the default there: on.
 - **Only what was typed is sent:** text of 3 to 200 characters without
   control characters, else `400 address_lookup.text_invalid`.
 - **Paced and capped.** At most a few lookups a second

@@ -1,9 +1,17 @@
-/* Address lookup: the first-time question and the read-only settings (ADR 0046 §4.3). */
-.address-lookup-ask { display: grid; gap: var(--space-2); padding: var(--space-4); border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
-.address-lookup-ask h3, .address-lookup-ask p { margin: 0; }
-.address-lookup-ask h3 { font-size: var(--text-md); }
-.address-lookup-ask__hint, .address-lookup-ask__done { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+/* Address lookup: the read-only settings (ADR 0046 §4.3). */
 .address-lookup-settings__states { display: grid; gap: var(--space-2); max-width: 40rem; margin: var(--space-6) 0 var(--space-3); }
 .address-lookup-settings__states div { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .address-lookup-settings__states dt { font-weight: 600; }
 .address-lookup-settings__states dd { margin: 0; }
+/* Finding an address on the place step (ADR 0046 §4.3): one box, its list and a line of source. */
+.address-finder { display: grid; gap: var(--space-1); }
+.address-finder__results { border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); overflow: hidden; }
+.address-finder__list { display: grid; margin: 0; padding: 0; list-style: none; }
+.address-finder__list li + li { border-top: var(--border-width) solid var(--border-subtle); }
+.ui-button.address-finder__suggestion { display: flex; justify-content: flex-start; width: 100%; min-height: 44px; padding-block: var(--space-2); border-radius: 0; text-align: start; white-space: normal; }
+.ui-button.address-finder__suggestion > span { display: grid; justify-items: start; gap: 0; }
+.address-finder__title { font-weight: 600; overflow-wrap: anywhere; }
+.address-finder__subtitle { color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.address-finder__source { margin: 0; padding: var(--space-1) var(--space-3); border-top: var(--border-width) solid var(--border-subtle); color: var(--text-muted); font-size: var(--text-xs); text-align: end; }
+.address-finder__note { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.address-finder__note[data-tone="danger"] { color: var(--text-danger); }
