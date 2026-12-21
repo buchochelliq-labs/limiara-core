@@ -128,6 +128,39 @@ fn sqlite_store_keeps_workspace_cards() {
 }
 
 #[test]
+fn sqlite_store_keeps_each_members_dashboard_layout() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+        let tenant = uuid::Uuid::now_v7();
+        let changes = conformance::dashboard_layouts::run(store, tenant).await;
+        // Each kept or reset arrangement left one audit entry and one event,
+        // naming the app and counts only.
+        let pool = databases.pool(tenant).await.expect("pool");
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE action IN ('apps.layout.saved', 'apps.layout.reset') \
+             AND target = 'app:example.today:today'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("audit");
+        assert_eq!(audited, changes);
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox WHERE event_type IN \
+             ('platform.objects.dashboard-layout-saved.v1', 'platform.objects.dashboard-layout-reset.v1')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("events");
+        assert_eq!(events, changes);
+    });
+}
+
+#[test]
 fn sqlite_store_answers_dashboard_cards_for_each_member() {
     conformance::on_large_stack(|| async {
         let directory = tempfile::tempdir().expect("temp dir");

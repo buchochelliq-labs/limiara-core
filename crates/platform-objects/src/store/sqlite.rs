@@ -1232,6 +1232,25 @@ ALTER TABLE workspace_settings ADD COLUMN address_lookup_web INTEGER
   CHECK (address_lookup_web IS NULL OR address_lookup_web IN (0, 1));
 "#,
     },
+    // Each member's own arrangement of an app's Today (ADR 0048 §5): the
+    // widgets in their order with their sizes, and the ones hidden, as
+    // JSON the engine checks before it keeps them. Kept in the workspace's
+    // file, so its backups carry it.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0060_dashboard_layouts",
+        sql: r#"
+CREATE TABLE dashboard_layouts (
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  app_id TEXT NOT NULL CHECK (length(app_id) BETWEEN 1 AND 200),
+  widgets TEXT NOT NULL CHECK (json_valid(widgets) AND json_type(widgets) = 'array'),
+  hidden TEXT NOT NULL CHECK (json_valid(hidden) AND json_type(hidden) = 'array'),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, user_id, app_id)
+);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -4590,6 +4609,72 @@ impl ObjectTx for SqliteObjectTx {
             .execute(&mut *self.tx)
             .await?;
         Ok(())
+    }
+
+    async fn dashboard_layout(
+        &mut self,
+        user_id: Uuid,
+        app_id: &str,
+    ) -> Result<Option<crate::DashboardLayout>, ObjectError> {
+        let row = sqlx::query(
+            "SELECT widgets, hidden, updated_at FROM dashboard_layouts \
+             WHERE tenant_id = ?1 AND user_id = ?2 AND app_id = ?3",
+        )
+        .bind(&self.tenant)
+        .bind(user_id.to_string())
+        .bind(app_id)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.map(|row| {
+            let widgets: String = row.try_get("widgets")?;
+            let hidden: String = row.try_get("hidden")?;
+            Ok(crate::DashboardLayout {
+                app_id: app_id.to_owned(),
+                widgets: serde_json::from_str(&widgets).map_err(|_| ObjectError::Invariant)?,
+                hidden: serde_json::from_str(&hidden).map_err(|_| ObjectError::Invariant)?,
+                updated_at: time(&row, "updated_at")?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn put_dashboard_layout(
+        &mut self,
+        user_id: Uuid,
+        layout: &crate::DashboardLayout,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "INSERT INTO dashboard_layouts (tenant_id, user_id, app_id, widgets, hidden, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT (tenant_id, user_id, app_id) DO UPDATE SET \
+             widgets = excluded.widgets, hidden = excluded.hidden, updated_at = excluded.updated_at",
+        )
+        .bind(&self.tenant)
+        .bind(user_id.to_string())
+        .bind(&layout.app_id)
+        .bind(encode(&layout.widgets)?)
+        .bind(encode(&layout.hidden)?)
+        .bind(timestamp(layout.updated_at))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_dashboard_layout(
+        &mut self,
+        user_id: Uuid,
+        app_id: &str,
+    ) -> Result<bool, ObjectError> {
+        let deleted = sqlx::query(
+            "DELETE FROM dashboard_layouts WHERE tenant_id = ?1 AND user_id = ?2 AND app_id = ?3",
+        )
+        .bind(&self.tenant)
+        .bind(user_id.to_string())
+        .bind(app_id)
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(deleted == 1)
     }
 
     async fn delete_report(

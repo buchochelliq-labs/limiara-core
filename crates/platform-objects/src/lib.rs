@@ -31,6 +31,7 @@ pub mod automation;
 pub mod bulk;
 pub mod composite;
 pub mod dashboard_cards;
+pub mod dashboard_layouts;
 pub mod drafts;
 pub mod events;
 pub mod field_security;
@@ -75,6 +76,10 @@ pub use assistant_policy::{
 pub use dashboard_cards::{
     CardAnswer, CardBody, CardCompare, CardField, CardRecord, CardReport, ResolvedCard,
     MAX_REPORT_CARD_ROWS,
+};
+pub use dashboard_layouts::{
+    DashboardLayout, LayoutWidget, PutDashboardLayout, WidgetSize, DASHBOARD_LAYOUT_INVALID,
+    MAX_LAYOUT_WIDGETS, MAX_LAYOUT_WIDGET_ID,
 };
 pub use drafts::{
     DraftSettings, UpdateDraftSettings, DRAFT_EXPIRY_DAYS_DEFAULT, DRAFT_EXPIRY_DAYS_MAX,

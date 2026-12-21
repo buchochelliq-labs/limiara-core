@@ -6,8 +6,9 @@ import {ObjectsApiError, type ObjectDescription, type ObjectField, type Report} 
 import type {AppCardContribution} from '../shell/types';
 import {DashboardCardsError, WorkspaceCardError, type CardBody, type DashboardCardsClient, type WorkspaceCardsClient} from './api';
 import {countTrend, formatCardValue, orderCards} from './format';
-import {cardLayoutKey, readCardLayout, type CardLayoutScope} from './layout';
-import {TodayCards, type WorkspaceCardsManagement} from './TodayCards';
+import {cardLayoutKey, readCardLayout, type CardLayout, type CardLayoutScope} from './layout';
+import {DashboardLayoutError, type DashboardLayoutClient} from './layoutStore';
+import {LONG_PRESS_MS, TodayCards, type WorkspaceCardsManagement} from './TodayCards';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -69,12 +70,19 @@ const describeVisit = vi.fn(async (apiName: string) => {
 });
 const userName = vi.fn(async (id: string) => (id === 'usr-ana' ? 'Ana Costa' : undefined));
 
-async function mount(cards: AppCardContribution[], cardsClient: DashboardCardsClient = client(), onNavigate = vi.fn(), layoutScope?: CardLayoutScope) {
+/** A host that keeps no arrangements, as a synced device does: this device's storage holds them. */
+const unserved = (): DashboardLayoutClient => ({
+  get: vi.fn(async () => { throw new DashboardLayoutError('unserved'); }),
+  put: vi.fn(async () => { throw new DashboardLayoutError('unserved'); }),
+  reset: vi.fn(async () => { throw new DashboardLayoutError('unserved'); }),
+});
+
+async function mount(cards: AppCardContribution[], cardsClient: DashboardCardsClient = client(), onNavigate = vi.fn(), layoutScope?: CardLayoutScope, layouts: DashboardLayoutClient = unserved()) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root?.render(<TodayCards cards={cards} client={cardsClient} describe={describeVisit} userName={userName} onNavigate={onNavigate} layoutScope={layoutScope} />);
+    root?.render(<TodayCards cards={cards} client={cardsClient} describe={describeVisit} userName={userName} onNavigate={onNavigate} layoutScope={layoutScope} layouts={layouts} />);
   });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   return {onNavigate};
@@ -173,6 +181,8 @@ describe('Today (ADR 0041 §5)', () => {
   it('leaves out a card that answers 404, and keeps the others', async () => {
     await mount([card('gone', 'count'), card('done_today', 'count')]);
     expect(headings()).toEqual(['done_today']);
+    // No empty widget is left where it would have been.
+    expect(Array.from(container?.querySelectorAll<HTMLElement>('li.today-widget') ?? []).map(element => element.dataset.widget)).toEqual(['platform.fieldservice:done_today']);
   });
 
   it('shows a skeleton while a card loads', async () => {
@@ -262,104 +272,355 @@ describe('Today (ADR 0041 §5)', () => {
   });
 });
 
-describe('customising Today (ADR 0011\'s personal layer)', () => {
+describe('arranging Today\'s widgets (ADR 0048 §5, §6)', () => {
   const scope: CardLayoutScope = {workspaceId: 'ws1', memberId: 'usr-ana', appId: 'platform.fieldservice:jobs'};
   const offered = () => [card('done_today', 'count', {label: 'Done today'}), card('todays_visits', 'list', {label: "Today's visits"}), card('next_visit', 'next', {label: 'Next visit'}), card('unscheduled_jobs', 'list', {label: 'Unscheduled jobs'})];
-  const customise = () => container?.querySelector<HTMLButtonElement>('.today-toolbar button');
-  const panel = () => container?.querySelector<HTMLElement>('.today-customise');
-  const rows = () => Array.from(panel()?.querySelectorAll('li') ?? []);
-  const named = <Element extends HTMLElement>(selector: string, label: string) => Array.from(panel()?.querySelectorAll<Element>(selector) ?? []).find(element => element.getAttribute('aria-label') === label);
-  const button = (label: string) => named<HTMLButtonElement>('button', label);
-  const checkbox = (label: string) => named<HTMLInputElement>('input', label);
-  const status = () => panel()?.querySelector('[role="status"]')?.textContent?.replace(/[⁨⁩]/g, '');
-  const open = async () => { await act(async () => { customise()?.click(); }); };
+  const plain = (value: string | null | undefined) => (value ?? '').replace(/[\u2068\u2069]/g, '');
+  const editButton = () => container?.querySelector<HTMLButtonElement>('.today-toolbar button');
+  const bar = () => container?.querySelector<HTMLElement>('.today-editbar');
+  const barButton = (label: string) => Array.from(bar()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(element => element.textContent === label);
+  const board = () => container?.querySelector<HTMLElement>('.today-cards');
+  const widgets = () => Array.from(board()?.querySelectorAll<HTMLElement>('li[data-widget]') ?? []);
+  const widget = (name: string) => widgets().find(element => element.dataset.widget === `platform.fieldservice:${name}`);
+  const named = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(element => plain(element.getAttribute('aria-label')) === label);
+  const status = () => plain(container?.querySelector('p.sr-only[role="status"]')?.textContent);
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  const click = async (element: HTMLElement | undefined | null) => { await act(async () => { element?.click(); }); await settle(); };
+  const edit = async () => click(editButton());
+  const workspace = (kept?: CardLayout): DashboardLayoutClient & {get: ReturnType<typeof vi.fn>; put: ReturnType<typeof vi.fn>; reset: ReturnType<typeof vi.fn>} => ({
+    get: vi.fn(async () => kept),
+    put: vi.fn(async () => undefined),
+    reset: vi.fn(async () => undefined),
+  });
+  const sizeButton = (name: string, size: string) => Array.from(widget(name)?.querySelectorAll<HTMLButtonElement>('.today-widget__size') ?? []).find(element => element.getAttribute('aria-label') === size);
 
   it('is offered only with somewhere to keep it', async () => {
     await mount(offered());
-    expect(customise()).toBeNull();
+    expect(editButton()).toBeNull();
+    expect(container?.querySelector('.today-widget__remove')).toBeNull();
   });
 
-  it('opens a labelled panel from a button that says it is expanded', async () => {
-    await mount(offered(), client(), vi.fn(), scope);
-    expect(customise()?.textContent).toBe('Customise');
-    expect(customise()?.getAttribute('aria-expanded')).toBe('false');
-    await open();
-    expect(customise()?.getAttribute('aria-expanded')).toBe('true');
-    expect(customise()?.getAttribute('aria-controls')).toBe(panel()?.id);
-    expect(panel()?.getAttribute('aria-labelledby')).toBe(panel()?.querySelector('h2')?.id);
-    expect(panel()?.textContent).toContain('kept on this device only');
-    // Next is pinned first: no move buttons, but it can be hidden.
-    expect(rows().map(row => row.querySelector('.today-customise__name')?.textContent)).toEqual(['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']);
-    expect(rows()[0]?.textContent).toContain('Always first');
-    expect(rows()[0]?.querySelectorAll('button')).toHaveLength(0);
-    expect(checkbox('Show Next visit')?.checked).toBe(true);
-    // The first and last movable cards cannot move past the ends.
-    expect(button('Move Done today up')?.disabled).toBe(true);
-    expect(button('Move Unscheduled jobs down')?.disabled).toBe(true);
-    // Done closes it and returns focus to Customise.
-    const done = Array.from(panel()?.querySelectorAll<HTMLButtonElement>('.today-customise__actions button') ?? []).find(item => item.textContent === 'Done');
-    await act(async () => { done?.click(); });
-    expect(panel()).toBeNull();
-    expect(document.activeElement).toBe(customise());
+  it('starts from Edit widgets: Add widget, Cancel and Done stand in for the top bar, with the hint, and every widget can be removed, chosen and moved', async () => {
+    await mount(offered(), client(), vi.fn(), scope, workspace());
+    expect(editButton()?.textContent).toBe('Edit widgets');
+    // Phone first: counts are small, the rest medium.
+    expect(widget('done_today')?.classList.contains('today-widget--small')).toBe(true);
+    expect(widget('todays_visits')?.classList.contains('today-widget--medium')).toBe(true);
+    await edit();
+    expect(editButton()).toBeNull();
+    expect(barButton('Add widget')).toBeDefined();
+    expect(barButton('Cancel')).toBeDefined();
+    expect(barButton('Done')).toBeDefined();
+    expect(container?.querySelector('.today-edit-hint')?.textContent).toBe('Drag to move · tap a widget to resize · – to remove');
+    expect(board()?.getAttribute('aria-label')).toBe('Your widgets');
+    expect(board()?.getAttribute('aria-describedby')).toBe(container?.querySelector('.today-edit-hint')?.id);
+    expect(board()?.classList.contains('today-cards--editing')).toBe(true);
+    // Focus moves to the bar, and the change is said.
+    await act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(undefined))); });
+    expect(document.activeElement).toBe(barButton('Add widget'));
+    expect(status()).toContain('Arranging your widgets.');
+    // A widget's content cannot be used while arranging: a tap chooses it instead.
+    expect(widget('todays_visits')?.querySelector('.today-widget__card')?.hasAttribute('inert')).toBe(true);
+    for (const label of ['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']) {
+      expect(named(`Remove ${label}`)).toBeDefined();
+      expect(named(`Arrange ${label}`)?.getAttribute('aria-pressed')).toBe('false');
+    }
+    // Next is pinned first: no moves, but sizes; the ends cannot move past.
+    expect(named('Move Next visit up')).toBeUndefined();
+    expect(widget('next_visit')?.textContent).toContain('Always first');
+    expect(named('Move Done today up')?.disabled).toBe(true);
+    expect(named('Move Unscheduled jobs down')?.disabled).toBe(true);
+    // Every control is at least 44 points: checked in the stylesheet, and here by class.
+    expect(named('Move Done today down')?.className).toBe('today-widget__move');
+    // Choosing a widget shows its controls.
+    await click(named("Arrange Today's visits"));
+    expect(widget('todays_visits')?.classList.contains('today-widget--selected')).toBe(true);
+    expect(named("Arrange Today's visits")?.getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('moves a card, keeps focus on it, says where it went, and keeps the order on this device', async () => {
-    await mount(offered(), client(), vi.fn(), scope);
-    await open();
-    button("Move Today's visits up")?.focus();
-    await act(async () => { button("Move Today's visits up")?.click(); });
+  it('moves a widget with Move up and Move down, keeps focus on it and says where it went', async () => {
+    await mount(offered(), client(), vi.fn(), scope, workspace());
+    await edit();
+    named("Move Today's visits up")?.focus();
+    await click(named("Move Today's visits up"));
     expect(headings()).toEqual(['Next visit', "Today's visits", 'Done today', 'Unscheduled jobs']);
-    expect(status()).toBe("Today's visits moved up, to 1 of 3.");
+    expect(status()).toBe("Today's visits moved to 1 of 3.");
     // At the top its Up button is disabled, so focus moves to its Down button.
-    expect(document.activeElement).toBe(button("Move Today's visits down"));
-    expect(readCardLayout(scope)).toEqual({order: ['platform.fieldservice:todays_visits', 'platform.fieldservice:done_today', 'platform.fieldservice:unscheduled_jobs'], hidden: []});
+    expect(document.activeElement).toBe(named("Move Today's visits down"));
+    await click(named('Move Done today down'));
+    expect(headings()).toEqual(['Next visit', "Today's visits", 'Unscheduled jobs', 'Done today']);
   });
 
-  it('hides and shows cards, and says when every card is hidden', async () => {
-    await mount(offered(), client(), vi.fn(), scope);
-    await open();
-    await act(async () => { checkbox('Show Done today')?.click(); });
-    expect(headings()).toEqual(['Next visit', "Today's visits", 'Unscheduled jobs']);
-    expect(status()).toBe('Done today hidden.');
-    expect(readCardLayout(scope)?.hidden).toEqual(['platform.fieldservice:done_today']);
-    for (const label of ['Next visit', "Today's visits", 'Unscheduled jobs']) await act(async () => { checkbox(`Show ${label}`)?.click(); });
-    expect(sections()).toHaveLength(0);
-    expect(container?.querySelector('.today-cards__all-hidden')?.textContent).toContain('Customise');
-    await act(async () => { checkbox('Show Next visit')?.click(); });
-    expect(headings()).toEqual(['Next visit']);
-    expect(status()).toBe('Next visit shown.');
+  it('keeps the arrangement in the workspace on Done, with sizes, and leaves arranging', async () => {
+    const layouts = workspace();
+    await mount(offered(), client(), vi.fn(), scope, layouts);
+    await edit();
+    await click(named("Move Today's visits up"));
+    await click(sizeButton('done_today', 'Large'));
+    expect(widget('done_today')?.classList.contains('today-widget--large')).toBe(true);
+    expect(sizeButton('done_today', 'Large')?.getAttribute('aria-pressed')).toBe('true');
+    expect(status()).toBe('Done today is now large.');
+    await click(barButton('Done'));
+    expect(layouts.put).toHaveBeenCalledTimes(1);
+    expect(layouts.put).toHaveBeenCalledWith('platform.fieldservice:jobs', {
+      order: ['platform.fieldservice:todays_visits', 'platform.fieldservice:done_today', 'platform.fieldservice:unscheduled_jobs'],
+      hidden: [],
+      sizes: {'platform.fieldservice:next_visit': 'medium', 'platform.fieldservice:todays_visits': 'medium', 'platform.fieldservice:done_today': 'large', 'platform.fieldservice:unscheduled_jobs': 'medium'},
+    });
+    expect(bar()).toBeNull();
+    expect(editButton()).not.toBeNull();
+    expect(status()).toBe('Your widgets are arranged.');
+    expect(headings()).toEqual(['Next visit', "Today's visits", 'Done today', 'Unscheduled jobs']);
+    expect(widget('done_today')?.classList.contains('today-widget--large')).toBe(true);
+    // The device keeps no copy of what the workspace keeps.
+    expect(readCardLayout(scope)).toBeUndefined();
   });
 
-  it('resets to the app\'s order', async () => {
-    window.localStorage.setItem(cardLayoutKey(scope), JSON.stringify({order: ['platform.fieldservice:unscheduled_jobs'], hidden: ['platform.fieldservice:done_today']}));
-    await mount(offered(), client(), vi.fn(), scope);
-    expect(headings()).toEqual(['Next visit', 'Unscheduled jobs', "Today's visits"]);
-    await open();
-    const reset = Array.from(panel()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(item => item.textContent === "Reset to the app's order");
-    await act(async () => { reset?.click(); });
+  it('discards every change on Cancel, and on Escape', async () => {
+    const layouts = workspace();
+    await mount(offered(), client(), vi.fn(), scope, layouts);
+    await edit();
+    await click(named("Move Today's visits up"));
+    await click(named('Remove Unscheduled jobs'));
+    await click(barButton('Cancel'));
     expect(headings()).toEqual(['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']);
-    expect(status()).toBe("Back to the app's order.");
+    expect(status()).toBe('Nothing changed.');
+    await edit();
+    await click(sizeButton('done_today', 'Medium'));
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); });
+    expect(bar()).toBeNull();
+    expect(widget('done_today')?.classList.contains('today-widget--small')).toBe(true);
+    expect(layouts.put).not.toHaveBeenCalled();
+    expect(layouts.reset).not.toHaveBeenCalled();
+  });
+
+  it('keeps nothing when Done changes nothing', async () => {
+    const layouts = workspace();
+    await mount(offered(), client(), vi.fn(), scope, layouts);
+    await edit();
+    await click(barButton('Done'));
+    expect(bar()).toBeNull();
+    expect(layouts.put).not.toHaveBeenCalled();
+  });
+
+  it('removes a widget, and Add widget brings it back', async () => {
+    const layouts = workspace();
+    await mount(offered(), client(), vi.fn(), scope, layouts);
+    await edit();
+    await click(named('Remove Done today'));
+    expect(headings()).toEqual(['Next visit', "Today's visits", 'Unscheduled jobs']);
+    expect(status()).toBe('Done today removed. Choose Add widget to bring it back.');
+    await click(barButton('Add widget'));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.querySelector('h2')?.textContent).toBe('Add widget');
+    expect(Array.from(dialog?.querySelectorAll('.today-add__name') ?? []).map(element => element.textContent)).toEqual(['Done today']);
+    await click(named('Add Done today'));
+    expect(status()).toBe('Done today added.');
+    expect(dialog?.textContent).toContain('Every widget is already on your Today.');
+    await click(named('Remove Next visit'));
+    await click(document.querySelector<HTMLButtonElement>('.ui-modal__close'));
+    await click(barButton('Done'));
+    expect(layouts.put.mock.calls[0]?.[1]?.hidden).toEqual(['platform.fieldservice:next_visit']);
+  });
+
+  it('says when every widget is removed', async () => {
+    await mount(offered(), client(), vi.fn(), scope, workspace({order: [], hidden: offered().map(item => item.id), sizes: {}}));
+    expect(sections()).toHaveLength(0);
+    expect(container?.querySelector('.today-cards__all-hidden')?.textContent).toContain('Edit widgets');
+  });
+
+  it('resets to the app\'s widgets from Add widget, and Done forgets the arrangement', async () => {
+    const layouts = workspace({order: ['platform.fieldservice:unscheduled_jobs'], hidden: ['platform.fieldservice:done_today'], sizes: {'platform.fieldservice:unscheduled_jobs': 'large'}});
+    await mount(offered(), client(), vi.fn(), scope, layouts);
+    expect(headings()).toEqual(['Next visit', 'Unscheduled jobs', "Today's visits"]);
+    expect(widget('unscheduled_jobs')?.classList.contains('today-widget--large')).toBe(true);
+    await edit();
+    await click(barButton('Add widget'));
+    const reset = Array.from(document.querySelectorAll<HTMLButtonElement>('.today-add button')).find(element => element.textContent === "Reset to the app's widgets");
+    await click(reset);
+    await click(document.querySelector<HTMLButtonElement>('.ui-modal__close'));
+    expect(headings()).toEqual(['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']);
+    await click(barButton('Done'));
+    expect(layouts.reset).toHaveBeenCalledWith('platform.fieldservice:jobs');
+    expect(layouts.put).not.toHaveBeenCalled();
+  });
+
+  it('shows the workspace\'s arrangement over an older one kept on this device, and moves that one to the workspace when changed', async () => {
+    window.localStorage.setItem(cardLayoutKey(scope), JSON.stringify({order: ['platform.fieldservice:unscheduled_jobs'], hidden: []}));
+    const kept = workspace({order: ['platform.fieldservice:todays_visits', 'platform.fieldservice:done_today'], hidden: [], sizes: {}});
+    await mount(offered(), client(), vi.fn(), scope, kept);
+    expect(headings()).toEqual(['Next visit', "Today's visits", 'Done today', 'Unscheduled jobs']);
+    act(() => root?.unmount());
+    container?.remove();
+    // With nothing in the workspace yet, the device's arrangement still applies.
+    const empty = workspace();
+    await mount(offered(), client(), vi.fn(), scope, empty);
+    expect(headings()).toEqual(['Next visit', 'Unscheduled jobs', 'Done today', "Today's visits"]);
+    await edit();
+    await click(named('Move Done today up'));
+    await click(barButton('Done'));
+    expect(empty.put).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem(cardLayoutKey(scope))).toBeNull();
   });
 
+  it('keeps the arrangement on this device where the host keeps none', async () => {
+    await mount(offered(), client(), vi.fn(), scope);
+    await edit();
+    await click(named("Move Today's visits up"));
+    await click(barButton('Done'));
+    expect(readCardLayout(scope)?.order).toEqual(['platform.fieldservice:todays_visits', 'platform.fieldservice:done_today', 'platform.fieldservice:unscheduled_jobs']);
+    expect(status()).toBe('Your widgets are arranged on this device.');
+  });
+
+  it('stays arranging, and says so, when the arrangement cannot be kept', async () => {
+    const layouts = {...workspace(), put: vi.fn(async () => { throw new DashboardLayoutError('unavailable'); })};
+    await mount(offered(), client(), vi.fn(), scope, layouts);
+    await edit();
+    await click(named("Move Today's visits up"));
+    await click(barButton('Done'));
+    expect(bar()).not.toBeNull();
+    expect(container?.querySelector('.today-edit-error[role="alert"]')?.textContent).toContain('could not be kept');
+    expect(headings()[1]).toBe("Today's visits");
+    expect(readCardLayout(scope)).toBeUndefined();
+  });
+
+  it('waits for the workspace\'s arrangement before arranging, and starts from it', async () => {
+    const kept: CardLayout = {order: ['platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:todays_visits'], hidden: ['platform.fieldservice:done_today'], sizes: {'platform.fieldservice:unscheduled_jobs': 'large'}};
+    let answer: (layout: CardLayout | undefined) => void = () => undefined;
+    const layouts = {...workspace(), get: vi.fn(() => new Promise<CardLayout | undefined>(resolve => { answer = resolve; }))};
+    await mount(offered(), client(), vi.fn(), scope, layouts);
+    // Still reading it: neither Edit widgets nor a long press starts arranging.
+    expect(editButton()?.disabled).toBe(true);
+    await edit();
+    expect(bar()).toBeNull();
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+    try {
+      const target = widget('todays_visits')?.querySelector('h2') as HTMLElement;
+      await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', clientX: 10, clientY: 10})); });
+      await act(async () => { vi.advanceTimersByTime(LONG_PRESS_MS + 50); });
+      expect(bar()).toBeNull();
+      await act(async () => { window.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', clientX: 10, clientY: 10})); });
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => { answer(kept); });
+    await settle();
+    expect(editButton()?.disabled).toBe(false);
+    expect(headings()).toEqual(['Next visit', 'Unscheduled jobs', "Today's visits"]);
+    await edit();
+    expect(bar()).not.toBeNull();
+    await click(named("Move Today's visits up"));
+    await click(barButton('Done'));
+    expect(layouts.put).toHaveBeenCalledTimes(1);
+    expect(layouts.put).toHaveBeenCalledWith('platform.fieldservice:jobs', {
+      order: ['platform.fieldservice:todays_visits', 'platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:done_today'],
+      hidden: ['platform.fieldservice:done_today'],
+      sizes: {'platform.fieldservice:next_visit': 'medium', 'platform.fieldservice:todays_visits': 'medium', 'platform.fieldservice:unscheduled_jobs': 'large', 'platform.fieldservice:done_today': 'small'},
+    });
+  });
+
+  it('leaves out a widget whose card answers 404, while arranging too, and keeps its place in the arrangement', async () => {
+    const cards = [card('done_today', 'count', {label: 'Done today'}), card('gone', 'count', {label: 'Gone'}), card('todays_visits', 'list', {label: "Today's visits"})];
+    const layouts = workspace();
+    await mount(cards, client(), vi.fn(), scope, layouts);
+    expect(widget('gone')).toBeUndefined();
+    expect(widgets().map(element => element.dataset.widget)).toEqual(['platform.fieldservice:done_today', 'platform.fieldservice:todays_visits']);
+    await edit();
+    expect(widget('gone')).toBeUndefined();
+    expect(named('Remove Gone')).toBeUndefined();
+    expect(widgets()).toHaveLength(2);
+    // Moves count only the widgets shown: Today's visits goes straight above Done today.
+    expect(named('Move Done today down')?.disabled).toBe(false);
+    expect(named("Move Today's visits down")?.disabled).toBe(true);
+    await click(named("Move Today's visits up"));
+    expect(status()).toBe("Today's visits moved to 1 of 2.");
+    expect(headings()).toEqual(["Today's visits", 'Done today']);
+    await click(barButton('Done'));
+    // The unavailable card keeps its place and size, for when it can be shown again.
+    expect(layouts.put.mock.calls[0]?.[1]).toEqual({
+      order: ['platform.fieldservice:todays_visits', 'platform.fieldservice:done_today', 'platform.fieldservice:gone'],
+      hidden: [],
+      sizes: {'platform.fieldservice:done_today': 'small', 'platform.fieldservice:gone': 'small', 'platform.fieldservice:todays_visits': 'medium'},
+    });
+  });
+
   it('never shows a stored card the app no longer offers, and adds new ones at the end', async () => {
-    window.localStorage.setItem(cardLayoutKey(scope), JSON.stringify({order: ['platform.fieldservice:gone', 'platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:done_today'], hidden: ['platform.fieldservice:gone']}));
-    await mount(offered(), client({'platform.fieldservice:gone': {presentation: 'count', count: 9}}), vi.fn(), scope);
+    await mount(offered(), client({'platform.fieldservice:gone': {presentation: 'count', count: 9}}), vi.fn(), scope, workspace({order: ['platform.fieldservice:gone', 'platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:done_today'], hidden: ['platform.fieldservice:gone'], sizes: {}}));
     expect(headings()).toEqual(['Next visit', 'Unscheduled jobs', 'Done today', "Today's visits"]);
   });
 
-  it('falls back to the app\'s order when storage is malformed, and still applies changes when it cannot be kept', async () => {
-    window.localStorage.setItem(cardLayoutKey(scope), '{"order": "everything"}');
-    await mount(offered(), client(), vi.fn(), scope);
-    expect(headings()).toEqual(['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']);
-    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new Error('blocked'); });
-    await open();
-    await act(async () => { checkbox('Show Done today')?.click(); });
-    expect(headings()).toEqual(['Next visit', "Today's visits", 'Unscheduled jobs']);
-    expect(status()).toContain('could not be kept on this device');
+  describe('by touch', () => {
+    const pointer = (type: string, target: EventTarget, init: PointerEventInit) => act(async () => {
+      target.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 1, ...init}));
+    });
+
+    it('starts arranging on a long press, and a press that moves is a scroll', async () => {
+      await mount(offered(), client(), vi.fn(), scope, workspace());
+      vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+      try {
+        const target = widget('todays_visits')?.querySelector('h2') as HTMLElement;
+        // A press that moves is a scroll: nothing starts.
+        await pointer('pointerdown', target, {pointerType: 'touch', clientX: 10, clientY: 10});
+        await pointer('pointermove', window, {pointerType: 'touch', clientX: 10, clientY: 40});
+        await act(async () => { vi.advanceTimersByTime(LONG_PRESS_MS + 50); });
+        expect(bar()).toBeNull();
+        await pointer('pointerup', window, {pointerType: 'touch', clientX: 10, clientY: 40});
+        // Held still, it starts arranging with that widget chosen.
+        await pointer('pointerdown', target, {pointerType: 'touch', clientX: 10, clientY: 10});
+        await act(async () => { vi.advanceTimersByTime(LONG_PRESS_MS - 100); });
+        expect(bar()).toBeNull();
+        await act(async () => { vi.advanceTimersByTime(150); });
+        expect(bar()).not.toBeNull();
+        expect(widget('todays_visits')?.classList.contains('today-widget--selected')).toBe(true);
+        await pointer('pointerup', window, {pointerType: 'touch', clientX: 10, clientY: 10});
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('lifts a widget over a Drop here slot and drops it where the pointer leaves it', async () => {
+      const layouts = workspace();
+      await mount(offered(), client(), vi.fn(), scope, layouts);
+      await edit();
+      const handle = named('Arrange Done today') as HTMLButtonElement;
+      await pointer('pointerdown', handle, {pointerType: 'mouse', button: 0, clientX: 5, clientY: 5});
+      await pointer('pointermove', window, {pointerType: 'mouse', clientX: 400, clientY: 900});
+      const lifted = widget('done_today');
+      expect(lifted?.classList.contains('today-widget--lifted')).toBe(true);
+      expect(lifted?.style.left).not.toBe('');
+      const drop = board()?.querySelector('.today-widget--drop');
+      expect(drop?.textContent).toBe('Drop here');
+      expect(drop?.getAttribute('aria-hidden')).toBe('true');
+      await pointer('pointerup', window, {pointerType: 'mouse', clientX: 400, clientY: 900});
+      expect(board()?.querySelector('.today-widget--drop')).toBeNull();
+      expect(headings()).toEqual(['Next visit', "Today's visits", 'Unscheduled jobs', 'Done today']);
+      expect(status()).toBe('Done today moved to 3 of 3.');
+      // Lifting it chose it; the click that ends the drop does not undo that.
+      await click(handle);
+      expect(widget('done_today')?.classList.contains('today-widget--selected')).toBe(true);
+      await click(barButton('Done'));
+      expect(layouts.put.mock.calls[0]?.[1]?.order).toEqual(['platform.fieldservice:todays_visits', 'platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:done_today']);
+    });
+
+    it('puts a widget back when the pointer is lost or Escape is pressed mid-drag', async () => {
+      await mount(offered(), client(), vi.fn(), scope, workspace());
+      await edit();
+      const handle = named('Arrange Done today') as HTMLButtonElement;
+      await pointer('pointerdown', handle, {pointerType: 'mouse', button: 0, clientX: 5, clientY: 5});
+      await pointer('pointermove', window, {pointerType: 'mouse', clientX: 400, clientY: 900});
+      await pointer('pointercancel', window, {pointerType: 'mouse'});
+      expect(board()?.querySelector('.today-widget--drop')).toBeNull();
+      expect(headings()).toEqual(['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']);
+      await pointer('pointerdown', handle, {pointerType: 'mouse', button: 0, clientX: 5, clientY: 5});
+      await pointer('pointermove', window, {pointerType: 'mouse', clientX: 400, clientY: 900});
+      await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); });
+      expect(board()?.querySelector('.today-widget--drop')).toBeNull();
+      // Escape put the widget back and left arranging on.
+      expect(bar()).not.toBeNull();
+      expect(headings()).toEqual(['Next visit', 'Done today', "Today's visits", 'Unscheduled jobs']);
+    });
   });
 });
-
 
 describe('reports added for everyone (ADR 0041 §5)', () => {
   const scope: CardLayoutScope = {workspaceId: 'ws1', memberId: 'usr-ana', appId: 'platform.fieldservice:jobs'};
@@ -369,14 +630,14 @@ describe('reports added for everyone (ADR 0041 §5)', () => {
   const added = (n: number, name: string): AppCardContribution => ({id: `@report:${uuid(n)}`, plugin: 'platform.reports', label: name, presentation: 'report', route: `/reports/${uuid(n)}`, workspace: true});
   const plugin = () => [card('next_visit', 'next', {label: 'Next visit'}), card('done_today', 'count', {label: 'Done today'})];
   const rowsAnswer: CardBody = {presentation: 'report', report: {id: uuid(1), name: 'Overdue', chart: 'table', labelColumn: null, valueColumn: null}, columns: [], rows: []};
-  const panel = () => container?.querySelector<HTMLElement>('.today-customise');
-  const section = () => panel()?.querySelector<HTMLElement>('.today-workspace-cards');
+  const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');
+  const section = () => sheet()?.querySelector<HTMLElement>('.today-workspace-cards');
   const plain = (value: string | null | undefined) => (value ?? '').replace(/[\u2068\u2069]/g, '');
-  const named = (label: string) => Array.from(panel()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(element => plain(element.getAttribute('aria-label')) === label);
+  const named = (label: string) => Array.from(sheet()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(element => plain(element.getAttribute('aria-label')) === label);
   const addButton = () => Array.from(section()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(element => element.textContent === 'Add for everyone');
   const select = () => section()?.querySelector('select');
-  const announced = () => plain(panel()?.querySelector('p.sr-only[role="status"]')?.textContent);
-  const alert = () => plain(panel()?.querySelector('[role="alert"]')?.textContent);
+  const announced = () => plain(container?.querySelector('p.sr-only[role="status"]')?.textContent);
+  const alert = () => plain(sheet()?.querySelector('[role="alert"]')?.textContent);
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 
   function management(reports: Report[] | Error = [report(1, 'Overdue'), report(2, 'Mine only', 'private'), report(3, 'Quotes sent')], cards: Partial<WorkspaceCardsClient> = {}) {
@@ -390,17 +651,19 @@ describe('reports added for everyone (ADR 0041 §5)', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root?.render(<TodayCards cards={cards} client={client({[`@report:${uuid(1)}`]: rowsAnswer})} describe={describeVisit} userName={userName} onNavigate={vi.fn()} layoutScope={scope} manage={manage} />);
+      root?.render(<TodayCards cards={cards} client={client({[`@report:${uuid(1)}`]: rowsAnswer})} describe={describeVisit} userName={userName} onNavigate={vi.fn()} layoutScope={scope} layouts={unserved()} manage={manage} />);
     });
     await settle();
     await act(async () => { container?.querySelector<HTMLButtonElement>('.today-toolbar button')?.click(); });
+    await settle();
+    await act(async () => { Array.from(container?.querySelectorAll<HTMLButtonElement>('.today-editbar button') ?? []).find(element => element.textContent === 'Add widget')?.click(); });
     await settle();
   }
 
   it('is not offered to a member who cannot manage reports', async () => {
     await mountWith([...plugin(), added(1, 'Overdue')]);
+    expect(sheet()).not.toBeNull();
     expect(section()).toBeNull();
-    expect(panel()?.textContent).toContain('For everyone');
     expect(named('Remove Overdue for everyone')).toBeUndefined();
   });
 
@@ -410,11 +673,22 @@ describe('reports added for everyone (ADR 0041 §5)', () => {
     expect(plain(section()?.querySelector('h3')?.textContent)).toBe('Reports for everyone');
     expect(Array.from(select()?.options ?? []).map(option => option.textContent)).toEqual(['Quotes sent']);
     expect(section()?.querySelector('label')?.textContent).toBe('Report');
-    // The added report is marked and can be taken off; the plugin's cards cannot.
-    const rows = Array.from(panel()?.querySelectorAll('li') ?? []);
-    expect(rows.map(row => row.querySelector('.today-customise__workspace') !== null)).toEqual([false, false, true]);
+    // The added report is listed and can be taken off; the plugin's cards cannot.
+    expect(Array.from(section()?.querySelectorAll('.today-add__name') ?? []).map(element => element.textContent)).toEqual(['Overdue']);
     expect(named('Remove Overdue for everyone')).toBeDefined();
     expect(named('Remove Done today for everyone')).toBeUndefined();
+  });
+
+  it('marks a removed report for everyone when bringing it back', async () => {
+    const {manage} = management();
+    await mountWith([...plugin(), added(1, 'Overdue')], manage);
+    await act(async () => { document.querySelector<HTMLButtonElement>('.ui-modal__close')?.click(); });
+    await act(async () => { Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(element => plain(element.getAttribute('aria-label')) === 'Remove Overdue')?.click(); });
+    await act(async () => { Array.from(container?.querySelectorAll<HTMLButtonElement>('.today-editbar button') ?? []).find(element => element.textContent === 'Add widget')?.click(); });
+    await settle();
+    const hidden = sheet()?.querySelector('.today-add__list .today-add__item');
+    expect(hidden?.textContent).toContain('Overdue');
+    expect(hidden?.textContent).toContain('For everyone');
   });
 
   it('adds the chosen report for everyone, says so and reads the cards again', async () => {
@@ -485,10 +759,9 @@ describe('reports added for everyone (ADR 0041 §5)', () => {
     expect(manage.reports).toHaveBeenCalledTimes(2);
   });
 
-  it('can be customised to add a first report to an app with no cards of its own', async () => {
+  it('can be arranged to add a first report to an app with no cards of its own', async () => {
     const {manage} = management();
     await mountWith([], manage);
-    expect(container?.querySelector('.today-toolbar button')?.textContent).toBe('Customise');
     expect(Array.from(select()?.options ?? []).map(option => option.textContent)).toEqual(['Overdue', 'Quotes sent']);
     expect(container?.querySelector('.today-cards')).toBeNull();
     expect(container?.querySelector('.today-cards__all-hidden')).toBeNull();

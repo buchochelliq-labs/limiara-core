@@ -1,11 +1,11 @@
 /* Today (ADR 0041 §5): an app's home, built from its cards. */
-.today-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: var(--space-4); margin-top: var(--space-8); align-items: start; }
-.today-card { --card-pad: var(--space-5); min-width: 0; display: grid; gap: var(--space-3); padding: var(--card-pad); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); }
+.today-cards { --widget-row: 9rem; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); margin: var(--space-8) 0 0; padding: 0; list-style: none; align-items: stretch; }
+.today-card { --card-pad: var(--space-5); box-sizing: border-box; height: 100%; min-width: 0; display: grid; align-content: start; gap: var(--space-3); padding: var(--card-pad); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); }
 /* The hero of Today (ADR 0047 §2): the one card in the theme's hero fill and
    corner. Everything in it uses the hero's text colour, the one pair the
    theme guarantees on the hero (4.5:1), so no other colour is drawn on it;
    the focus ring follows (set here: the root's ring is worked out there). Hover adds an inner ring, never a lighter fill. */
-.today-card--next { grid-column: span 2; --focus-ring: var(--theme-on-hero); --focus-offset: var(--theme-hero); --focus-shadow: 0 0 0 2px var(--theme-hero), 0 0 0 4px var(--theme-on-hero); color: var(--theme-on-hero); border-color: transparent; border-radius: var(--radius-hero); background: var(--theme-hero); }
+.today-card--next { --focus-ring: var(--theme-on-hero); --focus-offset: var(--theme-hero); --focus-shadow: 0 0 0 2px var(--theme-hero), 0 0 0 4px var(--theme-on-hero); color: var(--theme-on-hero); border-color: transparent; border-radius: var(--radius-hero); background: var(--theme-hero); }
 .today-card--next .today-card__title a, .today-card--next .today-next__name a, .today-card--next .today-card__title a:hover { color: var(--theme-on-hero); text-decoration-color: currentColor; }
 .today-card--next .today-card__description, .today-card--next .today-card__empty, .today-card--next .today-fields, .today-card--next .today-fields dt, .today-card--next .today-card__error p, .today-card--next .today-next__address, .today-card--next .today-next__address > svg { color: var(--theme-on-hero); }
 .today-card--next .ui-button--primary { color: var(--theme-hero); background: var(--theme-on-hero); }
@@ -23,7 +23,6 @@
   .today-card--ornament { padding-inline-start: var(--card-pad); }
 }
 @media (forced-colors: active) { .today-card--next { --focus-ring: Highlight; --focus-offset: Canvas; --focus-shadow: 0 0 0 2px Canvas, 0 0 0 4px Highlight; } }
-.today-card--report { grid-column: span 2; }
 .today-card__header { display: grid; gap: var(--space-1); }
 .today-card__title { margin: 0; font-family: var(--font-display); font-size: var(--text-lg); line-height: var(--leading-tight); overflow-wrap: anywhere; }
 .today-card__title a { color: var(--text-primary); text-decoration-color: var(--border-default); text-underline-offset: .2em; }
@@ -41,37 +40,99 @@
 .today-compare__period { overflow-wrap: anywhere; }
 
 .today-toolbar { display: flex; justify-content: flex-end; margin-top: var(--space-8); }
-.today-toolbar + .today-cards, .today-toolbar + .today-customise, .today-toolbar + .today-cards__all-hidden { margin-top: var(--space-3); }
-.today-toolbar .ui-button > span > svg { width: 1rem; height: 1rem; }
+.today-toolbar + .today-cards, .today-toolbar + .today-cards__all-hidden { margin-top: var(--space-3); }
+.today-toolbar .ui-button > span > svg, .today-editbar .ui-button > span > svg { width: 1rem; height: 1rem; }
 .today-cards__all-hidden { margin: var(--space-3) 0 0; color: var(--text-muted); }
-.today-customise { display: grid; gap: var(--space-3); margin-bottom: var(--space-4); padding: var(--space-5); border: 1px solid var(--border-selected); border-radius: var(--radius-lg); background: var(--surface-raised); }
-.today-customise + .today-cards { margin-top: 0; }
-.today-customise__title { margin: 0; font-family: var(--font-display); font-size: var(--text-lg); }
-.today-customise__description { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
-.today-customise__list { display: grid; margin: 0; padding: 0; list-style: none; }
-.today-customise__item { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-top: 1px solid var(--border-subtle); }
-.today-customise__item:first-child { border-top: 0; }
-.today-customise__item--hidden .today-customise__name { color: var(--text-muted); text-decoration: line-through; }
-.today-customise__label { display: grid; flex: 1 1 12rem; min-width: 0; }
-.today-customise__name { font-weight: 600; overflow-wrap: anywhere; }
-.today-customise__pinned { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-muted); font-size: var(--text-sm); }
-.today-customise__pinned > svg { width: .9rem; height: .9rem; }
-.today-customise__show { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 2.75rem; font-size: var(--text-sm); cursor: pointer; }
-.today-customise__show input { width: 1.25rem; height: 1.25rem; margin: 0; }
-.today-customise__moves { display: inline-flex; gap: var(--space-2); }
-.today-customise__move { width: 2.75rem; height: 2.75rem; }
-.today-customise__move:disabled { opacity: .4; cursor: not-allowed; }
-.today-customise__workspace { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-muted); font-size: var(--text-sm); }
-.today-customise__workspace > svg { width: .9rem; height: .9rem; }
-.today-customise__remove { width: 2.75rem; height: 2.75rem; }
-.today-customise__remove:disabled { opacity: .4; cursor: not-allowed; }
-.today-customise__error { margin: 0; color: var(--text-danger); font-size: var(--text-sm); }
+
+/* A widget (ADR 0048 §6): small is one column, medium two, large two at
+   double height. Its card fills it. */
+.today-widget { position: relative; min-width: 0; grid-column: span 1; min-height: var(--widget-row); }
+.today-widget--medium { grid-column: span 2; }
+.today-widget--large { grid-column: span 2; min-height: calc(2 * var(--widget-row) + var(--space-4)); }
+.today-widget__card { height: 100%; }
+
+/* Arranging, like the phone's home screen. The bar stands in for the top
+   bar while it lasts. */
+.today-editbar { position: sticky; top: var(--safe-top, 0px); z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin: var(--space-8) calc(-1 * var(--space-2)) 0; padding: var(--space-3) var(--space-2); border-bottom: 1px solid var(--border-subtle); background: var(--surface-canvas); }
+.today-editbar__end { display: inline-flex; gap: var(--space-2); }
+.today-editbar .ui-button { min-height: 2.75rem; }
+.today-edit-hint { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-3) 0 0; color: var(--text-muted); font-size: var(--text-sm); }
+.today-edit-hint > svg { flex: 0 0 auto; width: 1.1rem; height: 1.1rem; }
+.today-edit-error { margin: var(--space-2) 0 0; color: var(--text-danger); font-size: var(--text-sm); }
+.today-edit-hint + .today-cards, .today-edit-error + .today-cards { margin-top: var(--space-5); }
+
+.today-cards--editing { -webkit-user-select: none; user-select: none; }
+.today-widget { -webkit-touch-callout: none; }
+.today-cards--editing .today-widget { transform-origin: 50% 50%; }
+.today-cards--editing .today-widget--wiggle-a { animation: today-wiggle-a .28s ease-in-out infinite alternate; }
+.today-cards--editing .today-widget--wiggle-b { animation: today-wiggle-b .32s ease-in-out infinite alternate; animation-delay: -.12s; }
+@keyframes today-wiggle-a { from { transform: rotate(-0.8deg); } to { transform: rotate(0.9deg); } }
+@keyframes today-wiggle-b { from { transform: rotate(1.1deg); } to { transform: rotate(-0.7deg); } }
+.today-cards--editing .today-widget__card { pointer-events: none; }
+.today-cards--editing .today-card { box-shadow: 0 0 0 1px var(--border-default); }
+
+/* The whole widget is the handle: a tap chooses it, a hold lifts it. */
+.today-widget__select { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: var(--radius-lg); background: transparent; cursor: grab; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+.today-widget__select:focus-visible { outline: 3px solid var(--border-selected); outline-offset: 3px; }
+.today-widget--selected .today-widget__select { box-shadow: 0 0 0 3px var(--border-selected); }
+
+/* The remove button: a 44pt target around a small dark badge. */
+.today-widget__remove { position: absolute; top: -1.1rem; left: -1.1rem; z-index: 3; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.today-widget__remove > span { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border: 2px solid var(--surface-raised); border-radius: 50%; color: var(--surface-raised); background: var(--text-primary); box-shadow: var(--shadow-sm); }
+.today-widget__remove svg { width: .9rem; height: .9rem; }
+.today-widget__remove:focus-visible { outline: none; }
+.today-widget__remove:focus-visible > span { box-shadow: 0 0 0 3px var(--border-selected); }
+
+/* Sizes and moves: shown on the chosen widget, and whenever focus is in
+   it; otherwise out of sight but still reachable by screen readers. */
+.today-widget__controls { position: absolute; left: 50%; bottom: 0; z-index: 2; display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1); border: 1px solid var(--border-default); border-radius: var(--radius-pill); background: var(--surface-raised); box-shadow: var(--shadow-md); transform: translate(-50%, 50%); white-space: nowrap; }
+.today-widget:not(.today-widget--selected):not(:focus-within) .today-widget__controls { width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
+.today-widget--selected, .today-widget:focus-within { z-index: 4; }
+.today-widget__sizes { display: inline-flex; gap: var(--space-1); }
+.today-widget__size, .today-widget__move { display: inline-grid; place-items: center; min-width: 2.75rem; height: 2.75rem; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-pill); color: var(--text-primary); background: transparent; font: inherit; font-weight: 700; cursor: pointer; }
+.today-widget__size[aria-pressed="true"] { color: var(--text-on-accent); background: var(--action-primary); }
+.today-widget__size:focus-visible, .today-widget__move:focus-visible { outline: 2px solid var(--border-selected); outline-offset: 1px; }
+.today-widget__move:disabled { opacity: .35; cursor: not-allowed; }
+.today-widget__move svg { width: 1.1rem; height: 1.1rem; }
+.today-widget__pinned { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); color: var(--text-muted); font-size: var(--text-sm); }
+.today-widget__pinned > svg { width: .9rem; height: .9rem; }
+
+/* Dragging: the lifted widget follows the pointer over a dashed slot. */
+.today-widget--lifted { position: fixed; z-index: 30; margin: 0; pointer-events: none; transform: scale(1.06) rotate(1.5deg); box-shadow: var(--shadow-overlay); border-radius: var(--radius-lg); animation: none !important; transition: none; }
+.today-widget--lifted .today-widget__controls, .today-widget--lifted .today-widget__remove { display: none; }
+.today-widget--drop { display: grid; place-items: center; border: 2px dashed var(--border-selected); border-radius: var(--radius-lg); color: var(--text-muted); background: var(--surface-subtle); font-size: var(--text-sm); font-weight: 600; animation: none !important; }
+.today-cards--dragging .today-widget__select { cursor: grabbing; }
+
+/* Reduce Motion: nothing jiggles; an outline shows the page is being arranged. */
+@media (prefers-reduced-motion: reduce) {
+  .today-cards--editing .today-widget { animation: none !important; }
+  .today-cards--editing .today-card { box-shadow: 0 0 0 2px var(--border-selected); }
+  .today-widget--lifted { transform: none; }
+}
+@media (forced-colors: active) {
+  .today-widget__remove > span { border-color: Canvas; color: Canvas; background: CanvasText; }
+  .today-widget--drop { border-color: Highlight; }
+}
+
+/* Add widget. */
+.today-add { display: grid; gap: var(--space-4); }
+.today-add__description { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.today-add__none { margin: 0; }
+.today-add__list { display: grid; margin: 0; padding: 0; list-style: none; }
+.today-add__item { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-height: 2.75rem; padding: var(--space-2) 0; border-top: 1px solid var(--border-subtle); }
+.today-add__item:first-child { border-top: 0; }
+.today-add__name { flex: 1 1 10rem; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.today-add__workspace { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-muted); font-size: var(--text-sm); }
+.today-add__workspace > svg { width: .9rem; height: .9rem; }
+.today-add__remove { width: 2.75rem; height: 2.75rem; }
+.today-add__remove:disabled { opacity: .4; cursor: not-allowed; }
+.today-add__actions { display: flex; justify-content: flex-start; }
+.today-add .ui-button > span > svg { width: 1rem; height: 1rem; }
 .today-workspace-cards { display: grid; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--border-subtle); }
 .today-workspace-cards__title { margin: 0; font-size: var(--text-md); }
 .today-workspace-cards__note { margin: 0; font-size: var(--text-sm); }
 .today-workspace-cards__add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); }
 .today-workspace-cards__add .ui-field { flex: 1 1 14rem; min-width: 0; }
-.today-customise__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); }
 
 .today-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .today-list__item { display: grid; gap: var(--space-1); padding: var(--space-3) 0; border-top: 1px solid var(--border-subtle); }
@@ -99,16 +160,18 @@
 
 .today-items { margin-top: var(--space-10); }
 
+/* A tablet: two columns, as on a phone. */
+@media (max-width: 64rem) {
+  .today-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 48rem) {
-  .today-cards { grid-template-columns: minmax(0, 1fr); margin-top: var(--space-6); gap: var(--space-3); }
-  .today-card--next, .today-card--report { grid-column: auto; }
+  .today-cards { --widget-row: 8rem; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: var(--space-6); gap: var(--space-3); }
+  .today-widget--large { min-height: calc(2 * var(--widget-row) + var(--space-3)); }
   .today-card { --card-pad: var(--space-4); }
   .today-next__actions { flex-direction: column; }
   .today-next__actions .today-action { width: 100%; justify-content: center; }
   .today-items { margin-top: var(--space-8); }
   .today-toolbar { margin-top: var(--space-6); }
-  .today-customise { padding: var(--space-4); }
-  .today-customise__item { gap: var(--space-2); }
-  .today-customise__label { flex-basis: 6rem; }
-  .today-customise__moves { gap: var(--space-1); }
+  .today-editbar { margin-top: var(--space-6); }
+  .today-edit-hint + .today-cards, .today-edit-error + .today-cards { margin-top: var(--space-5); }
 }

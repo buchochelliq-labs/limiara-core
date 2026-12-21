@@ -118,12 +118,13 @@ describe('apps in the shell (ADR 0041 §6)', () => {
     const customise = () => container?.querySelector<HTMLButtonElement>('.today-toolbar button');
     const openCustomise = async () => {
       await act(async () => { customise()?.click(); });
+      await act(async () => { Array.from(container?.querySelectorAll<HTMLButtonElement>('.today-editbar button') ?? []).find(button => button.textContent === 'Add widget')?.click(); });
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     };
     // Sales declares no cards: a member who manages reports can still add the first.
     await mount(managing(model([sales])), '/', vi.fn(), undefined, workspaceCards);
     await openCustomise();
-    expect(text(container?.querySelector('.today-workspace-cards h3'))).toBe('Reports for everyone');
+    expect(text(document.querySelector('.today-workspace-cards h3'))).toBe('Reports for everyone');
     act(() => root?.unmount());
     container?.remove();
     // Without reports.manage, nothing to customise and nothing to add.
