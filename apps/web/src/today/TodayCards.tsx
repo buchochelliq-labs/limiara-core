@@ -164,7 +164,20 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
       .catch(() => { if (!controller.signal.aborted) setLoaded(true); });
     return () => controller.abort();
   }, [persistence]);
-  const arranged = useMemo(() => arrangeCards(cards, draft ? draft.layout : saved), [cards, draft, saved]);
+  /**
+   * Cards that answered 404: the member may not use them, or they no longer
+   * exist. Their widgets are left out entirely, but their places stay in
+   * the arrangement, for when they can be shown again. They are asked
+   * again when the cards or the client change.
+   */
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
+  const cardIds = cards.map(item => item.id).join('\n');
+  useEffect(() => { setMissing(current => (current.size === 0 ? current : new Set())); }, [cardIds, client]);
+  const onMissing = useCallback((id: string) => setMissing(current => (current.has(id) ? current : new Set([...current, id]))), []);
+  const stored = useMemo(() => arrangeCards(cards, draft ? draft.layout : saved), [cards, draft, saved]);
+  // What is shown and moved: the arrangement with the unavailable cards
+  // counted as removed, so moves and positions pass over them.
+  const arranged = useMemo(() => (missing.size === 0 ? stored : stored.map(item => (missing.has(item.card.id) && !item.hidden ? {...item, hidden: true} : item))), [stored, missing]);
   // One describe and one name lookup per object and member for the whole page.
   const lookups = useMemo<CardLookups>(() => {
     const describes = new Map<string, Promise<ObjectDescription | null>>();
@@ -200,7 +213,10 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
   }, [cards, saved, loaded, t]);
 
   const change = (next: ArrangedCard<AppCardContribution>[] | undefined, message: string) => {
-    setDraft({layout: next ? layoutOf(next) : undefined});
+    // An unavailable card keeps whether it was removed, not the stand-in above.
+    const kept = new Map(stored.map(item => [item.card.id, item.hidden]));
+    const restored = next?.map(item => (missing.has(item.card.id) ? {...item, hidden: kept.get(item.card.id) ?? false} : item));
+    setDraft({layout: restored ? layoutOf(restored) : undefined});
     setSaveFailed(false);
     setAnnouncement(message);
   };
@@ -384,7 +400,8 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
     slots = [...others.slice(0, at).map(item => ({kind: 'widget' as const, item})), {kind: 'drop'}, ...others.slice(at).map(item => ({kind: 'widget' as const, item})), ...(lifted ? [{kind: 'widget' as const, item: lifted}] : [])];
   }
   const dragged = drag ? shown.find(item => item.card.id === drag.id) : undefined;
-  const hidden = arranged.filter(item => item.hidden);
+  // Add widget offers back only what was removed and can be shown.
+  const hidden = arranged.filter(item => item.hidden && !missing.has(item.card.id));
 
   return <>
     {canArrange && !editing && <div className="today-toolbar">
@@ -403,7 +420,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
     </div>}
     {editing && <p id={hintId} className="today-edit-hint"><ArrowsOutCardinal aria-hidden="true" />{t('today.edit.hint')}</p>}
     {editing && saveFailed && <p className="today-edit-error" role="alert">{t('today.edit.not_saved')}</p>}
-    {arranged.length === 0 ? null : shown.length === 0
+    {arranged.every(item => missing.has(item.card.id)) ? null : shown.length === 0
       ? <p className="today-cards__all-hidden">{t('today.edit.all_hidden')}</p>
       : <ol ref={boardRef}
         className={`today-cards${editing ? ' today-cards--editing' : ''}${drag ? ' today-cards--dragging' : ''}`}
@@ -431,7 +448,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
             onPointerDown={!editing && canStart ? event => beginPress(event, id, false) : undefined}
             onContextMenu={event => { if (press.current) event.preventDefault(); }}>
             <div className="today-widget__card" inert={editing}>
-              <TodayCard card={item.card} client={client} lookups={lookups} onNavigate={onNavigate} />
+              <TodayCard card={item.card} client={client} lookups={lookups} onNavigate={onNavigate} onMissing={onMissing} />
             </div>
             {editing && <>
               <button type="button" className="today-widget__select" aria-pressed={selected === id} aria-label={t.accessibleName('today.edit.select', {card: label})}
@@ -614,7 +631,7 @@ function WorkspaceCardsSection({manage, arranged, onAnnounce}: {manage: Workspac
 
 type CardState = {status: 'loading'} | {status: 'missing'} | {status: 'error'} | {status: 'ready'; shown: ShownCard};
 
-function TodayCard({card, client, lookups, onNavigate}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate}) {
+function TodayCard({card, client, lookups, onNavigate, onMissing}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate; onMissing: (id: string) => void}) {
   const t = useT();
   const {active} = useAppearance();
   const headingId = useId();
@@ -634,8 +651,11 @@ function TodayCard({card, client, lookups, onNavigate}: {card: AppCardContributi
     return () => controller.abort();
   }, [client, card.id, card.presentation, lookups, attempt]);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
-  // A card the member cannot use reads exactly like one that does not exist: neither is shown.
-  if (state.status === 'missing') return null;
+  // A card the member cannot use reads exactly like one that does not exist:
+  // neither is shown, and the board leaves out its whole widget.
+  const missing = state.status === 'missing';
+  useEffect(() => { if (missing) onMissing(card.id); }, [missing, onMissing, card.id]);
+  if (missing) return null;
   // The next card is the hero: it carries the theme's ornament (ADR 0047 §4).
   const ornament = card.presentation === 'next' ? active.theme.ornament : 'none';
   return <section className={`today-card today-card--${card.presentation}${ornament === 'none' ? '' : ' today-card--ornament'}`} aria-labelledby={headingId} aria-busy={state.status === 'loading' || undefined} data-card={card.id}>

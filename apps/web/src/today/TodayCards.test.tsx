@@ -181,6 +181,8 @@ describe('Today (ADR 0041 §5)', () => {
   it('leaves out a card that answers 404, and keeps the others', async () => {
     await mount([card('gone', 'count'), card('done_today', 'count')]);
     expect(headings()).toEqual(['done_today']);
+    // No empty widget is left where it would have been.
+    expect(Array.from(container?.querySelectorAll<HTMLElement>('li.today-widget') ?? []).map(element => element.dataset.widget)).toEqual(['platform.fieldservice:done_today']);
   });
 
   it('shows a skeleton while a card loads', async () => {
@@ -514,6 +516,31 @@ describe('arranging Today\'s widgets (ADR 0048 §5, §6)', () => {
       order: ['platform.fieldservice:todays_visits', 'platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:done_today'],
       hidden: ['platform.fieldservice:done_today'],
       sizes: {'platform.fieldservice:next_visit': 'medium', 'platform.fieldservice:todays_visits': 'medium', 'platform.fieldservice:unscheduled_jobs': 'large', 'platform.fieldservice:done_today': 'small'},
+    });
+  });
+
+  it('leaves out a widget whose card answers 404, while arranging too, and keeps its place in the arrangement', async () => {
+    const cards = [card('done_today', 'count', {label: 'Done today'}), card('gone', 'count', {label: 'Gone'}), card('todays_visits', 'list', {label: "Today's visits"})];
+    const layouts = workspace();
+    await mount(cards, client(), vi.fn(), scope, layouts);
+    expect(widget('gone')).toBeUndefined();
+    expect(widgets().map(element => element.dataset.widget)).toEqual(['platform.fieldservice:done_today', 'platform.fieldservice:todays_visits']);
+    await edit();
+    expect(widget('gone')).toBeUndefined();
+    expect(named('Remove Gone')).toBeUndefined();
+    expect(widgets()).toHaveLength(2);
+    // Moves count only the widgets shown: Today's visits goes straight above Done today.
+    expect(named('Move Done today down')?.disabled).toBe(false);
+    expect(named("Move Today's visits down")?.disabled).toBe(true);
+    await click(named("Move Today's visits up"));
+    expect(status()).toBe("Today's visits moved to 1 of 2.");
+    expect(headings()).toEqual(["Today's visits", 'Done today']);
+    await click(barButton('Done'));
+    // The unavailable card keeps its place and size, for when it can be shown again.
+    expect(layouts.put.mock.calls[0]?.[1]).toEqual({
+      order: ['platform.fieldservice:todays_visits', 'platform.fieldservice:done_today', 'platform.fieldservice:gone'],
+      hidden: [],
+      sizes: {'platform.fieldservice:done_today': 'small', 'platform.fieldservice:gone': 'small', 'platform.fieldservice:todays_visits': 'medium'},
     });
   });
 
