@@ -851,6 +851,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "device-places"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "device-push"
 version = "0.1.0"
 dependencies = [
@@ -877,6 +887,7 @@ dependencies = [
  "chrono",
  "device-browser",
  "device-keystore",
+ "device-places",
  "device-push",
  "device-route-probe",
  "device-system",

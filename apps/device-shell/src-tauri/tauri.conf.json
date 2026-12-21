@@ -16,5 +16,12 @@
   "bundle": {
     "active": false,
     "icon": ["icons/icon.png"]
+  },
+  "plugins": {
+    "device-places": {
+      "dailyCap": 1000,
+      "perSecond": 3,
+      "pauseMs": 300
+    }
   }
 }

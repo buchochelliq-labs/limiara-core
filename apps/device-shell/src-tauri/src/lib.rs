@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+pub mod address;
 pub mod app;
 pub mod backup;
 pub mod energy;
@@ -89,6 +90,8 @@ pub struct Shell {
     local_changed: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The phone's battery reports, where the platform keeps them.
     energy: Option<Arc<dyn energy::EnergySource>>,
+    /// Address lookup from the platform's maps, paced and capped.
+    address: Arc<address::Lookups>,
     /// The platform's file sheets, for manual exports and restore.
     files: backup::FileState,
     /// An automatic backup after a change is on its way: later changes
@@ -192,6 +195,7 @@ impl Shell {
             device: Arc::new(RwLock::new(DeviceState::default())),
             local_changed: None,
             energy: None,
+            address: Arc::new(address::Lookups::none()),
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -256,6 +260,12 @@ impl Shell {
     /// Where `GET /api/device/energy` reads the phone's battery reports.
     pub fn with_energy(mut self, energy: Arc<dyn energy::EnergySource>) -> Self {
         self.energy = Some(energy);
+        self
+    }
+
+    /// Where `/api/device/address-lookup` looks addresses up.
+    pub fn with_address(mut self, lookups: address::Lookups) -> Self {
+        self.address = Arc::new(lookups);
         self
     }
 
@@ -339,6 +349,13 @@ impl Shell {
                 changed: self.local_changed.as_deref(),
             };
             return secure(no_store(routes.respond(request).await));
+        }
+        if matches!(
+            path.as_str(),
+            address::LOOKUP_PATH | address::SUGGESTIONS_PATH | address::PLACE_PATH
+        ) {
+            let response = self.address.respond(&request).await;
+            return secure(no_store(response));
         }
         if path == energy::SHARING_PATH {
             let response = energy::sharing(&request, &self.controller).await;
@@ -508,7 +525,7 @@ impl Shell {
     }
 }
 
-fn json_response(status: StatusCode, body: &Value) -> Response<Vec<u8>> {
+pub(crate) fn json_response(status: StatusCode, body: &Value) -> Response<Vec<u8>> {
     let mut response = Response::new(serde_json::to_vec(body).unwrap_or_default());
     *response.status_mut() = status;
     response
@@ -537,7 +554,7 @@ fn no_store(mut response: Response<Vec<u8>>) -> Response<Vec<u8>> {
     response
 }
 
-fn plain(status: StatusCode) -> Response<Vec<u8>> {
+pub(crate) fn plain(status: StatusCode) -> Response<Vec<u8>> {
     let mut response = Response::new(Vec::new());
     *response.status_mut() = status;
     response
