@@ -1942,13 +1942,17 @@ so another browser follows it until the member chooses there.
   disabled, and the shell shows the workspace's default until the theme
   comes back.
 - Anything else returns `400 appearance.invalid` and keeps nothing: a
-  malformed theme id, another mode, a missing or unknown field.
+  malformed theme id, another mode, a missing or unknown field. `theme`
+  must be given, as `null` for the workspace's default.
 - Someone who is not a member gets the workspace's usual
   `404 workspace.not_found`.
 - Answers carry `Cache-Control: no-store`.
-- Only browser sessions reach the route. API clients and devices are
-  refused with `403 auth.client_route_denied`; a device keeps its own
-  choice until its replica carries the member's.
+- Browser sessions and a device's own token reach the route; API clients
+  are refused with `403 auth.client_route_denied`. A synced device sends a
+  choice made on it with its next sync, then takes the workspace's copy,
+  and its bridge answers the route from its replica (below). A local
+  workspace on a device serves no such route: its choice stays on the
+  device.
 - The choice is kept in `member_appearance`, one row per member, keyed by
   `tenant_id` and the member under forced row-level security, and goes when
   the membership does. It is a preference, not evidence: it writes no audit

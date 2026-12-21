@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {LanguageProvider} from '../i18n/LanguageProvider';
 import {AppearanceProvider} from '../themes/AppearanceProvider';
 import type {AppearanceClient} from '../themes/server';
 import {ORIGINAL} from '../themes/original';
 import {readAppearance, writeAppearance, type Appearance} from '../themes/preference';
 import {AppearanceSettingsPage} from './AppearanceSettings';
+
+const device = vi.hoisted(() => ({inShell: false}));
+vi.mock('../device/session', async importOriginal => ({...await importOriginal<typeof import('../device/session')>(), inDeviceShell: () => device.inShell}));
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -156,6 +159,17 @@ describe('Settings → Appearance (ADR 0047 §8)', () => {
       await act(async () => { started[1]?.finish(); });
       expect(started).toHaveLength(2);
       expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved to your workspace.');
+    });
+
+    it('says so for a device in a synced workspace', async () => {
+      device.inShell = true;
+      try {
+        const {client} = workspace();
+        await open([tuga], client);
+        expect(note()).toBe('Your choice is saved to your workspace and kept on this device. Another device follows it until you choose there.');
+      } finally {
+        device.inShell = false;
+      }
     });
 
     it('says the choice stays in this browser when there is no workspace copy', async () => {

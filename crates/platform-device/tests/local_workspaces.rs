@@ -2030,6 +2030,11 @@ async fn the_themes_plugin_is_enabled_from_the_features_and_offers_its_themes() 
         "/api/v1/workspaces/{}/objects/workspace-settings",
         created.id
     );
+    // A local workspace keeps its one member's appearance on the device:
+    // it serves no workspace copy (ADR 0047 §8).
+    let mine = format!("/api/v1/workspaces/{}/me/appearance", created.id);
+    let (status, refused) = call(&controller, "GET", &mine, None).await;
+    assert_eq!(refused["code"], "local.unavailable", "{status} {refused}");
     let (status, read) = call(&controller, "GET", &settings, None).await;
     assert_eq!(status, 200, "{read}");
     assert_eq!(read["default_theme"], Value::Null);

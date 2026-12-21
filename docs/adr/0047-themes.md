@@ -298,6 +298,16 @@ uses, with a shared table of test cases so the two cannot drift.
   - A choice is saved in both places. A device with no choice of its own
     follows the workspace's copy without making it its own, so it keeps
     following until someone chooses there.
+  - **The replica carries it.** A device's token reaches
+    `/me/appearance`; an API client's does not.
+    - Each sync first sends a choice made on the device, then takes the
+      workspace's copy into the replica, unless a newer choice was made
+      on the device meanwhile.
+    - The bridge answers `/me/appearance` from the replica, so the shell
+      on a synced device saves and follows it as a browser does.
+    - A server that refuses the route leaves the replica's copy as it is,
+      and the sync goes on.
+    - A local workspace serves no such route.
 - **The workspace default** is a workspace setting, changed by an
   administrator holding `workspace.settings.manage` (ADR 0042 §1), and
   audited. A standalone workspace starts on Original.

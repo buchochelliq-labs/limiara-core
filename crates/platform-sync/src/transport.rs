@@ -125,6 +125,18 @@ pub trait SyncTransport: Send + Sync {
     /// their names, which every member may read.
     async fn directory(&self) -> Result<platform_objects::ReplicaDirectory, SyncError>;
 
+    /// `GET /me/appearance`: the theme and mode the member chose in the
+    /// workspace (ADR 0047 §8), or `None` until they choose one.
+    async fn appearance(
+        &self,
+    ) -> Result<Option<platform_objects::MemberAppearanceChoice>, SyncError>;
+
+    /// `PUT /me/appearance`: keeps a choice made on the device.
+    async fn set_appearance(
+        &self,
+        choice: &platform_objects::MemberAppearanceChoice,
+    ) -> Result<(), SyncError>;
+
     /// `POST /sync/revocations`: of the records named, by object, those the
     /// member can no longer read. At most 1,000 ids a request.
     async fn revocations(

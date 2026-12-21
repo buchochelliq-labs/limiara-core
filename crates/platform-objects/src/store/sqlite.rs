@@ -13,7 +13,10 @@ use crate::{
     RecordShare, RecordSort, RolePermission, Rollup, RollupFunction, RollupQuery, ShareAccess,
     SharingModel, SortDirection, ValidationRule, ENGINE_CONTEXT,
 };
-use crate::{MutationSource, RemoteVersion, ReplicaDirectory, ReplicaLease, SyncPositions};
+use crate::{
+    MemberAppearanceChoice, MutationSource, RemoteVersion, ReplicaAppearance, ReplicaDirectory,
+    ReplicaLease, SyncPositions,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use platform_audit::AuditEvent;
@@ -1186,6 +1189,20 @@ ALTER TABLE field_definitions ADD COLUMN shown_for TEXT
         sql: r#"
 ALTER TABLE field_definitions ADD COLUMN extensible INTEGER NOT NULL DEFAULT 0
   CHECK (extensible IN (0, 1));
+"#,
+    },
+    // The member's appearance a replica keeps (ADR 0047 §8): the server's
+    // copy, or a choice made on the device that waits to be sent.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0057_replica_appearance",
+        sql: r#"
+CREATE TABLE replica_appearance (
+  tenant_id TEXT NOT NULL PRIMARY KEY,
+  theme TEXT CHECK (theme IS NULL OR length(theme) BETWEEN 1 AND 300),
+  mode TEXT NOT NULL CHECK (mode IN ('system', 'light', 'dark')),
+  pending INTEGER NOT NULL CHECK (pending IN (0, 1))
+);
 "#,
     },
 ];
@@ -5287,6 +5304,42 @@ impl ObjectTx for SqliteObjectTx {
                 .insert(parse(Uuid::parse_str(&id).ok())?, name);
         }
         Ok(directory)
+    }
+
+    async fn replica_appearance(&mut self) -> Result<Option<ReplicaAppearance>, ObjectError> {
+        let row: Option<(Option<String>, String, i64)> = sqlx::query_as(
+            "SELECT theme, mode, pending FROM replica_appearance WHERE tenant_id = ?1",
+        )
+        .bind(&self.tenant)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        Ok(row.map(|(theme, mode, pending)| ReplicaAppearance {
+            choice: MemberAppearanceChoice { theme, mode },
+            pending: pending != 0,
+        }))
+    }
+
+    async fn put_replica_appearance(
+        &mut self,
+        appearance: Option<&ReplicaAppearance>,
+    ) -> Result<(), ObjectError> {
+        sqlx::query("DELETE FROM replica_appearance WHERE tenant_id = ?1")
+            .bind(&self.tenant)
+            .execute(&mut *self.tx)
+            .await?;
+        if let Some(appearance) = appearance {
+            sqlx::query(
+                "INSERT INTO replica_appearance (tenant_id, theme, mode, pending) \
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .bind(&self.tenant)
+            .bind(appearance.choice.theme.as_deref())
+            .bind(&appearance.choice.mode)
+            .bind(i64::from(appearance.pending))
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        Ok(())
     }
 
     async fn replace_replica_directory(

@@ -2,7 +2,8 @@ import type {ThemesContribution} from '../themes/contributions';
 import type {DraftsContribution} from '../drafts/types';
 import type {GuidedCreate} from '../objects/guided';
 
-export type Workspace = {id: string; name: string};
+/** A workspace; on a device, `mode` says whether it is synced (`replica`) or kept only there (`local`). */
+export type Workspace = {id: string; name: string; mode?: string};
 
 export type NavigationContribution = {
   id: string;

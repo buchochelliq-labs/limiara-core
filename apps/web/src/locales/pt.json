@@ -283,6 +283,7 @@
   "settings.appearance.default.invalid": "Esse tema não pode ser a predefinição do espaço de trabalho.",
   "settings.appearance.default.save_failed": "Não foi possível guardar a predefinição do espaço de trabalho. Tente novamente.",
   "settings.appearance.default.gone": "A predefinição escolhida anteriormente não está disponível agora, pelo que os membros veem o Original.",
+  "settings.appearance.workspace_note_device": "A sua escolha fica guardada no seu espaço de trabalho e neste dispositivo. Outro dispositivo segue-a até escolher nele.",
   "settings.appearance.browser_note": "A sua escolha fica guardada apenas neste navegador, para este espaço de trabalho.",
   "settings.appearance.description": "O tema, e o modo claro ou escuro, neste navegador",
   "settings.appearance.device_note": "A sua escolha fica guardada apenas neste dispositivo, para este espaço de trabalho.",
