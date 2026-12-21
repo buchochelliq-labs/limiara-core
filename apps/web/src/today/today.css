@@ -7,7 +7,7 @@
    the focus ring follows (set here: the root's ring is worked out there). Hover adds an inner ring, never a lighter fill. */
 .today-card--next { grid-column: span 2; --focus-ring: var(--theme-on-hero); --focus-offset: var(--theme-hero); --focus-shadow: 0 0 0 2px var(--theme-hero), 0 0 0 4px var(--theme-on-hero); color: var(--theme-on-hero); border-color: transparent; border-radius: var(--radius-hero); background: var(--theme-hero); }
 .today-card--next .today-card__title a, .today-card--next .today-next__name a, .today-card--next .today-card__title a:hover { color: var(--theme-on-hero); text-decoration-color: currentColor; }
-.today-card--next .today-card__description, .today-card--next .today-card__empty, .today-card--next .today-card__error p, .today-card--next .today-next__address, .today-card--next .today-next__address > svg { color: var(--theme-on-hero); }
+.today-card--next .today-card__description, .today-card--next .today-card__empty, .today-card--next .today-fields, .today-card--next .today-fields dt, .today-card--next .today-card__error p, .today-card--next .today-next__address, .today-card--next .today-next__address > svg { color: var(--theme-on-hero); }
 .today-card--next .ui-button--primary { color: var(--theme-hero); background: var(--theme-on-hero); }
 .today-card--next .ui-button--primary:hover, .today-card--next .ui-button--primary:active { background: var(--theme-on-hero); box-shadow: inset 0 0 0 2px var(--theme-hero); }
 .today-card--next .ui-button--secondary { color: var(--theme-on-hero); border-color: var(--theme-on-hero); background: transparent; }

@@ -28,7 +28,7 @@ async function stub(page: Page, next: 'visit' | 'none' | 'fail' = 'visit') {
     if (path.endsWith('/ui/contributions')) return route.fulfill({json: {permissions: [], revision: 'hero', navigation: [{id: visits.id, label: 'Visits', route: visits.route, icon: 'cube', order: 1}], apps: [jobs], themes: {default: 'original', offered: [tuga]}}});
     if (path.endsWith('/dashboard-cards/platform.fieldservice:next_visit')) {
       if (next === 'fail') return route.fulfill({status: 503, json: {status: 503, code: 'platform.unavailable'}});
-      return route.fulfill({json: {presentation: 'next', record: next === 'none' ? null : {id: 'vis1', name: 'Leak check, Ferreira', route: '/o/platform.fieldservice:visit/vis1', fields: [], address: lisbon}}});
+      return route.fulfill({json: {presentation: 'next', record: next === 'none' ? null : {id: 'vis1', name: 'Leak check, Ferreira', route: '/o/platform.fieldservice:visit/vis1', fields: [{key: 'platform.fieldservice:scheduled_start', label: 'Start', value: '2026-12-21T10:00:00Z'}, {key: 'platform.fieldservice:status', label: 'Status', value: 'on_the_way'}], address: lisbon}}});
     }
     if (path.endsWith('/dashboard-cards/platform.fieldservice:done_today')) return route.fulfill({json: {presentation: 'count', count: 3}});
     return route.fulfill({status: 404, json: {status: 404, code: 'resource.unavailable', detail: 'the requested resource is unavailable'}});
@@ -52,6 +52,9 @@ const look = (page: Page) => page.evaluate(() => {
     ['heading', '.today-card--next .today-card__title a', null],
     ['name', '.today-next__name a', null],
     ['address', '.today-next__address', null],
+    // The start time and status beside the name: label and value.
+    ['field label', '.today-card--next .today-fields dt', null],
+    ['field value', '.today-card--next .today-fields dd', null],
     ['empty', '.today-card--next .today-card__empty', null],
     ['error', '.today-card--next .today-card__error p', null],
     ['directions', '.today-card--next .ui-button--primary', 'self'],
@@ -83,7 +86,7 @@ for (const scheme of ['light', 'dark'] as const) {
     // Directions is the strongest button: the hero's text colour as its fill.
     expect(seen.directionsFill).toBe('rgb(255, 255, 255)');
     for (const [name, value] of Object.entries(seen.pairs)) expect(value, name).toBeGreaterThanOrEqual(4.5);
-    expect(Object.keys(seen.pairs)).toEqual(expect.arrayContaining(['heading', 'name', 'address', 'directions', 'maps']));
+    expect(Object.keys(seen.pairs)).toEqual(expect.arrayContaining(['heading', 'name', 'address', 'field label', 'field value', 'directions', 'maps']));
     expect(seen.overflow).toBe(false);
 
     // The focus ring is the hero's text colour, so it shows on the hero.

@@ -263,6 +263,11 @@ describe('the hero card', () => {
     expect(next).toContain('--focus-offset: var(--theme-hero)');
   });
 
+  it('draws the record’s fields in the hero’s text colour too (review on #425)', () => {
+    expect(today).toMatch(/\.today-card--next \.today-fields dt[^{]*\{[^}]*color: var\(--theme-on-hero\)/);
+    expect(today).toMatch(/\.today-card--next \.today-fields[,\s][^{]*\{[^}]*color: var\(--theme-on-hero\)/);
+  });
+
   it('makes Directions the strongest button', () => {
     const primary = rule('.today-card--next .ui-button--primary');
     expect(primary).toContain('background: var(--theme-on-hero)');
