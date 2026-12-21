@@ -375,6 +375,8 @@ mod tests {
     fn object(fields: Vec<FieldDefinition>) -> ObjectDefinition {
         ObjectDefinition {
             path_field: None,
+            calendar_start: None,
+            calendar_end: None,
             name_from: None,
             name_auto: None,
             id: Uuid::nil(),

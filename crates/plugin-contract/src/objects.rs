@@ -112,6 +112,15 @@ pub struct ObjectDecl {
     /// path and the board groups by (ADR 0037 §2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_field: Option<String>,
+    /// Short name of the date or date-time field that says when a record is
+    /// scheduled (ADR 0041 §4): lists offer Reschedule for it, and the
+    /// calendar places entries by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_start: Option<String>,
+    /// Short name of the field, of the start's type, where a scheduled
+    /// record ends. Rescheduling moves it by as much as the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_end: Option<String>,
     /// The fields the record name is composed from (ADR 0035 G17): the
     /// engine then writes every record's name itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -885,6 +894,38 @@ pub fn validate_objects_with<'a>(
                     object: object.name.clone(),
                     field: Some("path_field".to_owned()),
                     reason: "path_field must name one of the object's single-value picklist fields",
+                });
+            }
+        }
+        let field_type = |name: &str| {
+            object
+                .fields
+                .iter()
+                .find(|field| field.name == name)
+                .map(|field| field.field_type)
+        };
+        let start_type =
+            match &object.calendar_start {
+                None => None,
+                Some(start) => match field_type(start) {
+                    Some(kind @ (ObjectFieldType::Date | ObjectFieldType::DateTime)) => Some(kind),
+                    _ => return Err(ObjectDeclIssue {
+                        object: object.name.clone(),
+                        field: Some("calendar_start".to_owned()),
+                        reason:
+                            "calendar_start must name one of the object's date or date-time fields",
+                    }),
+                },
+            };
+        if let Some(end) = &object.calendar_end {
+            let fits = start_type.is_some()
+                && object.calendar_start.as_deref() != Some(end.as_str())
+                && field_type(end) == start_type;
+            if !fits {
+                return Err(ObjectDeclIssue {
+                    object: object.name.clone(),
+                    field: Some("calendar_end".to_owned()),
+                    reason: "calendar_end needs calendar_start and must name another of the object's fields of the start's type",
                 });
             }
         }

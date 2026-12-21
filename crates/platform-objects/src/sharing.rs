@@ -212,6 +212,8 @@ mod tests {
     fn object(sharing_model: SharingModel, grant_hierarchy: bool) -> ObjectDefinition {
         ObjectDefinition {
             path_field: None,
+            calendar_start: None,
+            calendar_end: None,
             name_from: None,
             name_auto: None,
             id: Uuid::nil(),
