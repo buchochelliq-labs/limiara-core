@@ -274,3 +274,19 @@ describe('the hero card', () => {
     expect(primary).toContain('color: var(--theme-hero)');
   });
 });
+
+// Ornaments (ADR 0047 §4, §5): a band the card is laid out around, never
+// under text, coloured by a token the host derives, and off under more
+// contrast and forced colours.
+describe('the ornament band', () => {
+  const today = read('src/today/today.css');
+
+  it('has a colour until a theme sets one: the hero’s text colour', () => {
+    expect(/^\s*--hero-ornament:\s*([^;]+);/m.exec(tokens)?.[1]?.trim()).toBe('var(--theme-on-hero)');
+  });
+
+  it('is off under more contrast and forced colours, and the card keeps its own padding', () => {
+    expect(today).toMatch(/@media \(prefers-contrast: more\), \(forced-colors: active\)\s*\{[^@]*\.hero-ornament\s*\{\s*display: none;/);
+    expect(today).toMatch(/@media \(prefers-contrast: more\), \(forced-colors: active\)\s*\{[^@]*\.today-card--ornament\s*\{\s*padding-inline-start:/);
+  });
+});

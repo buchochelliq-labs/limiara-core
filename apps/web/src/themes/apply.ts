@@ -1,6 +1,6 @@
 import {FONTS} from './fonts';
 import {MODE_TOKENS} from './modeTokens';
-import {OPTIONAL_ROLES, parseColour, REQUIRED_ROLES, validateTheme, type Theme, type ThemeRoles} from './validate';
+import {contrastRatio, OPTIONAL_ROLES, parseColour, REQUIRED_ROLES, validateTheme, type Theme, type ThemeRoles} from './validate';
 
 /** Whether the app follows the device's light or dark setting, or keeps to one. */
 export type ColourMode = 'system' | 'light' | 'dark';
@@ -19,6 +19,23 @@ const hex = (value: string): string | null => {
   return rgb ? `#${rgb.map(channel => channel.toString(16).padStart(2, '0')).join('')}` : null;
 };
 
+/** How far an ornament's colour must stand from the hero's to show on it. */
+const ORNAMENT_SEPARATION = 1.5;
+
+/**
+ * The colour the host draws an ornament in (ADR 0047 §4): the first of the
+ * theme's ornament colours that stands apart from its hero, else the hero's
+ * text colour. Decoration, never under text, so it needs no more contrast.
+ */
+function ornamentColour(roles: ThemeRoles): string | null {
+  const hero = parseColour(roles.hero);
+  for (const value of [roles.ornament_1, roles.ornament_2, roles.on_hero]) {
+    const rgb = value === undefined ? null : parseColour(value);
+    if (rgb && hero && (value === roles.on_hero || contrastRatio(rgb, hero) >= ORNAMENT_SEPARATION)) return hex(value as string);
+  }
+  return null;
+}
+
 /** A mode's roles as declarations, each colour written from its parsed value. */
 function roleDeclarations(roles: ThemeRoles, scheme: 'light' | 'dark' | null): string[] {
   const declarations = scheme ? [`color-scheme: ${scheme};`] : [];
@@ -27,6 +44,8 @@ function roleDeclarations(roles: ThemeRoles, scheme: 'light' | 'dark' | null): s
     const colour = value === undefined ? null : hex(value);
     if (colour) declarations.push(`--theme-${role.replace(/_/g, '-')}: ${colour};`);
   }
+  const ornament = ornamentColour(roles);
+  if (ornament) declarations.push(`--hero-ornament: ${ornament};`);
   return declarations;
 }
 
