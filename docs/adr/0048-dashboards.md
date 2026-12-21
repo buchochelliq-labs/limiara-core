@@ -160,9 +160,22 @@ widgets a dashboard, 10 workspace widgets an app (today's
   four on a wide screen. A widget is **small** (one column), **wide**
   (two) or **large** (two columns, double height); on a phone every
   widget is full width and keeps its order.
-- **Edit widgets** turns on dragging, resizing (with buttons as well as
-  dragging, for keyboard and switch access) and hiding. Nothing moves
-  outside edit mode.
+- **Arranging works like the phone's home screen** (decided 2026-12-21):
+  - **Touch and hold** any widget, or choose **Edit widgets**, to start
+    arranging. Every widget on the dashboard **jiggles**, as home-screen
+    icons do, so it is plain that the page is being arranged.
+  - Each widget shows a **remove button** in its corner: it deletes a
+    widget the member made, and hides a built-in or shared one (§5).
+  - **Drag** a widget to move it; the others make room as it passes.
+    Each widget also has **Move up** and **Move down** buttons and a size
+    control, so arranging never needs dragging (keyboard, switch access,
+    VoiceOver).
+  - **Done**, or tapping outside the widgets, stops arranging and keeps
+    the new arrangement.
+  - With **Reduce Motion** on, widgets do not jiggle: they show an
+    outline and their controls instead.
+  - Nothing moves outside arranging, and a tap on a widget while
+    arranging never opens it.
 - A widget refreshes when its dashboard is opened, pulled down or
   changed, and on the member's own writes, never on a timer of less than
   five minutes.
@@ -263,8 +276,8 @@ wait for the analytics store (#183); ADR 0017's history stays per record.
 
 Names in this ADR that were not agreed in discussion:
 
-- **Dashboard**, and **Edit widgets**, **Add widget**, **Reset** in the
-  interface.
+- **Dashboard**, and **Edit widgets**, **Add widget**, **Reset**,
+  **Move up**, **Move down** and **Done** in the interface.
 - The sizes **small**, **wide** and **large**.
 - The widget names **Count**, **List**, **Next**, **Metric**, **Table**,
   **Burn-up** and **Burn-down** (Count, List and Next are today's card
