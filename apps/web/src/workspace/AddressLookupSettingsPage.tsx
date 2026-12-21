@@ -1,5 +1,5 @@
 import {useEffect, useId, useMemo, useState, type RefObject} from 'react';
-import {Alert, Button, Skeleton} from '../components/ui';
+import {Alert, Button, Select, Skeleton} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
 import {addressLookupProviders, offeredAddressLookupPlatforms} from './addressLookup';
 import './addressLookup.css';
@@ -113,20 +113,9 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   return <div className="content-canvas">
     {header}
     <form className="appearance-settings" onSubmit={event => void submit(event)} noValidate aria-busy={saving || undefined}>
-      {offeredAddressLookupPlatforms.map(platform => {
-        const sentId = `${name}-${platform}-sent`;
-        return <fieldset key={platform} aria-describedby={sentId}>
-          <legend>{t('address_lookup.settings.legend', {platform: legend(platform)})}</legend>
-          <p id={sentId} className="appearance__note-line">{sent(platform)}</p>
-          {choices.map(choice => {
-            const id = `${name}-${platform}-${choice}`;
-            return <div className="appearance__option" key={choice}>
-              <input type="radio" id={id} name={`${name}-${platform}`} value={choice} checked={(chosen[platform] ?? 'platform') === choice} onChange={() => { setChosen(current => ({...current, [platform]: choice})); setSaved(false); }} />
-              <label htmlFor={id}>{choiceLabel(platform, choice)}</label>
-            </div>;
-          })}
-        </fieldset>;
-      })}
+      {offeredAddressLookupPlatforms.map(platform => <Select key={platform} id={`${name}-${platform}`} label={t('address_lookup.settings.legend', {platform: legend(platform)})} description={sent(platform)} value={chosen[platform] ?? 'platform'} onChange={event => { const choice = event.target.value as Choice; setChosen(current => ({...current, [platform]: choice})); setSaved(false); }}>
+        {choices.map(choice => <option key={choice} value={choice}>{choiceLabel(platform, choice)}</option>)}
+      </Select>)}
       {error && <Alert variant="danger" role="alert" title={error} />}
       <p className="appearance__saved" role="status">{saved ? t('address_lookup.settings.saved') : ''}</p>
       <div className="draft-actions"><Button type="submit" loading={saving}>{t('common.save')}</Button></div>

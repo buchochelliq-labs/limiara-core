@@ -103,18 +103,25 @@ describe('the shell’s language (ADR 0042 §1, §2)', () => {
   });
 });
 
+const choose = async (select: HTMLSelectElement, value: string) => {
+  await act(async () => { select.value = value; select.dispatchEvent(new Event('change', {bubbles: true})); });
+};
+
 describe('Settings → Language (ADR 0042 §2)', () => {
-  it('lists the system language with what it gives, then each language in its own name, and applies a choice at once', async () => {
+  it('lists the system language with what it gives, then each language in its own name, in one list, and applies a choice at once', async () => {
     await act(async () => root.render(<LanguageProvider preferred={['en-GB']}><LanguageSettingsPage onNavigate={() => undefined} /></LanguageProvider>));
-    const labels = () => [...container.querySelectorAll('label')].map(label => label.textContent);
+    const select = () => container.querySelector('select') as HTMLSelectElement;
+    const labels = () => [...select().options].map(option => option.textContent?.replace(/[\u2068\u2069]/g, ''));
+    expect(container.querySelector(`label[for="${CSS.escape(select().id)}"]`)?.textContent).toBe('Language');
+    expect(container.querySelector('input[type="radio"]')).toBeNull();
     expect(labels().slice(0, 3)).toEqual(['System language (currently English)', 'English', 'Português (Portugal)']);
-    expect(container.querySelector<HTMLInputElement>('input[value=""]')?.checked).toBe(true);
-    expect(container.querySelector('label[lang="pt-PT"]')).not.toBeNull();
-    await act(async () => { container.querySelector<HTMLInputElement>('input[value="pt-PT"]')?.click(); });
+    expect(select().value).toBe('');
+    expect(container.querySelector('option[lang="pt-PT"]')).not.toBeNull();
+    await choose(select(), 'pt-PT');
     await settle(() => container.querySelector('h1')?.textContent === 'Idioma');
     expect(container.querySelector('h1')?.textContent).toBe('Idioma');
     expect(labels()[0]).toBe('Idioma do sistema (atualmente English)');
-    expect(container.querySelector<HTMLInputElement>('input[value="pt-PT"]')?.checked).toBe(true);
+    expect(select().value).toBe('pt-PT');
     expect(document.documentElement.lang).toBe('pt-PT');
   });
 });
@@ -127,7 +134,7 @@ describe('Settings → Language while a language loads (ADR 0042 §2)', () => {
       ? Promise.reject(new Error('Failed to fetch dynamically imported module'))
       : new Promise<CompiledMessages>(resolve => { release = () => resolve(loadMessages(tag)); }));
     await act(async () => root.render(<LanguageProvider preferred={['en-GB']} loadLanguage={load}><LanguageSettingsPage onNavigate={() => undefined} /></LanguageProvider>));
-    await act(async () => { container.querySelector<HTMLInputElement>('input[value="pt-PT"]')?.click(); });
+    await choose(container.querySelector('select') as HTMLSelectElement, 'pt-PT');
     await settle(() => Boolean(container.querySelector('[role="alert"]')));
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('The language could not be loaded');
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('so the app is still shown in');
