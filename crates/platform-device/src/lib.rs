@@ -454,6 +454,9 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
         | (&Method::POST, ["objects", _, "records", _, "undelete" | "owner"]) => true,
         // A read with a body: which held records the member may no longer see.
         (&Method::POST, ["sync", "revocations"]) => true,
+        // A read with a body: a typed value checked as a save would check
+        // it, against the replica's definitions.
+        (&Method::POST, ["objects", _, "fields", _, "check"]) => true,
         // The web shell's route message, kept on the device (ADR 0034 §9).
         (&Method::POST, ["ui", "route"]) => true,
         // The member's appearance, kept here and sent by the sync loop
@@ -516,6 +519,8 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "fields"] if object(name) => post,
         ["objects", name, "fields", _] if object(name) => patch || delete,
         ["objects", name, "fields", _, "candidates"] if object(name) => get,
+        // A typed value checked as a save would check it; nothing is saved.
+        ["objects", name, "fields", _, "check"] if object(name) => post,
         ["objects", name, "validation-rules"] if object(name) => get || post,
         ["objects", name, "validation-rules", _] if object(name) => patch || delete,
         ["objects", name, "records"] if object(name) => get || post,

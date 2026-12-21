@@ -1,5 +1,32 @@
 import React from 'react';
+import {useT, type MessageId} from '../i18n';
 import {ObjectsApiError, type ValidationIssue} from './api';
+
+/** The issue codes the shell words itself, in the member's language; any other issue shows the server's own detail. */
+const ISSUE_MESSAGES: Readonly<Record<string, MessageId>> = {
+  'records.phone_invalid': 'issue.records.phone_invalid',
+  'records.phone_country_code_needed': 'issue.records.phone_country_code_needed',
+  'records.email_invalid': 'issue.records.email_invalid',
+  'records.url_invalid': 'issue.records.url_invalid',
+  'records.value_invalid': 'issue.records.value_invalid',
+  'records.date_invalid': 'issue.records.date_invalid',
+  'records.date_time_invalid': 'issue.records.date_time_invalid',
+  'records.number_out_of_range': 'issue.records.number_out_of_range',
+  'records.picklist_value': 'issue.records.picklist_value',
+  'records.reference_invalid': 'issue.records.reference_invalid',
+  'records.value_required': 'issue.records.value_required',
+  'records.field_unknown': 'issue.records.field_unknown',
+  'records.field_not_writable': 'issue.records.field_not_writable',
+};
+
+/** Formats a catalogue message, as `useT` returns. */
+export type Translate = (id: MessageId) => string;
+
+/** A validation issue as text: translated by its stable code when the shell knows it, else the server's `detail`. */
+export function issueMessage(issue: ValidationIssue, t: Translate): string {
+  const id = Object.hasOwn(ISSUE_MESSAGES, issue.code) ? ISSUE_MESSAGES[issue.code] : undefined;
+  return id ? t(id) : issue.detail;
+}
 
 /** A failed save as a summary message and the issues to list under it. */
 export function issuesText(error: unknown, fallback: string): {message: string; issues: ValidationIssue[]} {
@@ -18,5 +45,6 @@ export function issuesText(error: unknown, fallback: string): {message: string; 
 }
 
 export function Issues({issues}: {issues: ValidationIssue[]}) {
-  return issues.length ? <ul>{issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issue.field}: {issue.detail}</li>)}</ul> : null;
+  const t = useT();
+  return issues.length ? <ul>{issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issue.field}: {issueMessage(issue, t)}</li>)}</ul> : null;
 }

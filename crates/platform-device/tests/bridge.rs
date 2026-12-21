@@ -684,6 +684,18 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
     assert_eq!(status, 200, "{next}");
     assert_eq!(next["data"].as_array().map(Vec::len), Some(0), "{next}");
 
+    // A form's check of a typed value answers from the replica's
+    // definitions, as the server would.
+    let check = world.path("/objects/custom:account/fields/custom:notes/check");
+    let (status, checked) = world
+        .call("POST", &check, Some(json!({"value": "  met at the fair "})))
+        .await;
+    assert_eq!(status, 200, "{checked}");
+    assert_eq!(checked, json!({"value": "met at the fair"}));
+    let (status, refused) = world.call("POST", &check, Some(json!({"value": 12}))).await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["errors"][0]["code"], "records.value_type");
+
     // Changes only the server makes are refused, not stranded on the
     // device.
     for (method, path, body) in [

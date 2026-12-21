@@ -12,7 +12,7 @@
   "src/objects/Automations.tsx": 102,
   "src/objects/HistoryPanel.tsx": 14,
   "src/objects/ObjectManager.tsx": 266,
-  "src/objects/ObjectPages.tsx": 120,
+  "src/objects/ObjectPages.tsx": 119,
   "src/objects/QueryConsole.tsx": 16,
   "src/objects/QuickActions.tsx": 60,
   "src/objects/RecordBoard.tsx": 11,

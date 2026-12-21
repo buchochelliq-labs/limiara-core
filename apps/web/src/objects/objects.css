@@ -290,3 +290,7 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .guided__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 @media (max-width: 40rem) { .guided__actions .ui-button { flex: 1 1 auto; } }
 .guided__draft-status { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+/* A phone field with its check's answer under it: the number's kind and international form, or what is wrong. */
+.object-phone { display: grid; }
+/* The answer's live region stays in the page while empty, so a screen reader announces it when it fills. */
+.object-phone__check:not(:empty) { margin-top: var(--space-2); }
