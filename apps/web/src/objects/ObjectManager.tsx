@@ -1,3 +1,4 @@
+import {useT} from '../i18n';
 import React, {useEffect, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Select, Skeleton, TextField} from '../components/ui';
 import {type AssistantPolicy, type AssistantSettings, type QuickAction, fieldTypes, holdsReference, isReference, ObjectsApiError, referenceObjectsMax, rollupFunctions, type RollupFunction, sharingModels, type FieldType, type SharingModel, type NewField, type ObjectAccess, type ObjectDescription, type ObjectField, type ObjectsClient, type ObjectSummary, type RolePermission, type ValidationIssue, type ValidationRule, canReadField, type FieldChanges, type FieldPermissionChoice, optionOutcome, type OptionOutcome, type PicklistOption} from './api';
@@ -348,6 +349,7 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
       {canManage && <AssistantAccess client={client} object={object} onNotice={setNotice} actionsRevision={actionsRevision} />}
       {canManage && <RecordAccessSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
       {canManage && <PathSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
+      {canManage && <CalendarSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
       {canManage && <ObjectPermissions client={client} object={object} />}
     </>}
   </div>;
@@ -825,6 +827,65 @@ export function PathSettings({client, object, onSaved}: {client: Pick<ObjectsCli
         {picklists.map(field => <option key={field.apiName} value={field.apiName}>{field.label}</option>)}
       </Select>}
     {!owned && picklists.length > 0 && <div className="object-page__actions"><Button type="submit" loading={saving} disabled={!changed}>Save path</Button></div>}
+  </form>;
+}
+
+/**
+ * The fields an object's records start and end on (ADR 0041 §4): the
+ * calendar draws entries from the start to the end, a move or Reschedule
+ * takes the end along, and the end's bottom edge can be dragged. A plugin's
+ * objects keep the plugin's.
+ */
+export function CalendarSettings({client, object, onSaved}: {client: Pick<ObjectsClient, 'updateObject'>; object: ObjectDescription; onSaved: (message: string) => void}) {
+  const t = useT();
+  const dates = object.fields.filter(field => field.type === 'date' || field.type === 'date_time');
+  const [start, setStart] = useState(object.calendarStart ?? '');
+  const [end, setEnd] = useState(object.calendarEnd ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<ReturnType<typeof issuesText> | null>(null);
+  const owned = object.origin === 'plugin';
+  const startField = dates.find(field => field.apiName === start);
+  // The end is another field of the start's type.
+  const ends = startField ? dates.filter(field => field.type === startField.type && field.apiName !== startField.apiName) : [];
+  const changed = start !== (object.calendarStart ?? '') || end !== (object.calendarEnd ?? '');
+  const chooseStart = (next: string) => {
+    setStart(next);
+    const nextField = dates.find(field => field.apiName === next);
+    // An end that no longer fits the start is cleared, as the server would refuse it.
+    if (!nextField || !dates.some(field => field.apiName === end && field.type === nextField.type && field.apiName !== next)) setEnd('');
+  };
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      await client.updateObject(object.apiName, object.version, {calendar_start: start || null, calendar_end: start && end ? end : null});
+      const endField = dates.find(field => field.apiName === end);
+      onSaved(!startField ? t('objects.calendar_fields.saved_none', {objects: object.pluralLabel}) : endField ? t('objects.calendar_fields.saved_range', {objects: object.pluralLabel, start: startField.label, end: endField.label}) : t('objects.calendar_fields.saved_start', {objects: object.pluralLabel, start: startField.label}));
+    } catch (reason) {
+      setError(issuesText(reason, t('objects.calendar_fields.save_failed')));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <form className="object-section object-form" onSubmit={event => void save(event)} aria-labelledby="calendar-fields-heading">
+    <h2 id="calendar-fields-heading">{t('objects.calendar_fields.heading')}</h2>
+    <p>{t('objects.calendar_fields.intro')}</p>
+    {error && <Alert variant="danger" title={error.message}><Issues issues={error.issues} /></Alert>}
+    {dates.length === 0
+      ? <p className="object-form__meta">{t('objects.calendar_fields.no_dates')}</p>
+      : <>
+        <Select label={t('objects.calendar_fields.start')} description={owned ? t('objects.calendar_fields.plugin') : t('objects.calendar_fields.start_hint')} value={start} disabled={owned || saving} onChange={event => chooseStart(event.target.value)}>
+          <option value="">{t('objects.calendar_fields.none')}</option>
+          {dates.map(field => <option key={field.apiName} value={field.apiName}>{field.label}</option>)}
+        </Select>
+        {startField && !startField.indexed && <p className="object-form__meta">{t('objects.calendar_fields.not_indexed', {field: startField.label})}</p>}
+        <Select label={t('objects.calendar_fields.end')} description={owned ? t('objects.calendar_fields.plugin') : startField ? t(startField.type === 'date' ? 'objects.calendar_fields.end_hint_date' : 'objects.calendar_fields.end_hint_date_time') : t('objects.calendar_fields.end_needs_start')} value={end} disabled={owned || saving || !startField} onChange={event => setEnd(event.target.value)}>
+          <option value="">{t('objects.calendar_fields.none')}</option>
+          {ends.map(field => <option key={field.apiName} value={field.apiName}>{field.label}</option>)}
+        </Select>
+      </>}
+    {!owned && dates.length > 0 && <div className="object-page__actions"><Button type="submit" loading={saving} disabled={!changed}>{t('objects.calendar_fields.save')}</Button></div>}
   </form>;
 }
 

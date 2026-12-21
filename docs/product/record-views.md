@@ -75,8 +75,14 @@ the days that have entries. Choosing a day in the strip selects it.
 ### Entries that end
 
 An object can say which of its fields holds when a record starts and which
-holds when it ends (`calendar_start` and `calendar_end` in its plugin
-manifest); Field Service's visits name their scheduled start and end. When
+holds when it ends: a plugin names them in its manifest (`calendar_start`
+and `calendar_end`), as Field Service's visits name their scheduled start
+and end, and an administrator chooses them for a workspace's own objects in
+the Object Manager, under **Start and end** on the object's page. The start
+is a date or date and time field, the end another field of the same type,
+and either can be None; clearing the start clears the end. The calendar
+offers indexed fields only, so the page says when the chosen start is not
+indexed. A field cannot be deleted while it is the start or the end. When
 the calendar shows the start field, each entry shows its time from start to
 end, such as "14:00 – 16:30", or the day it ends when that is a later day.
 In the week and day views an entry runs down the hours it covers, from its
@@ -172,10 +178,8 @@ sends them to the server on its next sync.
 
 ### Not yet
 
-- Ends for objects that do not declare them: administrators setting the
-  start and end of a custom object in the Object Manager, and other
-  first-party objects declaring theirs (such as the Event's `starts_at` and
-  `ends_at`).
+- Other first-party objects declaring their start and end (such as the
+  Event's `starts_at` and `ends_at`).
 - Date fields that are not indexed, formula dates and roll-ups are not
   offered.
 - Recurring entries, several objects on one calendar, and resource

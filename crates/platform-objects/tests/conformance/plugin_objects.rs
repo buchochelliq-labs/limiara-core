@@ -408,6 +408,13 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         conflict(admin.update_object(TICKET, repath, context()).await),
         PLUGIN_OWNED
     );
+    // So are its calendar fields (ADR 0041 §4).
+    let mut recalendar = update_object(ticket.version);
+    recalendar.calendar_start = Some(None);
+    assert_eq!(
+        conflict(admin.update_object(TICKET, recalendar, context()).await),
+        PLUGIN_OWNED
+    );
     assert_eq!(
         ticket.sharing_model,
         SharingModel::Private,
@@ -1031,6 +1038,8 @@ fn update_object(version: i64) -> UpdateObject {
         path_field: None,
         name_from: None,
         name_auto: None,
+        calendar_start: None,
+        calendar_end: None,
         expected_version: version,
         label: None,
         plural_label: None,
