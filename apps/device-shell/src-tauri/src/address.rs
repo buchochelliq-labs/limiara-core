@@ -260,13 +260,10 @@ impl Lookups {
         }
         ledger.recent.push_back(now);
         ledger.count.lookups += 1;
-        let count = ledger.count;
-        drop(ledger);
+        // Kept while the ledger is held, so counts are written in the
+        // order they were made and the last one written is the latest.
         if let Some(file) = &self.file {
-            if let Err(error) = serde_json::to_vec(&count)
-                .map_err(std::io::Error::other)
-                .and_then(|bytes| std::fs::write(file, bytes))
-            {
+            if let Err(error) = keep(file, &ledger.count) {
                 eprintln!("address lookup: today's count could not be kept: {error}");
             }
         }
@@ -361,6 +358,18 @@ impl Lookups {
             }
         }
     }
+}
+
+/// Writes `count` to `file` whole: into a file beside it, then renamed
+/// over it, so a restart reads either the old count or the new one and
+/// never a half-written one.
+fn keep(file: &std::path::Path, count: &Count) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(count).map_err(std::io::Error::other)?;
+    let mut beside = file.as_os_str().to_owned();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
+    std::fs::write(&beside, bytes)?;
+    std::fs::rename(&beside, file)
 }
 
 fn unavailable() -> Response<Vec<u8>> {
@@ -751,6 +760,59 @@ mod tests {
         std::fs::write(&file, b"not json").expect("damaged");
         let fresh = Lookups::new(Some(fake()), Arc::new(On), limits, Some(file));
         assert_eq!(fresh.remaining(today), 2);
+    }
+
+    #[test]
+    fn the_kept_count_matches_every_lookup_made_at_once() {
+        let directory = tempfile::tempdir().expect("directory");
+        let file = directory.path().join("address-lookups.json");
+        let limits = Limits {
+            daily_cap: 2_000,
+            per_second: u32::MAX,
+            pause_ms: 300,
+        };
+        let today = Local::now().date_naive();
+        let lookups = Arc::new(Lookups::new(
+            Some(fake()),
+            Arc::new(On),
+            limits,
+            Some(file.clone()),
+        ));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Whenever it is read, the kept count is whole: a restart never
+        // finds it half written and starts again from zero.
+        let reader = {
+            let (done, file) = (done.clone(), file.clone());
+            std::thread::spawn(move || {
+                let mut damaged = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(bytes) = std::fs::read(&file) {
+                        if serde_json::from_slice::<Count>(&bytes).is_err() {
+                            damaged += 1;
+                        }
+                    }
+                }
+                damaged
+            })
+        };
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let lookups = lookups.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..120 {
+                        assert_eq!(lookups.admit(today, Instant::now()), Ok(()));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("thread");
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(reader.join().expect("reader"), 0, "a half-written count");
+        // The last count kept is the last one made.
+        let again = Lookups::new(Some(fake()), Arc::new(On), limits, Some(file));
+        assert_eq!(again.remaining(today), 2_000 - 1_920);
     }
 
     #[test]
