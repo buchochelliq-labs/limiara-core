@@ -1,6 +1,7 @@
 //! Workspace settings the engine keeps: the workspace's time zone
 //! (ADR 0045 E2), in which `TODAY` and the other relative dates of queries,
-//! lookup filters and formulas are worked out.
+//! lookup filters and formulas are worked out; its default theme (ADR 0047
+//! §8); and whether address lookup is on, per platform (ADR 0046 §4.3).
 //!
 //! A workspace that has chosen none uses the system's time zone: the
 //! server's on the server, the device's on a device replica.
@@ -8,6 +9,7 @@
 use chrono::{DateTime, Duration, LocalResult, NaiveDate, SubsecRound, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::events::Change;
@@ -27,9 +29,89 @@ pub struct WorkspaceSettings {
     /// id; `None` is the built-in theme. It is kept when its plugin is
     /// disabled, and the built-in theme shows until it comes back.
     pub default_theme: Option<String>,
+    /// Whether address lookup is on, per platform (ADR 0046 §4.3).
+    pub address_lookup: AddressLookup,
     pub version: i64,
     pub updated_at: Option<DateTime<Utc>>,
     pub updated_by: Option<Uuid>,
+}
+
+/// The platforms address lookup is turned on for one by one (ADR 0046
+/// §4.3): the iPhone, Android and the web.
+pub const ADDRESS_LOOKUP_PLATFORMS: [&str; 3] = ["ios", "android", "web"];
+
+/// Whether the workspace has turned address lookup on, per platform (ADR
+/// 0046 §4.3). Each is `None` until an administrator decides, which keeps
+/// lookup off and lets the place step ask; `Some(true)` is on and
+/// `Some(false)` off. A platform left out of the JSON is undecided.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct AddressLookup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ios: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub android: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
+}
+
+impl AddressLookup {
+    /// The decision for `platform`; `None` when undecided or the platform
+    /// is not one of [`ADDRESS_LOOKUP_PLATFORMS`].
+    pub fn decision(&self, platform: &str) -> Option<bool> {
+        match platform {
+            "ios" => self.ios,
+            "android" => self.android,
+            "web" => self.web,
+            _ => None,
+        }
+    }
+
+    /// Whether lookup is on for `platform`: only when it was turned on.
+    pub fn on(&self, platform: &str) -> bool {
+        self.decision(platform) == Some(true)
+    }
+
+    fn slot(&mut self, platform: &str) -> Option<&mut Option<bool>> {
+        match platform {
+            "ios" => Some(&mut self.ios),
+            "android" => Some(&mut self.android),
+            "web" => Some(&mut self.web),
+            _ => None,
+        }
+    }
+
+    /// `previous` with `change` applied: the change from
+    /// [`UpdateWorkspaceSettings::address_lookup`]. `null` makes every
+    /// platform undecided; an object sets each platform it names to `true`
+    /// or `false`, or back to undecided with `null`, and keeps the others.
+    /// Anything else is refused with `settings.address_lookup_invalid`.
+    fn changed(previous: Self, change: Option<&Value>) -> Result<Self, ObjectError> {
+        let invalid = || {
+            ObjectError::invalid(
+                "address_lookup",
+                "settings.address_lookup_invalid",
+                "turn address lookup on or off by platform, such as {\"ios\": true}; \
+                 the platforms are ios, android and web",
+            )
+        };
+        let Some(change) = change else {
+            return Ok(Self::default());
+        };
+        let platforms = change
+            .as_object()
+            .filter(|map| !map.is_empty())
+            .ok_or_else(invalid)?;
+        let mut next = previous;
+        for (platform, decision) in platforms {
+            let decision = match decision {
+                Value::Null => None,
+                Value::Bool(on) => Some(*on),
+                _ => return Err(invalid()),
+            };
+            *next.slot(platform).ok_or_else(invalid)? = decision;
+        }
+        Ok(next)
+    }
 }
 
 impl WorkspaceSettings {
@@ -64,14 +146,22 @@ pub struct UpdateWorkspaceSettings {
     /// `workspace.settings.manage`.
     #[serde(default, deserialize_with = "given")]
     pub default_theme: Option<Option<String>>,
+    /// Address lookup per platform (ADR 0046 §4.3): `{"ios": true}` turns
+    /// it on for the iPhone, `false` off, and `null` for a platform makes
+    /// it undecided again; platforms left out keep their decision. `null`
+    /// for the whole setting makes every platform undecided. Needs
+    /// `maps.settings.manage`. Kept as JSON so that a malformed change is
+    /// refused with its own code, `settings.address_lookup_invalid`.
+    #[serde(default, deserialize_with = "given")]
+    pub address_lookup: Option<Option<Value>>,
     pub expected_version: i64,
 }
 
 /// A field that is present, even as `null`, is `Some`.
-fn given<'de, D: serde::Deserializer<'de>>(
+fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// The country of the workspace a transaction is in (see
@@ -157,6 +247,10 @@ impl ObjectService {
     /// - The default theme needs `workspace.settings.manage` (ADR 0047
     ///   §9); anything but a theme id is refused with
     ///   `settings.default_theme_invalid`.
+    /// - Address lookup needs `maps.settings.manage` (ADR 0046 §4.3); a
+    ///   platform other than `ios`, `android` or `web`, or a decision
+    ///   other than `true`, `false` or `null`, is refused with
+    ///   `settings.address_lookup_invalid`.
     /// - A change that gives no setting is refused with
     ///   `settings.nothing_given`, and a stale version with
     ///   `records.version_conflict`.
@@ -175,13 +269,22 @@ impl ObjectService {
         {
             return Err(ObjectError::PermissionDenied);
         }
-        if input.time_zone.is_none() && input.default_theme.is_none() {
+        if input.address_lookup.is_some()
+            && !self.caller().has(crate::MAPS_SETTINGS_MANAGE_PERMISSION)
+        {
+            return Err(ObjectError::PermissionDenied);
+        }
+        if input.time_zone.is_none()
+            && input.default_theme.is_none()
+            && input.address_lookup.is_none()
+        {
             // Nothing to permit or refuse yet, so say what is missing only
             // to someone who could change a setting.
             if !self.caller().can_manage()
                 && !self
                     .caller()
                     .has(crate::WORKSPACE_SETTINGS_MANAGE_PERMISSION)
+                && !self.caller().has(crate::MAPS_SETTINGS_MANAGE_PERMISSION)
             {
                 return Err(ObjectError::PermissionDenied);
             }
@@ -225,14 +328,24 @@ impl ObjectService {
                 ))
             }
         };
+        // Checked before the transaction, against no decisions, so a
+        // malformed change is refused whatever the stored one is.
+        if let Some(change) = &input.address_lookup {
+            AddressLookup::changed(AddressLookup::default(), change.as_ref())?;
+        }
         let mut tx = self.begin().await?;
         let previous = tx.workspace_settings().await?.unwrap_or_default();
         if previous.version != input.expected_version {
             return Err(ObjectError::VersionConflict);
         }
+        let address_lookup = match &input.address_lookup {
+            None => previous.address_lookup,
+            Some(change) => AddressLookup::changed(previous.address_lookup, change.as_ref())?,
+        };
         let settings = WorkspaceSettings {
             time_zone: time_zone.unwrap_or_else(|| previous.time_zone.clone()),
             default_theme: default_theme.unwrap_or_else(|| previous.default_theme.clone()),
+            address_lookup,
             version: previous.version + 1,
             // Microseconds, as both stores keep them.
             updated_at: Some(Utc::now().trunc_subsecs(6)),
@@ -337,5 +450,69 @@ mod tests {
         assert_eq!(theme.default_theme, Some(None));
         let neither = read(r#"{"expected_version": 1}"#);
         assert_eq!((neither.time_zone, neither.default_theme), (None, None));
+        assert_eq!(neither.address_lookup, None);
+        let lookup = read(r#"{"address_lookup": {"ios": true}, "expected_version": 1}"#);
+        assert_eq!(
+            lookup.address_lookup,
+            Some(Some(serde_json::json!({"ios": true})))
+        );
+        let reset = read(r#"{"address_lookup": null, "expected_version": 1}"#);
+        assert_eq!(reset.address_lookup, Some(None));
+    }
+
+    #[test]
+    fn address_lookup_is_decided_platform_by_platform() {
+        let none = AddressLookup::default();
+        assert_eq!(none.decision("ios"), None);
+        assert!(!none.on("ios"));
+        assert_eq!(
+            serde_json::to_value(none).expect("json"),
+            serde_json::json!({})
+        );
+
+        let on = AddressLookup::changed(none, Some(&serde_json::json!({"ios": true}))).expect("on");
+        assert!(on.on("ios"));
+        assert_eq!(on.decision("android"), None);
+        assert_eq!(
+            serde_json::to_value(on).expect("json"),
+            serde_json::json!({"ios": true})
+        );
+
+        // Platforms left out keep their decision; null makes one undecided.
+        let both =
+            AddressLookup::changed(on, Some(&serde_json::json!({"web": false}))).expect("web");
+        assert_eq!((both.ios, both.web), (Some(true), Some(false)));
+        assert!(!both.on("web"));
+        let undecided = AddressLookup::changed(both, Some(&serde_json::json!({"ios": null})))
+            .expect("ios undecided");
+        assert_eq!((undecided.ios, undecided.web), (None, Some(false)));
+        // Null for the whole setting makes every platform undecided.
+        assert_eq!(AddressLookup::changed(both, None).expect("reset"), none);
+        // A platform the setting does not know is never on.
+        assert!(!both.on("windows"));
+    }
+
+    #[test]
+    fn a_malformed_address_lookup_change_is_refused() {
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!(true),
+            serde_json::json!("ios"),
+            serde_json::json!(["ios"]),
+            serde_json::json!({"windows": true}),
+            serde_json::json!({"IOS": true}),
+            serde_json::json!({"ios": "true"}),
+            serde_json::json!({"ios": 1}),
+            serde_json::json!({"ios": true, "mars": false}),
+        ] {
+            match AddressLookup::changed(AddressLookup::default(), Some(&bad)) {
+                Err(ObjectError::Validation(issues)) => {
+                    assert_eq!(issues.len(), 1, "{bad}");
+                    assert_eq!(issues[0].field, "address_lookup");
+                    assert_eq!(issues[0].code, "settings.address_lookup_invalid");
+                }
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
     }
 }

@@ -442,7 +442,8 @@ async fn sqlite_store_passes_the_workspace_settings_conformance_suite() {
     assert_eq!(i64::try_from(events.len()).expect("count"), changes);
     assert!(events
         .iter()
-        .all(|envelope| envelope.contains("\"previous_time_zone\"")));
+        .all(|envelope| envelope.contains("\"previous_time_zone\"")
+            && envelope.contains("\"previous_address_lookup\"")));
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_log WHERE action = 'objects.workspace_settings.updated'",
     )

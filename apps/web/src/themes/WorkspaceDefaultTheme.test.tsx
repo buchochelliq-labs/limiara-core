@@ -15,10 +15,11 @@ const themes = themesFromApi({default: 'original', offered: [offered('tuga', 'Tu
 
 /** A workspace's settings, which can be made to refuse a change. */
 function workspace(defaultTheme: string | null = null) {
-  const state = {settings: {timeZone: 'Europe/Lisbon', effectiveTimeZone: 'Europe/Lisbon', defaultTheme, version: 3} as WorkspaceSettings, refuse: null as WorkspaceSettingsError | null, loads: 0, failLoad: false};
+  const state = {settings: {timeZone: 'Europe/Lisbon', effectiveTimeZone: 'Europe/Lisbon', defaultTheme, addressLookup: {}, version: 3} as WorkspaceSettings, refuse: null as WorkspaceSettingsError | null, loads: 0, failLoad: false};
   const client: WorkspaceSettingsClient = {
     get: async () => { state.loads += 1; if (state.failLoad) throw new WorkspaceSettingsError('unavailable'); return state.settings; },
     update: async () => { throw new Error('the time zone is not changed here'); },
+    setAddressLookup: async () => { throw new Error('address lookup is not changed here'); },
     setDefaultTheme: vi.fn(async (theme: string | null, version: number) => {
       if (state.refuse) throw state.refuse;
       if (version !== state.settings.version) throw new WorkspaceSettingsError('conflict');
