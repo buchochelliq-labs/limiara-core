@@ -140,6 +140,7 @@ pnpm --filter web build
   entitlements=$(find gen/apple -maxdepth 2 -name '*.entitlements' | head -n 1)
   [[ -n "$entitlements" ]] || { echo "the generated iOS project has no entitlements file" >&2; exit 1; }
   cp Entitlements.ios.plist "$entitlements"
+  bash ../../../scripts/ios-app-icon.sh
   bash ../../../scripts/ios-settings-bundle.sh
   cargo tauri ios build --ci --debug --target aarch64-sim
 )

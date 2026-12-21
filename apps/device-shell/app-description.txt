@@ -1,0 +1,7 @@
+Limiara is for small teams, small service businesses and small sales businesses: something you can rely on and take with you wherever the work is, without it costing the earth. Start on your own phone as a one-person business, and grow with your team.
+
+This first version is field service for one person, on your phone and working offline: Sales for your customers and the pipeline, and Jobs for your visits and the calendar.
+
+Limiara was made after a short visit to Portugal to see my family there. The name actually means “limited”, but I wanted it to mean light, and the name stuck. That’s why there’s a light bulb, and the elephant inside it stands for Buchochelliq Labs, and for my mum.
+
+Made by Buchochelliq Labs.
