@@ -53,13 +53,20 @@ function device(status: DeviceStatus): DeviceSessionClient {
 let container: HTMLDivElement;
 let root: Root;
 let narrow = true;
+const widthListeners = new Set<() => void>();
 beforeEach(() => {
   narrow = true;
+  widthListeners.clear();
   // A phone's width: the shell offers its burger menu.
-  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({
-    matches: narrow, media: query, onchange: null,
-    addEventListener: noop, removeEventListener: noop, addListener: noop, removeListener: noop, dispatchEvent: () => false,
-  }) as MediaQueryList);
+  vi.spyOn(window, 'matchMedia').mockImplementation(query => {
+    const media = {
+      get matches() { return narrow; }, media: query, onchange: null,
+      addEventListener: (_type: string, listener: () => void) => { widthListeners.add(listener); },
+      removeEventListener: (_type: string, listener: () => void) => { widthListeners.delete(listener); },
+      addListener: noop, removeListener: noop, dispatchEvent: () => false,
+    };
+    return media as unknown as MediaQueryList;
+  });
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -89,6 +96,10 @@ async function click(element: Element | null | undefined) {
   await act(async () => { element.dispatchEvent(new MouseEvent('click', {bubbles: true})); await new Promise(resolve => setTimeout(resolve, 0)); });
 }
 const openMenu = () => click(container.querySelector('.mobile-menu-button'));
+async function widen() {
+  narrow = false;
+  await act(async () => { for (const listener of [...widthListeners]) listener(); });
+}
 
 describe('the open workspace’s controls in the app’s menu', () => {
   it('leaves nothing above the workspace when nothing needs attention, and puts the controls in the menu', async () => {
@@ -139,6 +150,26 @@ describe('the open workspace’s controls in the app’s menu', () => {
 
     await click(buttonIn(drawer(), 'I have kept it'));
     await act(async () => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); });
+    expect(drawer()).toBeNull();
+  });
+
+  it('keeps a held-open menu on screen when the screen widens past the phone layout', async () => {
+    await render(<DeviceGate client={device(localOpen)} energy={energy()}>{shell()}</DeviceGate>);
+    await openMenu();
+    const layer = () => container.querySelector('.mobile-drawer-layer');
+    expect(layer()?.classList.contains('mobile-drawer-layer--held')).toBe(false);
+    await click(buttonIn(drawer(), 'Backups'));
+    await click(buttonIn(drawer(), 'Export a backup'));
+    await click(buttonIn(drawer(), 'Make the recovery key'));
+
+    // Turned to landscape: the wide layout hides the phone menu, but
+    // app-shell.css shows a held one (.mobile-drawer-layer--held) at any width.
+    await widen();
+    expect(drawer()?.querySelector('[aria-label="Recovery key"]')?.textContent).toBe(KEY);
+    expect(layer()?.classList.contains('mobile-drawer-layer--held')).toBe(true);
+
+    // Once the key is kept, the wide layout takes the menu away.
+    await click(buttonIn(drawer(), 'I have kept it'));
     expect(drawer()).toBeNull();
   });
 });

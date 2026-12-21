@@ -651,7 +651,9 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
       <div className="topbar-actions">{model.status === 'ready' && <GlobalNew key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} />}<IconButton label={t('shell.help')} variant="quiet" icon={<Question aria-hidden="true" />} /><UserMenu model={model} onNavigate={navigate} onSignOut={onSignOut} /></div>
     </header>
 
-    {drawerOpen && <div className="mobile-drawer-layer">
+    {/* Held open, the menu stays on screen at any width: the wide layout
+        would hide it, and with it the recovery key that holds it open. */}
+    {drawerOpen && <div className={holdOpen ? 'mobile-drawer-layer mobile-drawer-layer--held' : 'mobile-drawer-layer'}>
       <button className="mobile-drawer-backdrop" aria-label={t('shell.nav.close')} disabled={holdOpen} onClick={closeDrawer} />
       <div ref={drawerRef} className="mobile-drawer" id="mobile-navigation" role="dialog" aria-modal="true" aria-label={t('shell.nav.menu')}>
         <div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a><IconButton label={t('shell.nav.close')} variant="quiet" icon={<X aria-hidden="true" />} disabled={holdOpen} onClick={closeDrawer} /></div>
