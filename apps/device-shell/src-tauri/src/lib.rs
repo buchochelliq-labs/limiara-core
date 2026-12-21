@@ -37,6 +37,7 @@ pub mod address;
 pub mod app;
 pub mod appearance;
 pub mod backup;
+pub mod contact_pick;
 pub mod energy;
 pub mod extend;
 pub mod fixture;
@@ -96,6 +97,8 @@ pub struct Shell {
     energy: Option<Arc<dyn energy::EnergySource>>,
     /// Address lookup from the platform's maps, paced and capped.
     address: Arc<address::Lookups>,
+    /// Pick from Contacts, through the platform's contact picker.
+    contact_pick: Arc<contact_pick::ContactPicks>,
     /// The platform's file sheets, for manual exports and restore.
     files: backup::FileState,
     /// An automatic backup after a change is on its way: later changes
@@ -202,6 +205,7 @@ impl Shell {
             local_changed: None,
             energy: None,
             address: Arc::new(address::Lookups::none()),
+            contact_pick: Arc::new(contact_pick::ContactPicks::none()),
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             appearance: appearance::AppearanceState::default(),
@@ -294,6 +298,12 @@ impl Shell {
         self
     }
 
+    /// Where `/api/device/contact-pick` picks a contact.
+    pub fn with_contact_pick(mut self, picks: contact_pick::ContactPicks) -> Self {
+        self.contact_pick = Arc::new(picks);
+        self
+    }
+
     /// The workspace address from the platform's settings, suggested on
     /// the sign-in screen; `None` or blank suggests nothing.
     pub fn suggest_address(&self, address: Option<&str>) {
@@ -383,6 +393,10 @@ impl Shell {
             address::LOOKUP_PATH | address::SUGGESTIONS_PATH | address::PLACE_PATH
         ) {
             let response = self.address.respond(&request).await;
+            return secure(no_store(response));
+        }
+        if path == contact_pick::CONTACT_PICK_PATH {
+            let response = self.contact_pick.respond(&request).await;
             return secure(no_store(response));
         }
         if path == energy::SHARING_PATH {
