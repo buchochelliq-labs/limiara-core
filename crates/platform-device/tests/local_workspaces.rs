@@ -1947,6 +1947,72 @@ async fn plugins_are_enabled_and_disabled_in_the_open_workspace() {
     phone.shut_down().await;
 }
 
+/// The owner of a local workspace decides whether address lookup is on
+/// for the iPhone (ADR 0046 §4.3): undecided until they do, saved as the
+/// workspace's setting, and read by the shell from the open workspace.
+#[tokio::test]
+async fn the_owner_turns_address_lookup_on_and_the_shell_reads_it() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    assert!(controller.workspace_settings().await.is_none(), "none open");
+    let created = controller
+        .create_local("Lookup", "Ada")
+        .await
+        .expect("created");
+    let contributions = format!("/api/v1/workspaces/{}/ui/contributions", created.id);
+    let (_, ui) = call(&controller, "GET", &contributions, None).await;
+    assert!(
+        ui["permissions"]
+            .as_array()
+            .is_some_and(|held| held.contains(&json!("maps.settings.manage"))),
+        "{ui}"
+    );
+    let settings = format!(
+        "/api/v1/workspaces/{}/objects/workspace-settings",
+        created.id
+    );
+    let (status, read) = call(&controller, "GET", &settings, None).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read["address_lookup"], json!({}), "undecided: {read}");
+    let undecided = controller.workspace_settings().await.expect("open");
+    assert_eq!(undecided.address_lookup.decision("ios"), None);
+
+    let (status, refused) = call(
+        &controller,
+        "PUT",
+        &settings,
+        Some(json!({"address_lookup": {"windows": true}, "expected_version": read["version"]})),
+    )
+    .await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(
+        refused["errors"][0]["code"], "settings.address_lookup_invalid",
+        "{refused}"
+    );
+    let (status, on) = call(
+        &controller,
+        "PUT",
+        &settings,
+        Some(json!({"address_lookup": {"ios": true}, "expected_version": read["version"]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{on}");
+    assert_eq!(on["address_lookup"], json!({"ios": true}));
+    let read = controller.workspace_settings().await.expect("open");
+    assert!(read.address_lookup.on("ios"));
+
+    // Kept with the workspace, also after a restart.
+    controller.close_local().await;
+    assert!(controller.workspace_settings().await.is_none(), "closed");
+    drop(controller);
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("opened");
+    let kept = controller.workspace_settings().await.expect("open");
+    assert!(kept.address_lookup.on("ios"));
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
 /// The themes plugin has no objects, so it is enabled from the workspace's
 /// features rather than by putting objects in service (ADR 0047 §10), and
 /// its themes are offered while it is.

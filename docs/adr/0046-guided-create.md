@@ -326,6 +326,16 @@ capability that plugins can declare or be granted.
   country codes checked against ISO 3166. A result never fills a field
   the member cannot edit.
 
+Note (2026-12-21): **asked the first time.** Each platform's setting is
+undecided until someone decides, and lookup stays off meanwhile. The
+first holder of `maps.settings.manage` who reaches the place step on a
+device that offers lookup is asked "Suggest addresses from Apple Maps?",
+saying that only what is typed in the address box is sent to Apple;
+**Turn on** or **Not now** saves on or off as the workspace's setting, so
+no one is asked again. Members without the permission are not asked.
+Settings → Address lookup can return a platform to undecided. The
+workspace overrides of the limits come later.
+
 #### 4.4. What the providers' terms allow us to keep
 
 The providers' terms limit what may be stored from a lookup, and the

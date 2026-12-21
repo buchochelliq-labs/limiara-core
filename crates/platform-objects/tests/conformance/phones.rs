@@ -16,8 +16,8 @@ use uuid::Uuid;
 fn zone(time_zone: &str, expected_version: i64) -> UpdateWorkspaceSettings {
     UpdateWorkspaceSettings {
         time_zone: Some(Some(time_zone.to_owned())),
-        default_theme: None,
         expected_version,
+        ..UpdateWorkspaceSettings::default()
     }
 }
 
