@@ -58,6 +58,14 @@ Decided in review (2026-12-14):
   with those platforms (slice 7); an open geocoder is not adopted now
   (Alternatives considered).
 
+Decided (2026-12-21), interim: until ADR 0045's accounts and contacts
+land, Field Service's customer step searches Contacts' people and
+organisations (ADR 0035) and offers New person and New organisation,
+setting a related-to Customer on the request; where they are not in
+service it falls back as before. When ADR 0045's objects land it is
+refactored to §3 and §7, and the stored Customer values move to the
+request's Reported by and Account (docs/roadmap/README.md).
+
 ## Context
 
 Logging a request today means creating the client and their address
@@ -136,6 +144,10 @@ kinds or run code.
 ### 3. Field Service: New request
 
 1. **Who is the customer?** (`pick_or_create` over Account and Contact)
+   - Interim (2026-12-21): until Account and Contact exist, it searches
+     Contacts' people and organisations, offers New person and New
+     organisation, and sets the request's Customer, to be refactored to
+     this design when they land (docs/roadmap/README.md).
    - Search by name, telephone or email; a contact result shows their
      account ("Ana Silva · Ana & João Silva").
    - **New individual**: first and last name, mobile, optional email.

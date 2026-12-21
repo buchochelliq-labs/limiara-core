@@ -313,12 +313,21 @@ mod tests {
         );
         let (workspace, owner) = (Uuid::now_v7(), Uuid::now_v7());
         // A workspace made by an older app, whose Field Service had no
-        // preferred time.
+        // preferred time and no customer on requests.
         let carried = manifests();
         let mut older = carried.clone();
         for manifest in &mut older {
             for object in &mut manifest.objects {
-                object.fields.retain(|field| field.name != "preferred_time");
+                object
+                    .fields
+                    .retain(|field| !["preferred_time", "customer"].contains(&field.name.as_str()));
+            }
+            for guided in &mut manifest.guided_creates {
+                guided.create_options.clear();
+                for step in &mut guided.steps {
+                    step.create_options.clear();
+                    step.sets.clear();
+                }
             }
         }
         for manifest in older.iter().filter(|manifest| {
@@ -330,16 +339,44 @@ mod tests {
                 .expect("enabled");
         }
         let time = "platform.fieldservice:preferred_time".to_owned();
-        assert!(!request_fields(&store, workspace, owner)
-            .await
-            .contains(&time));
+        let customer = "platform.fieldservice:customer".to_owned();
+        let before = request_fields(&store, workspace, owner).await;
+        assert!(!before.contains(&time) && !before.contains(&customer));
 
         upgrade_with(&carried, &store, workspace, owner)
             .await
             .expect("upgraded");
-        assert!(request_fields(&store, workspace, owner)
+        let after = request_fields(&store, workspace, owner).await;
+        assert!(after.contains(&time) && after.contains(&customer));
+        // A local workspace's people and organisations are awake, so New
+        // request's customer step searches them.
+        let admin = ObjectCaller::new(
+            workspace,
+            owner,
+            [
+                platform_objects::OBJECTS_MANAGE_PERMISSION.to_owned(),
+                platform_objects::RECORDS_MODIFY_ALL_PERMISSION.to_owned(),
+            ]
+            .into(),
+            Vec::new(),
+        );
+        let field_service: Vec<&Manifest> = carried
+            .iter()
+            .filter(|manifest| manifest.id == "platform.fieldservice")
+            .collect();
+        let guided = ObjectService::new(store.clone(), admin)
+            .resolve_guided_creates(&field_service)
             .await
-            .contains(&time));
+            .expect("guided creates");
+        let step = &guided[0].steps[0];
+        assert_eq!(
+            (step.name.as_str(), step.kind),
+            ("customer", "pick_or_create")
+        );
+        assert_eq!(
+            step.objects,
+            ["platform.contacts:person", "platform.contacts:organisation"]
+        );
         // A plugin the workspace never enabled stays out.
         let sales = installer(&store, workspace, owner, "platform.sales");
         assert!(!sales

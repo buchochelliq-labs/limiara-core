@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.1"
+version = "0.1.2"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -11,20 +11,24 @@ description = "Requests, jobs, visits and their checklists, each on a path (ADR 
 # verifies like any other package.
 #
 # ADR 0041 §19 slice 6. Requests and jobs keep the client's name and phone in
-# their own fields for now: their lookups to Contacts' people and
-# organisations come once Contacts moves onto the object engine (ADR 0035),
-# as Sales' do. What the engine cannot yet take from a manifest (the
-# conversion into a job, quick actions, validation rules, roll-ups, a
-# checklist item's master-detail link, areas and role templates) is listed
-# in docs/roadmap/README.md and follows in later slices.
+# their own fields. A request also links its customer, one of Contacts'
+# people or organisations, once a workspace's are in service (ADR 0035);
+# that link is interim, until ADR 0045's accounts and contacts replace them
+# (docs/roadmap/README.md). What the engine cannot yet take from a
+# manifest (the conversion into a job, quick actions, validation rules,
+# roll-ups, a checklist item's master-detail link, areas and role
+# templates) is listed in docs/roadmap/README.md and follows in later
+# slices.
 runtime = "native"
 
 [compatibility]
 platform = ">=0.1.0,<0.2.0"
 
-# Contacts' customers and properties, once they are engine objects (ADR
-# 0045), are what New request picks or makes. Until then its steps ask the
-# request's own fields instead (ADR 0046 §10, slice 2).
+# Contacts' people and organisations, once a workspace's are in service
+# (ADR 0035), are who New request picks or makes as the customer, until ADR
+# 0045's accounts and contacts replace them; its properties, once they are
+# engine objects, are where. Until then its steps ask the request's own
+# fields instead (ADR 0046 §10, slice 2).
 [optional_dependencies."platform.contacts"]
 version = ">=0.1.0"
 reasons = ["composition"]
@@ -35,10 +39,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:fce30d4e00f5e7a2d80994d98aafb40ddea365826ccb57dc633d2c194edff61c"
+artifact_digest = "sha256:2e1d15707a51425f1212ed8def27e794751fad10eea2855c61ad371d40d68c26"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.0/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.0/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.2/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.2/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -85,8 +89,22 @@ options = [
   { value = "declined", label = "Declined", outcome = "negative" },
 ]
 
-# The client's name and phone stay on the request until Contacts' people and
-# organisations are engine objects (ADR 0041, Consequences).
+# The customer: one of Contacts' people or organisations, which join the
+# allowlist when a workspace's come into service (ADR 0035 G18). New
+# request's customer step sets it. Interim: when ADR 0045's accounts and
+# contacts land, the request's Account and Reported by replace it, and the
+# values kept here move to them (docs/roadmap/README.md).
+[[objects.fields]]
+name = "customer"
+label = "Customer"
+field_type = "related_to"
+reference_objects = ["platform.contacts:person", "platform.contacts:organisation"]
+track_history = true
+
+# The client's name and phone, typed: kept on every request made before its
+# customer could be linked, and asked instead of the customer while
+# Contacts' people and organisations are not in service (ADR 0041,
+# Consequences).
 [[objects.fields]]
 name = "client_name"
 label = "Client name"
@@ -494,12 +512,15 @@ items = [
 ]
 cards = ["next_visit", "done_today", "todays_visits", "requests_to_assess", "unscheduled_jobs"]
 
-# New request, step by step (ADR 0046 §3). Contacts' accounts, contacts and
-# properties are not engine objects yet, so the customer and place steps ask
-# the request's own name, phone and address fields instead (ADR 0046 §10,
-# slice 2). They set the request's account, reporter and property, and offer
-# their create options, once ADR 0045's objects and the request's lookups
-# to them arrive (slice 4).
+# New request, step by step (ADR 0046 §3). The customer step finds or makes
+# one of Contacts' people or organisations and links it as the request's
+# Customer; while a workspace's are not in service it asks the request's
+# own name and phone instead. Contacts' properties are not engine objects
+# yet, so the place step asks the request's address (ADR 0046 §10, slice
+# 2). Interim (2026-12-21): once ADR 0045's accounts and contacts arrive,
+# the customer step searches them, sets the request's account and reporter,
+# and offers New individual and New business (slice 4), and the property
+# step its property (docs/roadmap/README.md).
 [[guided_creates]]
 name = "new_request"
 label = "New request"
@@ -509,7 +530,9 @@ object = "request"
 name = "customer"
 kind = "pick_or_create"
 title = "Who is the customer?"
-objects = ["platform.contacts:account", "platform.contacts:contact"]
+objects = ["platform.contacts:person", "platform.contacts:organisation"]
+create_options = ["new_person", "new_organisation"]
+sets = { customer = "@{customer.id}" }
 fallback_fields = ["client_name", "client_phone"]
 
 [[guided_creates.steps]]
@@ -530,3 +553,18 @@ fields = ["name", "description", "preferred_date", "preferred_time", "source"]
 name = "review"
 kind = "review"
 title = "Check and create"
+
+# The person's name is composed from its parts, so it is not asked.
+[[guided_creates.create_options]]
+name = "new_person"
+label = "New person"
+records = [
+  { name = "person", object = "platform.contacts:person", fields = ["first_name", "last_name", "telephone", "email"] },
+]
+
+[[guided_creates.create_options]]
+name = "new_organisation"
+label = "New organisation"
+records = [
+  { name = "organisation", object = "platform.contacts:organisation", fields = ["name", "telephone", "email"] },
+]

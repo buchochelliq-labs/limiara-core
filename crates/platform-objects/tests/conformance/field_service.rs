@@ -7,7 +7,9 @@
 //! things happen; and the plugin's reports run as their viewer.
 
 use super::{body, caller, codes, context, service, ADMIN_PERMISSIONS};
+use platform_objects::composite::CompositeOutcome;
 use platform_objects::replica_definitions::RemoteObject;
+use platform_objects::service::ListRecords;
 use platform_objects::*;
 use plugin_contract::Manifest;
 use serde_json::{json, Value};
@@ -20,6 +22,9 @@ const JOB: &str = "platform.fieldservice:job";
 const VISIT: &str = "platform.fieldservice:visit";
 const CHECKLIST_ITEM: &str = "platform.fieldservice:checklist_item";
 const STATUS: &str = "platform.fieldservice:status";
+const CONTACTS: &str = "platform.contacts";
+const PERSON: &str = "platform.contacts:person";
+const ORGANISATION: &str = "platform.contacts:organisation";
 const SCHEDULED_START: &str = "platform.fieldservice:scheduled_start";
 const SCHEDULED_END: &str = "platform.fieldservice:scheduled_end";
 
@@ -39,6 +44,43 @@ fn value<'a>(record: &'a Record, name: &str) -> Option<&'a Value> {
         .values
         .get(&field(name))
         .filter(|value| !value.is_null())
+}
+
+/// Field Service's one guided create, as `who` may use it.
+async fn only_guided_create(who: &ObjectService, manifest: &Manifest) -> ResolvedGuidedCreate {
+    let mut guided = who
+        .resolve_guided_creates(&[manifest])
+        .await
+        .expect("guided creates");
+    assert_eq!(guided.len(), 1, "{guided:?}");
+    guided.remove(0)
+}
+
+/// Each step's name, kind, whether it is a fallback, and the fields it asks.
+fn step_shapes(guided: &ResolvedGuidedCreate) -> Vec<(&str, &str, bool, Vec<String>)> {
+    guided
+        .steps
+        .iter()
+        .map(|step| {
+            (
+                step.name.as_str(),
+                step.kind,
+                step.fallback,
+                step.fields.clone(),
+            )
+        })
+        .collect()
+}
+
+/// What enabling Field Service reports its guided create lacks.
+async fn unresolved(installer: &ObjectService, manifest: &Manifest) -> Vec<String> {
+    installer
+        .check_plugin_guided_creates(manifest)
+        .await
+        .expect("checked")
+        .into_iter()
+        .map(|issue| issue.item)
+        .collect()
 }
 
 async fn move_to(
@@ -633,73 +675,279 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(sources.rows.len(), 1, "{:?}", sources.rows);
     assert_eq!(sources.rows[0].get(&field("source")), Some(&json!("phone")));
 
-    // --- New request: a guided create on the request's own fields ----------
-    // (ADR 0046 §10 slice 2.) Contacts' customer objects are not in service,
-    // so the customer and place steps ask the request's fallback fields.
+    // --- New request before Contacts' people are in service ----------------
+    // (ADR 0046 §10 slice 2.) Contacts' people and organisations are not in
+    // service, so the customer and place steps ask the request's fallback
+    // fields.
     let manifest = field_service();
-    let guided = office
-        .resolve_guided_creates(&[&manifest])
-        .await
-        .expect("guided creates");
-    assert_eq!(guided.len(), 1, "{guided:?}");
-    let new_request = &guided[0];
+    let new_request = only_guided_create(&office, &manifest).await;
     assert_eq!(new_request.id, "platform.fieldservice:new_request");
     assert_eq!(new_request.label, "New request");
     assert_eq!(new_request.object, REQUEST);
-    let steps: Vec<_> = new_request
-        .steps
-        .iter()
-        .map(|step| {
-            (
-                step.name.as_str(),
-                step.kind,
-                step.fallback,
-                step.fields.clone(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        steps,
+    let work = (
+        "work",
+        "fields",
+        false,
         vec![
-            (
-                "customer",
-                "fields",
-                true,
-                vec![field("client_name"), field("client_phone")]
-            ),
-            ("property", "fields", true, vec![field("address")]),
-            (
-                "work",
-                "fields",
-                false,
-                vec![
-                    "name".to_owned(),
-                    field("description"),
-                    field("preferred_date"),
-                    field("preferred_time"),
-                    field("source")
-                ]
-            ),
-            ("review", "review", false, vec![]),
+            "name".to_owned(),
+            field("description"),
+            field("preferred_date"),
+            field("preferred_time"),
+            field("source"),
+        ],
+    );
+    let fallback_customer = (
+        "customer",
+        "fields",
+        true,
+        vec![field("client_name"), field("client_phone")],
+    );
+    let fallback_place = ("property", "fields", true, vec![field("address")]);
+    let review = ("review", "review", false, vec![]);
+    assert_eq!(
+        step_shapes(&new_request),
+        vec![
+            fallback_customer.clone(),
+            fallback_place.clone(),
+            work.clone(),
+            review.clone(),
         ]
     );
     assert!(new_request.steps.iter().all(|step| step.sets.is_empty()));
     // Enabling reports the Contacts objects the workspace lacks, and goes on.
-    let unresolved: Vec<_> = installer
-        .check_plugin_guided_creates(&manifest)
-        .await
-        .expect("checked")
-        .into_iter()
-        .map(|issue| issue.item)
-        .collect();
     assert_eq!(
-        unresolved,
-        vec![
-            "platform.contacts:account",
-            "platform.contacts:contact",
-            "platform.contacts:property",
+        unresolved(&installer, &manifest).await,
+        vec![ORGANISATION, PERSON, "platform.contacts:property"]
+    );
+
+    // --- New request searches Contacts' people and organisations -----------
+    // Interim (2026-12-21): until ADR 0045's accounts and contacts land, the
+    // customer step picks or makes one of Contacts' people or organisations
+    // and links it as the request's Customer.
+    let contacts_installer = service(
+        &store,
+        ObjectCaller::plugin_installer(tenant, office_id, CONTACTS),
+    );
+    contacts_installer
+        .install_plugin_objects(&super::contacts::contacts(), context())
+        .await
+        .expect("install Contacts");
+    contacts_installer
+        .resume_plugin_objects(CONTACTS, context())
+        .await
+        .expect("enable Contacts");
+    // Installed but dormant until the workspace's cutover: still the
+    // fallback, and only the property is missing now.
+    let dormant = only_guided_create(&office, &manifest).await;
+    assert_eq!(step_shapes(&dormant)[0], fallback_customer);
+    assert_eq!(
+        unresolved(&installer, &manifest).await,
+        vec!["platform.contacts:property"]
+    );
+    // The cutover wakes them, and the request's Customer takes them.
+    let woken = contacts_installer
+        .wake_plugin_objects(CONTACTS, &[PERSON, ORGANISATION], context())
+        .await
+        .expect("wake Contacts' objects");
+    let mut joined: Vec<_> = woken
+        .joined
+        .iter()
+        .filter(|entry| entry.object == REQUEST)
+        .map(|entry| (entry.field.as_str(), entry.target.as_str()))
+        .collect();
+    joined.sort();
+    let customer_field = field("customer");
+    assert_eq!(
+        joined,
+        [
+            (customer_field.as_str(), ORGANISATION),
+            (customer_field.as_str(), PERSON)
         ]
     );
+    let (described, _) = office.describe(REQUEST).await.expect("request");
+    let customer = described.field(&customer_field).expect("customer");
+    assert_eq!(customer.field_type, FieldType::RelatedTo);
+    let mut targets = customer.reference_objects.clone();
+    targets.sort();
+    assert_eq!(targets, [ORGANISATION, PERSON]);
+
+    let new_request = only_guided_create(&office, &manifest).await;
+    assert_eq!(
+        step_shapes(&new_request),
+        vec![
+            ("customer", "pick_or_create", false, vec![]),
+            fallback_place,
+            work,
+            review,
+        ]
+    );
+    let customer_step = &new_request.steps[0];
+    assert_eq!(customer_step.objects, [PERSON, ORGANISATION]);
+    let options: Vec<_> = customer_step
+        .create_options
+        .iter()
+        .map(|option| {
+            (
+                option.name.as_str(),
+                option
+                    .records
+                    .iter()
+                    .map(|record| (record.object.as_str(), record.fields.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        options,
+        [
+            (
+                "new_person",
+                vec![(
+                    PERSON,
+                    vec![
+                        "platform.contacts:first_name".to_owned(),
+                        "platform.contacts:last_name".to_owned(),
+                        "platform.contacts:telephone".to_owned(),
+                        "platform.contacts:email".to_owned(),
+                    ]
+                )]
+            ),
+            (
+                "new_organisation",
+                vec![(
+                    ORGANISATION,
+                    vec![
+                        "name".to_owned(),
+                        "platform.contacts:telephone".to_owned(),
+                        "platform.contacts:email".to_owned(),
+                    ]
+                )]
+            ),
+        ]
+    );
+    let sets: Vec<_> = customer_step
+        .sets
+        .iter()
+        .map(|set| (set.field.as_str(), set.step.as_str(), set.part.as_str()))
+        .collect();
+    assert_eq!(sets, [(customer_field.as_str(), "customer", "id")]);
+
+    // The member searches by name, as the wizard does, and finds the person
+    // already kept; the request links them, and the text fields stay empty.
+    let silva = office
+        .create_record(
+            PERSON,
+            &body(json!({
+                "platform.contacts:first_name": "Ana",
+                "platform.contacts:last_name": "Silva",
+                "platform.contacts:telephone": "+351 913 000 111",
+            })),
+            context(),
+        )
+        .await
+        .expect("a person");
+    office
+        .create_record(
+            PERSON,
+            &body(json!({"platform.contacts:last_name": "Costa"})),
+            context(),
+        )
+        .await
+        .expect("another person");
+    let search = |text: &str| ListRecords {
+        limit: Some(5),
+        search: Some(text.to_owned()),
+        ..ListRecords::default()
+    };
+    for text in ["Ana", "silva", "ana sil"] {
+        let found: Vec<_> = office
+            .list_records(PERSON, search(text))
+            .await
+            .expect("searched")
+            .records
+            .into_iter()
+            .map(|record| record.public_id)
+            .collect();
+        assert_eq!(found, [silva.public_id.as_str()], "{text}");
+    }
+    // The wizard's search matches names; global search, which matching
+    // will use, also finds them by a part of their phone number.
+    let by_phone: Vec<_> = office
+        .search(SearchRequest {
+            q: "913".into(),
+            object: Some(PERSON.into()),
+            limit: None,
+        })
+        .await
+        .expect("global search")
+        .into_iter()
+        .flat_map(|group| group.records)
+        .map(|hit| hit.public_id)
+        .collect();
+    assert_eq!(by_phone, [silva.public_id.as_str()]);
+    let picked = office
+        .create_record(
+            REQUEST,
+            &body(json!({
+                "name": "Leaking tap",
+                customer_field.as_str(): silva.public_id,
+            })),
+            context(),
+        )
+        .await
+        .expect("a request for Ana");
+    assert_eq!(value(&picked, "customer"), Some(&json!(silva.public_id)));
+    assert_eq!(value(&picked, "client_name"), None);
+    // An organisation can be the customer too.
+    let acme = office
+        .create_record(ORGANISATION, &body(json!({"name": "Acme"})), context())
+        .await
+        .expect("an organisation");
+    let for_acme = office
+        .create_record(
+            REQUEST,
+            &body(json!({"name": "Office heating", customer_field.as_str(): acme.public_id})),
+            context(),
+        )
+        .await
+        .expect("a request for Acme");
+    assert_eq!(value(&for_acme, "customer"), Some(&json!(acme.public_id)));
+    // New person makes the person and the request together, as the wizard
+    // sends them: one composite, all or none.
+    let made = office
+        .composite(
+            &serde_json::from_value(json!({"all_or_none": true, "operations": [
+                {"method": "create", "reference": "r1", "object": PERSON,
+                 "values": {"platform.contacts:first_name": "João",
+                            "platform.contacts:last_name": "Pereira",
+                            "platform.contacts:telephone": "+351 914 222 333"}},
+                {"method": "create", "reference": "main", "object": REQUEST,
+                 "values": {"name": "No hot water", customer_field.as_str(): "@{r1.id}"}},
+            ]}))
+            .expect("a composite"),
+            context(),
+        )
+        .await
+        .expect("made together");
+    let done: Vec<&Record> = made
+        .iter()
+        .filter_map(|(_, outcome)| match outcome {
+            CompositeOutcome::Done { record, .. } => Some(record.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let [joao, linked] = done.as_slice() else {
+        panic!("both made: {made:?}");
+    };
+    assert_eq!(joao.name, "João Pereira");
+    assert_eq!(value(linked, "customer"), Some(&json!(joao.public_id)));
+    // Requests kept before keep their client's name and phone.
+    let kept = office
+        .get_record(REQUEST, &request.public_id, false)
+        .await
+        .expect("the first request");
+    assert_eq!(value(&kept, "client_name"), Some(&json!("Maria Silva")));
+    assert_eq!(value(&kept, "customer"), None);
 
     // --- Disabling hides everything; enabling brings it back ---------------
     installer
