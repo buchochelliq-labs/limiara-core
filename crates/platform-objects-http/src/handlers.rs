@@ -203,6 +203,7 @@ pub async fn ui_contributions<H: ObjectsHost>(
         platform_objects::RECORDS_TRANSFER_PERMISSION,
         platform_objects::REPORTS_MANAGE_PERMISSION,
         platform_objects::WORKSPACE_SETTINGS_MANAGE_PERMISSION,
+        platform_objects::MAPS_SETTINGS_MANAGE_PERMISSION,
     ]
     .into_iter()
     .filter(|permission| caller.permissions.contains(*permission))
@@ -1319,6 +1320,9 @@ fn workspace_settings_json(settings: &platform_objects::WorkspaceSettings) -> Va
         // The theme members see until they choose one; null is the
         // built-in theme (ADR 0047 §8).
         "default_theme": settings.default_theme,
+        // Address lookup per platform (ADR 0046 §4.3): a platform left out
+        // is undecided, which keeps lookup off.
+        "address_lookup": settings.address_lookup,
         // What TODAY is read in: the chosen zone, or the system's.
         "effective_time_zone": settings.zone().name(),
         "version": settings.version,
@@ -1348,7 +1352,8 @@ pub async fn get_workspace_settings<H: ObjectsHost>(
 }
 
 /// `PUT .../objects/workspace-settings`: the time zone needs
-/// `objects.manage`, the default theme `workspace.settings.manage`.
+/// `objects.manage`, the default theme `workspace.settings.manage` and
+/// address lookup `maps.settings.manage`.
 pub async fn update_workspace_settings<H: ObjectsHost>(
     State(state): State<H>,
     Path(_workspace): Path<Uuid>,

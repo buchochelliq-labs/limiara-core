@@ -1,0 +1,9 @@
+/* Address lookup: the first-time question and the read-only settings (ADR 0046 §4.3). */
+.address-lookup-ask { display: grid; gap: var(--space-2); padding: var(--space-4); border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
+.address-lookup-ask h3, .address-lookup-ask p { margin: 0; }
+.address-lookup-ask h3 { font-size: var(--text-md); }
+.address-lookup-ask__hint, .address-lookup-ask__done { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.address-lookup-settings__states { display: grid; gap: var(--space-2); max-width: 40rem; margin: var(--space-6) 0 var(--space-3); }
+.address-lookup-settings__states div { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.address-lookup-settings__states dt { font-weight: 600; }
+.address-lookup-settings__states dd { margin: 0; }
