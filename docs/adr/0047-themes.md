@@ -182,6 +182,16 @@ and the host adds new ones in its own releases. An ornament never sits
 under text in a way that lowers its contrast: the host lays out the card
 around it, as the flag band does in Tuga.
 
+- **Where it is drawn.** Every ornament is a band of pattern down the
+  hero's leading edge. The card's content starts beside the band, so no
+  text or button sits on it.
+- **Its colour.** The host picks the first of `ornament_1` and
+  `ornament_2` that stands apart from `hero` (1.5:1), else `on_hero`. The
+  flag uses `ornament_1` for its band and `ornament_2` for the armillary
+  sphere.
+- **When it is off.** With more contrast (§5) or forced colours there is
+  no band, and the card keeps its usual padding.
+
 ### 5. What a theme can never change
 
 These stay with the host, whatever the theme says:

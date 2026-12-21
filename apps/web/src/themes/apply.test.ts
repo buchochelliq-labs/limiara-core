@@ -41,6 +41,15 @@ describe('a theme as a stylesheet', () => {
     expect(css).not.toMatch(/--(target-min|control-height-[a-z]+|text-[a-z0-9]+):/);
   });
 
+  it('picks the ornament’s colour: the first that stands apart from the hero, else the hero’s text colour (ADR 0047 §4)', () => {
+    const colour = (light: Partial<Theme['light']>) => /--hero-ornament: (#[0-9a-f]{6});/.exec(themeStylesheet({...tuga, light: {...tuga.light, hero: '#1d4ed8', on_hero: '#ffffff', ...light}}, 'light', {builtIn: false}))?.[1];
+    expect(colour({ornament_1: '#f5b800'})).toBe('#f5b800');
+    // The same as the hero, so it would not show: the second one.
+    expect(colour({ornament_1: '#1d4ed8', ornament_2: '#f5b800'})).toBe('#f5b800');
+    expect(colour({ornament_1: '#1d4ed8'})).toBe('#ffffff');
+    expect(colour({})).toBe('#ffffff');
+  });
+
   it('rounds only controls fully: a panel that shares their corner takes the card’s', () => {
     // Tuga here has fully rounded controls and 14px cards.
     const css = themeStylesheet(tuga, 'system', {builtIn: false});
