@@ -111,6 +111,11 @@ keeping the project's entitlements file as it was (XcodeGen would otherwise
 rewrite it without `aps-environment`); the `ios` and `testflight` workflows
 do this and check the bundle is in the app.
 
+`bash ../../../scripts/ios-app-icon.sh`, from the same folder, puts the app's
+own icon (`icons/app-icon.png`) into the generated project in place of
+Tauri's stock icon; the `testflight` workflow and
+`scripts/test-device-ios.sh` run it after `cargo tauri ios init`.
+
 ### Local workspaces on iOS
 
 ADR 0024, "Standalone workspaces" and "On the phone", has the design; on

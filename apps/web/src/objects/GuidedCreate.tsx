@@ -17,6 +17,8 @@ import {issueMessage} from './issues';
 import {addressDraftValue, contactFields, contactValues, firstChoice, hasMatchQuery, matchQuery, refill, type ContactChoice, type ContactKind, type MatchQuery} from './contactFill';
 import {ContactPickError, createContactPickClient, type ContactAddress, type ContactPickClient, type PickedContact} from '../device/contactPick';
 import {inDeviceShell} from '../device/session';
+import {AddressFinder} from '../workspace/AddressFinder';
+import type {FoundAddress} from '../workspace/addressLookup';
 
 type Navigate = (route: string) => void;
 type Draft = Record<string, DraftValue>;
@@ -600,6 +602,15 @@ function ChooseStep({client, step, described, state, errors, placeFields, names,
   }
   const options = step.createOptions;
   const canMakePlace = step.kind === 'place' && step.canCreate && step.object && described[step.object];
+  const placeObject = canMakePlace ? described[step.object ?? ''] : undefined;
+  const placeField = placeObject?.fields.find(item => item.apiName === step.addressField && item.type === 'address' && placeFields.includes(item.apiName));
+  /** An address found on the maps fills in the new place's address, keeping what else was typed; the member checks and edits it. */
+  const fillFound = (found: FoundAddress) => {
+    if (!placeObject || !placeField) return;
+    const draft = state.mode === 'new' ? state.draft : emptyDraft(placeObject, placeFields);
+    if (found.country) countriesChosen.add(`${placeObject.apiName}:${placeField.apiName}`);
+    onChange({mode: 'new', draft: {...draft, [placeField.apiName]: addressDraftValue(placeField, {label: '', ...found})}});
+  };
   return <div className="guided__choose">
     {step.kind === 'pick_or_create' && fillOption && <PickFromContacts onPicked={fillFrom} />}
     {searched.length > 0 && state.mode === 'none' && <RecordSearch client={client} step={step} objects={searched} described={described} onPick={record => onChange({mode: 'pick', record})} />}
@@ -611,6 +622,7 @@ function ChooseStep({client, step, described, state, errors, placeFields, names,
       </div>
     </div>}
     {(state.mode === 'create' || state.mode === 'new') && searched.length > 0 && <Button type="button" size="small" variant="quiet" onClick={() => onChange({mode: 'none'})}>{t('guided.search_instead')}</Button>}
+    {canMakePlace && placeField && (state.mode === 'none' || state.mode === 'new') && <AddressFinder onFound={fillFound} />}
     {state.mode === 'create' && searched.length > 0 && <Matches client={client} step={step} objects={searched} described={described} query={createQuery(options.find(entry => entry.name === state.option), state.drafts, described)} onPick={record => onChange({mode: 'pick', record})} />}
     {state.mode === 'create' && (() => {
       const option = options.find(entry => entry.name === state.option);

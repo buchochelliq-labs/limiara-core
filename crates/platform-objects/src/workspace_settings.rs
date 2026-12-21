@@ -40,10 +40,11 @@ pub struct WorkspaceSettings {
 /// §4.3): the iPhone, Android and the web.
 pub const ADDRESS_LOOKUP_PLATFORMS: [&str; 3] = ["ios", "android", "web"];
 
-/// Whether the workspace has turned address lookup on, per platform (ADR
-/// 0046 §4.3). Each is `None` until an administrator decides, which keeps
-/// lookup off and lets the place step ask; `Some(true)` is on and
-/// `Some(false)` off. A platform left out of the JSON is undecided.
+/// Whether the workspace has turned address lookup off, per platform (ADR
+/// 0046 §4.3). Lookup is on by default, from the platform's own maps: each
+/// is `None` until an administrator changes it, which is on; `Some(true)`
+/// is on and `Some(false)` off. A platform left out of the JSON keeps the
+/// default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct AddressLookup {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,9 +67,10 @@ impl AddressLookup {
         }
     }
 
-    /// Whether lookup is on for `platform`: only when it was turned on.
+    /// Whether lookup is on for `platform`: unless it was turned off, for
+    /// one of [`ADDRESS_LOOKUP_PLATFORMS`].
     pub fn on(&self, platform: &str) -> bool {
-        self.decision(platform) == Some(true)
+        ADDRESS_LOOKUP_PLATFORMS.contains(&platform) && self.decision(platform) != Some(false)
     }
 
     fn slot(&mut self, platform: &str) -> Option<&mut Option<bool>> {
@@ -464,7 +466,9 @@ mod tests {
     fn address_lookup_is_decided_platform_by_platform() {
         let none = AddressLookup::default();
         assert_eq!(none.decision("ios"), None);
-        assert!(!none.on("ios"));
+        // On by default, for the platforms there are.
+        assert!(none.on("ios"));
+        assert!(!none.on("watch"));
         assert_eq!(
             serde_json::to_value(none).expect("json"),
             serde_json::json!({})

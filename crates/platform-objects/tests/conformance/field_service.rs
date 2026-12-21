@@ -525,6 +525,42 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         ana.get_record(VISIT, &bens.public_id, false).await,
         Err(ObjectError::NotFound)
     ));
+    // The calendar asks for visits that start in its days or are still
+    // going when they start, so the scheduled end is indexed.
+    let calendar = |from: &str, to: &str| {
+        format!(
+            "SELECT name, version, {SCHEDULED_END} AS calendar_end_value, {SCHEDULED_START} AS calendar_value FROM {VISIT} \
+             WHERE ({SCHEDULED_START} >= {from} OR {SCHEDULED_END} > {from}) AND {SCHEDULED_START} < {to} ORDER BY {SCHEDULED_START} ASC"
+        )
+    };
+    for (from, to, expected) in [
+        (
+            "2026-12-09T10:00:00Z",
+            "2026-12-11T00:00:00Z",
+            vec!["First visit", "Follow-up visit"],
+        ),
+        (
+            "2026-12-09T11:00:00Z",
+            "2026-12-11T00:00:00Z",
+            vec!["Follow-up visit"],
+        ),
+        ("2026-12-09T00:00:00Z", "2026-12-09T09:00:00Z", vec![]),
+    ] {
+        let found = dispatcher
+            .query(QueryRequest {
+                q: calendar(from, to),
+                ..QueryRequest::default()
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{from}: {error:?}"));
+        let names: Vec<&str> = found
+            .rows
+            .iter()
+            .filter_map(|row| row["name"].as_str())
+            .collect();
+        assert_eq!(names, expected, "{from} to {to}");
+    }
+
     let job = move_to(&office, JOB, &job, "scheduled")
         .await
         .expect("the job is scheduled");

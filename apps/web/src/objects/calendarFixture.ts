@@ -31,7 +31,7 @@ const field = (apiName: string, label: string, type: ObjectField['type'], extra:
 export function calendarFixtureObject(readOnly = false, ends?: CalendarFixtureOptions['ends']): ObjectDescription {
   const access = readOnly ? {read: true, edit: false} : {read: true, edit: true};
   // Field-level security leaves an unreadable end out of the description, and the object's calendar_end with it.
-  const end = ends && ends !== 'hidden' ? [field(ENDS_AT, 'Ends at', 'date_time', {access: ends === 'readOnly' ? {read: true, edit: false} : access})] : [];
+  const end = ends && ends !== 'hidden' ? [field(ENDS_AT, 'Ends at', 'date_time', {indexed: true, access: ends === 'readOnly' ? {read: true, edit: false} : access})] : [];
   return {
     ...(ends ? {calendarStart: STARTS_AT} : {}),
     ...(ends && ends !== 'hidden' ? {calendarEnd: ENDS_AT} : {}),
@@ -94,13 +94,18 @@ export function createCalendarFixtureClient(options: CalendarFixtureOptions): Ob
     },
     async query(q, queryOptions = {}): Promise<QueryResult> {
       if (options.queryFails) throw new ObjectsApiError(options.queryFails);
-      const match = /AS calendar_value FROM (\S+) WHERE (\S+) >= (\S+) AND \S+ < (\S+)/.exec(q);
+      // With an end, the start condition carries `OR <end> > <range start>`, for entries still going when the range starts.
+      const match = /AS calendar_value FROM (\S+) WHERE \(?(\S+) >= (\S+)(?: OR \S+ >=? \S+\))? AND \S+ < (\S+)/.exec(q);
       const withEnd = q.includes(`${ENDS_AT} AS ${END_KEY},`);
       if (!match || match[1] !== VISIT) throw new ObjectsApiError('invalid', 'validation.failed', [{field: 'q', code: 'query.syntax', detail: 'this fixture answers only the calendar query'}]);
       const [apiName, from, to] = [match[2] ?? '', match[3] ?? '', match[4] ?? ''];
       const search = /name LIKE '%(.*)%'/.exec(q)?.[1]?.toLowerCase();
       const inRange = (value: unknown) => typeof value === 'string' && (apiName === DUE_ON ? value >= from && value < to : Date.parse(value) >= Date.parse(from) && Date.parse(value) < Date.parse(to));
-      const matching = records.filter(item => inRange(item.values[apiName]) && (!search || item.name.toLowerCase().includes(search)))
+      const stillGoing = (item: ObjectRecord) => {
+        const [startValue, endValue] = [item.values[apiName], item.values[ENDS_AT]];
+        return withEnd && typeof startValue === 'string' && typeof endValue === 'string' && Date.parse(startValue) < Date.parse(to) && Date.parse(endValue) > Date.parse(from);
+      };
+      const matching = records.filter(item => (inRange(item.values[apiName]) || stillGoing(item)) && (!search || item.name.toLowerCase().includes(search)))
         .sort((a, b) => String(a.values[apiName]).localeCompare(String(b.values[apiName])));
       const start = queryOptions.cursor ? Number(queryOptions.cursor) : 0;
       const size = queryOptions.pageSize ?? 200;

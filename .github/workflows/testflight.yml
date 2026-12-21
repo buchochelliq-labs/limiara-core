@@ -237,6 +237,8 @@ jobs:
           [[ -n "$entitlements" ]] || { echo "::error::the generated iOS project has no entitlements file"; exit 1; }
           cp Entitlements.ios.plist "$entitlements"
           /usr/libexec/PlistBuddy -c 'Set :aps-environment production' "$entitlements"
+          # The app's own icon, in place of Tauri's stock one.
+          bash ../../../scripts/ios-app-icon.sh
           # The app's page in the Settings app (ADR 0024).
           bash ../../../scripts/ios-settings-bundle.sh
           # Checked here, before the build: the release check after it
@@ -316,6 +318,21 @@ jobs:
             echo
             echo "Uploaded \`app.limiara.shell\` $SHORT_VERSION ($BUILD_NUMBER). App Store Connect processes it before it appears in TestFlight."
           } >>"$GITHUB_STEP_SUMMARY"
+
+      # What testers read about the app in TestFlight, from
+      # apps/device-shell/app-description.txt. The build is uploaded by now,
+      # so a failure here is a warning and the run stays green.
+      - name: Set the TestFlight description
+        continue-on-error: true
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_APP_ID: ${{ vars.APP_STORE_APP_ID }}
+        run: |
+          export APP_STORE_CONNECT_API_KEY_PATH="$SIGNING_DIR/private_keys/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
+          python3 -I scripts/testflight-description.py self-test
+          python3 -I scripts/testflight-description.py apps/device-shell/app-description.txt app.limiara.shell ||
+            { echo "::warning::the TestFlight description was not set; the build was uploaded (see this step's log)"; exit 1; }
 
       # The IPA holds the signed app and no signing secrets; it is kept
       # only when asked for, and briefly.

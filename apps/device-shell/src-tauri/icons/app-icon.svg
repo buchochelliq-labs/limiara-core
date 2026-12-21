@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="70%">
+      <stop offset="0" stop-color="#1c1228"/>
+      <stop offset="0.6" stop-color="#0b0810"/>
+      <stop offset="1" stop-color="#050407"/>
+    </radialGradient>
+    <linearGradient id="chrome" gradientUnits="userSpaceOnUse" x1="300" y1="160" x2="640" y2="900">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.3" stop-color="#d4d4dc"/>
+      <stop offset="0.48" stop-color="#7b7b87"/>
+      <stop offset="0.56" stop-color="#5d5d68"/>
+      <stop offset="0.72" stop-color="#e9e9ef"/>
+      <stop offset="1" stop-color="#9c9ca7"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f7f7fa"/>
+      <stop offset="0.5" stop-color="#8e8e99"/>
+      <stop offset="1" stop-color="#d9d9e0"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#9d4dff" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#9d4dff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="neon" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="14" result="wide"/>
+      <feGaussianBlur in="SourceGraphic" stdDeviation="5" result="near"/>
+      <feMerge><feMergeNode in="wide"/><feMergeNode in="near"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- glow inside the glass -->
+  <circle cx="512" cy="420" r="250" fill="url(#halo)"/>
+  <!-- bubbles rising -->
+  <g fill="#b45cff" filter="url(#neon)">
+    <circle cx="200" cy="318" r="30"/>
+    <circle cx="160" cy="226" r="21"/>
+    <circle cx="196" cy="150" r="15"/>
+    <circle cx="150" cy="92" r="10"/>
+  </g>
+  <!-- the elephant filament -->
+  <g fill="none" stroke="#c98bff" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" filter="url(#neon)">
+    <!-- ears -->
+    <path d="M462 324C420 276 326 274 306 350c-18 72 30 134 96 130 42-2 66-28 76-62"/>
+    <path d="M562 324c42-48 136-50 156 26 18 72-30 134-96 130-42-2-66-28-76-62"/>
+    <!-- head and trunk -->
+    <path d="M478 418C462 396 458 362 462 324c6-36 26-56 50-56s44 20 50 56c4 38 0 72-16 94"/>
+    <path d="M478 418c10 18 14 46 14 80 0 40 4 66 20 82M546 418c-10 18-14 46-14 80 0 40-4 66-20 82"/>
+    <!-- filament -->
+    <path d="M512 580v36l-32 72M512 616l32 72"/>
+  </g>
+  <g fill="#f6ecff">
+    <circle cx="491" cy="352" r="11"/>
+    <circle cx="533" cy="352" r="11"/>
+  </g>
+  <!-- chrome glass, shaped like a Q -->
+  <g fill="none" stroke="url(#chrome)" stroke-width="46" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M440 690C330 664 242 566 242 432c0-150 120-270 270-270s270 120 270 270c0 134-88 232-198 258"/>
+    <path d="M440 690l8 44M584 690l-8 44"/>
+    <path d="M664 604l146 164"/>
+  </g>
+  <!-- screw base -->
+  <rect x="432" y="752" width="160" height="34" rx="17" fill="url(#band)"/>
+  <rect x="440" y="798" width="144" height="34" rx="17" fill="url(#band)"/>
+  <rect x="452" y="844" width="120" height="30" rx="15" fill="url(#band)"/>
+  <path d="M478 884h68l-14 26h-40z" fill="#c9c9d2"/>
+</svg>

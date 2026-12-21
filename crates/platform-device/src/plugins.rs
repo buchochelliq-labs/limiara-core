@@ -321,6 +321,12 @@ mod tests {
                 object
                     .fields
                     .retain(|field| !["preferred_time", "customer"].contains(&field.name.as_str()));
+                // Nor was a visit's scheduled end indexed.
+                for field in &mut object.fields {
+                    if field.name == "scheduled_end" {
+                        field.indexed = false;
+                    }
+                }
             }
             for guided in &mut manifest.guided_creates {
                 guided.create_options.clear();
@@ -348,6 +354,22 @@ mod tests {
             .expect("upgraded");
         let after = request_fields(&store, workspace, owner).await;
         assert!(after.contains(&time) && after.contains(&customer));
+        // The calendar filters on a visit's end, so the upgrade indexes it.
+        let (visit, _) = ObjectService::new(
+            store.clone(),
+            ObjectCaller::new(
+                workspace,
+                owner,
+                [platform_objects::OBJECTS_MANAGE_PERMISSION.to_owned()].into(),
+                Vec::new(),
+            ),
+        )
+        .describe("platform.fieldservice:visit")
+        .await
+        .expect("the visit object");
+        assert!(visit
+            .field("platform.fieldservice:scheduled_end")
+            .is_some_and(|field| field.indexed));
         // A local workspace's people and organisations are awake, so New
         // request's customer step searches them.
         let admin = ObjectCaller::new(
