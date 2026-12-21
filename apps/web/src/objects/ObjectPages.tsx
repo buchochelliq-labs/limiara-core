@@ -22,6 +22,7 @@ import {GuidedCreateModal} from './GuidedCreate';
 import {useGuidedCreate} from './guidedContext';
 import {issueMessage} from './issues';
 import {PhoneInput} from './PhoneInput';
+import {RecordRows} from './RecordRows';
 import {useT} from '../i18n';
 import './objects.css';
 
@@ -108,6 +109,9 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   const [notice, setNotice] = useState('');
   // The New form, with the values a calendar slot starts it with.
   const [creating, setCreating] = useState<false | {presets?: Presets}>(false);
+  // A completion from a list row that needs more values: the record form, with the closing value set.
+  const [closingRow, setClosingRow] = useState<{record: ObjectRecord; field: ObjectField; value: string} | null>(null);
+  const t = useT();
   const object = objectLoad.status === 'ready' ? objectLoad.value : undefined;
   // Table, board (ADR 0037 §3) or calendar (#357), remembered per object on this device.
   const boardField = object ? boardFieldOf(object) : undefined;
@@ -200,7 +204,11 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     {page.status !== 'ready' && <LoadState load={page} noun="record list" onRetry={() => setAttempt(value => value + 1)} />}
     {bin && <RecycleBinNotice />}
     {page.status === 'ready' && page.value.records.length === 0 && <EmptyState title={bin ? 'The recycle bin is empty' : submitted ? 'No matching records' : shown === 'archived' ? `No archived ${object.pluralLabel.toLowerCase()}` : `No ${object.pluralLabel.toLowerCase()} yet`} description={bin ? 'Deleted records appear here until they are restored or purged.' : submitted ? 'Try a different search.' : shown === 'archived' ? 'Archived records appear here. They stay readable but leave lists and search.' : object.access.create ? `Create the first ${object.label.toLowerCase()} to get started.` : 'Records you can see will appear here.'} />}
-    {page.status === 'ready' && page.value.records.length > 0 && <div className="object-table-wrap">
+    {/* On a phone, rows that swipe to their actions (and offer them in a ••• menu) stand in for the table. */}
+    {page.status === 'ready' && page.value.records.length > 0 && compact && !bin && <RecordRows client={client} object={object} records={page.value.records} routeOf={record => recordRoute(object.apiName, record.id)} onNavigate={onNavigate}
+      onChanged={saved => { setNotice(saved); setAttempt(value => value + 1); }} onCloseWithForm={(record, field, value) => setClosingRow({record, field, value})} />}
+    {closingRow && <RecordModal client={client} object={object} record={closingRow.record} title={t('objects.rows.close_as', {value: closingRow.field.options.find(option => option.value === closingRow.value)?.label ?? closingRow.value})} changes={{[closingRow.field.apiName]: closingRow.value}} offerNew={false} onNavigate={onNavigate} onClose={() => setClosingRow(null)} onSaved={saved => { setClosingRow(null); setNotice(t('objects.rows.saved', {name: saved.name})); setAttempt(value => value + 1); }} />}
+    {page.status === 'ready' && page.value.records.length > 0 && !(compact && !bin) && <div className="object-table-wrap">
       <table className="object-table">
         <caption className="sr-only">{object.pluralLabel}</caption>
         <thead><tr><th scope="col">{object.nameLabel}</th>{columns.map(field => <th scope="col" key={field.apiName}>{field.label}</th>)}<th scope="col">{bin ? 'Deleted' : 'Last modified'}</th>{bin && <th scope="col"><span className="sr-only">Actions</span></th>}</tr></thead>

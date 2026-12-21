@@ -16,6 +16,42 @@ member's choice is remembered per object on that device:
 The search box and the **Show** filter (active, archived or all records)
 apply to every view. The recycle bin is always a table.
 
+## Rows and swipe actions on a phone
+
+On a phone (48rem wide or less) the Table view lists records as rows: the
+record's name, its first two readable values, and its path value as a
+badge. Choosing a row opens the record. A row swiped to the right shows
+**Call**, **Navigate** and the completing value (such as **Done**); swiped
+to the left it shows **Reschedule** and **Delete**. Each row's **•••**
+button opens a menu with the same actions, so no one has to swipe:
+keyboard and screen reader users use the menu, which takes arrow keys,
+Home, End and Escape.
+
+The actions come from the object's metadata and the member's rights,
+never from the object's name:
+
+| Action | Offered when | Does |
+| --- | --- | --- |
+| Call | The record has a phone number in a field the member can read | Opens a `tel:` link with the stored international number. |
+| Navigate | The record has an address in a field the member can read | Opens directions to it in Maps, from wherever the member is. Only opening the link sends the address. |
+| Done | The object's path field has exactly one active positive closing value, the record is not closed, and the member may change the field | Saves that value as an ordinary record update. When a rule needs more values to close, the record form opens with the value set, as the path's closing values do. |
+| Reschedule | The object declares a schedule field (`calendar_start`, [ADR 0041 §4](../adr/0041-field-service.md)) the member may change | Opens a date (and time) dialog and saves it as an ordinary record update. |
+| Delete | The member may delete the object's records | Asks first, then moves the record to the recycle bin. |
+
+Every write goes through the objects API as the member, with the record's
+version: permissions, sharing, field-level security, validation, history
+and audit apply as to any other edit, and a refusal is shown with the
+server's reason.
+
+Only a sideways drag is a swipe: the row leaves vertical movement to the
+browser (`touch-action: pan-y`) and decides after the first 10 pixels,
+taking the gesture only when it moved more across than down. Past half its
+actions the row stays open; one row is open at a time, and a tap anywhere
+else closes it. Dragging well past the leading actions runs the first one,
+only when it is a link (Call or Navigate); a write always takes a second
+tap, and Delete always asks. With reduced motion the row does not slide.
+Each action is at least 88 pixels wide and the row's height tall.
+
 ## Calendar
 
 When an object has several date fields, a **Date field** picker chooses
