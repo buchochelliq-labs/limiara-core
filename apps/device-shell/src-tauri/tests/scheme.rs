@@ -453,6 +453,18 @@ async fn the_page_hands_its_appearance_to_the_native_chrome() {
         }
     }
 
+    // The chrome applies on a thread of its own: wait for it.
+    async fn applied_by(chrome: &Recorded) -> Vec<NativeAppearance> {
+        for _ in 0..500 {
+            let applied = chrome.0.lock().expect("recorded").clone();
+            if !applied.is_empty() {
+                return applied;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("nothing was applied");
+    }
+
     let directory = tempfile::tempdir().expect("dir");
     let kept = directory.path().join("appearance");
     let chrome = Arc::new(Recorded::default());
@@ -467,7 +479,7 @@ async fn the_page_hands_its_appearance_to_the_native_chrome() {
     let answer = send(&shell, "PUT", "/api/device/appearance", Some(body)).await;
     assert_eq!(answer.status(), 204);
     assert_eq!(answer.headers()["cache-control"], "no-store");
-    let applied = chrome.0.lock().expect("recorded").clone();
+    let applied = applied_by(&chrome).await;
     assert_eq!(applied.len(), 1);
     assert_eq!(applied[0].mode, Mode::Dark);
     assert_eq!(remembered(&kept), Some(applied[0]));
@@ -477,7 +489,7 @@ async fn the_page_hands_its_appearance_to_the_native_chrome() {
     let relaunched =
         signed_out_shell(directory.path()).with_appearance(Some(kept), Some(next.clone()));
     relaunched.apply_remembered_appearance();
-    assert_eq!(*next.0.lock().expect("recorded"), applied);
+    assert_eq!(applied_by(&next).await, applied);
 
     let refused = send(
         &shell,

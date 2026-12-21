@@ -212,7 +212,7 @@ impl Shell {
         directory: Option<PathBuf>,
         chrome: Option<Arc<dyn appearance::Chrome>>,
     ) -> Self {
-        self.appearance = appearance::AppearanceState { directory, chrome };
+        self.appearance = appearance::AppearanceState::new(directory, chrome);
         self
     }
 
@@ -350,13 +350,7 @@ impl Shell {
             return secure(no_store(self.session(request).await));
         }
         if path == appearance::APPEARANCE_PATH {
-            let state = &self.appearance;
-            let response = appearance::respond(
-                &request,
-                state.directory.as_deref(),
-                state.chrome.as_deref(),
-            );
-            return secure(no_store(response));
+            return secure(no_store(self.appearance.respond(&request)));
         }
         if path == local::LOCAL_PATH || path.starts_with("/api/device/local/") {
             let unavailable = self

@@ -17,7 +17,8 @@
 
 use http::{Method, Request, Response, StatusCode};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
 
 /// The route the web shell sends the resolved appearance to.
 pub const APPEARANCE_PATH: &str = "/api/device/appearance";
@@ -98,22 +99,112 @@ pub trait Chrome: Send + Sync {
 /// Where the shell keeps the appearance, and the platform's chrome.
 #[derive(Clone, Default)]
 pub struct AppearanceState {
-    pub directory: Option<std::path::PathBuf>,
-    pub chrome: Option<std::sync::Arc<dyn Chrome>>,
+    directory: Option<PathBuf>,
+    /// One write of the kept file at a time, so overlapping changes never
+    /// share its partial file (review on #432).
+    writing: Arc<Mutex<()>>,
+    applier: Option<Applier>,
+}
+
+/// Applies appearances on a thread of its own, newest first. The phone's
+/// chrome waits for the main thread, which may be the caller: the app's
+/// setup runs there, so waiting for it there would never end (review on
+/// #432).
+#[derive(Clone)]
+struct Applier(Arc<Mutex<mpsc::Sender<NativeAppearance>>>);
+
+impl Applier {
+    fn start(chrome: Arc<dyn Chrome>) -> Option<Self> {
+        let (send, receive) = mpsc::channel::<NativeAppearance>();
+        let started = std::thread::Builder::new()
+            .name("appearance".into())
+            .spawn(move || {
+                // Ends once every sender is gone.
+                while let Ok(mut appearance) = receive.recv() {
+                    // Only the newest of a burst is applied.
+                    while let Ok(newer) = receive.try_recv() {
+                        appearance = newer;
+                    }
+                    if let Err(error) = chrome.apply(&appearance) {
+                        eprintln!("the appearance was not applied: {error}");
+                    }
+                }
+            });
+        match started {
+            Ok(_) => Some(Self(Arc::new(Mutex::new(send)))),
+            Err(error) => {
+                eprintln!("the appearance's thread did not start: {}", error.kind());
+                None
+            }
+        }
+    }
+
+    fn apply(&self, appearance: NativeAppearance) {
+        if let Ok(send) = self.0.lock() {
+            let _ = send.send(appearance);
+        }
+    }
 }
 
 impl AppearanceState {
+    /// Keeps appearances in `directory`, when there is one, and applies
+    /// them through `chrome`, when there is one.
+    pub fn new(directory: Option<PathBuf>, chrome: Option<Arc<dyn Chrome>>) -> Self {
+        Self {
+            directory,
+            writing: Arc::new(Mutex::new(())),
+            applier: chrome.and_then(Applier::start),
+        }
+    }
+
     /// Applies the appearance kept from the last launch, if any, before
-    /// the page has sent one.
+    /// the page has sent one. It never waits for the platform.
     pub fn apply_remembered(&self) {
-        let (Some(directory), Some(chrome)) = (&self.directory, &self.chrome) else {
+        let (Some(directory), Some(applier)) = (&self.directory, &self.applier) else {
             return;
         };
         if let Some(appearance) = remembered(directory) {
-            if let Err(error) = chrome.apply(&appearance) {
-                eprintln!("the kept appearance was not applied: {error}");
-            }
+            applier.apply(appearance);
         }
+    }
+
+    /// Answers `PUT /api/device/appearance`. It never waits for the
+    /// platform: the appearance is kept, then applied on the chrome's own
+    /// thread.
+    pub fn respond(&self, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+        if request.method() != Method::PUT {
+            return status(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let parsed = (request.body().len() <= MAX_BODY)
+            .then(|| serde_json::from_slice::<NativeAppearance>(request.body()).ok())
+            .flatten();
+        let Some(appearance) = parsed else {
+            return crate::problem(
+                StatusCode::BAD_REQUEST,
+                "device.appearance_invalid",
+                "send a mode and the canvas and primary colours by day and at night, each #rrggbb",
+            );
+        };
+        // The look is a convenience: neither keeping it nor applying it
+        // stops the page, so a failure is only logged.
+        if let Err(error) = self.keep(&appearance) {
+            eprintln!("the appearance was not kept: {}", error.kind());
+        }
+        if let Some(applier) = &self.applier {
+            applier.apply(appearance);
+        }
+        status(StatusCode::NO_CONTENT)
+    }
+
+    fn keep(&self, appearance: &NativeAppearance) -> std::io::Result<()> {
+        let Some(directory) = &self.directory else {
+            return Ok(());
+        };
+        let _writing = self
+            .writing
+            .lock()
+            .map_err(|_| std::io::Error::other("the appearance's lock was poisoned"))?;
+        remember(directory, appearance)
     }
 }
 
@@ -134,40 +225,6 @@ fn remember(directory: &Path, appearance: &NativeAppearance) -> std::io::Result<
     std::fs::rename(partial, directory.join(APPEARANCE_FILE))
 }
 
-/// Answers `PUT /api/device/appearance`.
-pub fn respond(
-    request: &Request<Vec<u8>>,
-    directory: Option<&Path>,
-    chrome: Option<&dyn Chrome>,
-) -> Response<Vec<u8>> {
-    if request.method() != Method::PUT {
-        return status(StatusCode::METHOD_NOT_ALLOWED);
-    }
-    let parsed = (request.body().len() <= MAX_BODY)
-        .then(|| serde_json::from_slice::<NativeAppearance>(request.body()).ok())
-        .flatten();
-    let Some(appearance) = parsed else {
-        return crate::problem(
-            StatusCode::BAD_REQUEST,
-            "device.appearance_invalid",
-            "send a mode and the canvas and primary colours by day and at night, each #rrggbb",
-        );
-    };
-    // The look is a convenience: neither keeping it nor applying it stops
-    // the page, so a failure is only logged.
-    if let Some(directory) = directory {
-        if let Err(error) = remember(directory, &appearance) {
-            eprintln!("the appearance was not kept: {}", error.kind());
-        }
-    }
-    if let Some(chrome) = chrome {
-        if let Err(error) = chrome.apply(&appearance) {
-            eprintln!("the appearance was not applied: {error}");
-        }
-    }
-    status(StatusCode::NO_CONTENT)
-}
-
 fn status(code: StatusCode) -> Response<Vec<u8>> {
     let mut response = Response::new(Vec::new());
     *response.status_mut() = code;
@@ -177,7 +234,6 @@ fn status(code: StatusCode) -> Response<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     #[derive(Default)]
     struct Recorded(Mutex<Vec<NativeAppearance>>);
@@ -186,6 +242,19 @@ mod tests {
         fn apply(&self, appearance: &NativeAppearance) -> Result<(), String> {
             self.0.lock().expect("recorded").push(*appearance);
             Ok(())
+        }
+    }
+
+    /// Waits for the chrome's thread to apply `count` appearances.
+    fn applied(chrome: &Recorded, count: usize) -> Vec<NativeAppearance> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let applied = chrome.0.lock().expect("recorded").clone();
+            if applied.len() >= count {
+                return applied;
+            }
+            assert!(std::time::Instant::now() < deadline, "applied {applied:?}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
@@ -202,8 +271,9 @@ mod tests {
     #[test]
     fn the_appearance_is_applied_and_kept_for_the_next_launch() {
         let directory = tempfile::tempdir().expect("dir");
-        let chrome = Recorded::default();
-        let answer = respond(&put(NIGHT_SHIFT), Some(directory.path()), Some(&chrome));
+        let chrome = Arc::new(Recorded::default());
+        let state = AppearanceState::new(Some(directory.path().to_owned()), Some(chrome.clone()));
+        let answer = state.respond(&put(NIGHT_SHIFT));
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
         let expected = NativeAppearance {
             mode: Mode::Dark,
@@ -216,7 +286,7 @@ mod tests {
                 primary: Rgb(0xf2, 0xc1, 0x4e),
             },
         };
-        assert_eq!(*chrome.0.lock().expect("recorded"), vec![expected]);
+        assert_eq!(applied(&chrome, 1), vec![expected]);
         assert_eq!(remembered(directory.path()), Some(expected));
         // Kept as parsed: lower-case hex, nothing else.
         let kept = std::fs::read_to_string(directory.path().join(APPEARANCE_FILE)).expect("file");
@@ -226,7 +296,8 @@ mod tests {
     #[test]
     fn anything_but_a_mode_and_four_colours_is_refused() {
         let directory = tempfile::tempdir().expect("dir");
-        let chrome = Recorded::default();
+        let chrome = Arc::new(Recorded::default());
+        let state = AppearanceState::new(Some(directory.path().to_owned()), Some(chrome.clone()));
         let colours = r##""light":{"canvas":"#ffffff","primary":"#000000"},"dark":{"canvas":"#000000","primary":"#ffffff"}"##;
         for body in [
             String::new(),
@@ -247,11 +318,12 @@ mod tests {
                 "x".repeat(MAX_BODY)
             ),
         ] {
-            let answer = respond(&put(&body), Some(directory.path()), Some(&chrome));
+            let answer = state.respond(&put(&body));
             assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{body}");
             let problem: serde_json::Value = serde_json::from_slice(answer.body()).expect("json");
             assert_eq!(problem["code"], "device.appearance_invalid", "{body}");
         }
+        std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(chrome.0.lock().expect("recorded").is_empty());
         assert_eq!(remembered(directory.path()), None);
     }
@@ -259,13 +331,14 @@ mod tests {
     #[test]
     fn only_put_is_answered() {
         let directory = tempfile::tempdir().expect("dir");
+        let state = AppearanceState::new(Some(directory.path().to_owned()), None);
         for method in [Method::GET, Method::POST, Method::DELETE] {
             let request = Request::builder()
                 .method(method.clone())
                 .uri(APPEARANCE_PATH)
                 .body(NIGHT_SHIFT.as_bytes().to_vec())
                 .expect("request");
-            let answer = respond(&request, Some(directory.path()), None);
+            let answer = state.respond(&request);
             assert_eq!(answer.status(), StatusCode::METHOD_NOT_ALLOWED, "{method}");
         }
         assert_eq!(remembered(directory.path()), None);
@@ -274,9 +347,103 @@ mod tests {
     #[test]
     fn a_platform_without_chrome_still_keeps_it() {
         let directory = tempfile::tempdir().expect("dir");
-        let answer = respond(&put(NIGHT_SHIFT), Some(directory.path()), None);
+        let state = AppearanceState::new(Some(directory.path().to_owned()), None);
+        let answer = state.respond(&put(NIGHT_SHIFT));
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
         assert!(remembered(directory.path()).is_some());
+    }
+
+    /// A chrome that holds the thread that applies until it is let go, as
+    /// the phone's does while the main thread is busy (review on #432).
+    struct Held {
+        release: Mutex<mpsc::Receiver<()>>,
+        applied: Recorded,
+    }
+
+    impl Chrome for Held {
+        fn apply(&self, appearance: &NativeAppearance) -> Result<(), String> {
+            let _ = self.release.lock().expect("release").recv();
+            self.applied.apply(appearance)
+        }
+    }
+
+    fn held() -> (Arc<Held>, mpsc::Sender<()>) {
+        let (release, wait) = mpsc::channel();
+        let chrome = Arc::new(Held {
+            release: Mutex::new(wait),
+            applied: Recorded::default(),
+        });
+        (chrome, release)
+    }
+
+    /// Runs `step` on a thread of its own and says whether it finished
+    /// within a second.
+    fn returns(step: impl FnOnce() + Send + 'static) -> bool {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            step();
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .is_ok()
+    }
+
+    #[test]
+    fn applying_never_waits_for_the_platform() {
+        let directory = tempfile::tempdir().expect("dir");
+        let (chrome, release) = held();
+        let state = AppearanceState::new(Some(directory.path().to_owned()), Some(chrome.clone()));
+        let first = state.clone();
+        assert!(
+            returns(move || {
+                let _ = first.respond(&put(NIGHT_SHIFT));
+            }),
+            "the answer waited for the platform"
+        );
+        // Kept already, so a launch now starts in it.
+        assert!(remembered(directory.path()).is_some());
+        let launch = state.clone();
+        assert!(
+            returns(move || launch.apply_remembered()),
+            "the launch waited for the platform"
+        );
+        // Once the platform is free, the newest appearance is applied.
+        for _ in 0..3 {
+            let _ = release.send(());
+        }
+        let applied = applied(&chrome.applied, 1);
+        assert_eq!(applied.last().map(|kept| kept.mode), Some(Mode::Dark));
+    }
+
+    #[test]
+    fn overlapping_changes_leave_a_whole_file() {
+        let directory = tempfile::tempdir().expect("dir");
+        let state = AppearanceState::new(Some(directory.path().to_owned()), None);
+        let light = NIGHT_SHIFT.replace("\"mode\":\"dark\"", "\"mode\":\"light\"");
+        let writers: Vec<_> = (0..8)
+            .map(|writer| {
+                let state = state.clone();
+                let body = if writer % 2 == 0 {
+                    NIGHT_SHIFT.to_owned()
+                } else {
+                    light.clone()
+                };
+                let appearance: NativeAppearance = serde_json::from_str(&body).expect("appearance");
+                std::thread::spawn(move || {
+                    for _ in 0..200 {
+                        state.keep(&appearance).expect("every change is kept");
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().expect("writer");
+        }
+        assert!(
+            remembered(directory.path()).is_some(),
+            "the kept file is not whole"
+        );
     }
 
     #[test]
