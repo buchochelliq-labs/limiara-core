@@ -506,6 +506,16 @@ impl ObjectService {
             .path_field
             .as_ref()
             .map(|field| format!("{plugin_id}:{field}"));
+        // The manifest checked that they name the object's date or
+        // date-time fields, which the installer puts in the same transaction.
+        let calendar_start = declared
+            .calendar_start
+            .as_ref()
+            .map(|field| format!("{plugin_id}:{field}"));
+        let calendar_end = declared
+            .calendar_end
+            .as_ref()
+            .map(|field| format!("{plugin_id}:{field}"));
         // Checked against the installed fields once they all exist.
         let name_from = declared.name_from.as_ref().map(|decl| NameFrom {
             fields: decl
@@ -548,6 +558,8 @@ impl ObjectService {
                     searchable,
                     in_navigation,
                     path_field,
+                    calendar_start,
+                    calendar_end,
                     name_from,
                     name_auto,
                     status: DefinitionStatus::Active,
@@ -593,6 +605,8 @@ impl ObjectService {
                 object.searchable = searchable;
                 object.in_navigation = in_navigation;
                 object.path_field = path_field;
+                object.calendar_start = calendar_start;
+                object.calendar_end = calendar_end;
                 object.resource = declared.resource.clone();
                 // An upgrade changes how later records are numbered; those
                 // made before keep their names (ADR 0045 E4).

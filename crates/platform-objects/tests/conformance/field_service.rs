@@ -7,6 +7,7 @@
 //! things happen; and the plugin's reports run as their viewer.
 
 use super::{body, caller, codes, context, service, ADMIN_PERMISSIONS};
+use platform_objects::replica_definitions::RemoteObject;
 use platform_objects::*;
 use plugin_contract::Manifest;
 use serde_json::{json, Value};
@@ -19,6 +20,8 @@ const JOB: &str = "platform.fieldservice:job";
 const VISIT: &str = "platform.fieldservice:visit";
 const CHECKLIST_ITEM: &str = "platform.fieldservice:checklist_item";
 const STATUS: &str = "platform.fieldservice:status";
+const SCHEDULED_START: &str = "platform.fieldservice:scheduled_start";
+const SCHEDULED_END: &str = "platform.fieldservice:scheduled_end";
 
 fn field(name: &str) -> String {
     format!("{PLUGIN}:{name}")
@@ -87,7 +90,20 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         assert_eq!(described.path_field.as_deref(), path, "{object}");
         assert_eq!(described.owner_plugin.as_deref(), Some(PLUGIN), "{object}");
     }
+    // Visits are scheduled by their start and end (ADR 0041 §4), so lists
+    // offer Reschedule for them; the other objects are not on a calendar.
+    for object in [REQUEST, JOB, CHECKLIST_ITEM] {
+        let (described, _) = office.describe(object).await.expect("described");
+        assert_eq!(described.calendar_start, None, "{object}");
+        assert_eq!(described.calendar_end, None, "{object}");
+    }
     let (visit, _) = office.describe(VISIT).await.expect("visit");
+    assert_eq!(visit.calendar_start.as_deref(), Some(SCHEDULED_START));
+    assert_eq!(visit.calendar_end.as_deref(), Some(SCHEDULED_END));
+    // Replica definitions carry them, so a phone offers the same Reschedule.
+    let remote = RemoteObject::from_definition(&visit, AccessFlags::default(), None);
+    assert_eq!(remote.calendar_start.as_deref(), Some(SCHEDULED_START));
+    assert_eq!(remote.calendar_end.as_deref(), Some(SCHEDULED_END));
     let outcomes: Vec<_> = visit
         .field(STATUS)
         .expect("status")

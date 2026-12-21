@@ -223,7 +223,13 @@ a `date` or `date_time` field.
 
 - **Declared fields.** The manifest names `calendar_start` and an
   optional `calendar_end`; administrators may set them for custom objects
-  in the Object Manager. A `date` start shows an all-day entry. Without an
+  in the Object Manager. *Delivered for plugin objects:* `calendar_start`
+  names a `date` or `date_time` field, and `calendar_end` another field of
+  the start's type, which needs the start; both are object metadata, in
+  the describe API and on devices. A member who cannot read the start sees
+  neither, and one who cannot read the end sees the start alone. Visits
+  declare theirs. Setting them in the Object Manager, and the calendar
+  using them, are in the roadmap. A `date` start shows an all-day entry. Without an
   end, a `date_time` entry lasts an hour on the grid.
 - **Views.** Day, week and month on wide screens. On the phone the
   calendar opens as an agenda list (one row per entry, grouped by day),
