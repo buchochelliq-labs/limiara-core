@@ -246,3 +246,26 @@ describe('density leaves the shell’s frame alone', () => {
     for (const rule of css.match(/\.content-canvas\s*\{[^}]*\}/g) ?? []) expect(rule).not.toMatch(/padding[^;]*var\(--space-/);
   });
 });
+
+// The next visit is the hero of Today (ADR 0047 §2): the theme's hero fill,
+// text colour and corner, its focus ring in the hero's text colour, and
+// Directions as its strongest button.
+describe('the hero card', () => {
+  const today = read('src/today/today.css');
+  const rule = (selector: string) => new RegExp(`(?:^|[},])\\s*${selector.replace(/[.[\]]/g, '\\$&')}\\s*\\{([^}]*)\\}`, 'm').exec(today)?.[1] ?? '';
+
+  it('is drawn in the hero role and corner', () => {
+    const next = rule('.today-card--next');
+    expect(next).toContain('background: var(--theme-hero)');
+    expect(next).toContain('color: var(--theme-on-hero)');
+    expect(next).toContain('border-radius: var(--radius-hero)');
+    expect(next).toContain('--focus-ring: var(--theme-on-hero)');
+    expect(next).toContain('--focus-offset: var(--theme-hero)');
+  });
+
+  it('makes Directions the strongest button', () => {
+    const primary = rule('.today-card--next .ui-button--primary');
+    expect(primary).toContain('background: var(--theme-on-hero)');
+    expect(primary).toContain('color: var(--theme-hero)');
+  });
+});
