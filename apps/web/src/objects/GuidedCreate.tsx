@@ -549,7 +549,7 @@ function shownIn(object: ObjectDescription, field: ObjectField, draft: Draft): b
 }
 
 /** The inputs for some fields of one record, sharing the record form's controls. */
-function Fields({client, object, fields, draft, fixed = {}, errors, prefix, names, onNames, onChange}: {client: ObjectsClient; object: ObjectDescription; fields: readonly string[]; draft: Draft; fixed?: Readonly<Record<string, string>>; errors: Record<string, string>; prefix: string; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (field: string, value: DraftValue) => void}) {
+function Fields({client, object, fields, draft, fixed = {}, errors, prefix, names, findAddress = true, onNames, onChange}: {client: ObjectsClient; object: ObjectDescription; fields: readonly string[]; draft: Draft; fixed?: Readonly<Record<string, string>>; errors: Record<string, string>; prefix: string; names: Record<string, string>; findAddress?: boolean; onNames: (key: string, name: string) => void; onChange: (field: string, value: DraftValue) => void}) {
   // A typed address starts in the member's country, without the map
   // position: the step is for what they know.
   const {formatLocale} = useLanguage();
@@ -561,7 +561,7 @@ function Fields({client, object, fields, draft, fixed = {}, errors, prefix, name
     const field = object.fields.find(item => item.apiName === name);
     // A create option's fixed values count too, over what the member entered.
     if (!field || !shownIn(object, field, {...draft, ...fixed})) return null;
-    return <FieldControl key={key} client={client} object={object} field={field} value={draft[name]} error={errors[key]} currentName={names[`${object.apiName}:${key}`]} address={{defaultCountry, position: false, countryChosen: countriesChosen.has(`${object.apiName}:${key}`), onCountryChosen: () => countriesChosen.add(`${object.apiName}:${key}`)}} onSet={value => onChange(name, value)} onReference={(value, label) => { if (label) onNames(`${object.apiName}:${key}`, label); onChange(name, value); }} />;
+    return <FieldControl key={key} client={client} object={object} field={field} value={draft[name]} error={errors[key]} currentName={names[`${object.apiName}:${key}`]} address={{defaultCountry, position: false, find: findAddress, countryChosen: countriesChosen.has(`${object.apiName}:${key}`), onCountryChosen: () => countriesChosen.add(`${object.apiName}:${key}`)}} onSet={value => onChange(name, value)} onReference={(value, label) => { if (label) onNames(`${object.apiName}:${key}`, label); onChange(name, value); }} />;
   })}</>;
 }
 
@@ -637,7 +637,7 @@ function ChooseStep({client, step, described, state, errors, placeFields, names,
       });
     })()}
     {state.mode === 'new' && step.object && described[step.object] && <div className="guided__record">
-      <Fields client={client} object={described[step.object]} fields={placeFields} draft={state.draft} errors={errors} prefix="" names={names} onNames={onNames} onChange={(field, value) => onChange({mode: 'new', draft: {...state.draft, [field]: value}})} />
+      <Fields client={client} object={described[step.object]} fields={placeFields} draft={state.draft} errors={errors} prefix="" names={names} findAddress={!placeField} onNames={onNames} onChange={(field, value) => onChange({mode: 'new', draft: {...state.draft, [field]: value}})} />
     </div>}
   </div>;
 }

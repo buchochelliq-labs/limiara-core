@@ -361,6 +361,16 @@ address field's limits, the country a two-letter code or left for the
 member). Once today's lookups are used up the box says so in one line
 and sends nothing more from that step.
 
+Note (2026-12-21, later): **wherever an address is typed.** The box was
+only on a place step, and Field Service's "Where is the work?" falls back
+to the request's own Address while Contacts' properties are not in
+service, so on iPhone it never showed. The **Find the address** box is now
+part of the address input itself: on a step that asks an address field,
+in the full form's New and Edit, and in quick actions. A found address
+fills the parts in and keeps a second line the member typed. A place
+step keeps its own box beside **Type in the address**, and the new
+place's address input then leaves its box out, so there is only ever one.
+
 #### 4.4. What the providers' terms allow us to keep
 
 The providers' terms limit what may be stored from a lookup, and the
