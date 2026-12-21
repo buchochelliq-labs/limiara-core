@@ -118,10 +118,19 @@ data_classification = "personal"
 purpose = "Know where the work is asked for"
 
 [[objects.fields]]
-name = "preferred_dates"
-label = "Preferred dates"
-field_type = "text"
-max_length = 255
+name = "preferred_date"
+label = "Preferred date"
+field_type = "date"
+
+[[objects.fields]]
+name = "preferred_time"
+label = "Preferred time"
+field_type = "picklist"
+options = [
+  { value = "morning", label = "Morning" },
+  { value = "afternoon", label = "Afternoon" },
+  { value = "any_time", label = "Any time" },
+]
 
 [[objects.fields]]
 name = "source"
@@ -512,7 +521,7 @@ fallback_fields = ["address"]
 name = "work"
 kind = "fields"
 title = "What's needed?"
-fields = ["name", "description", "preferred_dates", "source"]
+fields = ["name", "description", "preferred_date", "preferred_time", "source"]
 
 [[guided_creates.steps]]
 name = "review"
