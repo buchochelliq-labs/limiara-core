@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.1"
+version = "0.1.2"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -39,10 +39,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:fce30d4e00f5e7a2d80994d98aafb40ddea365826ccb57dc633d2c194edff61c"
+artifact_digest = "sha256:2e1d15707a51425f1212ed8def27e794751fad10eea2855c61ad371d40d68c26"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.1/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.1/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.2/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.2/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -281,6 +281,10 @@ sharing_model = "private"
 track_history = true
 in_navigation = true
 path_field = "status"
+# Visits are scheduled (ADR 0041 §4): lists offer Reschedule, which moves the
+# end by as much as the start.
+calendar_start = "scheduled_start"
+calendar_end = "scheduled_end"
 
 [[objects.fields]]
 name = "job"
@@ -292,7 +296,6 @@ required = true
 delete_behaviour = "restrict"
 indexed = true
 
-# The calendar shows visits by their scheduled start (ADR 0041 §4).
 [[objects.fields]]
 name = "scheduled_start"
 label = "Scheduled start"

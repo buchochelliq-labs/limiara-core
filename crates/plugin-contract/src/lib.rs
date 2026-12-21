@@ -1916,6 +1916,16 @@ delete_behaviour = "restrict""#,
             assert_eq!(declared.sharing_model, Some(sharing), "{name}");
             assert_eq!(declared.path_field.as_deref(), path, "{name}");
             assert_eq!(declared.track_history, Some(true), "{name}");
+            // Only visits are scheduled (ADR 0041 §4).
+            let calendar = (name == "visit").then_some(("scheduled_start", "scheduled_end"));
+            assert_eq!(
+                declared
+                    .calendar_start
+                    .as_deref()
+                    .zip(declared.calendar_end.as_deref()),
+                calendar,
+                "{name}"
+            );
         }
         let path = |name: &str| {
             field(name, "status")
@@ -3190,6 +3200,73 @@ presets = { "example.work:stage" = "done", "example.work:due" = "2026-11-10", "n
             manifest(&format!("{valid}\nkind = \"update\"")),
             Err(ManifestError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn calendar_fields_are_validated_when_the_manifest_is_read() {
+        let manifest = |calendar: &str| {
+            objects_manifest(
+                "example.work",
+                &format!(
+                    r#"{TASK}{calendar}
+
+[[objects.fields]]
+name = "starts"
+label = "Starts"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "ends"
+label = "Ends"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "due"
+label = "Due"
+field_type = "date"
+
+[[objects.fields]]
+name = "note"
+label = "Note"
+field_type = "text"
+"#
+                ),
+            )
+        };
+        let parsed = manifest("calendar_start = \"starts\"\ncalendar_end = \"ends\"")
+            .expect("a start and an end");
+        let object = &parsed.objects[0];
+        assert_eq!(object.calendar_start.as_deref(), Some("starts"));
+        assert_eq!(object.calendar_end.as_deref(), Some("ends"));
+        let round_trip: Manifest =
+            serde_json::from_value(serde_json::to_value(&parsed).expect("json"))
+                .expect("round trip");
+        assert_eq!(round_trip.objects, parsed.objects);
+        // A date start shows an all-day entry; the end is optional.
+        let all_day = manifest("calendar_start = \"due\"").expect("a date start");
+        assert_eq!(all_day.objects[0].calendar_end, None);
+
+        for wrong in ["note", "missing"] {
+            assert!(
+                object_reason(manifest(&format!("calendar_start = \"{wrong}\"")))
+                    .contains("calendar_start"),
+                "{wrong}"
+            );
+        }
+        for wrong in [
+            // An end needs a start,
+            "calendar_end = \"ends\"",
+            // of the same type,
+            "calendar_start = \"due\"\ncalendar_end = \"ends\"",
+            // and is another field.
+            "calendar_start = \"starts\"\ncalendar_end = \"starts\"",
+            "calendar_start = \"starts\"\ncalendar_end = \"note\"",
+        ] {
+            assert!(
+                object_reason(manifest(wrong)).contains("calendar_end"),
+                "{wrong}"
+            );
+        }
     }
 
     #[test]

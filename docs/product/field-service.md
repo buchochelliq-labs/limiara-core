@@ -159,6 +159,12 @@ all visits, such as the office's, sees every one.
 | Started at, Finished at | When the work began and ended. |
 | Completion notes | What was done, as long text; personal data. |
 
+Visits declare their **scheduled start and end** as the times they are
+scheduled for ([ADR 0041 §4](../adr/0041-field-service.md#4-the-calendar-view)).
+Lists of visits offer **Reschedule**, which moves the start and, by as much,
+the end, in one save with the visit's version, to a member who may edit both.
+A member who cannot read the scheduled start is offered no Reschedule.
+
 ## Checklist items
 
 A checklist item is a step to do on a visit: its label, the visit, a
