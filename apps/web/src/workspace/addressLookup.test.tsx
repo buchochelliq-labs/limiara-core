@@ -79,6 +79,11 @@ describe('address lookup clients', () => {
     expect((await decideAddressLookup(other.client, 'ios', true)).addressLookup).toEqual({ios: false});
     expect(other.client.setAddressLookup).toHaveBeenCalledTimes(1);
 
+    // Decided after the question appeared, before it was answered: the read already holds it.
+    const decidedMeanwhile = workspace({ios: false});
+    expect((await decideAddressLookup(decidedMeanwhile.client, 'ios', true)).addressLookup).toEqual({ios: false});
+    expect(decidedMeanwhile.client.setAddressLookup).not.toHaveBeenCalled();
+
     const refused = workspace();
     refused.state.refuse = new WorkspaceSettingsError('denied');
     await expect(decideAddressLookup(refused.client, 'ios', true)).rejects.toMatchObject({problem: 'denied'});

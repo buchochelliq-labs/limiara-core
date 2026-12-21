@@ -54,18 +54,20 @@ export const addressLookupProviders: Partial<Record<AddressLookupPlatform, {prov
 export const offeredAddressLookupPlatforms: readonly AddressLookupPlatform[] = ['ios'];
 
 /**
- * Saves one platform's decision. A version conflict reads the settings
- * again and tries once more, unless someone decided the platform in the
- * meantime: their decision stands and is returned.
+ * Saves one platform's decision, unless someone already decided the
+ * platform while the question was open: their decision stands and is
+ * returned. A version conflict reads the settings again and tries once
+ * more, with the same rule.
  */
 export async function decideAddressLookup(client: WorkspaceSettingsClient, platform: AddressLookupPlatform, on: boolean): Promise<WorkspaceSettings> {
   const first = await client.get();
+  if (typeof first.addressLookup[platform] === 'boolean') return first;
   try {
     return await client.setAddressLookup({[platform]: on}, first.version);
   } catch (reason) {
     if (!(reason instanceof WorkspaceSettingsError) || reason.problem !== 'conflict') throw reason;
     const again = await client.get();
-    if (again.addressLookup[platform] !== undefined) return again;
+    if (typeof again.addressLookup[platform] === 'boolean') return again;
     return client.setAddressLookup({[platform]: on}, again.version);
   }
 }
