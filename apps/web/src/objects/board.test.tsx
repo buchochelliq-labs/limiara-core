@@ -256,6 +256,31 @@ describe('the board view (ADR 0037 §3)', () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({id: '0000000000000001'}));
   });
 
+  it('keeps a moved card when its new column\'s first page arrives after the move but before the save', async () => {
+    const client = pipelineClient();
+    const list = client.listRecords.bind(client);
+    const update = client.updateRecord.bind(client);
+    let releaseList: () => void = () => undefined;
+    let releaseUpdate: () => void = () => undefined;
+    // Quoted's first page is read before the move, so it comes back without Apollo.
+    vi.spyOn(client, 'listRecords').mockImplementation((apiName, query, signal) => {
+      const snapshot = list(apiName, query, signal);
+      if (query.filters?.['custom:status'] !== 'quoted') return snapshot;
+      return new Promise(resolve => { releaseList = () => resolve(snapshot); });
+    });
+    vi.spyOn(client, 'updateRecord').mockImplementation((...args) => new Promise((resolve, reject) => {
+      releaseUpdate = () => { update(...args).then(resolve, reject); };
+    }));
+    await board(client);
+    await moveWithMenu('Apollo', 'Quoted');
+    await act(async () => { releaseList(); });
+    await settle();
+    await act(async () => { releaseUpdate(); });
+    await settle();
+    expect(cards('Open')).toEqual([]);
+    expect(cards('Quoted')).toEqual(['Apollo']);
+  });
+
   it('shows a card moved into a partly loaded column once, when Load more brings it again', async () => {
     const client = pipelineClient();
     for (let index = 0; index < BOARD_PAGE + 2; index += 1) await client.createRecord('custom:project', {name: `Extra ${String(index).padStart(2, '0')}`, 'custom:status': 'quoted'});

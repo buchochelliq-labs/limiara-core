@@ -89,10 +89,23 @@ export function placeCard(columns: BoardColumns, record: ObjectRecord, from: str
   return {columns: next, fromIndex};
 }
 
-/** The columns with `record` replaced wherever it is shown, as a save returned it. */
-export function replaceCard(columns: BoardColumns, record: ObjectRecord): BoardColumns {
+/**
+ * The columns once a save says where `record` is: shown in `value` only,
+ * in its place if it is there already and at the top if not. A column's
+ * first page can arrive while the save is under way, with the card where
+ * it was before the move or without it, so a save never assumes the card
+ * it placed is still there.
+ */
+export function settleCard(columns: BoardColumns, record: ObjectRecord, value: string): BoardColumns {
   const next: BoardColumns = {};
-  for (const [value, column] of Object.entries(columns)) next[value] = {...column, records: column.records.map(item => item.id === record.id ? record : item)};
+  for (const [key, column] of Object.entries(columns)) {
+    if (key !== value) {
+      next[key] = column.records.some(item => item.id === record.id) ? {...column, records: column.records.filter(item => item.id !== record.id)} : column;
+      continue;
+    }
+    const shown = column.records.some(item => item.id === record.id);
+    next[key] = {...column, records: shown ? column.records.map(item => item.id === record.id ? record : item) : [record, ...column.records]};
+  }
   return next;
 }
 

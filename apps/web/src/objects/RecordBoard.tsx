@@ -3,7 +3,7 @@ import {DotsSixVertical} from '@phosphor-icons/react';
 import {Alert, Button, Skeleton} from '../components/ui';
 import {useT} from '../i18n';
 import {formatValue, ObjectsApiError, optionOutcome, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type PicklistOption, type RecordListStatus} from './api';
-import {BOARD_PAGE, boardColumns, canMoveCards, cardFieldsOf, columnTotal, movesThroughForm, placeCard, replaceCard, totalFieldOf, withValue, type BoardColumn, type BoardColumns} from './boardModel';
+import {BOARD_PAGE, boardColumns, canMoveCards, cardFieldsOf, columnTotal, movesThroughForm, placeCard, settleCard, totalFieldOf, withValue, type BoardColumn, type BoardColumns} from './boardModel';
 import {pageOf} from './boardGesture';
 import {BoardMoveMenu} from './BoardMoveMenu';
 import {BoardUndoToast} from './BoardUndoToast';
@@ -134,10 +134,7 @@ export function RecordBoard({client, object, field, search, status = 'active', o
       const saved = await client.updateRecord(object.apiName, record.id, record.version, {[field.apiName]: to});
       // An automation may have set another value in the same save: the card goes where the record is.
       const landed = typeof saved.values[field.apiName] === 'string' ? saved.values[field.apiName] as string : to;
-      setColumns(current => {
-        const updated = replaceCard(current, saved);
-        return landed === to ? updated : placeCard(updated, saved, to, landed).columns;
-      });
+      setColumns(current => settleCard(current, saved, landed));
       if (undoing) {
         setMoved(null);
         setAnnouncement(t('board.undone', {record: record.name, stage: labelOf(landed)}));
@@ -195,7 +192,7 @@ export function RecordBoard({client, object, field, search, status = 'active', o
 
   const formSaved = (pending: Pending, saved: ObjectRecord) => {
     const landed = typeof saved.values[field.apiName] === 'string' ? saved.values[field.apiName] as string : pending.from;
-    setColumns(current => placeCard(replaceCard(current, saved), saved, pending.from, landed).columns);
+    setColumns(current => settleCard(current, saved, landed));
     setForm(null);
     if (landed !== pending.from) {
       setMoved({record: saved, from: pending.from, to: landed});
