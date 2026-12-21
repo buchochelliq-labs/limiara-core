@@ -9,7 +9,7 @@ and the steps to tick off on each visit. The plugin ships four objects:
 **Requests**, **Jobs**, **Visits** and **Checklist items**. Requests, jobs
 and visits each have a path: the record page shows their status as steps,
 and the list can be shown as a board with one column per step. Visits can
-also be shown on the calendar, by their scheduled start.
+also be shown on the calendar, from their scheduled start to their end.
 
 ## Turning it on
 
@@ -32,8 +32,8 @@ from the app switcher next to the workspace name. Its rail holds, in order:
 - **Requests**, the request list;
 - **Jobs**, the job list;
 - **Visits**, the visit list;
-- **Visits calendar**, the schedule: visits on the calendar by their
-  scheduled start.
+- **Visits calendar**, the schedule: visits on the calendar from their
+  scheduled start to their end; moving one moves both.
 
 Like every app, Jobs only arranges navigation and grants nothing. Each
 member sees only the items whose objects they may read, and a member who

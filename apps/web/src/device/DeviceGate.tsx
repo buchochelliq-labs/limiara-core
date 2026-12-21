@@ -1,9 +1,12 @@
 import React, {useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
-import {Alert, Button} from '../components/ui';
+import {X} from '@phosphor-icons/react';
+import {Alert, Button, IconButton} from '../components/ui';
 import brandMark from '../assets/limiara-mark.svg';
 import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalPlugin, type LocalPluginList, type LocalWorkspaceList} from './session';
 import {autoBackupProblem, autoBackupSummary, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
-import {BatteryUse} from './BatteryReports';
+import {BatteryReports} from './BatteryReports';
+import {BatteryGauge} from './BatteryGauge';
+import {DeviceMenuProvider, type DeviceMenu} from './DeviceMenu';
 import {createEnergyClient, type EnergyClient} from './energy';
 import {formatLocale, quote, useT} from '../i18n';
 import type {MessageId} from '../i18n/messages';
@@ -90,14 +93,27 @@ export type DeviceViewProps = {
   children?: ReactNode;
 };
 
-/** The device's sign-in states, and the bar above an open workspace. */
+/**
+ * The device's sign-in states; once a workspace is open, the statuses that
+ * need attention above it, and the workspace's controls for the app's menu.
+ */
 export function DeviceSessionView(props: DeviceViewProps) {
   const t = useT();
   const {status} = props;
   if (status.phase === 'ready' || status.phase === 'demo' || status.phase === 'local') {
+    const notices = deviceNotices(props, t);
+    const {energy} = props;
+    const canShare = status.phase === 'ready';
+    const menu: DeviceMenu = {
+      section: status.phase === 'local' ? <LocalSection {...props} /> : <SyncedSection {...props} />,
+      exit: <DeviceExit {...props} />,
+      attention: notices.length > 0,
+      holdOpen: Boolean(props.showingKey),
+      battery: energy ? titleId => <BatteryReports client={energy} canShare={canShare} titleId={titleId} /> : undefined,
+    };
     return <div className="device-app">
-      <DeviceBar {...props} />
-      <div className="device-app__workspace">{props.children}</div>
+      <DeviceNotices notices={notices} />
+      <DeviceMenuProvider value={menu}><div className="device-app__workspace">{props.children}</div></DeviceMenuProvider>
     </div>;
   }
   return <main className="device-gate">
@@ -105,7 +121,7 @@ export function DeviceSessionView(props: DeviceViewProps) {
       <img className="device-gate__mark" src={brandMark} alt="" />
       {status.phase === 'signed_out' && <SignInForm {...props} />}
       {status.phase === 'signed_out' && <LocalWorkspaces {...props} />}
-      {status.phase === 'signed_out' && props.energy && <div className="device-gate__battery"><BatteryUse client={props.energy} disabled={props.busy} /></div>}
+      {status.phase === 'signed_out' && props.energy && <div className="device-gate__battery"><BatteryGauge client={props.energy} /></div>}
       {status.phase === 'browser' && <>
         <h1 id="device-gate-title">{t('device.browser.title')}</h1>
         <p>{status.server ? t.rich('device.browser.opened_for', {server: quote(status.server)}) : t('device.browser.opened')}</p>
@@ -233,11 +249,6 @@ function LocalFeatures({plugins, busy, featuresError, onShowFeatures, onSetPlugi
   </section>;
 }
 
-function DeviceBar(props: DeviceViewProps) {
-  if (props.status.phase === 'local') return <LocalBar {...props} />;
-  return <SyncedBar {...props} />;
-}
-
 /** Asks before a delete, which the device then confirms with its owner check. */
 function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string | null; busy?: boolean; onDelete: () => void; onKeep: () => void}) {
   const t = useT();
@@ -249,46 +260,130 @@ function DeleteConfirmation({name, busy, onDelete, onKeep}: {name: string | null
   </div>;
 }
 
-/** The bar above a local workspace: close it, or delete it after the device's owner check. */
-function LocalBar(props: DeviceViewProps) {
-  const {status, busy, locals, localError, confirmingDelete, backupReminder, showingFeatures, showingBackups, showingKey, backupActions, onKeep, onSignOut, onAskDelete, onDeleteLocal, onDismissReminder, onShowFeatures, onShowBackups, onKeyShown, onRefresh} = props;
-  const canBackUp = Boolean(locals?.canExport && backupActions);
-  // While a recovery key is shown, nothing may close the panel that holds it.
-  const waiting = busy || Boolean(showingKey);
-  const id = status.localId;
+/** A status about the open workspace that needs the member's attention. */
+export type DeviceNotice = {
+  /** Names the status: a hidden notice shows again once its status changes. */
+  key: string;
+  variant: 'danger' | 'warning';
+  title?: string;
+  body: ReactNode;
+  /** A notice that blocks work, as a locked lease, cannot be hidden. */
+  dismissible: boolean;
+  /** Also run when the member hides it, as the backup reminder's OK. */
+  onDismiss?: () => void;
+};
+
+/** Whether the offline lease is locked, and when it runs out if it is time to warn. */
+function leaseState({status, now = Date.now()}: DeviceViewProps): {locked: boolean; warnAt: number | null} {
+  const lease = status.lease;
+  const expires = lease?.expiresAt ? new Date(lease.expiresAt).getTime() : null;
+  return {locked: Boolean(lease?.locked), warnAt: !lease?.locked && expires !== null && expires - now < LEASE_WARNING_MS ? expires : null};
+}
+
+/** The statuses of the open workspace that need attention: above it, and in the menu. */
+function deviceNotices(props: DeviceViewProps, t: ReturnType<typeof useT>): DeviceNotice[] {
+  const {status, locals, backupActions, backupReminder, localError, onDismissReminder} = props;
+  const notices: DeviceNotice[] = [];
+  if (status.phase === 'local') {
+    const problem = autoBackupProblem(status.autoBackup);
+    if (problem) notices.push({key: `backup-problem:${problem}`, variant: 'danger', body: problem, dismissible: true});
+    if (backupReminder) {
+      const canBackUp = Boolean(locals?.canExport && backupActions);
+      notices.push({key: 'backup-reminder', variant: 'warning', title: t('device.reminder.title'), body: canBackUp ? t('device.reminder.body_backups') : t('device.reminder.body'), dismissible: true, onDismiss: onDismissReminder});
+    }
+    if (localError) notices.push({key: `local-error:${localError}`, variant: 'danger', body: localError, dismissible: true});
+    return notices;
+  }
+  const {locked, warnAt} = leaseState(props);
+  if (locked) notices.push({key: 'lease-locked', variant: 'danger', title: t('device.lease.locked_title'), body: t('device.lease.locked'), dismissible: false});
+  if (warnAt !== null) notices.push({key: `lease-warning:${warnAt}`, variant: 'warning', title: t('device.lease.warning_title', {when: when(new Date(warnAt).toISOString())}), body: t('device.lease.warning'), dismissible: true});
+  return notices;
+}
+
+/**
+ * The statuses above the open workspace, each a slim notice the member can
+ * hide until its status changes (kept in memory only). A locked lease
+ * cannot be hidden. With nothing that needs attention, nothing is shown.
+ */
+function DeviceNotices({notices}: {notices: DeviceNotice[]}) {
   const t = useT();
-  return <div className="device-bar" role="region" aria-label={t('device.bar.label')}>
-    <p className="device-bar__summary"><strong>{status.workspace ?? t('shell.breadcrumb.workspace')}</strong>{' · '}{t('device.bar.local')}{autoBackupSummary(status.autoBackup) ? <>{' · '}{autoBackupSummary(status.autoBackup)}</> : null}</p>
-    {autoBackupProblem(status.autoBackup) && !showingBackups && <p className="device-gate__error" role="alert">{autoBackupProblem(status.autoBackup)}</p>}
-    {backupReminder && <Alert variant="warning" title={t('device.reminder.title')}>
-      {canBackUp ? t('device.reminder.body_backups') : t('device.reminder.body')}
-      {' '}<Button size="small" variant="secondary" onClick={onDismissReminder}>{t('common.ok')}</Button>
-    </Alert>}
-    {localError && <p className="device-gate__error" role="alert">{localError}</p>}
-    {id && confirmingDelete === id
-      ? <DeleteConfirmation name={status.workspace} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
-      : <>
-          <Button size="small" variant="secondary" onClick={onSignOut} disabled={waiting}>{t('common.close')}</Button>
-          <Button size="small" variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={waiting}>{t('device.features.title')}</Button>
-          {canBackUp && <Button size="small" variant="secondary" aria-expanded={showingBackups ?? false} onClick={() => onShowBackups?.(!showingBackups)} disabled={waiting}>{t('device.bar.backups')}</Button>}
-          <BatteryUse client={props.energy} disabled={waiting} />
-          {id && locals?.canDelete
-            ? <Button size="small" variant="danger" onClick={() => onAskDelete?.(id)} disabled={waiting}>{t('device.bar.delete_workspace')}</Button>
-            : <span className="device-bar__note">{t('device.bar.owner_check_needed')}</span>}
-        </>}
-    {showingFeatures && <LocalFeatures {...props} />}
-    {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} autoBackup={status.autoBackup}
-      onAutoBackupChanged={onRefresh} keySharing={status.keySharing} onKeySharingChanged={onRefresh} onDone={() => onShowBackups?.(false)} onKeyShown={onKeyShown} />}
+  const [hidden, setHidden] = useState<string[]>([]);
+  const keys = notices.map(notice => notice.key).join('\n');
+  // A status that went away is forgotten, so it shows again if it comes back.
+  useEffect(() => {
+    const current = keys.split('\n');
+    setHidden(previous => previous.every(key => current.includes(key)) ? previous : previous.filter(key => current.includes(key)));
+  }, [keys]);
+  const shown = notices.filter(notice => !notice.dismissible || !hidden.includes(notice.key));
+  if (shown.length === 0) return null;
+  return <div className="device-notices">
+    {shown.map(notice => <div key={notice.key} className={`device-notice device-notice--${notice.variant}`} role={notice.variant === 'danger' ? 'alert' : 'status'}>
+      {/* Slim: a titled status shows its title, and the menu's Workspace section has the rest; one that cannot be hidden shows all of it. */}
+      <p className="device-notice__text">{notice.title ? <><strong>{notice.title}</strong>{notice.dismissible ? null : <>{' '}{notice.body}</>}</> : notice.body}</p>
+      {notice.dismissible && <IconButton className="device-notice__hide" variant="quiet" label={t('device.notice.dismiss')} icon={<X aria-hidden="true" />}
+        onClick={() => { notice.onDismiss?.(); setHidden(previous => [...previous, notice.key]); }} />}
+    </div>)}
   </div>;
 }
 
-function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), energy, onAskSignOut, onKeep, onSignOut}: DeviceViewProps) {
+/** The menu's way out of the workspace, at its very bottom: close it, sign out, or leave the demonstration. */
+function DeviceExit({status, busy, showingKey, confirmingDelete, confirmingSignOut, onAskSignOut, onKeep, onSignOut}: DeviceViewProps) {
   const t = useT();
-  const lease = status.lease;
-  const expires = lease?.expiresAt ? new Date(lease.expiresAt).getTime() : null;
+  // While a recovery key is shown, or a delete is being confirmed, the workspace stays open.
+  const waiting = busy || Boolean(showingKey) || Boolean(status.localId && confirmingDelete === status.localId);
+  if (status.phase === 'local') return <Button variant="secondary" onClick={onSignOut} disabled={waiting}>{t('device.menu.close_workspace')}</Button>;
+  if (status.phase === 'demo') return <Button variant="secondary" onClick={onSignOut} disabled={busy}>{t('device.bar.leave_demo')}</Button>;
+  return confirmingSignOut
+    ? <div className="device-bar__confirm" role="group" aria-label={t('device.sign_out.confirm_label')}>
+        <span>{t('device.sign_out.confirm')}</span>
+        <Button size="small" variant="danger" loading={busy} onClick={onSignOut}>{t('shell.user_menu.sign_out')}</Button>
+        <Button size="small" variant="secondary" onClick={onKeep}>{t('common.keep')}</Button>
+      </div>
+    : <Button variant="secondary" onClick={onAskSignOut} disabled={busy}>{t('device.bar.sign_out')}</Button>;
+}
+
+/** The menu's section for an open local workspace: its state, features, backups, and delete after the device's owner check. */
+function LocalSection(props: DeviceViewProps) {
+  const {status, busy, locals, localError, confirmingDelete, backupReminder, showingFeatures, showingBackups, showingKey, backupActions, onKeep, onAskDelete, onDeleteLocal, onDismissReminder, onShowFeatures, onShowBackups, onKeyShown, onRefresh} = props;
+  const canBackUp = Boolean(locals?.canExport && backupActions);
+  const id = status.localId;
+  const confirming = Boolean(id && confirmingDelete === id);
+  // While a recovery key is shown, nothing may close the panel that holds it.
+  const waiting = busy || Boolean(showingKey) || confirming;
+  const t = useT();
+  const problem = autoBackupProblem(status.autoBackup);
+  const summary = autoBackupSummary(status.autoBackup);
+  return <>
+    <p className="device-menu__summary"><strong>{status.workspace ?? t('shell.breadcrumb.workspace')}</strong>{' · '}{t('device.bar.local')}{summary ? <>{' · '}{summary}</> : null}</p>
+    {problem && !showingBackups && <p className="device-gate__error">{problem}</p>}
+    {backupReminder && <Alert variant="warning" role="note" title={t('device.reminder.title')}>
+      {canBackUp ? t('device.reminder.body_backups') : t('device.reminder.body')}
+      {' '}<Button size="small" variant="secondary" onClick={onDismissReminder}>{t('common.ok')}</Button>
+    </Alert>}
+    {localError && <p className="device-gate__error">{localError}</p>}
+    <div className="device-menu__actions">
+      <Button variant="secondary" aria-expanded={showingFeatures ?? false} onClick={() => onShowFeatures?.(!showingFeatures)} disabled={waiting}>{t('device.features.title')}</Button>
+      {showingFeatures && <LocalFeatures {...props} />}
+      {canBackUp && <Button variant="secondary" aria-expanded={showingBackups ?? false} onClick={() => onShowBackups?.(!showingBackups)} disabled={waiting}>{t('device.bar.backups')}</Button>}
+      {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} autoBackup={status.autoBackup}
+        onAutoBackupChanged={onRefresh} keySharing={status.keySharing} onKeySharingChanged={onRefresh} onDone={() => onShowBackups?.(false)} onKeyShown={onKeyShown} />}
+      {id && confirming
+        ? <DeleteConfirmation name={status.workspace} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
+        : id && locals?.canDelete
+        ? <Button variant="danger" onClick={() => onAskDelete?.(id)} disabled={waiting}>{t('device.bar.delete_workspace')}</Button>
+        : <span className="device-bar__note">{t('device.bar.owner_check_needed')}</span>}
+    </div>
+  </>;
+}
+
+/** The menu's section for a synced workspace, or the demonstration: its sync state and offline lease. */
+function SyncedSection(props: DeviceViewProps) {
+  const {status} = props;
+  const t = useT();
+  const {locked, warnAt} = leaseState(props);
   const demo = status.phase === 'demo';
-  return <div className="device-bar" role="region" aria-label={t('device.bar.label')}>
-    <p className="device-bar__summary">
+  return <>
+    <p className="device-menu__summary">
       <strong>{status.workspace ?? t('shell.breadcrumb.workspace')}</strong>
       {' · '}
       {demo ? t('device.bar.demo') : status.syncHeld
@@ -299,19 +394,9 @@ function SyncedBar({status, busy, confirmingSignOut, now = Date.now(), energy, o
         ? t('device.bar.offline')
         : status.lastSyncedAt ? t('device.bar.synced', {when: when(status.lastSyncedAt)}) : t('device.bar.syncing')}
     </p>
-    {lease?.locked && <Alert variant="danger" title={t('device.lease.locked_title')}>{t('device.lease.locked')}</Alert>}
-    {!lease?.locked && expires !== null && expires - now < LEASE_WARNING_MS && <Alert variant="warning" title={t('device.lease.warning_title', {when: when(new Date(expires).toISOString())})}>{t('device.lease.warning')}</Alert>}
-    {confirmingSignOut
-      ? <div className="device-bar__confirm" role="group" aria-label={t('device.sign_out.confirm_label')}>
-          <span>{t('device.sign_out.confirm')}</span>
-          <Button size="small" variant="danger" loading={busy} onClick={onSignOut}>{t('shell.user_menu.sign_out')}</Button>
-          <Button size="small" variant="secondary" onClick={onKeep}>{t('common.keep')}</Button>
-        </div>
-      : <>
-          <Button size="small" variant="secondary" onClick={demo ? onSignOut : onAskSignOut}>{demo ? t('device.bar.leave_demo') : t('device.bar.sign_out')}</Button>
-          <BatteryUse client={energy} disabled={busy} canShare={status.phase === 'ready'} />
-        </>}
-  </div>;
+    {locked && <Alert variant="danger" role="note" title={t('device.lease.locked_title')}>{t('device.lease.locked')}</Alert>}
+    {warnAt !== null && <Alert variant="warning" role="note" title={t('device.lease.warning_title', {when: when(new Date(warnAt).toISOString())})}>{t('device.lease.warning')}</Alert>}
+  </>;
 }
 
 /** What a local workspace request asked the device's owner check for: deleting the workspace, or anything else. */
@@ -343,7 +428,7 @@ const loadingStatus: DeviceStatus = {phase: 'signed_out', notice: null, server: 
 
 /**
  * Shows the app's sign-in until a workspace is open on the device, then the
- * web shell under a bar with its sync state, offline lease and sign-out.
+ * web shell, whose menu holds the workspace's controls (DeviceMenu.tsx).
  */
 export function DeviceGate({children, client: given, energy: givenEnergy}: {children: ReactNode; client?: DeviceSessionClient; energy?: EnergyClient}) {
   const t = useT();

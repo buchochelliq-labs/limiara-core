@@ -239,7 +239,14 @@ function days(reports: EnergyReports['reports']): {key: string; metrics: Metrics
  * The battery reports the phone keeps: each day's measurements from iOS, and how much of them each kind of
  * action took, with an export of them all through the export sheet.
  */
-export function BatteryReports({client, onDone, canShare}: {client: EnergyClient; onDone: () => void; canShare?: boolean}) {
+export function BatteryReports({client, onDone, canShare, titleId}: {
+  client: EnergyClient;
+  /** Shows a Done button that hides the reports. */
+  onDone?: () => void;
+  canShare?: boolean;
+  /** The heading the reports sit under, as on a settings page; without it they carry their own. */
+  titleId?: string;
+}) {
   const [reports, setReports] = useState<EnergyReports>();
   const [error, setError] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -276,8 +283,8 @@ export function BatteryReports({client, onDone, canShare}: {client: EnergyClient
   };
 
   const listed = reports ? days(reports.reports) : [];
-  return <section className="device-battery" aria-labelledby="device-battery-title" aria-busy={!reports && !error}>
-    <h2 id="device-battery-title">Battery use</h2>
+  return <section className="device-battery" aria-labelledby={titleId ?? 'device-battery-title'} aria-busy={!reports && !error}>
+    {!titleId && <h2 id="device-battery-title">Battery use</h2>}
     <p className="device-battery__hint">
       iOS measures what the app uses and reports it about once a day. The reports stay on this device
       {reports?.keepDays ? ` for ${reports.keepDays} days` : ''}, hold measurements and what kind of phone and app made them, never a workspace or a record, and leave it only when you export them{canShare ? ' or share them with this workspace' : ''}.
@@ -299,16 +306,6 @@ export function BatteryReports({client, onDone, canShare}: {client: EnergyClient
         {listed.map(entry => <Day key={entry.key} metrics={entry.metrics} diagnostics={entry.diagnostics} />)}
       </ol>
     </>}
-    <Button size="small" variant="secondary" onClick={onDone}>Done</Button>
+    {onDone && <Button size="small" variant="secondary" onClick={onDone}>Done</Button>}
   </section>;
-}
-
-/** A button that shows or hides the battery reports, where the app runs in the device shell. */
-export function BatteryUse({client, disabled, canShare}: {client?: EnergyClient; disabled?: boolean; canShare?: boolean}) {
-  const [showing, setShowing] = useState(false);
-  if (!client) return null;
-  return <>
-    <Button size="small" variant="secondary" aria-expanded={showing} onClick={() => setShowing(!showing)} disabled={disabled}>Battery use</Button>
-    {showing && <BatteryReports client={client} canShare={canShare} onDone={() => setShowing(false)} />}
-  </>;
 }
