@@ -14,7 +14,7 @@ import {BlockedDraft, CreateDraftChooser, DraftMessages, DraftStatus} from '../d
 import type {DraftDocument, DraftKey, StoredDraft} from '../drafts/types';
 import {guidedDraftStep, readGuidedDraft, restoreGuidedSteps} from './guidedDraft';
 import {issueMessage} from './issues';
-import {addressDraftValue, contactFields, contactValues, firstChoice, hasMatchQuery, matchQuery, type ContactChoice, type ContactKind, type MatchQuery} from './contactFill';
+import {addressDraftValue, contactFields, contactValues, firstChoice, hasMatchQuery, matchQuery, refill, type ContactChoice, type ContactKind, type MatchQuery} from './contactFill';
 import {ContactPickError, createContactPickClient, type ContactAddress, type ContactPickClient, type PickedContact} from '../device/contactPick';
 import {inDeviceShell} from '../device/session';
 
@@ -179,8 +179,10 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
   const [countriesChosen, setCountriesChosen] = useState<ReadonlySet<string>>(() => new Set());
   const chosen = useMemo(() => ({has: (key: string) => countriesChosen.has(key), add: (key: string) => { change(); setCountriesChosen(current => current.has(key) ? current : new Set(current).add(key)); }}), [countriesChosen]); // A country chosen is kept in the draft too.
   const [problem, setProblem] = useState<Problem | null>(null);
-  /** The address of a contact picked from the phone, offered to the steps after that ask for an address, and the steps it filled. */
-  const [offered, setOffered] = useState<{address: ContactAddress; from: number; filled: string[]} | null>(null);
+  /** The address of a contact picked from the phone, offered to the steps after that ask for an address, whether it has been offered, and the steps it filled. */
+  const [offered, setOffered] = useState<{address: ContactAddress; from: number; done: boolean; filled: string[]} | null>(null);
+  /** The fields the last contact picked filled in, by step (and record), emptied when another is picked. */
+  const pickFilled = useRef(new Map<string, string[]>());
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState<{main: ObjectRecord; made: Made[]} | null>(null);
   const [closing, setClosing] = useState<false | 'discard' | 'draft'>(false);
@@ -323,32 +325,57 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
 
   // A contact's address fills in the first step after it that asks for an address, once, where it is still empty; the member edits it there.
   useEffect(() => {
-    if (!offered || !step || !described || index <= offered.from || offered.filled.length > 0) return;
+    if (!offered || !step || !described || index <= offered.from || offered.done) return;
     const country = (key: string) => { if (offered.address.country) chosen.add(key); };
-    if (step.kind === 'place' && step.object && step.addressField && step.canCreate && (states[step.name] ?? {mode: 'none'}).mode === 'none') {
-      const object = described[step.object];
-      const field = object?.fields.find(item => item.apiName === step.addressField);
-      if (!object || !field) return;
-      setState(step.name, {mode: 'new', draft: {...emptyDraft(object, placeFields(step)), [field.apiName]: addressDraftValue(field, offered.address)}});
-      country(`${object.apiName}:${field.apiName}`);
-      setOffered({...offered, filled: [step.name]});
+    const state = states[step.name] ?? {mode: 'none'};
+    const object = step.object ? described[step.object] : undefined;
+    const placeField = object?.fields.find(item => item.apiName === step.addressField);
+    // A place being made whose address was emptied (another contact picked) takes the new one, keeping what else was typed.
+    if (step.kind === 'place' && step.canCreate && object && placeField && (state.mode === 'none' || (state.mode === 'new' && isEmpty(state.draft[placeField.apiName])))) {
+      const draft = state.mode === 'new' ? state.draft : emptyDraft(object, placeFields(step));
+      setState(step.name, {mode: 'new', draft: {...draft, [placeField.apiName]: addressDraftValue(placeField, offered.address)}});
+      country(`${object.apiName}:${placeField.apiName}`);
+      setOffered({...offered, done: true, filled: [step.name]});
     } else if (step.kind === 'fields' && mainObject) {
       const field = mainFields(step).map(name => mainObject.fields.find(item => item.apiName === name)).find(item => item?.type === 'address');
       if (!field) return;
-      if (isEmpty(main[field.apiName])) {
+      const empty = isEmpty(main[field.apiName]);
+      if (empty) {
         setMainField(field.apiName, addressDraftValue(field, offered.address));
         country(`${mainObject.apiName}:${field.apiName}`);
       }
-      setOffered({...offered, filled: [step.name]});
+      setOffered({...offered, done: true, filled: empty ? [step.name] : []});
     }
   }, [index, offered, described]);
-  const offerAddress = (address: ContactAddress | null) => setOffered(address ? {address, from: index, filled: []} : null);
+  /** Offers a picked contact's address, first emptying the address the last one filled in, as `refill` does a step's fields. */
+  const offerAddress = (address: ContactAddress | null) => {
+    for (const name of offered?.filled ?? []) {
+      const target = steps.find(entry => entry.name === name);
+      if (target?.kind === 'place' && target.object && target.addressField) {
+        const field = described?.[target.object]?.fields.find(item => item.apiName === target.addressField);
+        if (!field) continue;
+        change();
+        setStates(current => {
+          const state = current[name];
+          return state?.mode === 'new' ? {...current, [name]: {mode: 'new', draft: {...state.draft, [field.apiName]: toDraftValue(field, undefined)}}} : current;
+        });
+      } else if (target?.kind === 'fields' && mainObject) {
+        const field = mainFields(target).map(item => mainObject.fields.find(entry => entry.apiName === item)).find(item => item?.type === 'address');
+        if (field) setMainField(field.apiName, toDraftValue(field, undefined));
+      }
+    }
+    setOffered(address ? {address, from: index, done: false, filled: []} : null);
+  };
   /** A contact fills in a `fields` step standing in for a customer step: never the record's own name, which another step asks. */
   const fillMain = (target: GuidedStep, contact: PickedContact, choice: ContactChoice, only?: readonly ContactKind[]) => {
     if (!mainObject) return;
     const fields = mainFields(target);
     const values = contactValues(mainObject, fields, contact, choice, false, only);
-    if (Object.keys(values).length > 0) { change(); setMain(current => ({...current, ...values})); }
+    // A new contact empties what the last one filled in; another choice of the same contact changes only its own kind.
+    const last = pickFilled.current.get(target.name) ?? [];
+    const filled = only ? [] : last;
+    pickFilled.current.set(target.name, only ? [...new Set([...last, ...Object.keys(values)])] : Object.keys(values));
+    if (Object.keys(values).length > 0 || filled.length > 0) { change(); setMain(current => refill(mainObject, current, filled, values)); }
     for (const name of Object.keys(values)) if (choice.address?.country && mainObject.fields.find(item => item.apiName === name)?.type === 'address') chosen.add(`${mainObject.apiName}:${name}`);
     if (!only || only.includes('address')) offerAddress(choice.address);
   };
@@ -496,7 +523,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
         </Alert>}
         {errors[''] && <p className="ui-field__error" role="alert">{errors['']}</p>}
         {offered?.filled.includes(step.name) && <p className="guided__note" role="status">{t('guided.contacts.address_filled')}</p>}
-        {(step.kind === 'pick_or_create' || step.kind === 'place') && <ChooseStep client={client} step={step} described={described} state={states[step.name] ?? {mode: 'none'}} errors={errors} placeFields={placeFields(step)} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} onAddress={offerAddress} />}
+        {(step.kind === 'pick_or_create' || step.kind === 'place') && <ChooseStep client={client} step={step} described={described} state={states[step.name] ?? {mode: 'none'}} errors={errors} placeFields={placeFields(step)} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} onAddress={offerAddress} pickFilled={pickFilled.current} />}
         {step.kind === 'fields' && mainObject && <div className="guided__fields">
           {step.fallback && <p className="guided__note">{t('guided.fallback')}</p>}
           {step.fallback && contactFields(mainObject, mainFields(step), false).length > 0 && <PickFromContacts onPicked={(contact, choice, only) => fillMain(step, contact, choice, only)} />}
@@ -537,7 +564,7 @@ function Fields({client, object, fields, draft, fixed = {}, errors, prefix, name
 }
 
 /** A `pick_or_create` or `place` step: find an existing record, or make a new one. */
-function ChooseStep({client, step, described, state, errors, placeFields, names, onNames, onChange, onAddress}: {client: ObjectsClient; step: GuidedStep; described: Record<string, ObjectDescription>; state: StepState; errors: Record<string, string>; placeFields: string[]; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (state: StepState) => void; onAddress: (address: ContactAddress | null) => void}) {
+function ChooseStep({client, step, described, state, errors, placeFields, names, onNames, onChange, onAddress, pickFilled}: {client: ObjectsClient; step: GuidedStep; described: Record<string, ObjectDescription>; state: StepState; errors: Record<string, string>; placeFields: string[]; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (state: StepState) => void; onAddress: (address: ContactAddress | null) => void; pickFilled: Map<string, string[]>}) {
   const t = useT();
   const countriesChosen = useContext(CountriesChosen);
   const searched = (step.kind === 'place' ? [step.object ?? ''] : step.objects).filter(object => described[object]?.access.read);
@@ -553,7 +580,12 @@ function ChooseStep({client, step, described, state, errors, placeFields, names,
       const object = described[record.object];
       const fields = askedFields(object, record.fields, record.values);
       const values = object ? contactValues(object, fields, contact, choice, true, only) : {};
-      drafts[record.name] = {...(keep[record.name] ?? emptyDraft(object, fields)), ...values};
+      // A new contact empties what the last one filled in; another choice of the same contact changes only its own kind.
+      const key = `${step.name}/${fillOption.name}/${record.name}`;
+      const last = pickFilled.get(key) ?? [];
+      pickFilled.set(key, only ? [...new Set([...last, ...Object.keys(values)])] : Object.keys(values));
+      const draft = keep[record.name] ?? emptyDraft(object, fields);
+      drafts[record.name] = object ? refill(object, draft, only ? [] : last, values) : draft;
       for (const name of Object.keys(values)) if (choice.address?.country && object?.fields.find(item => item.apiName === name)?.type === 'address') countriesChosen.add(`${object.apiName}:${record.name}.${name}`);
     }
     onChange({mode: 'create', option: fillOption.name, drafts});

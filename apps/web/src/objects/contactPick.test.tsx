@@ -69,6 +69,22 @@ const ana: PickedContact = {
   addresses: [{label: 'home', line1: 'Rua das Flores 12', postcode: '1200-195', locality: 'Lisboa', region: '', country: 'PT'}],
 };
 
+const bob: PickedContact = {givenName: 'Bob', familyName: '', organisation: '', phones: [], emails: [], addresses: []};
+
+/** A customer step whose new person also asks for notes, which no contact fills in. */
+const withNotes = guidedCreatesFromApi([{
+  id: 'ex.service:new_request', plugin: 'ex.service', label: 'New request', object: 'ex.service:request',
+  steps: [
+    {
+      name: 'customer', kind: 'pick_or_create', title: 'Who is the customer?', objects: ['ex.people:person'],
+      create_options: [{name: 'new_person', label: 'New person', records: [{name: 'person', object: 'ex.people:person', fields: ['ex.people:first_name', 'ex.people:last_name', 'ex.people:email', 'ex.people:telephone', 'ex.people:notes']}]}],
+      sets: [{field: 'ex.service:customer', step: 'customer', part: 'id'}],
+    },
+    {name: 'where', kind: 'place', title: 'Where is the work?', object: 'ex.places:site', address_field: 'ex.places:address', can_create: true},
+    {name: 'work', kind: 'fields', title: "What's needed?", fields: ['name']},
+  ],
+}])[0] as GuidedCreate;
+
 let container: HTMLDivElement;
 let root: Root;
 let sent: CompositeCreate[][];
@@ -106,6 +122,11 @@ function picker(contact: PickedContact | null | Error, available = true): Contac
     },
   };
   return fake;
+}
+
+/** A picker answering with each contact in turn. */
+function pickers(...contacts: PickedContact[]): ContactPickClient {
+  return {async available() { return true; }, async pick() { return contacts.shift() ?? null; }};
 }
 
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -296,5 +317,44 @@ describe('Pick from Contacts on the customer step', () => {
     // The work step's record name is never filled in from a contact.
     await click(button('Next'));
     expect(input('Request name').value).toBe('');
+  });
+
+  it('clears the last contact\'s details on a new pick, keeping what the member typed that no pick filled', async () => {
+    await open(pickers(ana, bob), withNotes);
+    await click(button('Pick from Contacts'));
+    await flush();
+    await type('Notes', 'Gate code 4');
+    // An edit to what the pick filled is still Ana's: it goes with her.
+    await type('Email', 'ana.work@example.com');
+    // Ana's address is carried to the place step, where the member names the site.
+    await click(button('Next'));
+    expect(input('Address line 1').value).toBe('Rua das Flores 12');
+    await type('Site name', 'Home');
+    await click(button('Back'));
+    await click(button('Pick from Contacts'));
+    await flush();
+    expect(input('First name').value).toBe('Bob');
+    expect(input('Last name').value).toBe('');
+    expect(input('Email').value).toBe('');
+    expect(input('Telephone').value).toBe('');
+    expect(input('Notes').value).toBe('Gate code 4');
+    await click(button('Next'));
+    expect(input('Address line 1').value).toBe('');
+    expect(input('Site name').value).toBe('Home');
+  });
+
+  it('clears the last contact\'s details on a new pick while the customer objects are not in service', async () => {
+    await open(pickers(ana, bob), fallback);
+    await click(button('Pick from Contacts'));
+    await flush();
+    await click(button('Next'));
+    expect(input('Address line 1').value).toBe('Rua das Flores 12');
+    await click(button('Back'));
+    await click(button('Pick from Contacts'));
+    await flush();
+    expect(input('Client name').value).toBe('Bob');
+    expect(input('Client phone').value).toBe('');
+    await click(button('Next'));
+    expect(input('Address line 1').value).toBe('');
   });
 });

@@ -91,6 +91,24 @@ export function contactValues(object: ObjectDescription, fields: readonly string
   return values;
 }
 
+/**
+ * `draft` with a pick's `values` in, after the fields the last pick
+ * filled (`filled`) are emptied: a new contact replaces the last one
+ * whole, so none of its details stays beside another person's name. A
+ * field the last pick filled is emptied even where the member has edited
+ * it since, as it still holds that contact's details; a field no pick
+ * filled keeps what the member typed.
+ */
+export function refill(object: ObjectDescription, draft: Readonly<Record<string, DraftValue>>, filled: readonly string[], values: Readonly<Record<string, DraftValue>>): Record<string, DraftValue> {
+  const next: Record<string, DraftValue> = {...draft};
+  for (const name of filled) {
+    if (!(name in next)) continue;
+    const field = object.fields.find(item => item.apiName === name);
+    next[name] = field ? toDraftValue(field, undefined) : '';
+  }
+  return {...next, ...values};
+}
+
 /** What the member has typed for a new record that could already be one: a name, phone numbers and email addresses. */
 export type MatchQuery = {name: string; phones: string[]; emails: string[]};
 
