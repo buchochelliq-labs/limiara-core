@@ -463,6 +463,14 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
   the text fields (values kept, as the engine retires fields).
 - The Jobs app's cards and reports that show `client_name` move to the
   client account's name.
+- Interim (2026-12-21): until this model lands, a request has a related-to
+  Customer over ADR 0035's Person and Organisation, which New request's
+  customer step sets. The upgrade that brings this model moves each
+  stored value to the request's Reported by (a person, as the same id on
+  Contact, with Account set to that contact's Account) or Account (an
+  organisation, as the same id), then retires Customer. Workspaces where
+  Person and Organisation are in service hold records by then, so §9's
+  replacement migrates them rather than refusing (docs/roadmap/README.md).
 
 ### 12. Permissions, personal data and security
 

@@ -1882,8 +1882,12 @@ delete_behaviour = "restrict""#,
             manifest.supply_chain.distribution,
             Some(PluginDistribution::CoreOob)
         );
-        // Contacts' lookups wait for ADR 0035's migration, as Sales' do.
+        // Contacts is optional: the request's customer waits for a
+        // workspace's people and organisations to be in service.
         assert!(manifest.dependencies.is_empty());
+        assert!(manifest
+            .optional_dependencies
+            .contains_key("platform.contacts"));
         let names: Vec<_> = manifest.objects.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(names, ["request", "job", "visit", "checklist_item"]);
         let object = |name: &str| {
@@ -1961,6 +1965,22 @@ delete_behaviour = "restrict""#,
             field("checklist_item", "visit").reference_object.as_deref(),
             Some("platform.fieldservice:visit")
         );
+        // Interim, until ADR 0045's accounts and contacts: a request's
+        // customer is one of Contacts' people or organisations.
+        let customer = field("request", "customer");
+        assert_eq!(customer.field_type, ObjectFieldType::RelatedTo);
+        assert_eq!(
+            customer.reference_objects,
+            ["platform.contacts:person", "platform.contacts:organisation"]
+        );
+        let step = &manifest.guided_creates[0].steps[0];
+        assert_eq!(step.name, "customer");
+        assert_eq!(step.objects, customer.reference_objects);
+        assert_eq!(
+            step.sets.get("customer").map(String::as_str),
+            Some("@{customer.id}")
+        );
+        assert_eq!(step.fallback_fields, ["client_name", "client_phone"]);
         // Client details, addresses and the notes written about the work
         // are personal data (ADR 0041 §13).
         for (object, name) in [

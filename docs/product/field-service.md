@@ -91,7 +91,8 @@ may read requests sees them all.
 | --- | --- |
 | Title | What is asked for. Required. |
 | Status | The request's path: New (the default), Assessing, then Converted or Declined, which close it. |
-| Client name, Client phone | Who asked, and how to reach them. |
+| Customer | The person or organisation in Contacts who asked, once Contacts' people and organisations are in service in the workspace. |
+| Client name, Client phone | Who asked, and how to reach them, typed: asked instead of the customer while Contacts' people and organisations are not in service, and kept on requests made before. |
 | Description | The details, as long text. |
 | Address | Where the work is asked for. |
 | Preferred date, Preferred time | The day the client would like the work done, with a date picker, and Morning, Afternoon or Any time. |
@@ -105,15 +106,22 @@ may read requests sees them all.
 ([ADR 0046](../adr/0046-guided-create.md)), with **Use the full form**
 always there instead:
 
-1. **Who is the customer?** The client's name and phone.
+1. **Who is the customer?** Search Contacts' people and organisations by
+   name and pick one, or make a **New person** or **New organisation**
+   with the request. It becomes the request's Customer.
 2. **Where is the work?** The address, typed in.
 3. **What's needed?** The title, description, preferred date and time, and source.
 4. **Check and create**: each answer with **Change**, then the request is
    made.
 
-Until Contacts' customers and properties are in service, the first two
-steps ask the request's own fields. Once they are, the same steps search
-for an existing customer and property, or make new ones with the request.
+Until Contacts' people and organisations are in service in the workspace
+(after its move of Contacts onto the object engine; always in a workspace
+on a device), the first step asks the client's name and phone instead.
+Properties are not in Contacts yet, so the second step asks the request's
+address. People and organisations are an interim customer: when Contacts
+gains accounts and contacts ([ADR 0045](../adr/0045-customer-model.md)),
+the step searches those instead, and each request's Customer moves to its
+Reported by or Account.
 
 ## Jobs
 
