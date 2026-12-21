@@ -234,10 +234,11 @@ function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, 
   const offset = drag ?? restingOffset(open, limits());
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    // Every gesture starts unmoved, whether or not it can become a swipe.
+    moved.current = false;
     if (actions.length === 0 || (event.pointerType === 'mouse' && event.button !== 0)) return;
     // The ••• button is a button, never the start of a swipe.
     if ((event.target as HTMLElement).closest('.record-row__more')) return;
-    moved.current = false;
     tracking.current = beginSwipe(event.clientX, event.clientY, restingOffset(open, limits()));
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -272,15 +273,17 @@ function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, 
     tracking.current = null;
     setDrag(null);
   };
-  // The click that ends a swipe, or a tap on an open row, closes rather than opening the record.
+  // The click a browser sends after a swipe is swallowed and leaves the row as the swipe left it.
+  // A separate tap on an open row closes it; neither opens the record.
   const onClickCapture = (event: React.MouseEvent) => {
     if ((event.target as HTMLElement).closest('.record-row__more')) return;
-    if (moved.current || open) {
-      event.preventDefault();
-      event.stopPropagation();
-      moved.current = false;
-      if (open) onOpenChange(null);
-    }
+    // A keyboard activation (no click count) never ends a swipe.
+    const endsSwipe = moved.current && event.detail > 0;
+    moved.current = false;
+    if (!endsSwipe && !open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!endsSwipe) onOpenChange(null);
   };
 
   const panel = (side: RowSide, list: RowAction[]) => {

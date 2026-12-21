@@ -170,6 +170,16 @@ describe('record rows on a phone', () => {
     await pointer(target, 'pointerup', to, 100 + dy);
     await settle();
   };
+  // What a touch browser sends after a pointer is lifted: a click, with a click count, where the finger left the screen.
+  const compatClick = (target: Element, x: number, y: number) => act(async () => {
+    target.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, clientX: x, clientY: y, detail: 1}));
+  });
+  const tap = async (target: Element, x = 60, y = 100) => {
+    await pointer(target, 'pointerdown', x, y);
+    await pointer(target, 'pointerup', x, y);
+    await compatClick(target, x, y);
+    await settle();
+  };
   const openMenu = async (name: string) => click(row(name).querySelector('.record-row__more-button'));
   const menuItem = (label: string) => [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => plain(item.textContent).startsWith(label));
 
@@ -227,7 +237,7 @@ describe('record rows on a phone', () => {
     expect(row('Air-con repair').dataset.open).toBe('trailing');
     expect(row('Boiler service').dataset.open).toBeUndefined();
     // A tap on the open row closes it and does not open the record.
-    await click(row('Air-con repair').querySelector('.record-row__name'));
+    await tap(row('Air-con repair').querySelector('.record-row__name')!);
     expect(row('Air-con repair').dataset.open).toBeUndefined();
     expect(onNavigate).not.toHaveBeenCalled();
     // A mostly vertical drag is a scroll.
@@ -238,6 +248,29 @@ describe('record rows on a phone', () => {
     await act(async () => { document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); });
     await settle();
     expect(row('Boiler service').dataset.open).toBeUndefined();
+  });
+
+  it('keeps a swiped row open through the click that ends the swipe, and closes it on a later tap', async () => {
+    const onNavigate = await home(createRowsFixtureClient());
+    const name = row('Boiler service').querySelector('.record-row__name')!;
+    await pointer(name, 'pointerdown', 50, 100);
+    await pointer(name, 'pointermove', 125, 100);
+    await pointer(name, 'pointermove', 200, 100);
+    await pointer(name, 'pointerup', 200, 100);
+    expect(row('Boiler service').dataset.open).toBe('leading');
+    // The browser's click for the same gesture neither closes the row nor opens the record.
+    await compatClick(name, 200, 100);
+    await settle();
+    expect(row('Boiler service').dataset.open).toBe('leading');
+    expect(content('Boiler service').style.transform).toBe(`translateX(${3 * ACTION_WIDTH}px)`);
+    expect(onNavigate).not.toHaveBeenCalled();
+    // A separate tap on the open row closes it, still without opening the record.
+    await tap(name);
+    expect(row('Boiler service').dataset.open).toBeUndefined();
+    expect(onNavigate).not.toHaveBeenCalled();
+    // Closed, the next tap opens the record as usual.
+    await tap(name);
+    expect(onNavigate).toHaveBeenCalledWith(`/o/${encodeURIComponent(ROWS_OBJECT)}/apt0000000000001`);
   });
 
   it('follows the first leading link on a full swipe', async () => {
