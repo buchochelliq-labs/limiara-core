@@ -24,7 +24,7 @@ export function AboutPage({onNavigate, headingRef}: {onNavigate: (route: string)
     </div></header>
     <article className="about">
       <img className="about__mark" src={brandMark} alt={t('about.mark_alt')} width={96} height={96} />
-      <p className="about__lead">{t.rich('about.why', {heart, brand})}</p>
+      <p className="about__lead">{t('about.why', {brand})}</p>
       <section aria-labelledby="about-name">
         <h2 id="about-name">{t('about.name.title')}</h2>
         <p>{t('about.name', {brand})}</p>

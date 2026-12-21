@@ -39,7 +39,7 @@ describe('About', () => {
     expect(text).toContain('Made by Buchochelliq Labs.');
     expect(text).not.toMatch(/\blove\b/);
     const hearts = [...container.querySelectorAll('[role="img"].about__heart')];
-    expect(hearts).toHaveLength(2);
+    expect(hearts).toHaveLength(1);
     for (const heart of hearts) {
       expect(heart.textContent).toBe('💜');
       expect(heart.getAttribute('aria-label')).toBe('love');
