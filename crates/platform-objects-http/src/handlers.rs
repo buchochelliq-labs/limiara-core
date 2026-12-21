@@ -477,6 +477,8 @@ fn object_json(object: &ObjectDefinition, access: Option<AccessFlags>, with_fiel
         "searchable": object.searchable,
         "in_navigation": object.in_navigation,
         "path_field": object.path_field,
+        "calendar_start": object.calendar_start,
+        "calendar_end": object.calendar_end,
         "name_from": object.name_from,
         "name_auto": object.name_auto,
         "version": object.version,

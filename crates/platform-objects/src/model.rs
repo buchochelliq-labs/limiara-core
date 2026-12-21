@@ -537,6 +537,12 @@ pub struct ObjectDefinition {
     /// The picklist field whose values the record page shows as a path
     /// and the board groups by (ADR 0037 §2), by API name.
     pub path_field: Option<String>,
+    /// The date or date-time field that says when a record is scheduled
+    /// (ADR 0041 §4), by API name: lists offer Reschedule for it.
+    pub calendar_start: Option<String>,
+    /// The field, of the start's type, where a scheduled record ends;
+    /// rescheduling moves it by as much as the start.
+    pub calendar_end: Option<String>,
     /// The fields the record name is composed from (ADR 0035 G17); the
     /// engine then writes the name itself.
     pub name_from: Option<NameFrom>,
