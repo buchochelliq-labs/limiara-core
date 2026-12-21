@@ -436,3 +436,56 @@ async fn the_demonstration_shows_the_platform() {
         .to_string()
         .contains("email address or a phone number"));
 }
+
+/// The page sends its resolved appearance to the shell, which keeps it for
+/// the next launch and hands it to the platform's chrome (ADR 0047 §7).
+#[tokio::test]
+async fn the_page_hands_its_appearance_to_the_native_chrome() {
+    use device_shell::appearance::{remembered, Chrome, Mode, NativeAppearance};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Recorded(Mutex<Vec<NativeAppearance>>);
+    impl Chrome for Recorded {
+        fn apply(&self, appearance: &NativeAppearance) -> Result<(), String> {
+            self.0.lock().expect("recorded").push(*appearance);
+            Ok(())
+        }
+    }
+
+    let directory = tempfile::tempdir().expect("dir");
+    let kept = directory.path().join("appearance");
+    let chrome = Arc::new(Recorded::default());
+    // Signed out: the chrome follows the page before any workspace opens.
+    let shell = signed_out_shell(directory.path())
+        .with_appearance(Some(kept.clone()), Some(chrome.clone()));
+    let body = json!({
+        "mode": "dark",
+        "light": {"canvas": "#f7f5ef", "primary": "#0d5c3b"},
+        "dark": {"canvas": "#0b1210", "primary": "#f2c14e"},
+    });
+    let answer = send(&shell, "PUT", "/api/device/appearance", Some(body)).await;
+    assert_eq!(answer.status(), 204);
+    assert_eq!(answer.headers()["cache-control"], "no-store");
+    let applied = chrome.0.lock().expect("recorded").clone();
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].mode, Mode::Dark);
+    assert_eq!(remembered(&kept), Some(applied[0]));
+
+    // The next launch starts in it.
+    let next = Arc::new(Recorded::default());
+    let relaunched =
+        signed_out_shell(directory.path()).with_appearance(Some(kept), Some(next.clone()));
+    relaunched.apply_remembered_appearance();
+    assert_eq!(*next.0.lock().expect("recorded"), applied);
+
+    let refused = send(
+        &shell,
+        "PUT",
+        "/api/device/appearance",
+        Some(json!({"mode": "dark"})),
+    )
+    .await;
+    assert_eq!(refused.status(), 400);
+    assert_eq!(json_body(&refused)["code"], "device.appearance_invalid");
+}

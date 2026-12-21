@@ -1,5 +1,7 @@
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {applyTheme} from './apply';
+import {createNativeChrome} from './native';
+import {inDeviceShell} from '../device/session';
 import {definitionOf, type OfferedTheme, type ThemesContribution} from './contributions';
 import {ORIGINAL, ORIGINAL_ID} from './original';
 import {DEFAULT_APPEARANCE, readAppearance, storedAppearance, writeAppearance, type Appearance, type AppearanceScope} from './preference';
@@ -95,7 +97,12 @@ export function AppearanceProvider({scope, themes, client, children}: {scope: Ap
     };
   }, [workspaceId, userId, client]);
   const active = useMemo(() => resolveTheme(themes, appearance.theme), [themes, appearance.theme]);
-  useEffect(() => { applyTheme(active, appearance.mode); }, [active, appearance.mode]);
+  // On a device, the native parts follow too (ADR 0047 §7).
+  const nativeChrome = useMemo(() => (inDeviceShell() ? createNativeChrome() : null), []);
+  useEffect(() => {
+    applyTheme(active, appearance.mode);
+    nativeChrome?.(active.theme, appearance.mode);
+  }, [active, appearance.mode, nativeChrome]);
   useEffect(() => () => applyTheme(null, 'system'), []);
   // One save at a time, always of the latest choice (never one in
   // between), so an older choice cannot reach the workspace after a newer.
