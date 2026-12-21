@@ -29,6 +29,7 @@ import {
   PSEUDO_LOCALES,
   type OfferedLanguages,
   type PseudoLocale,
+  previewLanguages,
   readCatalogues,
   readCodeOwners,
   readGlossaries,
@@ -60,7 +61,8 @@ export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin 
     const manifest = readManifest(dir);
     const catalogues = readCatalogues(manifest, dir);
     const owners = readCodeOwners();
-    const languages = Object.keys(manifest.catalogues).filter(tag => development || languageReviewed(tag, manifest, catalogues, owners));
+    const preview = previewLanguages(manifest);
+    const languages = Object.keys(manifest.catalogues).filter(tag => development || preview.includes(tag) || languageReviewed(tag, manifest, catalogues, owners));
     const pseudo = development ? Object.keys(PSEUDO_LOCALES) as PseudoLocale[] : [];
     const selectable = [...manifest.selectable.filter(tag => languages.includes(tag)), ...pseudo];
     return {manifest, catalogues, owners, languages, pseudo, selectable};

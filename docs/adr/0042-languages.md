@@ -527,6 +527,17 @@ The shell's catalogues hold to that with nothing written per language:
   and pending reviews at a placeholder hash, and never makes a variant in
   another script fall back to its language ([Adding a language](../contributing/adding-a-language.md)).
 
+**Previews.** A language can ship to testers before its review is
+recorded: `catalogues.json` lists it under `preview`, and release builds
+then offer it, with the catalogues it falls back along, as if it were
+reviewed. A preview must be a language a member can choose. It never lets
+in a pseudo-locale or a development build, and it changes no review
+record: the review is still owed, and its hashes still bind it. A
+language comes off `preview` once its review is recorded, and every
+preview is taken off before a build goes to the App Store, because its
+security-critical messages (§8) have not had their second review yet.
+`pt-PT` is a preview from December 2026, for TestFlight.
+
 The bridge's catalogues, the iOS String Catalogs, plugin translations and
 API error messages are keyed by the same tags, with the same fallback and
 reviews, as their slices land.

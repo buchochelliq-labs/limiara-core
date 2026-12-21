@@ -1,13 +1,14 @@
 // Checks a release build's languages (ADR 0042 §8), after `vite build`:
 // - the catalogue plugin recorded what the build offers (i18n-offered.json),
-//   and it offers no pseudo-locale and only languages whose every catalogue
-//   is reviewed at the hashes it has now;
+//   and it offers no pseudo-locale, and only languages whose every catalogue
+//   is reviewed at the hashes it has now or that catalogues.json lists as a
+//   preview (ADR 0042 §10);
 // - no chunk names the `en-XA` or `ar-XB` pseudo-locales or carries
 //   pseudo-accented text.
 import {existsSync, readdirSync, readFileSync, statSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {readCatalogues, readManifest, releaseProblems} from '../i18n/catalogues.ts';
+import {previewLanguages, readCatalogues, readManifest, releaseProblems} from '../i18n/catalogues.ts';
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const files = (dir) => readdirSync(dir).flatMap(name => {
@@ -34,4 +35,5 @@ if (problems.length) {
   console.error(`The release build's languages fail their checks:\n${problems.join('\n')}`);
   process.exit(1);
 }
-console.log('Release build: only reviewed languages, and no pseudo-locales.');
+const preview = previewLanguages(readManifest());
+console.log(`Release build: only reviewed${preview.length ? ` or preview (${preview.join(', ')})` : ''} languages, and no pseudo-locales.`);
