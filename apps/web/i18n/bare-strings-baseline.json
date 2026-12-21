@@ -15,7 +15,6 @@
   "src/objects/ObjectPages.tsx": 119,
   "src/objects/QueryConsole.tsx": 16,
   "src/objects/QuickActions.tsx": 60,
-  "src/objects/RecordBoard.tsx": 11,
   "src/objects/RecordPath.tsx": 9,
   "src/objects/Reports.tsx": 57,
   "src/objects/SharingPanel.tsx": 37,
