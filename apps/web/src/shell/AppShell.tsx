@@ -34,7 +34,7 @@ import {ObjectGlyph, ObjectTile} from './ObjectIcon';
 import {TabBar, useTabBar, type TabBarState} from './TabBar';
 import {MoreTab} from './MoreTab';
 import {EditTabsSetting} from './EditTabs';
-import {moreRoute} from './tabBar';
+import {moreRoute} from './tabLayout';
 import type {AppCardContribution, NavigationContribution, ShellMessage, ShellViewModel} from './types';
 import {quote, useT, type MessageId} from '../i18n';
 import {LanguageSettingsPage, languageSettingsRoute} from './LanguageSettings';

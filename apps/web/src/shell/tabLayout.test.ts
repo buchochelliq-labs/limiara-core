@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import {afterEach, describe, expect, it} from 'vitest';
-import {homeTabId, moveTab, readTabChoice, swapInTab, tabAreas, tabLayout, tabPreferenceKey, writeTabChoice, type TabArea} from './tabBar';
+import {homeTabId, moveTab, readTabChoice, swapInTab, tabAreas, tabLayout, tabPreferenceKey, writeTabChoice, type TabArea} from './tabLayout';
 
 const area = (id: string): TabArea => ({id, label: id, route: `/o/${id}`});
 const home: TabArea = {id: homeTabId, label: 'Today', route: '/'};

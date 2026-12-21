@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {DotsThree, House} from '@phosphor-icons/react';
 import {useT} from '../i18n';
 import {ObjectGlyph} from './ObjectIcon';
-import {activeTabId, homeTabId, moreRoute, readTabChoice, tabAreas, tabLayout, writeTabChoice, type TabArea, type TabLayout, type TabScope} from './tabBar';
+import {activeTabId, homeTabId, moreRoute, readTabChoice, tabAreas, tabLayout, writeTabChoice, type TabArea, type TabLayout, type TabScope} from './tabLayout';
 import type {ShellApp} from './apps';
 import type {NavigationContribution} from './types';
 import './tab-bar.css';

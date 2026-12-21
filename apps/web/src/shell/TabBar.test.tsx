@@ -5,7 +5,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createFixtureObjectsClient} from '../objects/api';
 import {AppShell} from './AppShell';
 import {shellFixture} from './data';
-import {homeTabId, tabPreferenceKey} from './tabBar';
+import {homeTabId, tabPreferenceKey} from './tabLayout';
 import type {NavigationContribution, ShellViewModel} from './types';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;

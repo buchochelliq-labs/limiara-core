@@ -4,7 +4,7 @@ import {IconButton} from '../components/ui';
 import {useT} from '../i18n';
 import {objectTone} from './ObjectIcon';
 import {TabGlyph, type TabBarState} from './TabBar';
-import {maxTabs, moveTab, swapInTab, type TabArea, type TabLayout} from './tabBar';
+import {maxTabs, moveTab, swapInTab, type TabArea, type TabLayout} from './tabLayout';
 
 function Tile({area}: {area: TabArea}) {
   return <span className={`object-tile object-tile--medium object-tile--${objectTone(area.icon)}`} aria-hidden="true"><TabGlyph area={area} /></span>;
