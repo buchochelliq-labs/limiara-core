@@ -2,6 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {DeviceMenuExit, DeviceMenuSection} from './DeviceMenu';
 import {DeviceGate} from './DeviceGate';
 import {autoBackupProblem, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
 import {autoBackupFromApi, DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from './session';
@@ -324,33 +325,33 @@ describe('backups in the app', () => {
 
   it('offers Backups and restore only where the device has its file sheets', async () => {
     const without: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null};
-    await act(async () => root.render(<DeviceGate client={client(localOpen, without)}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate client={client(localOpen, without)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     expect(button('Backups')).toBeUndefined();
-    await act(async () => root.render(<DeviceGate key="signed-out" client={client(signedOut, without)}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate key="signed-out" client={client(signedOut, without)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     expect(button('Restore from a backup')).toBeUndefined();
 
     const able: LocalWorkspaceList = {...without, canExport: true};
-    await act(async () => root.render(<DeviceGate key="open" client={client(localOpen, able)}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate key="open" client={client(localOpen, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await click('Backups');
     expect(container.querySelector('#device-backups-title')).not.toBeNull();
     await click('Done');
     expect(container.querySelector('#device-backups-title')).toBeNull();
-    await act(async () => root.render(<DeviceGate key="restore" client={client(signedOut, able)}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate key="restore" client={client(signedOut, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     expect(button('Restore from a backup')).toBeDefined();
   });
 
   it('shows the last automatic backup in the bar, and no reminder once they are on', async () => {
     const able: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: true, unavailable: null};
-    await act(async () => root.render(<DeviceGate client={client({...localOpen, autoBackup: backedUp}, able)}><p>workspace</p></DeviceGate>));
-    expect(container.querySelector('.device-bar__summary')?.textContent).toMatch(/local workspace, only on this device · backed up /);
+    await act(async () => root.render(<DeviceGate client={client({...localOpen, autoBackup: backedUp}, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
+    expect(container.querySelector('.device-menu__summary')?.textContent).toMatch(/local workspace, only on this device · backed up /);
     expect(container.textContent).not.toContain('There is no backup of this workspace');
 
-    await act(async () => root.render(<DeviceGate key="off" client={client({...localOpen, autoBackup: off}, able)}><p>workspace</p></DeviceGate>));
-    expect(container.querySelector('.device-bar__summary')?.textContent).not.toContain('backed up');
+    await act(async () => root.render(<DeviceGate key="off" client={client({...localOpen, autoBackup: off}, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
+    expect(container.querySelector('.device-menu__summary')?.textContent).not.toContain('backed up');
     expect(container.textContent).toContain('There is no backup of this workspace');
 
     const gone: AutoBackupStatus = {...off, folderName: 'Backups', failure: {at: '2026-12-07T10:00:00Z', code: 'backup.folder_gone', stopped: true}};
-    await act(async () => root.render(<DeviceGate key="gone" client={client({...localOpen, autoBackup: gone}, able)}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate key="gone" client={client({...localOpen, autoBackup: gone}, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     expect(container.querySelector('[role="alert"]')?.textContent).toBe('Automatic backups are off: the folder “Backups” can no longer be reached. Choose a folder again in Backups.');
   });
 
@@ -364,23 +365,23 @@ describe('backups in the app', () => {
       current = {...localOpen, autoBackup: backedUp};
       return {outcome: 'chosen', autoBackup: backedUp};
     };
-    await act(async () => root.render(<DeviceGate client={device}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate client={device}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await click('Backups');
     await click('Back up automatically to a folder…');
-    expect(container.querySelector('.device-bar__summary')?.textContent).toContain('backed up');
+    expect(container.querySelector('.device-menu__summary')?.textContent).toContain('backed up');
   });
 
   it('keeps the workspace open while a recovery key is on screen', async () => {
     const able: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: true, unavailable: null};
-    await act(async () => root.render(<DeviceGate client={client(localOpen, able)}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate client={client(localOpen, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await click('Backups');
     await click('Export a backup');
     await click('Make the recovery key');
-    for (const text of ['Close', 'Features', 'Backups', 'Delete this workspace…']) {
+    for (const text of ['Close workspace', 'Features', 'Backups', 'Delete this workspace…']) {
       expect(button(text)?.disabled, text).toBe(true);
     }
     await click('I have kept it');
-    for (const text of ['Close', 'Features', 'Backups', 'Delete this workspace…']) {
+    for (const text of ['Close workspace', 'Features', 'Backups', 'Delete this workspace…']) {
       expect(button(text)?.disabled, text).toBe(false);
     }
   });
@@ -392,12 +393,12 @@ describe('backups in the app', () => {
       finish = outcome => outcome === 'key' ? resolve(KEY) : reject(new DeviceSessionError('device.owner_check_declined', 'nothing was done'));
     });
     const device = {...client(localOpen, able), newRecoveryKey: vi.fn(() => pending)};
-    await act(async () => root.render(<DeviceGate client={device}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate client={device}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await click('Backups');
     await click('Make a new recovery key…');
     await click('Make a new key');
     // The owner check and the key are still on their way.
-    for (const text of ['Close', 'Features', 'Backups', 'Delete this workspace…']) {
+    for (const text of ['Close workspace', 'Features', 'Backups', 'Delete this workspace…']) {
       expect(button(text)?.disabled, text).toBe(true);
     }
     await act(async () => { finish('key'); await pending; });
@@ -407,12 +408,12 @@ describe('backups in the app', () => {
   it('lets the workspace close again when making the recovery key fails', async () => {
     const able: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: true, unavailable: null};
     const device = {...client(localOpen, able), newRecoveryKey: vi.fn(async () => { throw new DeviceSessionError('device.owner_check_declined', 'nothing was done'); })};
-    await act(async () => root.render(<DeviceGate client={device}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate client={device}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await click('Backups');
     await click('Make a new recovery key…');
     await click('Make a new key');
     expect(container.querySelector('[role="alert"]')?.textContent).toBe('Nothing was done: the device’s owner check did not pass.');
-    for (const text of ['Close', 'Features', 'Backups', 'Delete this workspace…']) {
+    for (const text of ['Close workspace', 'Features', 'Backups', 'Delete this workspace…']) {
       expect(button(text)?.disabled, text).toBe(false);
     }
   });

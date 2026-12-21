@@ -2,6 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {DeviceMenuExit, DeviceMenuSection} from './DeviceMenu';
 import {DeviceGate, FEATURES_CHANGED_EVENT, LOCALS_RECHECK_MS} from './DeviceGate';
 import type {DeviceSessionClient, DeviceStatus, LocalPluginList, LocalWorkspaceList} from './session';
 
@@ -64,7 +65,7 @@ describe('the sign-in screen after the phone unlocks (review P2)', () => {
     // The shell recovers only after its unlock check: the first read on
     // returning still sees the old state, the later one the new.
     const fake = client([locked, locked, unlocked]);
-    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(container.textContent).toContain('Local workspaces are unavailable on this device');
 
@@ -83,7 +84,7 @@ describe('the device settings for local workspaces', () => {
   it('starts the create form with the name from settings', async () => {
     const fake = client([{workspaces: [], canDelete: true, canExport: false, unavailable: null}]);
     fake.status = async () => ({...signedOut, defaultOwnerName: 'Ada Lovelace'});
-    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const start = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('Create a local workspace'));
     expect(start).toBeDefined();
@@ -98,7 +99,7 @@ describe('the device settings for local workspaces', () => {
     fake.status = async () => phase;
     fake.signOut = async () => { phase = signedOut; return phase; };
     fake.openLocal = async () => { phase = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'}; return phase; };
-    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const reminder = 'There is no backup of this workspace';
     expect(container.textContent).toContain(reminder);
@@ -106,7 +107,7 @@ describe('the device settings for local workspaces', () => {
     await act(async () => button('OK')?.dispatchEvent(new MouseEvent('click', {bubbles: true})));
     expect(container.textContent).not.toContain(reminder);
 
-    await act(async () => { button('Close')?.dispatchEvent(new MouseEvent('click', {bubbles: true})); await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { button('Close workspace')?.dispatchEvent(new MouseEvent('click', {bubbles: true})); await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { button('Open')?.dispatchEvent(new MouseEvent('click', {bubbles: true})); await vi.advanceTimersByTimeAsync(0); });
     expect(container.textContent).toContain(reminder);
   });
@@ -120,7 +121,7 @@ describe('the features of a local workspace', () => {
     const fake = client([{workspaces: [], canDelete: true, canExport: false, unavailable: null}]);
     const created: unknown[][] = [];
     fake.createLocal = async (...args) => { created.push(args); return signedOut; };
-    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p></DeviceGate>));
+    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { click(button('Create a local workspace')); await vi.advanceTimersByTimeAsync(0); });
 
@@ -156,7 +157,7 @@ describe('the features of a local workspace', () => {
     const changed = vi.fn();
     window.addEventListener(FEATURES_CHANGED_EVENT, changed);
     try {
-      await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p></DeviceGate>));
+      await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       await act(async () => { click(button('Features')); await vi.advanceTimersByTimeAsync(0); });
       const sales = () => [...container.querySelectorAll<HTMLInputElement>('input[name="device-feature"]')].find(box => box.value === 'platform.sales');

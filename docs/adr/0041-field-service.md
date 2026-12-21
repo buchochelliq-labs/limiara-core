@@ -228,8 +228,9 @@ a `date` or `date_time` field.
   the start's type, which needs the start; both are object metadata, in
   the describe API and on devices. A member who cannot read the start sees
   neither, and one who cannot read the end sees the start alone. Visits
-  declare theirs. Setting them in the Object Manager, and the calendar
-  using them, are in the roadmap. A `date` start shows an all-day entry. Without an
+  declare theirs. The calendar draws an entry from its start to its end
+  and moves the end with the start, keeping the length; setting them in
+  the Object Manager is in the roadmap. A `date` start shows an all-day entry. Without an
   end, a `date_time` entry lasts an hour on the grid.
 - **Views.** Day, week and month on wide screens. On the phone the
   calendar opens as an agenda list (one row per entry, grouped by day),
