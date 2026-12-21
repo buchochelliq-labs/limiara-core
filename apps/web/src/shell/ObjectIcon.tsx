@@ -36,9 +36,9 @@ export function objectTone(icon?: string): string {
   return objectIcons[icon ?? '']?.tone ?? 'app';
 }
 
-export function ObjectGlyph({icon}: {icon?: string}) {
+export function ObjectGlyph({icon, weight = 'regular'}: {icon?: string; weight?: 'regular' | 'fill'}) {
   const Icon = objectIcons[icon ?? '']?.icon ?? SquaresFour;
-  return <Icon aria-hidden={true} weight="regular" />;
+  return <Icon aria-hidden={true} weight={weight} />;
 }
 
 /** A coloured object tile: the same mark for a feature in the rail, launcher, headers and records. */

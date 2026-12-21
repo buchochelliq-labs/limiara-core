@@ -1,0 +1,100 @@
+/* The phone's bottom tab bar, More and Edit tabs. The bar is rendered on the
+   compact layout only; the rules below also keep it out of a wide one. */
+.tab-bar {
+  --tab-bar-height: 3.0625rem; /* 49pt, as iOS draws its tab bar. */
+  position: fixed;
+  z-index: 40;
+  inset: auto 0 0;
+  padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-topbar);
+  -webkit-backdrop-filter: saturate(1.6) blur(18px);
+  backdrop-filter: saturate(1.6) blur(18px);
+}
+.tab-bar ul { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; margin: 0; padding: 0; list-style: none; }
+.tab-bar__tab {
+  min-height: max(var(--tab-bar-height), var(--target-min));
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: .125rem;
+  padding: .25rem .125rem;
+  color: var(--text-muted);
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.tab-bar__icon { display: grid; place-items: center; width: 3.25rem; height: 1.75rem; border-radius: var(--radius-pill); transition: background-color var(--motion-fast) var(--ease-standard); }
+.tab-bar__icon svg { width: 1.5rem; height: 1.5rem; }
+.tab-bar__label { max-width: 100%; overflow: hidden; font-size: .6875rem; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; }
+.tab-bar__tab[aria-current="page"] { color: var(--text-selected); }
+.tab-bar__tab[aria-current="page"] .tab-bar__icon { background: var(--surface-selected); }
+.tab-bar__tab[aria-current="page"] .tab-bar__label { font-weight: 700; }
+.tab-bar__tab:focus-visible { outline: 2px solid var(--border-selected); outline-offset: -4px; border-radius: var(--radius-md); }
+
+@media (max-width: 48rem) {
+  /* While the bar is drawn, --shell-bottom-inset is the screen's bottom it
+     covers (its tabs, top border and the safe area). Content that sticks or
+     is fixed to the bottom, such as a form's actions, offsets by it with
+     `bottom: var(--shell-bottom-inset, ...)`; nothing hides behind the bar. */
+  .shell[data-tab-bar] { --shell-bottom-inset: calc(max(3.0625rem, var(--target-min)) + 1px + env(safe-area-inset-bottom, 0px)); }
+  .shell[data-tab-bar] .shell-main { padding-bottom: var(--shell-bottom-inset); }
+  /* The on-screen keyboard is up while a field has focus: the bar steps aside. */
+  .shell:has(input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"]):focus, textarea:focus, [contenteditable="true"]:focus) .tab-bar { display: none; }
+  .shell[data-tab-bar]:has(input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"]):focus, textarea:focus, [contenteditable="true"]:focus) { --shell-bottom-inset: env(safe-area-inset-bottom, 0px); }
+}
+@media (min-width: 48.0625rem) {
+  .tab-bar { display: none; }
+}
+
+/* More. */
+.more-tab section + section { margin-top: var(--space-6); }
+.more-tab__find { display: flex; align-items: center; gap: var(--space-2); min-height: var(--target-min); padding: 0 var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--text-muted); }
+.more-tab__find svg { flex: none; width: 1.25rem; height: 1.25rem; }
+.more-tab__find input { flex: 1; min-width: 0; min-height: var(--target-min); border: 0; outline: 0; background: transparent; color: var(--text-primary); font: inherit; }
+.more-tab__find:focus-within { border-color: var(--border-selected); }
+.more-tab__heading { margin: var(--space-5) 0 var(--space-2); padding-inline: var(--space-1); color: var(--text-muted); font-size: var(--text-xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.more-tab__group { margin: 0; padding: 0; overflow: hidden; list-style: none; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); }
+.more-tab__group > li + li { border-top: 1px solid var(--border-subtle); }
+.more-tab__row { width: 100%; min-height: 3.5rem; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); color: inherit; text-align: start; text-decoration: none; font: inherit; border: 0; background: transparent; cursor: pointer; }
+.more-tab__row:hover { background: var(--surface-selected); }
+.more-tab__row:focus-visible { outline: 2px solid var(--border-selected); outline-offset: -2px; }
+.more-tab__text { flex: 1; min-width: 0; display: grid; }
+.more-tab__text strong { font-weight: 600; overflow-wrap: anywhere; }
+.more-tab__text span { color: var(--text-muted); font-size: var(--text-sm); }
+.more-tab__chevron { flex: none; color: var(--text-muted); }
+.object-tile.more-tab__edit-tile { color: var(--text-selected); background: var(--surface-selected); }
+.more-tab__empty { color: var(--text-muted); }
+
+/* Edit tabs: a sheet over the page. */
+.edit-tabs-layer { position: fixed; z-index: 90; inset: 0; }
+.edit-tabs__backdrop { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--scrim); }
+.edit-tabs { position: absolute; inset: calc(var(--safe-top) + var(--space-4)) 0 0; display: flex; flex-direction: column; max-width: 40rem; margin-inline: auto; overflow: hidden; border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--surface-canvas); box-shadow: var(--shadow-md); animation: edit-tabs-in 240ms var(--ease-standard); }
+.edit-tabs__header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: var(--space-3) var(--space-2); border-bottom: 1px solid var(--border-subtle); }
+.edit-tabs__header h2 { margin: 0; font-size: var(--text-md, 1.0625rem); }
+.edit-tabs__action { justify-self: start; min-height: var(--target-min); padding: 0 var(--space-3); border: 0; background: transparent; color: var(--text-selected); font: inherit; cursor: pointer; }
+.edit-tabs__action--done { justify-self: end; font-weight: 700; }
+.edit-tabs__body { flex: 1; overflow-y: auto; padding: 0 var(--space-4) max(var(--space-6), env(safe-area-inset-bottom, 0px)); }
+.edit-tabs__row { position: relative; min-height: 3.5rem; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-1) var(--space-2); background: var(--surface-raised); }
+.edit-tabs__row--fixed { margin-top: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); color: var(--text-muted); background: var(--surface-canvas); }
+.edit-tabs__row--fixed .edit-tabs__handle { opacity: .35; cursor: default; }
+.edit-tabs__label { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.edit-tabs__handle { display: grid; place-items: center; flex: none; width: var(--target-min); height: var(--target-min); color: var(--text-muted); cursor: grab; touch-action: none; }
+.edit-tabs__handle svg { width: 1.25rem; height: 1.25rem; }
+.edit-tabs__row[data-dragging] { z-index: 2; border-radius: var(--radius-md); outline: 2px solid var(--border-selected); box-shadow: var(--shadow-md); scale: 1.02; }
+.edit-tabs__row[data-dragging] .edit-tabs__handle { cursor: grabbing; }
+.edit-tabs__row[data-drop="before"] { box-shadow: inset 0 3px 0 var(--action-primary); }
+.edit-tabs__row[data-drop="after"] { box-shadow: inset 0 -3px 0 var(--action-primary); }
+.edit-tabs__swap { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target-min); padding: 0 var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-pill); background: transparent; color: var(--text-selected); font: inherit; font-weight: 600; cursor: pointer; }
+.edit-tabs__hint { display: flex; gap: var(--space-2); margin: var(--space-4) 0 0; color: var(--text-muted); font-size: var(--text-sm); }
+.edit-tabs__hint svg { flex: none; margin-top: .2em; }
+@keyframes edit-tabs-in { from { transform: translateY(100%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-bar__icon { transition: none; }
+  .edit-tabs { animation: none; }
+  .edit-tabs__row[data-dragging] { scale: none; }
+}
+
+/* Edit tabs in Settings: a button drawn as the other settings links. */
+.settings-links .settings-links__button { display: grid; gap: var(--space-1); width: 100%; padding: var(--space-5); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.settings-links .settings-links__button:hover { border-color: var(--border-selected); }
