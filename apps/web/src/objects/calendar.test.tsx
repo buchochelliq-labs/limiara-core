@@ -3,7 +3,7 @@ import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {ObjectsClient, QueryResult} from './api';
-import {calendarFixtureObject, createCalendarFixtureClient, DUE_ON, STARTS_AT, VISIT} from './calendarFixture';
+import {calendarFixtureObject, createCalendarFixtureClient, DUE_ON, ENDS_AT, STARTS_AT, VISIT} from './calendarFixture';
 import {calendarFieldsOf, CALENDAR_MAX_ENTRIES, CALENDAR_PAGE} from './calendarRange';
 import {ObjectHome} from './ObjectPages';
 import {moveProblem, RecordCalendar} from './RecordCalendar';
@@ -59,6 +59,71 @@ async function drag(entryName: string, target: string) {
   await act(async () => { fire(cell(target), 'drop'); });
   await settle();
 }
+
+describe('entries that end (ADR 0041 §4)', () => {
+  const entryNamed = (name: string) => [...container.querySelectorAll('.record-calendar__entry')].find(item => item.querySelector('.record-calendar__name')?.textContent === name) as HTMLElement;
+
+  it('asks for the end with the start, and draws each visit down to its end', async () => {
+    const client = createCalendarFixtureClient({today, ends: true});
+    const query = vi.spyOn(client, 'query');
+    await calendar(client);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining(`${ENDS_AT} AS calendar_end_value, ${STARTS_AT} AS calendar_value`), expect.anything(), expect.anything());
+    expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 16:30');
+    await click(button('Week'));
+    expect(container.querySelector('table[data-spans]')).not.toBeNull();
+    expect(entryNamed('Boiler service, Rue Lepic').dataset.span).toBe('2');
+    expect(entryNamed('Heat pump install, Delacroix').dataset.span).toBe('3');
+    expect(entryNamed('Heat pump install, Delacroix').style.getPropertyValue('--calendar-span')).toBe('3');
+    // A visit past midnight runs to the bottom of its first day and says when it ends.
+    expect(entryNamed('Quarterly check, Bastille').dataset.span).toBe('6');
+    expect(entryNamed('Quarterly check, Bastille').textContent).toContain('18:00 – 10 Dec 1:00');
+  });
+
+  it('moves the end with the start in the same update, keeping the length', async () => {
+    const client = createCalendarFixtureClient({today, ends: true});
+    const update = vi.spyOn(client, 'updateRecord');
+    await calendar(client);
+    await drag('Heat pump install, Delacroix', '2026-12-15');
+    expect(update).toHaveBeenCalledWith(VISIT, expect.any(String), 1, {[STARTS_AT]: new Date(2026, 11, 15, 14).toISOString(), [ENDS_AT]: new Date(2026, 11, 15, 16, 30).toISOString()});
+    expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 16:30');
+    expect(container.querySelector('[aria-live="polite"].sr-only')?.textContent).toBe('Heat pump install, Delacroix moved to Tuesday 15 December at 14:00 to 16:30.');
+
+    await click(button('Move Annual inspection, Moulin school to…'));
+    expect(document.querySelector('.ui-modal')?.textContent).toContain('Ends at moves with it, so the length stays the same.');
+    const input = document.querySelector('.ui-modal input') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => { setter?.call(input, '2026-12-11T10:30'); input.dispatchEvent(new Event('input', {bubbles: true})); });
+    await act(async () => { (document.querySelector('.ui-modal form') as HTMLFormElement).requestSubmit(); });
+    await settle();
+    expect(update).toHaveBeenLastCalledWith(VISIT, expect.any(String), 1, {[STARTS_AT]: new Date(2026, 11, 11, 10, 30).toISOString(), [ENDS_AT]: new Date(2026, 11, 11, 11, 30).toISOString()});
+  });
+
+  it('starts a new visit from a slot with an hour to its end', async () => {
+    const onNew = vi.fn();
+    await calendar(createCalendarFixtureClient({today, ends: true}), {onNew});
+    await click(button('New visit on Friday 18 December'));
+    const [from, to] = [new Date(2026, 11, 18, 9).toISOString(), new Date(2026, 11, 18, 10).toISOString()];
+    expect(onNew).toHaveBeenCalledWith({[STARTS_AT]: {value: from, label: from}, [ENDS_AT]: {value: to, label: to}});
+  });
+
+  it('keeps entries in place when the member may read the end but not change it', async () => {
+    await calendar(createCalendarFixtureClient({today, ends: 'readOnly'}));
+    expect(entryNamed('Heat pump install, Delacroix').textContent).toContain('14:00 – 16:30');
+    expect(container.querySelector('.record-calendar__entry[draggable="true"]')).toBeNull();
+    expect(container.querySelector('.record-calendar__move')).toBeNull();
+  });
+
+  it('shows and moves starts alone when the member cannot read the end', async () => {
+    const client = createCalendarFixtureClient({today, ends: 'hidden'});
+    const query = vi.spyOn(client, 'query');
+    const update = vi.spyOn(client, 'updateRecord');
+    await calendar(client);
+    expect(query.mock.calls.every(([q]) => !q.includes(ENDS_AT))).toBe(true);
+    expect(entryNamed('Heat pump install, Delacroix').textContent).not.toContain('16:30');
+    await drag('Heat pump install, Delacroix', '2026-12-15');
+    expect(update).toHaveBeenCalledWith(VISIT, expect.any(String), 1, {[STARTS_AT]: new Date(2026, 11, 15, 14).toISOString()});
+  });
+});
 
 describe('the calendar view (#357)', () => {
   it('shows a month in the locale: en-GB starts on Monday with a 24-hour clock', async () => {

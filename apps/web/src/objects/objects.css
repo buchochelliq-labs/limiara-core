@@ -220,7 +220,10 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 }
 .record-calendar__scroll { max-height: 38rem; overflow-y: auto; border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); }
 .record-calendar__scroll:not([data-timed]) { max-height: none; }
-.record-calendar__scroll thead th { position: sticky; top: 0; z-index: 1; }
+.record-calendar__scroll thead th { position: sticky; top: 0; z-index: 2; }
+/* With ends, a timed entry runs down the hours it covers, beside the entries it overlaps. */
+.record-calendar__grid[data-spans] .record-calendar__slot .record-calendar__entry { position: absolute; z-index: 1; top: calc(var(--calendar-offset) * 3rem + 2px); inset-inline-start: calc(2px + (100% - 4px) * var(--calendar-lane) / var(--calendar-lanes)); width: calc((100% - 4px) / var(--calendar-lanes) - 2px); height: calc(var(--calendar-length) * 3rem - 4px); align-items: flex-start; overflow: hidden; }
+.record-calendar__grid[data-spans] .record-calendar__slot .record-calendar__open { flex-direction: column; gap: 0; align-self: stretch; }
 .record-calendar__corner, .record-calendar__hour { width: 5rem; }
 .record-calendar__hour { vertical-align: top; font-variant-numeric: tabular-nums; }
 .record-calendar__slot { height: 3rem; }
