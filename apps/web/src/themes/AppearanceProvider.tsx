@@ -46,6 +46,9 @@ export function resolveTheme(themes: ThemesContribution, chosen: string | null):
   return builtIn;
 }
 
+/** How often an open page reads the workspace's copy of an inherited appearance again. */
+export const appearanceRefreshMs = 15_000;
+
 /**
  * Keeps the member's appearance for the workspace, and applies it to the
  * shell. With a `client`, the workspace keeps a copy too (ADR 0047 §8): a
@@ -64,11 +67,32 @@ export function AppearanceProvider({scope, themes, client, children}: {scope: Ap
     const here = storedAppearance({workspaceId, userId});
     setState(here ?? DEFAULT_APPEARANCE);
     if (here || !client) return;
+    // Read the workspace's copy again when the page comes back and every so
+    // often, as the shell does its contributions: a device's sync, or a
+    // choice on another device, changes it while this page is open (review
+    // on #428). A choice made here, now or earlier, is never replaced.
     const abort = new AbortController();
-    void client.load(abort.signal).then(kept => {
-      if (kept && !abort.signal.aborted && latest.current === null) setState(kept);
-    });
-    return () => abort.abort();
+    let reading = false;
+    const follow = () => {
+      if (reading || abort.signal.aborted || latest.current !== null || storedAppearance({workspaceId, userId})) return;
+      reading = true;
+      void client.load(abort.signal).then(kept => {
+        reading = false;
+        if (!kept || abort.signal.aborted || latest.current !== null) return;
+        setState(previous => (previous.theme === kept.theme && previous.mode === kept.mode ? previous : kept));
+      }, () => { reading = false; });
+    };
+    const followWhenVisible = () => { if (document.visibilityState === 'visible') follow(); };
+    follow();
+    window.addEventListener('focus', follow);
+    document.addEventListener('visibilitychange', followWhenVisible);
+    const interval = window.setInterval(follow, appearanceRefreshMs);
+    return () => {
+      abort.abort();
+      window.removeEventListener('focus', follow);
+      document.removeEventListener('visibilitychange', followWhenVisible);
+      window.clearInterval(interval);
+    };
   }, [workspaceId, userId, client]);
   const active = useMemo(() => resolveTheme(themes, appearance.theme), [themes, appearance.theme]);
   useEffect(() => { applyTheme(active, appearance.mode); }, [active, appearance.mode]);

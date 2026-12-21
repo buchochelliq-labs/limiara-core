@@ -283,6 +283,7 @@
   "settings.appearance.default.invalid": "That theme can’t be the workspace default.",
   "settings.appearance.default.save_failed": "We couldn’t save the workspace default. Try again.",
   "settings.appearance.default.gone": "The default chosen earlier isn’t offered now, so members see Original.",
+  "settings.appearance.workspace_note_device": "Your choice is saved to your workspace and kept on this device. Another device follows it until you choose there.",
   "settings.appearance.browser_note": "Your choice is kept in this browser only, for this workspace.",
   "settings.appearance.description": "The theme, and light or dark, on this browser",
   "settings.appearance.device_note": "Your choice is kept on this device only, for this workspace.",

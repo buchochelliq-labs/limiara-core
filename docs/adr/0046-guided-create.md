@@ -479,7 +479,7 @@ fallback_fields = ["address"]
 name = "work"
 kind = "fields"
 title = "What's needed?"
-fields = ["name", "description", "preferred_dates", "source"]
+fields = ["name", "description", "preferred_date", "preferred_time", "source"]
 
 [guided_creates.after]
 quick_actions = ["book_assessment", "convert_to_job", "text_customer"]

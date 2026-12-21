@@ -1,6 +1,6 @@
 /* Today (ADR 0041 §5): an app's home, built from its cards. */
 .today-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: var(--space-4); margin-top: var(--space-8); align-items: start; }
-.today-card { min-width: 0; display: grid; gap: var(--space-3); padding: var(--space-5); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); }
+.today-card { --card-pad: var(--space-5); min-width: 0; display: grid; gap: var(--space-3); padding: var(--card-pad); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); }
 /* The hero of Today (ADR 0047 §2): the one card in the theme's hero fill and
    corner. Everything in it uses the hero's text colour, the one pair the
    theme guarantees on the hero (4.5:1), so no other colour is drawn on it;
@@ -13,6 +13,15 @@
 .today-card--next .ui-button--secondary { color: var(--theme-on-hero); border-color: var(--theme-on-hero); background: transparent; }
 .today-card--next .ui-button--secondary:hover { background: transparent; box-shadow: inset 0 0 0 1px var(--theme-on-hero); }
 .today-card--next :focus-visible, .today-card--next .ui-button--primary:focus-visible { box-shadow: var(--focus-shadow); }
+/* The hero's ornament (ADR 0047 §4): a band down the leading edge, which
+   the card's content is laid out beside, never over. */
+.today-card--ornament { --ornament-band: 1.5rem; position: relative; padding-inline-start: calc(var(--card-pad) + var(--ornament-band)); }
+.hero-ornament { position: absolute; inset-block: 0; inset-inline-start: 0; width: var(--ornament-band); height: 100%; overflow: hidden; color: var(--hero-ornament); border-start-start-radius: var(--radius-hero); border-end-start-radius: var(--radius-hero); pointer-events: none; }
+/* Off with more contrast (§5) and in forced colours, with the card's own padding back. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  .hero-ornament { display: none; }
+  .today-card--ornament { padding-inline-start: var(--card-pad); }
+}
 @media (forced-colors: active) { .today-card--next { --focus-ring: Highlight; --focus-offset: Canvas; --focus-shadow: 0 0 0 2px Canvas, 0 0 0 4px Highlight; } }
 .today-card--report { grid-column: span 2; }
 .today-card__header { display: grid; gap: var(--space-1); }
@@ -93,7 +102,7 @@
 @media (max-width: 48rem) {
   .today-cards { grid-template-columns: minmax(0, 1fr); margin-top: var(--space-6); gap: var(--space-3); }
   .today-card--next, .today-card--report { grid-column: auto; }
-  .today-card { padding: var(--space-4); }
+  .today-card { --card-pad: var(--space-4); }
   .today-next__actions { flex-direction: column; }
   .today-next__actions .today-action { width: 100%; justify-content: center; }
   .today-items { margin-top: var(--space-8); }

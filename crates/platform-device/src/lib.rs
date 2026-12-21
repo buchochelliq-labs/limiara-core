@@ -314,6 +314,20 @@ impl DeviceHost {
 
     /// The members and roles the last sync took (ADR 0024, "Offline
     /// directory"), with the signed-in member always present.
+    /// A locked replica (ADR 0024 §4) answers nothing until the device
+    /// reaches the server again.
+    async fn unlocked(&self) -> Result<(), Response> {
+        match self.0.engine.lease().await {
+            Ok(lease) if lease.locked => Err(problem(
+                StatusCode::CONFLICT,
+                "sync.lease_expired",
+                "the device must reach the server before this workspace opens again",
+            )),
+            Ok(_) => Ok(()),
+            Err(_) => Err(offline()),
+        }
+    }
+
     async fn directory(&self) -> Result<ReplicaDirectory, Response> {
         // A standalone workspace has one member and one role.
         if let (Mode::Standalone, Some(role)) = (self.0.mode, self.0.owner_role) {
@@ -323,17 +337,7 @@ impl DeviceHost {
             });
         }
         // A locked replica shows the member nothing, its directory included.
-        match self.0.engine.lease().await {
-            Ok(lease) if lease.locked => {
-                return Err(problem(
-                    StatusCode::CONFLICT,
-                    "sync.lease_expired",
-                    "the device must reach the server before this workspace opens again",
-                ))
-            }
-            Ok(_) => {}
-            Err(_) => return Err(offline()),
-        }
+        self.unlocked().await?;
         let mut directory = self.0.engine.directory().await.map_err(|_| offline())?;
         directory
             .members
@@ -452,6 +456,9 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
         (&Method::POST, ["sync", "revocations"]) => true,
         // The web shell's route message, kept on the device (ADR 0034 §9).
         (&Method::POST, ["ui", "route"]) => true,
+        // The member's appearance, kept here and sent by the sync loop
+        // (ADR 0047 §8).
+        (&Method::PUT, ["me", "appearance"]) => true,
         _ => false,
     }
 }
@@ -665,6 +672,63 @@ async fn roles(State(host): State<DeviceHost>) -> Response {
         }))
         .into_response(),
         Err(response) => response,
+    }
+}
+
+/// The member's appearance on a synced device (ADR 0047 §8), answered as
+/// the server's `/me/appearance` answers it: the replica's copy, or a choice
+/// made here that the next sync sends. A local workspace serves no such
+/// route: its one member's choice stays with the device.
+fn appearance_answer(kept: Option<platform_objects::ReplicaAppearance>) -> Response {
+    let body = match kept {
+        Some(kept) => json!({"chosen": true, "theme": kept.choice.theme, "mode": kept.choice.mode}),
+        None => json!({"chosen": false, "theme": null, "mode": "system"}),
+    };
+    let mut response = Json(body).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+fn invalid_appearance() -> Response {
+    problem(
+        StatusCode::BAD_REQUEST,
+        "appearance.invalid",
+        "a theme id or null, and a mode of system, light or dark",
+    )
+}
+
+/// `GET .../me/appearance`.
+async fn appearance(State(host): State<DeviceHost>) -> Response {
+    if let Err(response) = host.unlocked().await {
+        return response;
+    }
+    match host.0.engine.replica_appearance().await {
+        Ok(kept) => appearance_answer(kept),
+        Err(_) => offline(),
+    }
+}
+
+/// `PUT .../me/appearance`: kept on the device and sent with the next sync.
+async fn choose_appearance(
+    State(host): State<DeviceHost>,
+    change: Result<
+        Json<platform_objects::MemberAppearanceChoice>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    if let Err(response) = host.unlocked().await {
+        return response;
+    }
+    let Ok(Json(change)) = change else {
+        return invalid_appearance();
+    };
+    match host.0.engine.choose_appearance(change).await {
+        Ok(kept) => appearance_answer(Some(kept)),
+        Err(platform_objects::ObjectError::Validation(_)) => invalid_appearance(),
+        Err(_) => offline(),
     }
 }
 
@@ -930,6 +994,10 @@ impl Bridge {
             .route("/api/v1/workspaces/:workspace_id/users", get(users))
             .route("/api/v1/workspaces/:workspace_id/users/:user_id", get(user))
             .route("/api/v1/workspaces/:workspace_id/roles", get(roles))
+            .route(
+                "/api/v1/workspaces/:workspace_id/me/appearance",
+                get(appearance).put(choose_appearance),
+            )
             .merge(platform_objects_http::routes::<DeviceHost>())
             .layer(middleware::from_fn_with_state(host.clone(), boundary))
             .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))

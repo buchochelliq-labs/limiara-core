@@ -54,6 +54,8 @@
   --theme-on-primary: #ffffff;
   --theme-hero: #0b4f3a;
   --theme-on-hero: #fff6dc;
+  /* What an ornament is drawn in (ADR 0047 §4); a theme's stylesheet derives it. */
+  --hero-ornament: var(--theme-on-hero);
   --theme-link: #5b3fb0;
   --theme-positive: #1a7a4f;
   --theme-positive-text: #136641;

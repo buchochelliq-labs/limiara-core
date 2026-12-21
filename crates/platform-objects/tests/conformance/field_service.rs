@@ -140,7 +140,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
                 field("client_phone"): "+351 912 345 678",
                 field("address"): address,
                 field("source"): "phone",
-                field("preferred_dates"): "Weekday mornings",
+                field("preferred_date"): "2027-01-12",
+                field("preferred_time"): "morning",
             })),
             context(),
         )
@@ -153,6 +154,12 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     );
     assert_eq!(value(&request, "status"), Some(&json!("new")));
     assert_eq!(value(&request, "converted_at"), None);
+    // A preferred date is a date, with a time of day from the list.
+    assert_eq!(
+        value(&request, "preferred_date"),
+        Some(&json!("2027-01-12"))
+    );
+    assert_eq!(value(&request, "preferred_time"), Some(&json!("morning")));
     let refused = move_to(&office, REQUEST, &request, "quoted")
         .await
         .expect_err("only the path's values");
@@ -652,7 +659,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
                 vec![
                     "name".to_owned(),
                     field("description"),
-                    field("preferred_dates"),
+                    field("preferred_date"),
+                    field("preferred_time"),
                     field("source")
                 ]
             ),

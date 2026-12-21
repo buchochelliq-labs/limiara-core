@@ -10,9 +10,9 @@ import {workspaces} from './apps-api';
 const original = JSON.parse(readFileSync(join(process.cwd(), 'fixtures/themes/original.json'), 'utf8')) as Record<string, unknown> & {light: Record<string, string>; dark: Record<string, string>};
 const tuga = {
   ...original, id: 'platform.themes:tuga', plugin: 'platform.themes', name: 'tuga', label: 'Tuga',
-  shape: {control: 12, card: 14, hero: 20},
-  light: {...original.light, hero: '#c8102e', on_hero: '#ffffff', primary: '#006b3c'},
-  dark: {...original.dark, hero: '#a50e25', on_hero: '#ffffff'},
+  shape: {control: 12, card: 14, hero: 20}, ornament: 'flag',
+  light: {...original.light, hero: '#c8102e', on_hero: '#ffffff', primary: '#006b3c', ornament_1: '#006b3c', ornament_2: '#ffcc00'},
+  dark: {...original.dark, hero: '#a50e25', on_hero: '#ffffff', ornament_1: '#00582f', ornament_2: '#ffd23f'},
 };
 const visits = {id: 'objects.platform.fieldservice:visit', kind: 'object', label: 'Visits', route: '/o/platform.fieldservice:visit', object: 'platform.fieldservice:visit'};
 const card = (name: string, presentation: string, label: string) => ({id: `platform.fieldservice:${name}`, plugin: 'platform.fieldservice', label, presentation, route: '/o/platform.fieldservice:visit'});
@@ -111,4 +111,50 @@ test('the hero keeps its colours with no next visit, and when it fails', async (
   await expect(page.locator('.today-card--next .today-card__error')).toBeVisible();
   seen = await look(page);
   expect(seen.pairs.error).toBeGreaterThanOrEqual(4.5);
+});
+
+/** The ornament band's box, and every text box on the hero card. */
+const layout = (page: Page) => page.evaluate(() => {
+  const card = document.querySelector('.today-card--next');
+  const band = card?.querySelector('.hero-ornament');
+  const box = (rect: DOMRect) => ({left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width});
+  const texts: {text: string; left: number; right: number; top: number; bottom: number}[] = [];
+  if (card) {
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) texts.push({text: node.textContent.trim(), ...box(rect)});
+    }
+    for (const button of card.querySelectorAll('a, button')) texts.push({text: `[${button.textContent?.trim()}]`, ...box(button.getBoundingClientRect())});
+  }
+  const shown = band && getComputedStyle(band).display !== 'none' ? box(band.getBoundingClientRect()) : null;
+  return {band: shown, texts};
+});
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`the hero's ornament is a band the text never sits on (${scheme})`, async ({page}) => {
+    await page.emulateMedia({colorScheme: scheme});
+    await stub(page);
+    await page.goto('/');
+    await expect(page.getByRole('link', {name: 'Leak check, Ferreira'})).toBeVisible();
+    await expect(page.locator('.today-card--next svg.hero-ornament--flag')).toBeVisible();
+    const {band, texts} = await layout(page);
+    expect(band?.width).toBeGreaterThan(8);
+    expect(texts.length).toBeGreaterThan(3);
+    for (const text of texts) {
+      const overlaps = band !== null && text.left < band.right && text.right > band.left && text.top < band.bottom && text.bottom > band.top;
+      expect(overlaps, `${text.text} overlaps the band`).toBe(false);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
+
+test('with more contrast there is no ornament (ADR 0047 §5)', async ({page}) => {
+  await page.emulateMedia({colorScheme: 'light', contrast: 'more'});
+  await stub(page);
+  await page.goto('/');
+  await expect(page.getByRole('link', {name: 'Leak check, Ferreira'})).toBeVisible();
+  expect((await layout(page)).band).toBeNull();
 });
