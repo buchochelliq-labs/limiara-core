@@ -866,6 +866,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "device-contacts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "device-keystore"
 version = "0.1.0"
 dependencies = [
@@ -910,6 +920,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "device-browser",
+ "device-contacts",
  "device-keystore",
  "device-places",
  "device-push",

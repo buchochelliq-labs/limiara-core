@@ -2190,6 +2190,45 @@ serves it to its own web view only, and plugins cannot reach it.
   `address_lookup.too_fast`, `address_lookup.daily_limit` and
   `address_lookup.failed` (`502`, the provider did not answer).
 
+## Pick from Contacts on a device
+
+Guided create's customer step can fill in a new customer from one contact
+the member picks from the phone's own Contacts: on iPhone, through the
+system's contact picker (ContactsUI). The picker runs outside the app, so
+the app sees only the contact the member chose and asks for no Contacts
+permission. Like address lookup, this is the app shell's, served to its
+own web view only; plugins cannot reach it.
+
+- `GET /api/device/contact-pick` answers `{"available": bool}`: true only
+  where the device has a picker (iPhone).
+- `POST /api/device/contact-pick` shows the picker (a `POST`: it shows the
+  member something) and answers `{"contact": null}` when they cancel, or
+  `{"contact": {"givenName", "familyName", "organisation", "phones",
+  "emails", "addresses"}}`: `phones` and `emails` are `[{"label",
+  "value"}]` with the label as the phone shows it ("mobile"), and
+  `addresses` are `[{"label", "line1", "postcode", "locality", "region",
+  "country"}]`.
+- **Picking saves nothing.** The step's fields fill in from the contact
+  (by field type and name: first, last and full names, organisation,
+  phone, email and address), the member chooses between several phones,
+  emails or addresses, and edits and saves the step as usual. The address
+  is offered to the next step that asks for one.
+- **One pick at a time:** a second while the picker is open answers
+  `409 contact_pick.busy`.
+- **The contact is untrusted.** Every text is trimmed, stripped of control
+  characters and cut to the platform's limits: names to 120 characters,
+  as Contacts' people keep them, an organisation to a record name's 255;
+  emails are checked loosely and kept to 254 characters; phones are kept
+  as typed, up to 40 characters, and normalised by the save; at most 10
+  phones, emails and addresses; address parts to the address field's
+  limits, with the street kept as given and the country checked against
+  ISO 3166-1. A contact with nothing usable is `null`.
+- **Nothing is kept or logged** but a failure's message, never contact
+  data.
+- **Error codes:** `contact_pick.unavailable` (`503`, the device has no
+  picker), `contact_pick.busy` (`409`) and `contact_pick.failed` (`502`,
+  the picker could not be shown).
+
 ## Events and audit
 
 Every mutation writes an audit record and a `platform.objects.*.v1` event in
