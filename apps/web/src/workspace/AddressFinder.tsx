@@ -31,6 +31,14 @@ const problemMessage: Record<Exclude<AddressLookupProblem, 'too_fast' | 'text_in
   unavailable: 'address_lookup.find.failed',
 };
 
+/** The most characters the shell's place route accepts. */
+const MOST_PLACE_CHARS = 200;
+
+/** The text that names a suggestion, for asking its parts: its title, then as much of the subtitle as fits. */
+export function placeQuery(suggestion: AddressSuggestion): string {
+  return [suggestion.title, suggestion.subtitle].filter(Boolean).join(', ').slice(0, MOST_PLACE_CHARS).trim();
+}
+
 const online = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
 /**
@@ -61,6 +69,10 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
   const [filling, setFilling] = useState<number | null>(null);
   const [filled, setFilled] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  // The caller's latest `onFound`, so an answer that arrives after the member
+  // typed elsewhere in the step fills the address into what they typed.
+  const found = useRef(onFound);
+  found.current = onFound;
   const client = context?.client;
 
   const read = useCallback((signal?: AbortSignal) => {
@@ -123,10 +135,10 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
     setFilling(position);
     setProblem(null);
     try {
-      const found = await client.place([suggestion.title, suggestion.subtitle].filter(Boolean).join(', '), controller.signal);
+      const place = await client.place(placeQuery(suggestion), controller.signal);
       if (controller.signal.aborted) return;
-      if (!found) { setProblem('failed'); return; }
-      onFound(found);
+      if (!place) { setProblem('failed'); return; }
+      found.current(place);
       setFilled(true);
       setSuggestions([]);
       setTyped('');

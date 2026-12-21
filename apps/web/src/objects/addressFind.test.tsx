@@ -227,6 +227,34 @@ describe('finding the address on the place step', () => {
     expect(input('Site name').value).toBe('Home');
   });
 
+  it('keeps what the member types while the picked address is still loading', async () => {
+    let answer: (found: FoundAddress) => void = () => undefined;
+    const maps = lookup(on);
+    maps.client.place = text => { maps.placed.push(text); return new Promise(resolve => { answer = resolve; }); };
+    await open({client: maps.client, workspaceId: 'w1', canDecide: false});
+    await click(button('Type in the address'));
+    await type('Find the address', 'Rua das');
+    await wait(350);
+    await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
+    await type('Site name', 'Home');
+    await act(async () => { answer(flores); });
+    await flush();
+    expect(input('Address line 1').value).toBe('Rua das Flores 12');
+    expect(input('Site name').value).toBe('Home');
+  });
+
+  it('asks for a place with at most the 200 characters the shell accepts', async () => {
+    const maps = lookup(on, {suggest: () => [{title: `Rua ${'a'.repeat(160)}`, subtitle: `Lisboa ${'b'.repeat(160)}`}]});
+    await open({client: maps.client, workspaceId: 'w1', canDecide: false});
+    await type('Find the address', 'Rua das');
+    await wait(350);
+    await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
+    await flush();
+    expect(maps.placed).toHaveLength(1);
+    expect(maps.placed[0]?.length).toBeLessThanOrEqual(200);
+    expect(maps.placed[0]?.startsWith(`Rua ${'a'.repeat(160)}, Lisboa`)).toBe(true);
+  });
+
   it('says when today\'s lookups are used up or the maps cannot be reached, and leaves typing', async () => {
     const maps = lookup(on, {suggest: () => new AddressLookupError('daily_limit')});
     await open({client: maps.client, workspaceId: 'w1', canDecide: false});
