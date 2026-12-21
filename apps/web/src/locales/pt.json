@@ -485,5 +485,17 @@
   "phone_check.mobile": "Telemóvel · {number}",
   "phone_check.landline": "Telefone fixo · {number}",
   "phone_check.other": "Número de telefone · {number}",
-  "objects.field.must_be_unique": "Tem de ser único"
+  "objects.field.must_be_unique": "Tem de ser único",
+  "settings.about.title": "Acerca de",
+  "settings.about.description": "Porque foi feita esta aplicação, e quem a fez",
+  "settings.about.heading": "Acerca do {brand}",
+  "about.love": "amor",
+  "about.mark_alt": "O símbolo: uma lâmpada com um elefante lá dentro",
+  "about.why": "O {brand} nasceu depois de uma curta visita a Portugal para ver a minha família. Foi feito para equipas pequenas, pequenas empresas de serviços e pequenas empresas de vendas: algo em que pode confiar e levar consigo para onde quer que vá o trabalho, sem lhe custar os olhos da cara. Comece no seu próprio telemóvel, a trabalhar sozinho, e cresça com a sua equipa.",
+  "about.name.title": "O nome e o símbolo",
+  "about.name": "{brand} significa, na verdade, “limitado”, mas eu queria que significasse luz, e o nome ficou. É por isso que há uma lâmpada, e o elefante lá dentro representa a Buchochelliq Labs e a minha mãe.",
+  "about.history.title": "História",
+  "about.history": "O desenvolvimento começou em {started, date, ::yyyyMMMM} e continua, para que o {brand} lhe possa dar a melhor solução para o seu negócio.",
+  "about.made_by": "Feito pela Buchochelliq Labs.",
+  "about.tagline": "Feito com {heart} para o meu Tio."
 }
