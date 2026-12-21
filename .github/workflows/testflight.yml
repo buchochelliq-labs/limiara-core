@@ -135,7 +135,13 @@ jobs:
       # crate in the app's Cargo.lock.
       - run: cargo install tauri-cli --version "=2.12.5" --locked
 
+      # A manual run is for testers, so it offers the languages
+      # catalogues.json lists as previews, before their review (ADR 0042
+      # §10). A pushed `ios-v*` tag is an App Store candidate and offers
+      # reviewed languages only.
       - name: Build the web shell
+        env:
+          LIMIARA_PREVIEW_LANGUAGES: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
         run: |
           pnpm --filter web build
           bash scripts/check-ios-release-build.sh self-test

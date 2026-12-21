@@ -45,6 +45,13 @@ export type CatalogueManifest = {
   catalogues: Record<string, CatalogueEntry>;
   /** The languages a member can choose in Settings → Language, in order. */
   selectable: string[];
+  /**
+   * Languages a release build for testers offers before their review is
+   * recorded (§10). Each must be selectable; its fallback chain comes with
+   * it. Only a build that asks for previews offers them; every other release
+   * build, the App Store's included, offers reviewed languages only.
+   */
+  preview?: string[];
   /** Ids of security-critical messages (§8): confirmations, destructive verbs, grants, sign-in, wipe, reveal. */
   critical: string[];
   reviews: Record<string, ReviewRecord>;
@@ -228,18 +235,30 @@ export function languageReviewed(tag: string, manifest: CatalogueManifest, catal
   return chainOf(tag, manifest).every(item => reviewCovers(item, manifest, catalogues, owners));
 }
 
+/** The catalogues the manifest's previews bring into a release build: each preview and the chain it falls back along, short of the source. */
+export function previewLanguages(manifest: CatalogueManifest): string[] {
+  const tags = new Set<string>();
+  for (const tag of manifest.preview ?? []) {
+    if (!manifest.catalogues[tag] || !manifest.selectable.includes(tag)) continue;
+    for (const item of chainOf(tag, manifest)) if (item !== manifest.source) tags.add(item);
+  }
+  return [...tags].sort();
+}
+
 /** What a build offers, as the catalogue plugin records it in `i18n-offered.json`. */
-export type OfferedLanguages = {development: boolean; languages: string[]; pseudoLocales: string[]; selectable: string[]};
+export type OfferedLanguages = {development: boolean; languages: string[]; pseudoLocales: string[]; selectable: string[]; previews?: boolean};
 
 /** Why a release build may not ship with what it offers: a development build, a pseudo-locale, or a language not reviewed as built. */
 export function releaseProblems(offered: OfferedLanguages, manifest: CatalogueManifest, catalogues: Record<string, Catalogue>, owners: readonly string[] = readCodeOwners()): string[] {
   const problems: string[] = [];
+  // Previews count only in a build that asked for them (§10).
+  const preview = offered.previews === true ? previewLanguages(manifest) : [];
   if (offered.development) problems.push('the catalogues were built for development');
   for (const tag of offered.pseudoLocales) problems.push(`the build offers the pseudo-locale ${tag}`);
   for (const tag of new Set([...offered.languages, ...offered.selectable])) {
     if (tag in PSEUDO_LOCALES) problems.push(`the build offers the pseudo-locale ${tag}`);
     else if (!manifest.catalogues[tag]) problems.push(`the build offers ${tag}, which is not a catalogue`);
-    else if (!languageReviewed(tag, manifest, catalogues, owners)) problems.push(`the build offers ${tag}, which is not reviewed as built`);
+    else if (!preview.includes(tag) && !languageReviewed(tag, manifest, catalogues, owners)) problems.push(`the build offers ${tag}, which is not reviewed as built`);
   }
   return problems;
 }
@@ -556,6 +575,10 @@ export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<
   for (const id of manifest.critical) if (!(id in source)) problems.push(`critical: ${id} is not in the source catalogue`);
   if (new Set(manifest.critical).size !== manifest.critical.length) problems.push('critical: an id is listed twice');
   for (const tag of manifest.selectable) if (!manifest.catalogues[tag]) problems.push(`selectable: ${tag} is not a catalogue`);
+  for (const tag of manifest.preview ?? []) {
+    if (!manifest.catalogues[tag]) problems.push(`preview: ${tag} is not a catalogue`);
+    else if (!manifest.selectable.includes(tag)) problems.push(`preview: ${tag} is not a language a member can choose`);
+  }
   return problems;
 }
 

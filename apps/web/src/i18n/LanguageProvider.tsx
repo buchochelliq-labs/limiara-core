@@ -6,7 +6,7 @@
 import React, {useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {TYPE, type MessageFormatElement} from '@formatjs/icu-messageformat-parser';
 import {createIntl, createIntlCache, RawIntlProvider, type IntlShape} from 'react-intl';
-import {languages, loaders, pseudoLocales, selectable, sourceLanguage, sourceMessages, type CompiledMessages} from 'virtual:limiara-locales';
+import {languages, loaders, preview, pseudoLocales, selectable, sourceLanguage, sourceMessages, type CompiledMessages} from 'virtual:limiara-locales';
 import {directionOf, formatLocaleFor, resolveLanguage} from './languages';
 import type {MessageId} from './messages';
 import {readLanguageChoice, writeLanguageChoice} from './storage';
@@ -15,6 +15,8 @@ import {setActiveFormatLocale} from './format';
 /** Every language this build can resolve to: shipped catalogues, then pseudo-locales in development and test builds. */
 export const availableLanguages: readonly string[] = [...languages, ...pseudoLocales];
 export const selectableLanguages: readonly string[] = selectable;
+/** The selectable languages offered before their review (ADR 0042 §10), marked as previews in Settings. */
+export const previewLanguages: readonly string[] = preview;
 
 export type LanguageState = {
   intl: IntlShape;

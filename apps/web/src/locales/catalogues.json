@@ -16,6 +16,9 @@
     "en",
     "pt-PT"
   ],
+  "preview": [
+    "pt-PT"
+  ],
   "critical": [
     "common.cancel",
     "common.delete",

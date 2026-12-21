@@ -114,9 +114,10 @@ describe('Settings → Language (ADR 0042 §2)', () => {
     const labels = () => [...select().options].map(option => option.textContent?.replace(/[\u2068\u2069]/g, ''));
     expect(container.querySelector(`label[for="${CSS.escape(select().id)}"]`)?.textContent).toBe('Language');
     expect(container.querySelector('input[type="radio"]')).toBeNull();
-    expect(labels().slice(0, 3)).toEqual(['System language (currently English)', 'English', 'Português (Portugal)']);
+    expect(labels().slice(0, 3)).toEqual(['System language (currently English)', 'English', 'Português (Portugal) (preview)']);
     expect(select().value).toBe('');
-    expect(container.querySelector('option[lang="pt-PT"]')).not.toBeNull();
+    // pt-PT is a preview (ADR 0042 §10), marked in the page's language.
+    expect([...select().options].find(option => option.value === 'pt-PT')?.textContent).toContain('(preview)');
     await choose(select(), 'pt-PT');
     await settle(() => container.querySelector('h1')?.textContent === 'Idioma');
     expect(container.querySelector('h1')?.textContent).toBe('Idioma');

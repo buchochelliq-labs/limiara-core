@@ -18,6 +18,7 @@ import {
   readCatalogues,
   readCodeOwners,
   readManifest,
+  previewLanguages,
   releaseProblems,
   requiredPluralForms,
   reviewCovers,
@@ -348,6 +349,28 @@ describe('reviews (ADR 0042 §8)', () => {
     expect(releaseProblems(offered, reviewed.manifest, reviewed.catalogues, OWNERS)).toEqual([]);
     expect(releaseProblems({...offered, development: true, pseudoLocales: ['en-XA']}, reviewed.manifest, reviewed.catalogues, OWNERS))
       .toEqual(['the catalogues were built for development', 'the build offers the pseudo-locale en-XA']);
+  });
+
+  it('let a release build that asks for previews offer a language the manifest lists as one before its review, and nothing else unreviewed', () => {
+    const {manifest, catalogues} = fixture(goodPortuguese);
+    const offered = {development: false, languages: ['en', 'pt', 'pt-PT'], pseudoLocales: [], selectable: ['en', 'pt-PT'], previews: true};
+    manifest.preview = ['pt-PT'];
+    expect(releaseProblems(offered, manifest, catalogues, OWNERS)).toEqual([]);
+    // A build that did not ask for previews (the App Store's) still refuses them.
+    expect(releaseProblems({...offered, previews: false}, manifest, catalogues, OWNERS)).toEqual([
+      'the build offers pt, which is not reviewed as built',
+      'the build offers pt-PT, which is not reviewed as built',
+    ]);
+    expect(previewLanguages(manifest)).toEqual(['pt', 'pt-PT']);
+    // A preview never lets in a pseudo-locale or a development build.
+    expect(releaseProblems({...offered, development: true, pseudoLocales: ['en-XA']}, manifest, catalogues, OWNERS))
+      .toEqual(['the catalogues were built for development', 'the build offers the pseudo-locale en-XA']);
+    // A preview must be a catalogue a member can choose.
+    manifest.preview = ['pt', 'fr'];
+    expect(checkCatalogues(manifest, catalogues, OWNERS)).toEqual(expect.arrayContaining([
+      'preview: pt is not a language a member can choose',
+      'preview: fr is not a catalogue',
+    ]));
   });
 });
 

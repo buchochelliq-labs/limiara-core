@@ -1,14 +1,14 @@
 import {useEffect, useId, type RefObject} from 'react';
 import {inDeviceShell} from '../device/session';
 import {Alert, Button, Select} from '../components/ui';
-import {ownName, quote, selectableLanguages, useLanguage, useT} from '../i18n';
+import {ownName, previewLanguages, quote, selectableLanguages, useLanguage, useT} from '../i18n';
 
 export const languageSettingsRoute = '/settings/language';
 
 /**
  * Settings → Language (ADR 0042 §2): a list that starts at the system
  * language, named with the language it currently gives, then each shipped
- * language by its own name. A choice applies at once, without a reload, and is kept for this
+ * language by its own name, a preview marked as one. A choice applies at once, without a reload, and is kept for this
  * browser or device only. While the chosen language's messages load, the
  * page says so; if they cannot be loaded, the app stays in the language it
  * shows, and the page says that and offers to try again.
@@ -22,7 +22,10 @@ export function LanguageSettingsPage({onNavigate, headingRef}: {onNavigate: (rou
   useEffect(() => { document.title = t('shell.document_title', {page: t('settings.language.title')}); }, [t]);
   const options: {value: string; label: string; lang?: string}[] = [
     {value: '', label: t('settings.language.system', {language: ownName(systemLanguage)})},
-    ...selectableLanguages.map(tag => ({value: tag, label: ownName(tag), lang: tag})),
+    // A preview (ADR 0042 §10) says so in the language the page is in.
+    ...selectableLanguages.map(tag => previewLanguages.includes(tag)
+      ? {value: tag, label: t('settings.language.preview', {language: ownName(tag)})}
+      : {value: tag, label: ownName(tag), lang: tag}),
   ];
   return <div className="content-canvas">
     <header className="page-header"><div>

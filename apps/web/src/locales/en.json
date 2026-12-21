@@ -283,6 +283,7 @@
   "settings.language.intro": "Choose the language Limiara is shown in. The system language follows your browser or device, and changes when it does.",
   "settings.language.legend": "Language",
   "settings.language.loading": "Loading {language}…",
+  "settings.language.preview": "{language} (preview)",
   "settings.language.system": "System language (currently {language})",
   "settings.language.title": "Language",
   "settings.appearance.workspace_note": "Your choice is saved to your workspace and kept in this browser. Another browser follows it until you choose there.",
