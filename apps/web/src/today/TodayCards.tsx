@@ -127,6 +127,12 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
   const scopeKey = layoutScope ? JSON.stringify([layoutScope.workspaceId, layoutScope.memberId, layoutScope.appId]) : '';
   const [saved, setSaved] = useState<CardLayout | undefined>(() => (layoutScope ? readCardLayout(layoutScope) : undefined));
   const [draft, setDraft] = useState<Draft | null>(null);
+  /**
+   * The saved arrangement has been read, or could not be and the device's
+   * copy stands in. Until then arranging cannot start: it would start from
+   * the device's copy, and Done would write that over the workspace's.
+   */
+  const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<string | undefined>();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -149,11 +155,13 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
     setSaved(layoutScope ? readCardLayout(layoutScope) : undefined);
     setDraft(null);
     setSelected(undefined);
+    setLoaded(false);
     if (!persistence) return;
     const controller = new AbortController();
     persistence.load(controller.signal)
-      .then(({layout}) => { if (!controller.signal.aborted) setSaved(layout); })
-      .catch(() => { /* the device's copy, already shown, stays */ });
+      .then(({layout}) => { if (!controller.signal.aborted) { setSaved(layout); setLoaded(true); } })
+      // The device's copy, already shown, stays, and arranging starts from it.
+      .catch(() => { if (!controller.signal.aborted) setLoaded(true); });
     return () => controller.abort();
   }, [persistence]);
   const arranged = useMemo(() => arrangeCards(cards, draft ? draft.layout : saved), [cards, draft, saved]);
@@ -178,8 +186,10 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
   const shown = arranged.filter(item => !item.hidden);
   const movable = movableCards(arranged);
   const canArrange = persistence !== undefined;
+  const canStart = canArrange && loaded;
 
   const startEditing = useCallback((select?: string, fromKeyboard = false) => {
+    if (!loaded) return;
     const current = layoutOf(arrangeCards(cards, saved));
     startedFrom.current = current;
     setDraft({layout: current});
@@ -187,7 +197,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
     setSaveFailed(false);
     setAnnouncement(t('today.edit.started'));
     if (fromKeyboard) requestAnimationFrame(() => addButtonRef.current?.focus());
-  }, [cards, saved, t]);
+  }, [cards, saved, loaded, t]);
 
   const change = (next: ArrangedCard<AppCardContribution>[] | undefined, message: string) => {
     setDraft({layout: next ? layoutOf(next) : undefined});
@@ -378,7 +388,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
 
   return <>
     {canArrange && !editing && <div className="today-toolbar">
-      <Button ref={editButtonRef} size="small" variant="secondary" onClick={() => startEditing(undefined, true)}>
+      <Button ref={editButtonRef} size="small" variant="secondary" disabled={!loaded} aria-busy={!loaded || undefined} onClick={() => startEditing(undefined, true)}>
         <SquaresFour aria-hidden="true" />{t('today.edit.open')}
       </Button>
     </div>}
@@ -418,7 +428,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
           if (lifted) classes.push('today-widget--lifted');
           const style: React.CSSProperties | undefined = lifted && drag ? {left: drag.x - drag.dx, top: drag.y - drag.dy, width: drag.width, height: drag.height} : undefined;
           return <li key={id} className={classes.join(' ')} style={style} data-widget={id} data-movable={!item.pinned && !lifted ? 'true' : undefined}
-            onPointerDown={!editing && canArrange ? event => beginPress(event, id, false) : undefined}
+            onPointerDown={!editing && canStart ? event => beginPress(event, id, false) : undefined}
             onContextMenu={event => { if (press.current) event.preventDefault(); }}>
             <div className="today-widget__card" inert={editing}>
               <TodayCard card={item.card} client={client} lookups={lookups} onNavigate={onNavigate} />

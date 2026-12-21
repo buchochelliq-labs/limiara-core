@@ -482,6 +482,41 @@ describe('arranging Today\'s widgets (ADR 0048 §5, §6)', () => {
     expect(readCardLayout(scope)).toBeUndefined();
   });
 
+  it('waits for the workspace\'s arrangement before arranging, and starts from it', async () => {
+    const kept: CardLayout = {order: ['platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:todays_visits'], hidden: ['platform.fieldservice:done_today'], sizes: {'platform.fieldservice:unscheduled_jobs': 'large'}};
+    let answer: (layout: CardLayout | undefined) => void = () => undefined;
+    const layouts = {...workspace(), get: vi.fn(() => new Promise<CardLayout | undefined>(resolve => { answer = resolve; }))};
+    await mount(offered(), client(), vi.fn(), scope, layouts);
+    // Still reading it: neither Edit widgets nor a long press starts arranging.
+    expect(editButton()?.disabled).toBe(true);
+    await edit();
+    expect(bar()).toBeNull();
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+    try {
+      const target = widget('todays_visits')?.querySelector('h2') as HTMLElement;
+      await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', clientX: 10, clientY: 10})); });
+      await act(async () => { vi.advanceTimersByTime(LONG_PRESS_MS + 50); });
+      expect(bar()).toBeNull();
+      await act(async () => { window.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', clientX: 10, clientY: 10})); });
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => { answer(kept); });
+    await settle();
+    expect(editButton()?.disabled).toBe(false);
+    expect(headings()).toEqual(['Next visit', 'Unscheduled jobs', "Today's visits"]);
+    await edit();
+    expect(bar()).not.toBeNull();
+    await click(named("Move Today's visits up"));
+    await click(barButton('Done'));
+    expect(layouts.put).toHaveBeenCalledTimes(1);
+    expect(layouts.put).toHaveBeenCalledWith('platform.fieldservice:jobs', {
+      order: ['platform.fieldservice:todays_visits', 'platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:done_today'],
+      hidden: ['platform.fieldservice:done_today'],
+      sizes: {'platform.fieldservice:next_visit': 'medium', 'platform.fieldservice:todays_visits': 'medium', 'platform.fieldservice:unscheduled_jobs': 'large', 'platform.fieldservice:done_today': 'small'},
+    });
+  });
+
   it('never shows a stored card the app no longer offers, and adds new ones at the end', async () => {
     await mount(offered(), client({'platform.fieldservice:gone': {presentation: 'count', count: 9}}), vi.fn(), scope, workspace({order: ['platform.fieldservice:gone', 'platform.fieldservice:unscheduled_jobs', 'platform.fieldservice:done_today'], hidden: ['platform.fieldservice:gone'], sizes: {}}));
     expect(headings()).toEqual(['Next visit', 'Unscheduled jobs', 'Done today', "Today's visits"]);
