@@ -99,14 +99,17 @@ offline too. It is kept in international format: `912345678`,
 `+351 912 345 678`. A number typed without its `+` country code (or `00`)
 is read in the workspace's country, which is the country of its time zone
 ([workspace settings](#workspace-settings)): a workspace in
-`Europe/Lisbon` reads it as Portuguese. Any country's number is accepted
+`Europe/Lisbon` reads it as Portuguese, as does an older name of a zone,
+such as `Europe/Kiev` for Ukraine. Field default values and quick action
+presets are read the same way. Any country's number is accepted
 with its code. A number its country does not have, such as eight digits
 in Portugal, or text over 40 characters, answers `records.phone_invalid`;
 one without a code in a
 workspace whose time zone is of no single country, such as `UTC`, answers
 `records.phone_country_code_needed`. Equality filters on a phone field
 read the filter value the same way, so `912345678` finds
-`+351 912 345 678`. A record brought in by an import keeps a number the
+`+351 912 345 678`, and also match the text as typed, so a number kept as
+written is found by that text. A record brought in by an import keeps a number the
 check refuses, as written, when it holds at least three digits and only
 digits, spaces and `+ ( ) - .`; numbers kept before the check are
 unchanged until edited.

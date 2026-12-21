@@ -6,7 +6,7 @@ use crate::events::{Change, EvidenceContext};
 use crate::naming::{custom_api_name, next_workspace_prefix};
 use crate::sharing::{self, GranteeKind, RecordRights, RecordShare, ShareAccess};
 use crate::values::{
-    self, apply_values, filter_value, record_index, FIELDS_PER_OBJECT_MAX, LABEL_MAX,
+    self, apply_values, filter_values, record_index, FIELDS_PER_OBJECT_MAX, LABEL_MAX,
     MASTERS_PER_OBJECT_MAX, ROLLUPS_PER_OBJECT_MAX,
 };
 use crate::SaveEvent;
@@ -1124,7 +1124,8 @@ impl ObjectService {
         for option in &mut field.options {
             option.workspace = false;
         }
-        field.default_value = default_value(&field, input.default_value.as_ref())?;
+        let country = crate::workspace_settings::workspace_country(tx).await?;
+        field.default_value = default_value(&field, input.default_value.as_ref(), country)?;
         if let Some(shown_for) = &input.shown_for {
             field.shown_for = Some(
                 check_shown_for(object, &field.api_name, field.field_type, shown_for)
@@ -1521,7 +1522,8 @@ impl ObjectService {
             return Err(ObjectError::Validation(issues));
         }
         if let Some(default) = input.default_value {
-            field.default_value = default_value(&field, default.as_ref())?;
+            let country = crate::workspace_settings::workspace_country(tx).await?;
+            field.default_value = default_value(&field, default.as_ref(), country)?;
         }
         field.version += 1;
         field.updated_at = Utc::now();
@@ -4222,10 +4224,10 @@ impl ObjectService {
             // A field the caller cannot read is filtered on as one the
             // object does not have (G5).
             match object.field(key).filter(|_| !hidden.contains(key)) {
-                Some(field) if field.is_indexed() => match filter_value(field, raw, country) {
-                    Ok(value) => filters.push(RecordFilter {
+                Some(field) if field.is_indexed() => match filter_values(field, raw, country) {
+                    Ok(values) => filters.push(RecordFilter {
                         field_id: field.id,
-                        value,
+                        values,
                     }),
                     Err(issue) => issues.push(issue),
                 },
@@ -4804,9 +4806,12 @@ async fn check_master_detail(
     Ok(())
 }
 
+/// A field's default value, normalised as a record value typed in the
+/// workspace's `country` is.
 fn default_value(
     field: &FieldDefinition,
     value: Option<&Value>,
+    country: Option<&str>,
 ) -> Result<Option<Value>, ObjectError> {
     let Some(value) = value else {
         return Ok(None);
@@ -4818,7 +4823,7 @@ fn default_value(
             "lookup and related-to fields have no default value",
         ));
     }
-    values::normalise(field, value, None).map_err(|issue| {
+    values::normalise(field, value, country).map_err(|issue| {
         ObjectError::Validation(vec![ValidationIssue::new(
             "default_value",
             issue.code,

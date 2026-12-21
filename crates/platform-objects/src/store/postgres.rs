@@ -1484,12 +1484,21 @@ impl ObjectTx for PostgresObjectTx {
                  AND i.record_id = r.id AND i.field_id = ",
             )
             .push_bind(filter.field_id);
-            match &filter.value {
-                IndexValue::Text(text) => sql.push(" AND i.text_value = ").push_bind(text.clone()),
-                IndexValue::Number(number) => sql.push(" AND i.number_value = ").push_bind(*number),
-                IndexValue::Time(time) => sql.push(" AND i.time_value = ").push_bind(*time),
-            };
-            sql.push(")");
+            sql.push(" AND (");
+            for (index, value) in filter.values.iter().enumerate() {
+                if index > 0 {
+                    sql.push(" OR ");
+                }
+                match value {
+                    IndexValue::Text(text) => sql.push("i.text_value = ").push_bind(text.clone()),
+                    IndexValue::Number(number) => sql.push("i.number_value = ").push_bind(*number),
+                    IndexValue::Time(time) => sql.push("i.time_value = ").push_bind(*time),
+                };
+            }
+            if filter.values.is_empty() {
+                sql.push("1 = 0");
+            }
+            sql.push("))");
         }
         let column = match query.sort {
             RecordSort::Name => "r.name_key",

@@ -1167,9 +1167,32 @@ pub fn index_values(field: &FieldDefinition, value: &Value) -> Vec<IndexValue> {
     }
 }
 
-/// The index value an equality filter on `field` compares with, from a
-/// query-string value.
-pub fn filter_value(
+/// The index values an equality filter on `field` compares with, from a
+/// query-string value: a record matches when it holds any of them.
+///
+/// A phone filter matches the number in international format and also the
+/// text as typed, so a number kept as written (by an import, or from
+/// before numbers were checked) is still found by that text.
+pub fn filter_values(
+    field: &FieldDefinition,
+    raw: &str,
+    country: Option<&str>,
+) -> Result<Vec<IndexValue>, ValidationIssue> {
+    if field.field_type == FieldType::Phone {
+        let typed = raw.trim();
+        let as_typed = loose_phone(typed).then(|| IndexValue::Text(name_key(typed)));
+        let mut values = match filter_value(field, raw, country) {
+            Ok(value) => vec![value],
+            Err(problem) if as_typed.is_none() => return Err(problem),
+            Err(_) => Vec::new(),
+        };
+        values.extend(as_typed.filter(|value| !values.contains(value)));
+        return Ok(values);
+    }
+    filter_value(field, raw, country).map(|value| vec![value])
+}
+
+fn filter_value(
     field: &FieldDefinition,
     raw: &str,
     country: Option<&str>,
@@ -1409,8 +1432,23 @@ mod tests {
         let mut indexed = phone;
         indexed.indexed = true;
         assert_eq!(
-            filter_value(&indexed, "912 345 678", Some("PT")).expect("filter"),
-            index_values(&indexed, &json!("+351 912 345 678"))[0]
+            filter_values(&indexed, "912 345 678", Some("PT")).expect("filter"),
+            [
+                index_values(&indexed, &json!("+351 912 345 678"))[0].clone(),
+                // A number kept as typed, before the check, is found too.
+                index_values(&indexed, &json!("912 345 678"))[0].clone(),
+            ]
+        );
+        // Text the check refuses still finds a number an import kept.
+        assert_eq!(
+            filter_values(&indexed, "(555) 0100", Some("PT")).expect("kept"),
+            index_values(&indexed, &json!("(555) 0100"))
+        );
+        assert_eq!(
+            filter_values(&indexed, "call me", Some("PT"))
+                .expect_err("no number")
+                .code,
+            "records.phone_invalid"
         );
     }
 

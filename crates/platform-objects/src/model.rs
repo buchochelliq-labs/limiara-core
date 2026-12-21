@@ -1131,11 +1131,12 @@ pub enum SortDirection {
     Desc,
 }
 
-/// An equality filter on an indexed field.
+/// An equality filter on an indexed field: a record matches when the field
+/// holds any of `values`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordFilter {
     pub field_id: Uuid,
-    pub value: IndexValue,
+    pub values: Vec<IndexValue>,
 }
 
 /// A keyset position: the sort value and id of the last record returned.
