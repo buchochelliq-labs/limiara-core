@@ -47,7 +47,10 @@ async function calendar(client: ObjectsClient, options: {locale?: string; onOpen
 }
 
 async function drag(entryName: string, target: string) {
-  const entry = [...container.querySelectorAll('.record-calendar__entry')].find(item => item.querySelector('.record-calendar__name')?.textContent === entryName) as HTMLElement;
+  await dragElement([...container.querySelectorAll('.record-calendar__entry')].find(item => item.querySelector('.record-calendar__name')?.textContent === entryName) as HTMLElement, target);
+}
+
+async function dragElement(entry: HTMLElement, target: string) {
   const data = {effectAllowed: '', dropEffect: '', setData: vi.fn(), getData: vi.fn()};
   const fire = (element: HTMLElement, type: string) => {
     const event = new Event(type, {bubbles: true, cancelable: true});
@@ -61,7 +64,8 @@ async function drag(entryName: string, target: string) {
 }
 
 describe('entries that end (ADR 0041 §4)', () => {
-  const entryNamed = (name: string) => [...container.querySelectorAll('.record-calendar__entry')].find(item => item.querySelector('.record-calendar__name')?.textContent === name) as HTMLElement;
+  // An entry's first day's piece; the days it carries on into come before it in a week's hour rows.
+  const entryNamed = (name: string) => [...container.querySelectorAll<HTMLElement>('.record-calendar__entry')].find(item => !item.dataset.continues && item.querySelector('.record-calendar__name')?.textContent === name) as HTMLElement;
 
   it('asks for the end with the start, and draws each visit down to its end', async () => {
     const client = createCalendarFixtureClient({today, ends: true});
@@ -77,6 +81,36 @@ describe('entries that end (ADR 0041 §4)', () => {
     // A visit past midnight runs to the bottom of its first day and says when it ends.
     expect(entryNamed('Quarterly check, Bastille').dataset.span).toBe('6');
     expect(entryNamed('Quarterly check, Bastille').textContent).toContain('18:00 – 10 Dec 1:00');
+  });
+
+  it('draws an entry on every day it covers, from midnight on the days it carries on into', async () => {
+    const client = createCalendarFixtureClient({today, ends: true});
+    const query = vi.spyOn(client, 'query');
+    await calendar(client);
+    await click(button('Week'));
+    // Entries still going when the range starts are asked for too.
+    expect(query).toHaveBeenLastCalledWith(expect.stringMatching(new RegExp(`WHERE \\(${STARTS_AT} >= \\S+ OR ${ENDS_AT} > \\S+\\) AND`)), expect.anything(), expect.anything());
+    const pieces = [...container.querySelectorAll('.record-calendar__entry')].filter(item => item.querySelector('.record-calendar__name')?.textContent === 'Quarterly check, Bastille') as HTMLElement[];
+    expect(pieces).toHaveLength(2);
+    const [next, first] = pieces as [HTMLElement, HTMLElement];
+    expect(first.dataset.continues).toBeUndefined();
+    expect(first.closest('td')?.dataset.hour).toBe('18');
+    expect(next.dataset.continues).toBe('true');
+    expect(next.closest('td')?.dataset.day).toBe('2026-12-10');
+    expect(next.closest('td')?.dataset.hour).toBe('0');
+    expect(next.style.getPropertyValue('--calendar-length')).toBe('1');
+    expect(next.textContent).toContain('to 1:00');
+  });
+
+  it('moves an entry by whole days when a day it carries on into is dragged', async () => {
+    const client = createCalendarFixtureClient({today, ends: true});
+    const update = vi.spyOn(client, 'updateRecord');
+    await calendar(client);
+    await click(button('Week'));
+    const next = [...container.querySelectorAll<HTMLElement>('td[data-day="2026-12-10"] .record-calendar__entry[data-continues]')][0];
+    expect(next).toBeDefined();
+    await dragElement(next as HTMLElement, '2026-12-11|5');
+    expect(update).toHaveBeenCalledWith(VISIT, expect.any(String), 1, {[STARTS_AT]: new Date(2026, 11, 10, 18).toISOString(), [ENDS_AT]: new Date(2026, 11, 11, 1).toISOString()});
   });
 
   it('moves the end with the start in the same update, keeping the length', async () => {

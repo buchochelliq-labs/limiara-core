@@ -81,8 +81,13 @@ the calendar shows the start field, each entry shows its time from start to
 end, such as "14:00 – 16:30", or the day it ends when that is a later day.
 In the week and day views an entry runs down the hours it covers, from its
 start minute to its end, and entries that overlap sit side by side. An
-entry that runs past midnight runs to the bottom of its first day and says
-when it ends.
+entry that runs over several days is shown on every day it covers, in
+every view: on its first day it runs to the bottom of the day and says when
+it ends, and on each later day it runs from midnight, with a dashed edge,
+and says "to" when it ends. One that started before the shown days and is
+still going is shown too when the end field is indexed, since the calendar
+filters on it (visits' Scheduled end is, from Field Service 0.1.3). Dragging a later day's piece moves the whole entry
+by as many days, keeping its times.
 
 **Today**, **Previous** and **Next** move between periods. The entry
 title is the record's name, shown as text; choosing it opens the record.
@@ -160,9 +165,6 @@ sends them to the server on its next sync.
   start and end of a custom object in the Object Manager, and other
   first-party objects declaring theirs (such as the Event's `starts_at` and
   `ends_at`).
-- Drawing an entry on every day it covers: an entry that runs over several
-  days is shown on its first day, and one that started before the shown
-  days is not shown.
 - Resizing an entry to change its end.
 - Date fields that are not indexed, formula dates and roll-ups are not
   offered.

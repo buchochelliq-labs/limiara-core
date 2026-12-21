@@ -145,12 +145,17 @@ export type CalendarStatus = 'active' | 'archived' | 'all';
 
 /**
  * The record query for the records whose field falls in the range, in the
- * order the calendar lists them. Every name is an API name the server sent
+ * order the calendar lists them. With an indexed end (the query filters
+ * only on indexed fields), a record that started earlier and is still
+ * going when the range starts is in it too: a date ends on its last day, a
+ * date-time at its moment. Every name is an API name the server sent
  * and checked here; the only member text, the search, is an escaped literal.
  */
 export function rangeQuery(object: ObjectDescription, field: ObjectField, range: Pick<CalendarRange, 'start' | 'end'>, options: {search?: string; status?: CalendarStatus; end?: ObjectField} = {}): string {
   if (!apiNamePattern.test(object.apiName) || !apiNamePattern.test(field.apiName) || (options.end && !apiNamePattern.test(options.end.apiName))) throw new CalendarQueryError('The calendar cannot query this object.');
-  const conditions = [`${field.apiName} >= ${boundary(field, range.start)}`, `${field.apiName} < ${boundary(field, range.end)}`];
+  const from = `${field.apiName} >= ${boundary(field, range.start)}`;
+  const still = options.end?.indexed ? ` OR ${options.end.apiName} ${field.type === 'date' ? '>=' : '>'} ${boundary(field, range.start)}` : '';
+  const conditions = [still ? `(${from}${still})` : from, `${field.apiName} < ${boundary(field, range.end)}`];
   const search = options.search?.trim();
   if (search) conditions.push(`name LIKE ${likeContaining(search)}`);
   if (options.status === 'archived') conditions.push('archived_at != null');
@@ -254,41 +259,54 @@ export function movedEnd(field: ObjectField, entry: Pick<CalendarEntry, 'at' | '
 const clockHours = (date: Date) => date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;
 
 /**
- * Where a timed entry runs on its start day's grid, in local-clock hours
- * from midnight: the hour rows are the local clock's, so a clock change
- * never stretches or shrinks an entry. It runs to its end, or to midnight
- * when it ends on a later day, and is at least half an hour tall so its
- * label fits; without an end it fills its start hour's row.
+ * Where a timed entry runs on one day's grid (its start day unless given),
+ * in local-clock hours from midnight: the hour rows are the local clock's,
+ * so a clock change never stretches or shrinks an entry. It runs from its
+ * start, or from midnight on a later day, to its end, or to midnight when
+ * it ends on a later day, and is at least half an hour tall so its label
+ * fits; without an end it fills its start hour's row.
  */
-function localSpan(entry: Pick<CalendarEntry, 'at' | 'end'>): {from: number; to: number} {
+function localSpan(entry: Pick<CalendarEntry, 'at' | 'end'>, day: Date = entry.at): {from: number; to: number} {
   if (!entry.end) {
     const hour = entry.at.getHours();
     return {from: hour, to: hour + 1};
   }
-  const from = clockHours(entry.at);
-  const midnight = addDays(startOfDay(entry.at), 1);
+  const dayStart = startOfDay(day);
+  const from = entry.at.getTime() >= dayStart.getTime() ? clockHours(entry.at) : 0;
+  const midnight = addDays(dayStart, 1);
   const to = entry.end.getTime() >= midnight.getTime() ? 24 : clockHours(entry.end);
   return {from, to: Math.min(24, Math.max(to, from + 0.5))};
 }
 
-/** The hour rows a timed entry covers on its start day: from its start hour's row to its end's (an end on the hour closes the row before), at least one. */
-export function hoursCovered(entry: Pick<CalendarEntry, 'at' | 'end'>): number {
-  const {from, to} = localSpan(entry);
+/** Whether an entry began on a day before this one and is drawn here as it carries on. */
+export function continues(entry: Pick<CalendarEntry, 'at'>, day: Date): boolean {
+  return entry.at.getTime() < startOfDay(day).getTime();
+}
+
+/** The hour row a timed entry starts in on this day: its start hour, or midnight's on a day it carries on into. */
+export function firstHour(entry: Pick<CalendarEntry, 'at' | 'end'>, day: Date = entry.at): number {
+  return Math.floor(localSpan(entry, day).from);
+}
+
+/** The hour rows a timed entry covers on a day (its start day unless given): from its first hour's row to its end's (an end on the hour closes the row before), at least one. */
+export function hoursCovered(entry: Pick<CalendarEntry, 'at' | 'end'>, day?: Date): number {
+  const {from, to} = localSpan(entry, day);
   return Math.max(1, Math.ceil(to) - Math.floor(from));
 }
 
-/** Where a timed entry sits in its first hour row and how many rows tall it is, in local-clock hours. */
-export function timedPlace(entry: Pick<CalendarEntry, 'at' | 'end'>): {offset: number; length: number} {
-  const {from, to} = localSpan(entry);
+/** Where a timed entry sits in its first hour row on a day and how many rows tall it is there, in local-clock hours. */
+export function timedPlace(entry: Pick<CalendarEntry, 'at' | 'end'>, day?: Date): {offset: number; length: number} {
+  const {from, to} = localSpan(entry, day);
   return {offset: from - Math.floor(from), length: to - from};
 }
 
 /**
  * Lanes for one day's timed entries, so entries that overlap sit side by
  * side: each entry's lane and how many lanes its group of overlapping
- * entries needs. An entry that overlaps nothing has the whole width.
+ * entries needs. An entry that overlaps nothing has the whole width. The
+ * day is the one they are drawn on (each one's start day unless given).
  */
-export function timedLanes(entries: readonly CalendarEntry[]): Map<string, {lane: number; lanes: number}> {
+export function timedLanes(entries: readonly CalendarEntry[], day?: Date): Map<string, {lane: number; lanes: number}> {
   const placed = new Map<string, {lane: number; lanes: number}>();
   const sorted = [...entries].sort((a, b) => a.at.getTime() - b.at.getTime() || a.name.localeCompare(b.name));
   let group: {id: string; lane: number}[] = [];
@@ -296,7 +314,7 @@ export function timedLanes(entries: readonly CalendarEntry[]): Map<string, {lane
   const close = () => { for (const item of group) placed.set(item.id, {lane: item.lane, lanes: laneEnds.length}); group = []; laneEnds = []; };
   for (const entry of sorted) {
     // To the minute, as they are drawn: one ending as the next starts does not overlap it.
-    const {from, to} = localSpan(entry);
+    const {from, to} = localSpan(entry, day);
     // A start after every lane has ended begins a new group.
     if (laneEnds.length && laneEnds.every(end => end <= from)) close();
     let lane = laneEnds.findIndex(end => end <= from);
@@ -336,10 +354,26 @@ export function valueFromInput(field: ObjectField, text: string, keep?: Pick<Cal
   return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes, sameTime ? keep.at.getSeconds() : 0, sameTime ? keep.at.getMilliseconds() : 0).toISOString();
 }
 
-/** Entries by day, each day in the order the calendar lists them: all-day first, then by time, then by name. */
-export function entriesByDay(entries: readonly CalendarEntry[]): Map<DayKey, CalendarEntry[]> {
+/**
+ * Entries by day, each day in the order the calendar lists them: all-day
+ * first, then by time, then by name. An entry with an end is on every day
+ * from its start to its end that `days` shows (a date-time ending at
+ * midnight is not on the day that midnight starts); without `days`, on its
+ * start day alone.
+ */
+export function entriesByDay(entries: readonly CalendarEntry[], days?: readonly Date[]): Map<DayKey, CalendarEntry[]> {
   const byDay = new Map<DayKey, CalendarEntry[]>();
-  for (const entry of entries) byDay.set(entry.day, [...(byDay.get(entry.day) ?? []), entry]);
+  const add = (key: DayKey, entry: CalendarEntry) => { const list = byDay.get(key); if (list) list.push(entry); else byDay.set(key, [entry]); };
+  for (const entry of entries) {
+    if (!days || !entry.end) { add(entry.day, entry); continue; }
+    const [start, end] = [entry.at.getTime(), entry.end.getTime()];
+    for (const day of days) {
+      const dayStart = startOfDay(day).getTime();
+      const next = addDays(startOfDay(day), 1).getTime();
+      const covers = entry.allDay ? start < next && end >= dayStart : start < next && (end > dayStart || (start >= dayStart && start === end));
+      if (covers) add(dayKey(day), entry);
+    }
+  }
   for (const list of byDay.values()) list.sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.at.getTime() - b.at.getTime() || a.name.localeCompare(b.name));
   return byDay;
 }

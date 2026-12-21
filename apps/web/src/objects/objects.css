@@ -181,6 +181,8 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .record-calendar__entry[draggable="true"] { cursor: grab; }
 .record-calendar__entry[aria-busy="true"] { opacity: .6; }
 .record-calendar__entry[data-dragging] { opacity: .45; outline: 2px dashed var(--border-selected); }
+.record-calendar__entry[data-continues] { border-inline-start-style: dashed; }
+.record-calendar__grid[data-spans] .record-calendar__slot .record-calendar__entry[data-continues] { border-start-start-radius: 0; border-start-end-radius: 0; }
 .record-calendar__open { display: flex; flex: 1; gap: var(--space-1); min-width: 0; min-height: 1.75rem; padding: 2px var(--space-1); border: 0; color: var(--text-primary); background: none; font: inherit; font-size: var(--text-sm); text-align: start; cursor: pointer; }
 .record-calendar__open:hover .record-calendar__name { text-decoration: underline; }
 .record-calendar__open:focus-visible, .record-calendar__more:focus-visible, .record-calendar__strip-day:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 1px; }
