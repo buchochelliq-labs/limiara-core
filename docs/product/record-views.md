@@ -89,6 +89,17 @@ still going is shown too when the end field is indexed, since the calendar
 filters on it (visits' Scheduled end is, from Field Service 0.1.3). Dragging a later day's piece moves the whole entry
 by as many days, keeping its times.
 
+In the week and day views, an entry's bottom edge can be dragged to change
+when it ends, to the quarter hour, from a quarter hour after its start up to
+midnight. With the keyboard, focus the edge (its label is "Change when …
+ends"), press the up and down arrow keys to move the end a quarter hour at a
+time (past midnight too), then Enter to save or Escape to leave it. Only the
+end changes, through the ordinary record update; the edge is offered when
+the member may change both the start's and the end's fields.
+An entry over several days has its edge on the piece for its last day,
+where a drag keeps the end on that day: from a quarter hour after its
+midnight up to the next one.
+
 **Today**, **Previous** and **Next** move between periods. The entry
 title is the record's name, shown as text; choosing it opens the record.
 
@@ -165,7 +176,6 @@ sends them to the server on its next sync.
   start and end of a custom object in the Object Manager, and other
   first-party objects declaring theirs (such as the Event's `starts_at` and
   `ends_at`).
-- Resizing an entry to change its end.
 - Date fields that are not indexed, formula dates and roll-ups are not
   offered.
 - Recurring entries, several objects on one calendar, and resource

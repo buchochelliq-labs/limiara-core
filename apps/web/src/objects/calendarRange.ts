@@ -243,16 +243,19 @@ export function movedValue(field: ObjectField, entry: Pick<CalendarEntry, 'at'>,
 }
 
 /**
- * Where an entry ends once its start moves to `value`: as far on as the
- * start went, so the entry keeps its length. A date moves by whole days; a
+ * Where a schedule ends once its start moves from `from` to `to`: as far on
+ * as the start went, so it keeps its length. A date moves by whole days; a
  * date-time by the exact time between, so an hour's visit stays an hour
- * across a daylight-saving change. Undefined when the entry has no end.
+ * across a daylight-saving change. List rows' Reschedule and the calendar
+ * both use it. Undefined without both old values, or for another type.
  */
-export function movedEnd(field: ObjectField, entry: Pick<CalendarEntry, 'at' | 'end'>, value: string): string | undefined {
-  const to = momentOf(field, value);
-  if (!entry.end || !to) return undefined;
-  if (field.type === 'date') return dayKey(addDays(entry.end, Math.round((to.getTime() - entry.at.getTime()) / 86_400_000)));
-  return new Date(entry.end.getTime() + (to.getTime() - entry.at.getTime())).toISOString();
+export function movedEnd(field: Pick<ObjectField, 'type'>, from: unknown, to: string, end: unknown): string | undefined {
+  if ((field.type !== 'date' && field.type !== 'date_time') || typeof from !== 'string' || typeof end !== 'string') return undefined;
+  const [before, after, ending] = [momentOf(field, from), momentOf(field, to), momentOf(field, end)];
+  if (!before || !after || !ending) return undefined;
+  const shift = after.getTime() - before.getTime();
+  if (field.type === 'date') return dayKey(addDays(ending, Math.round(shift / 86_400_000)));
+  return new Date(ending.getTime() + shift).toISOString();
 }
 
 /** A moment as its place on the grid's local clock, in hours from midnight. */
@@ -324,6 +327,41 @@ export function timedLanes(entries: readonly CalendarEntry[], day?: Date): Map<s
   }
   close();
   return placed;
+}
+
+const QUARTER_MS = 15 * 60_000;
+
+/**
+ * The end a drag of an entry's bottom edge gives it: `hours` on the local
+ * clock (the grid's rows) of the day its piece is on (its start day unless
+ * given), to the nearest quarter hour, no sooner than a quarter hour after
+ * the start or into that day, and no later than that day's midnight.
+ */
+export function resizedEnd(entry: Pick<CalendarEntry, 'at'>, hours: number, on: Date = entry.at): Date {
+  const day = startOfDay(on);
+  const end = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, Math.round(hours * 4) * 15);
+  return new Date(Math.min(addDays(day, 1).getTime(), Math.max(earliestEnd(entry, day), end.getTime())));
+}
+
+/**
+ * The end moved by whole quarter hours from the keyboard, past midnight
+ * too, no sooner than a quarter hour after the start, nor (given the day
+ * whose piece holds the handle) before a quarter hour into that day; none
+ * without an end.
+ */
+export function nudgedEnd(entry: Pick<CalendarEntry, 'at' | 'end'>, quarters: number, on: Date = entry.at): Date | undefined {
+  if (!entry.end) return undefined;
+  return new Date(Math.max(earliestEnd(entry, startOfDay(on)), entry.end.getTime() + quarters * QUARTER_MS));
+}
+
+/** The soonest a resized end can be: a quarter hour after the start, or after the day's midnight on a day the entry carries on into. */
+function earliestEnd(entry: Pick<CalendarEntry, 'at'>, day: Date): number {
+  return Math.max(entry.at.getTime(), day.getTime()) + QUARTER_MS;
+}
+
+/** Whether an entry's end falls on this day, so its piece here is the last one and holds the resize handle. */
+export function endsOn(entry: Pick<CalendarEntry, 'end'>, day: Date): boolean {
+  return entry.end !== undefined && entry.end.getTime() <= addDays(startOfDay(day), 1).getTime();
 }
 
 /** The value a new record starts with from a slot: the day, or its local hour (09:00 when the slot has none). */

@@ -1,10 +1,10 @@
-import {useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode} from 'react';
+import {useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode} from 'react';
 import {ArrowsOutCardinal, CaretLeft, CaretRight, Plus} from '@phosphor-icons/react';
 import {Alert, Button, EmptyState, IconButton, Modal, Select, Skeleton, TextField} from '../components/ui';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
 import {canEditField, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectsClient} from './api';
 import {firstDayOfWeek, memberLocale, message, plural, usableLocale} from './calendarLocale';
-import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_MAX_PAGES, CALENDAR_PAGE, calendarEndOf, continues, dayKey, END_KEY, entriesByDay, entryFromRow, firstHour, hoursCovered, inputValue, movedEnd, movedValue, parseDayKey, rangeQuery, sameValue, shiftAnchor, slotValue, startOfDay, startOfWeek, timedLanes, timedPlace, valueFromInput, VALUE_KEY, viewRange, type CalendarEntry, type CalendarStatus, type CalendarView, type DayKey} from './calendarRange';
+import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_MAX_PAGES, CALENDAR_PAGE, calendarEndOf, continues, dayKey, END_KEY, endsOn, entriesByDay, entryFromRow, firstHour, hoursCovered, inputValue, movedEnd, movedValue, nudgedEnd, parseDayKey, rangeQuery, resizedEnd, sameValue, shiftAnchor, slotValue, startOfDay, startOfWeek, timedLanes, timedPlace, valueFromInput, VALUE_KEY, viewRange, type CalendarEntry, type CalendarStatus, type CalendarView, type DayKey} from './calendarRange';
 
 /** Values a new record starts with; the same shape the record form takes as presets. */
 type SlotPresets = Record<string, {value: string; label: string}>;
@@ -117,6 +117,9 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   // The day the dragged entry was picked up from: a later day of an entry that carries on moves it by whole days.
   const dragDay = useRef<Date | null>(null);
   const [dropTarget, setDropTarget] = useState('');
+  // An end being dragged or nudged: drawn at once, saved on release or Enter.
+  const [resizing, setResizing] = useState<{id: string; end: Date} | null>(null);
+  const resizeDrag = useRef<{entry: CalendarEntry; day: Date; startY: number; cell: HTMLElement; firstRow: number} | null>(null);
   const [focus, setFocus] = useState<Focus>({day: dayKey(today)});
   const focusPending = useRef(false);
   // Counts loads, so a move that settles after another load began leaves that load's entries alone.
@@ -178,7 +181,8 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const editable = object.access.edit && canEditField(field) && (!end || canEditField(end));
   const creatable = onNew !== undefined && object.access.create && canEditField(field);
   const objects = object.pluralLabel.toLowerCase();
-  const entries = load.status === 'ready' ? load.value.entries : [];
+  const loaded = load.status === 'ready' ? load.value.entries : [];
+  const entries = resizing ? loaded.map(entry => entry.id === resizing.id ? {...entry, end: resizing.end} : entry) : loaded;
   // An entry with an end is on every day it covers.
   const byDay = entriesByDay(entries, range.days);
   const title = view === 'month' ? formats.monthYear(anchor) : view === 'day' ? formats.fullDay(anchor) : formats.range(range.start, addDays(range.end, -1));
@@ -223,7 +227,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const move = async (entry: CalendarEntry, value: string, fromDialog = false): Promise<string> => {
     if (moving || sameValue(field, value, entry.value)) return '';
     // The end moves as far as the start, in the same update.
-    const endValue = end ? movedEnd(field, entry, value) : undefined;
+    const endValue = end ? movedEnd(field, entry.value, value, entry.endValue) : undefined;
     const optimistic = entryFromRow(field, {id: entry.id, name: entry.name, version: entry.version, [VALUE_KEY]: value, [END_KEY]: endValue});
     if (!optimistic) return t('invalidDate');
     setError('');
@@ -249,6 +253,86 @@ export function RecordCalendar({client, object, fields, search, status = 'active
       setMoving(null);
     }
   };
+
+  /** Saves a new end from a drag of the bottom edge or the arrow keys; a problem shows above the calendar. */
+  const resize = async (entry: CalendarEntry, endAt: Date) => {
+    if (moving || !end || !entry.end || endAt.getTime() === entry.end.getTime()) return;
+    const endValue = endAt.toISOString();
+    const optimistic = entryFromRow(field, {id: entry.id, name: entry.name, version: entry.version, [VALUE_KEY]: entry.value, [END_KEY]: endValue});
+    if (!optimistic) return;
+    setError('');
+    setMoving(entry.id);
+    replace(entry.id, optimistic);
+    const generation = loadGeneration.current;
+    const settle = (next: CalendarEntry) => { if (loadGeneration.current === generation) replace(entry.id, next); };
+    try {
+      // Only the end changes; the start is left as it is.
+      const saved = await client.updateRecord(object.apiName, entry.id, entry.version, {[end.apiName]: endValue});
+      const savedValue = saved.values[field.apiName];
+      const savedEnd = saved.values[end.apiName];
+      const next = entryFromRow(field, {id: saved.id, name: saved.name, version: saved.version, [VALUE_KEY]: typeof savedValue === 'string' ? savedValue : entry.value, [END_KEY]: typeof savedEnd === 'string' ? savedEnd : endValue}) ?? optimistic;
+      settle(next);
+      setAnnouncement(t('resized', {name: next.name, when: moment(next)}));
+    } catch (reason) {
+      settle(entry);
+      setError(moveProblem(locale, reason, entry.name, end.label, 'resize'));
+    } finally {
+      setMoving(null);
+    }
+  };
+
+  /**
+   * Where the pointer is on the start day's hour rows, in local-clock hours.
+   * The start cell is measured again each time, so scrolling the grid or the
+   * page while dragging still reads the hour under the pointer.
+   */
+  const pointerHours = (event: PointerEvent<HTMLElement>) => {
+    const drag = resizeDrag.current;
+    if (!drag) return undefined;
+    const rect = drag.cell.getBoundingClientRect();
+    return rect.height > 0 ? drag.firstRow + (event.clientY - rect.top) / rect.height : undefined;
+  };
+
+  const resizeHandle = (entry: CalendarEntry, day: Date, active: boolean) => <button type="button" className="record-calendar__resize" tabIndex={active ? 0 : -1} disabled={moving !== null}
+    aria-label={t('resizeEntry', {name: entry.name})} title={t('resizeHint')} aria-keyshortcuts="ArrowUp ArrowDown Enter Escape"
+    onPointerDown={event => {
+      const cell = event.currentTarget.closest<HTMLElement>('td[data-hour]');
+      if (event.button !== 0 || !cell || !entry.end) return;
+      event.preventDefault();
+      event.stopPropagation();
+      resizeDrag.current = {entry, day, startY: event.clientY, cell, firstRow: Number(cell.dataset.hour)};
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      setResizing({id: entry.id, end: entry.end});
+    }}
+    onPointerMove={event => {
+      const hours = pointerHours(event);
+      if (hours !== undefined) setResizing({id: entry.id, end: resizedEnd(entry, hours, day)});
+    }}
+    onPointerUp={event => {
+      const drag = resizeDrag.current;
+      const hours = pointerHours(event);
+      resizeDrag.current = null;
+      setResizing(null);
+      // A press without a drag changes nothing.
+      if (drag && hours !== undefined && Math.abs(event.clientY - drag.startY) > 2) void resize(drag.entry, resizedEnd(drag.entry, hours, drag.day));
+    }}
+    onPointerCancel={() => { resizeDrag.current = null; setResizing(null); }}
+    onKeyDown={event => {
+      const current = resizing?.id === entry.id ? resizing.end : entry.end;
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        const next = nudgedEnd({at: entry.at, end: current}, event.key === 'ArrowUp' ? -1 : 1, day);
+        if (next) setResizing({id: entry.id, end: next});
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        setResizing(null);
+        if (current) void resize(entry, current);
+      } else if (event.key === 'Escape') {
+        setResizing(null);
+      } else return;
+      // The grid's own arrow keys move between cells; here they change the end.
+      event.preventDefault();
+      event.stopPropagation();
+    }}
+    onBlur={() => { if (!resizeDrag.current) setResizing(current => current?.id === entry.id ? null : current); }} />;
 
   const newAt = (day: Date, hour?: number) => {
     if (!creatable) return;
@@ -323,11 +407,14 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     };
   };
 
+  // The entry as saved, not as a resize in progress shows it: its end
+  // picks the piece that holds the handle, which stays put during the drag.
+  const saved = (entry: CalendarEntry) => loaded.find(item => item.id === entry.id) ?? entry;
   const entryItem = (entry: CalendarEntry, active: boolean, day: Date, place?: {lane: number; lanes: number}) => <li key={entry.id} className="record-calendar__entry" data-all-day={entry.allDay || undefined}
     data-continues={continues(entry, day) || undefined}
     data-span={place ? hoursCovered(entry, day) : undefined}
     style={place ? {'--calendar-span': hoursCovered(entry, day), '--calendar-offset': timedPlace(entry, day).offset, '--calendar-length': timedPlace(entry, day).length, '--calendar-lane': place.lane, '--calendar-lanes': place.lanes} as CSSProperties : undefined}
-    draggable={editable && moving === null && !compact} aria-busy={moving === entry.id || undefined} data-dragging={dragging?.id === entry.id || undefined}
+    draggable={editable && moving === null && !compact && resizing === null} aria-busy={moving === entry.id || undefined} data-dragging={dragging?.id === entry.id || undefined}
     onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', entry.id); dragDay.current = day; setDragging(entry); }}
     onDragEnd={() => { dragDay.current = null; setDragging(null); setDropTarget(''); }}>
     <button type="button" className="record-calendar__open" title={entry.name} tabIndex={active ? 0 : -1} onClick={() => onOpen(entry.id)}>
@@ -335,6 +422,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
       <span className="record-calendar__name" dir="auto">{entry.name}</span>
     </button>
     {editable && <IconButton className="record-calendar__move" variant="quiet" tabIndex={active ? 0 : -1} disabled={moving !== null} label={t('moveEntry', {name: entry.name})} icon={<ArrowsOutCardinal aria-hidden="true" />} onClick={() => setMoveDialog(entry)} />}
+    {place && editable && saved(entry).end && endsOn(saved(entry), day) && resizeHandle(saved(entry), day, active)}
   </li>;
 
   const newButton = (day: Date, active: boolean, hour?: number) => creatable && <IconButton className="record-calendar__new" variant="quiet" tabIndex={active ? 0 : -1}
@@ -537,14 +625,15 @@ function failedLoad(error: unknown): Load {
 }
 
 /** The API's reason a move was refused, in the member's words; validation details are the API's own. */
-export function moveProblem(locale: string, reason: unknown, name: string, fieldLabel: string): string {
+export function moveProblem(locale: string, reason: unknown, name: string, fieldLabel: string, kind: 'move' | 'resize' = 'move'): string {
+  const resize = kind === 'resize';
   if (reason instanceof ObjectsApiError) {
-    if (reason.reason === 'conflict') return message(locale, 'conflict', {name});
+    if (reason.reason === 'conflict') return message(locale, resize ? 'resizeConflict' : 'conflict', {name});
     if (reason.reason === 'invalid') return reason.issues.map(issue => issue.detail).filter(Boolean).join(' ') || message(locale, 'needsValues', {name, field: fieldLabel.toLowerCase()});
-    if (reason.reason === 'denied') return message(locale, 'moveDenied', {name});
+    if (reason.reason === 'denied') return message(locale, resize ? 'resizeDenied' : 'moveDenied', {name});
   }
   // Any other error's text is the engine's or the network's, not words for the member.
-  return message(locale, 'moveFailed', {name});
+  return message(locale, resize ? 'resizeFailed' : 'moveFailed', {name});
 }
 
 /** The field and range a member last chose for an object's calendar on this device; a convenience, so a storage failure means the defaults. */
