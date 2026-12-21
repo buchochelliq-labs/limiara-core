@@ -13,7 +13,7 @@ const workspaceId = '018f0000-0000-7000-8000-000000000001';
 /** The page's text without the isolation marks the formatter puts around values. */
 const text = (node: Element) => (node.textContent ?? '').replace(/[\u2068\u2069]/g, '');
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
-const undecided: AddressLookupState = {available: true, on: false, decided: false, provider: 'Apple Maps'};
+const undecided: AddressLookupState = {available: true, on: false, decided: false, provider: 'Apple Maps', pauseMs: 300, minChars: 3};
 
 /** A workspace's settings, which can be made to conflict or refuse a change. */
 function workspace(addressLookup: AddressLookupSetting = {}) {

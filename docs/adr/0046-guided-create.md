@@ -336,6 +336,16 @@ no one is asked again. Members without the permission are not asked.
 Settings → Address lookup can return a platform to undecided. The
 workspace overrides of the limits come later.
 
+Note (2026-12-21): **the place step, as built.** On iPhone the place
+step shows a **Find the address** box beside **Type in the address**,
+saying the suggestions come from Apple Maps. Picking a suggestion fills
+in the address parts for the member to check; the coordinates are not
+filled in, so the property's stay empty until **Find on map**. The web
+checks the shell's answers again as untrusted text (each part cut to the
+address field's limits, the country a two-letter code or left for the
+member). Once today's lookups are used up the box says so and sends
+nothing more from that step.
+
 #### 4.4. What the providers' terms allow us to keep
 
 The providers' terms limit what may be stored from a lookup, and the

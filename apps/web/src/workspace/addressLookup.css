@@ -7,3 +7,11 @@
 .address-lookup-settings__states div { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .address-lookup-settings__states dt { font-weight: 600; }
 .address-lookup-settings__states dd { margin: 0; }
+/* Finding an address on the place step (ADR 0046 §4.3). */
+.address-finder { display: grid; gap: var(--space-2); }
+.address-finder__list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
+.ui-button.address-finder__suggestion { display: flex; justify-content: flex-start; width: 100%; min-height: 44px; padding-block: var(--space-2); text-align: start; white-space: normal; }
+.ui-button.address-finder__suggestion > span { display: grid; justify-items: start; gap: 0; }
+.address-finder__title { font-weight: 600; overflow-wrap: anywhere; }
+.address-finder__subtitle { color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.address-finder__filled, .address-finder__none { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
