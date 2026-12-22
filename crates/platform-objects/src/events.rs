@@ -557,6 +557,8 @@ impl Change<'_> {
                     "previous_default_theme": previous.default_theme,
                     "address_lookup": settings.address_lookup,
                     "previous_address_lookup": previous.address_lookup,
+                    "contacts_export_ios": settings.contacts_export_ios,
+                    "previous_contacts_export_ios": previous.contacts_export_ios,
                     "version": settings.version,
                 }),
             ),

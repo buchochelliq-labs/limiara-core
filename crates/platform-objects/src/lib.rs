@@ -143,6 +143,10 @@ pub const WORKSPACE_SETTINGS_MANAGE_PERMISSION: &str = "workspace.settings.manag
 /// System permission to change the workspace's map settings, such as
 /// whether address lookup is on (ADR 0041 §12, ADR 0046 §4.3).
 pub const MAPS_SETTINGS_MANAGE_PERMISSION: &str = "maps.settings.manage";
+/// System permission to turn Allow Add to Contacts on or off: whether
+/// members may save a record's person to their phone's own Contacts (ADR
+/// 0052 §2).
+pub const CONTACTS_EXPORT_MANAGE_PERMISSION: &str = "contacts.export.manage";
 /// System permission to read every record of every object.
 pub const RECORDS_VIEW_ALL_PERMISSION: &str = "records.view_all";
 /// System permission to read, change and delete every record.
