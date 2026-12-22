@@ -1279,9 +1279,10 @@ nothing: running it uses the normal record create and update APIs.
   that prepares one carries `"message": true`.
 - `GET /objects/{object}/action-messages` lists those actions for a caller
   who may customise the object (`403 permission.denied` otherwise), each as
-  `{"action": {…}, "merge_fields": [{"token": "{{member.first_name}}",
-  "kind": "member_first_name", "label": null, "via": null}, …],
-  "max_template_length": 500, "max_length": 300}`.
+  `{"action": {…}, "merge_fields": […], "max_template_length": 500,
+  "max_length": 300}`. Each merge field is `{"token": "…", "kind":
+  "member_first_name", "label": null, "via": null}`, its `token` the text
+  to write in a template.
   `PUT /objects/{object}/action-messages/{name}` with
   `{"expected_version": 4, "body": "…"}` saves the workspace's own text, and
   `"body": null` goes back to the plugin's. A text that is not one

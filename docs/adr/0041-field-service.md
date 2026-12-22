@@ -637,9 +637,9 @@ phone fields to try in order and a default text per language (see
   characters, at most 12 merge fields, only fields that exist and are
   text, email or phone), survives the plugin's upgrades, and can be put
   back. The change is audited and published without the text.
-- **Merge fields** are `{{member.first_name}}`, `{{member.name}}`,
-  `{{workspace.name}}`, `{{record.<field>}}` and, one reference away,
-  `{{record.<reference>.<field>}}`, each optionally `|first_word`. The
+- **Merge fields** are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
+  <span v-pre>`{{workspace.name}}`</span>, <span v-pre>`{{record.<field>}}`</span> and, one reference away,
+  <span v-pre>`{{record.<reference>.<field>}}`</span>, each optionally `|first_word`. The
   engine has no masked field level yet: a field is readable or absent.
   When it gains one, a masked field must read as absent here.
 - **Language.** The workspace's own text if there is one; otherwise the

@@ -443,9 +443,9 @@ pt-PT = "Olá {{record.job.client_name|first_word}}, daqui {{member.first_name}}
 | `to` | 1 to 4 phone fields, tried in order: one of the object's own (`phone`), or one a reference away (`job.client_phone`, through a lookup or master-detail field). The first the member can read that holds a number is used, reduced to a leading `+` and digits. |
 | `template` | A text per language tag, up to 20, `en` among them. Each is one paragraph of plain text, 1 to 500 characters, with at most 12 merge fields. |
 
-Merge fields are `{{member.first_name}}`, `{{member.name}}`,
-`{{workspace.name}}`, `{{record.<field>}}` and
-`{{record.<reference>.<field>}}`; `<field>` is a text, email or phone
+Merge fields are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
+<span v-pre>`{{workspace.name}}`</span>, <span v-pre>`{{record.<field>}}`</span> and
+<span v-pre>`{{record.<reference>.<field>}}`</span>; `<field>` is a text, email or phone
 field, or `name`. `|first_word` keeps the value's first word. Fields are
 short names in the namespace of the object they are on, or full API names.
 A path that names no such field refuses the install.
