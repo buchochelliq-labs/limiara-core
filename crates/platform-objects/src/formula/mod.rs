@@ -401,6 +401,8 @@ pub fn record_value(record: &Record, leaf: &Leaf) -> Value {
             Standard::ArchivedAt => record.archived_at.map_or(Value::Null, Value::DateTime),
             Standard::Version => Value::Number(record.version as f64),
             Standard::IsDeleted => Value::Bool(record.deleted_at.is_some()),
+            // The checker refuses formulas that name notes.
+            Standard::Notes => Value::Null,
         },
         Leaf::Field {
             api_name,

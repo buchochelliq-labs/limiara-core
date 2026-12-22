@@ -23,7 +23,7 @@ const stage: ObjectField = {
 };
 const deal: ObjectDescription = {
   apiName: 'custom:deal', label: 'Deal', pluralLabel: 'Deals', description: null, origin: 'workspace', keyPrefix: '001', nameLabel: 'Deal name', inNavigation: true,
-  sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, pathField: 'custom:stage', version: 3, access, fields: [stage],
+  sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, notesEnabled: true, pathField: 'custom:stage', version: 3, access, fields: [stage],
 };
 const record = (value: string | null): ObjectRecord => ({
   id: '0010000000000001', name: 'Acme renewal', owner: null, createdAt: '2026-11-20T10:00:00Z', createdBy: null, updatedAt: '2026-11-20T10:00:00Z', updatedBy: null,

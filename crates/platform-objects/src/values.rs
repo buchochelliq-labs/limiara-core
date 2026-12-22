@@ -90,6 +90,47 @@ pub fn record_name(value: &Value) -> Result<String, ValidationIssue> {
     Ok(text.to_owned())
 }
 
+/// The API name of the standard Notes field (ADR 0051 §4).
+pub const NOTES: &str = "notes";
+/// The most characters a record's notes hold: the platform's long-text
+/// limit.
+pub const NOTES_MAX: i32 = LONG_TEXT_DEFAULT_MAX;
+
+/// Checks a value for the standard Notes field as a long-text field's are
+/// checked: text, trimmed, blank meaning none, at most [`NOTES_MAX`]
+/// characters, and no control characters but line breaks and tabs.
+pub fn record_notes(value: &Value) -> Result<Option<String>, ValidationIssue> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let text = value
+        .as_str()
+        .ok_or_else(|| ValidationIssue::new(NOTES, "records.value_type", "enter text"))?
+        .trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let length = i32::try_from(text.chars().count()).unwrap_or(i32::MAX);
+    if length > NOTES_MAX {
+        return Err(ValidationIssue::new(
+            NOTES,
+            "records.value_too_long",
+            format!("use at most {NOTES_MAX} characters"),
+        ));
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return Err(ValidationIssue::new(
+            NOTES,
+            "records.value_invalid",
+            "remove control characters",
+        ));
+    }
+    Ok(Some(text.to_owned()))
+}
+
 pub fn picklist_options(
     field_type: FieldType,
     options: &[PicklistOption],
@@ -766,6 +807,9 @@ pub fn normalise(
 /// A pending change to a record's values.
 pub struct ValueChange {
     pub name: Option<String>,
+    /// The record's notes when the body gives them (ADR 0051 §4): `None`
+    /// when it does not, `Some(None)` when it clears them.
+    pub notes: Option<Option<String>>,
     pub values: BTreeMap<String, Value>,
     /// API names whose value changed, for events and audit.
     pub changed: Vec<String>,
@@ -944,6 +988,7 @@ fn apply(
         .collect();
     let mut changed = Vec::new();
     let mut name = None;
+    let mut notes = None;
     for (key, raw) in body {
         if key == "name" && object.name_from.is_some() {
             issues.push(ValidationIssue::new(
@@ -964,6 +1009,15 @@ fn apply(
         if key == "name" {
             match record_name(raw) {
                 Ok(value) => name = Some(value),
+                Err(error) => issues.push(error),
+            }
+            continue;
+        }
+        // Notes turned off for the object are refused as a field it does
+        // not have, so a write never tells hidden notes apart (ADR 0051 §4).
+        if key == NOTES && object.notes_enabled {
+            match record_notes(raw) {
+                Ok(value) => notes = Some(value),
                 Err(error) => issues.push(error),
             }
             continue;
@@ -1071,6 +1125,7 @@ fn apply(
         changed.dedup();
         Ok(ValueChange {
             name,
+            notes,
             values,
             changed,
         })
@@ -1244,11 +1299,12 @@ fn filter_value(
 pub fn record_index(
     object: &ObjectDefinition,
     name: &str,
+    notes: Option<&str>,
     values: &BTreeMap<String, Value>,
     references: &BTreeMap<Uuid, Uuid>,
 ) -> RecordIndex {
     let mut index = RecordIndex {
-        search: crate::search::search_terms(object, name, values),
+        search: crate::search::search_terms(object, name, notes, values),
         ..RecordIndex::default()
     };
     for field in object.fields.iter().filter(|field| field.is_active()) {
@@ -1473,6 +1529,7 @@ mod tests {
             track_history: false,
             searchable: true,
             in_navigation: true,
+            notes_enabled: true,
             status: DefinitionStatus::Active,
             suspended: false,
             dormant: false,
@@ -1703,6 +1760,7 @@ mod tests {
         let index = record_index(
             &object,
             "Name",
+            None,
             &values,
             &BTreeMap::from([(owner.id, target)]),
         );

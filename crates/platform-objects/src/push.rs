@@ -621,6 +621,19 @@ fn record_values(
     if wanted("name") && object.name_from.is_none() && object.name_auto.is_none() {
         values.insert("name".into(), Value::String(record.name.clone()));
     }
+    // Notes push only while the object has them (ADR 0051 §4); the server
+    // refuses them otherwise.
+    if object.notes_enabled && wanted(crate::values::NOTES) {
+        match &record.notes {
+            Some(notes) => {
+                values.insert(crate::values::NOTES.into(), Value::String(notes.clone()));
+            }
+            None if fields.is_some() => {
+                values.insert(crate::values::NOTES.into(), Value::Null);
+            }
+            None => {}
+        }
+    }
     for field in object.fields.iter().filter(|field| {
         field.is_active()
             && !matches!(field.field_type, FieldType::Formula | FieldType::Rollup)

@@ -138,7 +138,7 @@ fn sort_value(record: &Record, leaf: &Leaf) -> Option<Param> {
             Standard::ArchivedAt => record.archived_at.map(|time| Param::Time(micros(time))),
             Standard::Version => Some(Param::Int(record.version)),
             Standard::IsDeleted => Some(Param::Int(i64::from(record.deleted_at.is_some()))),
-            Standard::Owner | Standard::CreatedBy | Standard::UpdatedBy => None,
+            Standard::Owner | Standard::CreatedBy | Standard::UpdatedBy | Standard::Notes => None,
         },
         Leaf::Field(field) => record
             .values
@@ -204,6 +204,7 @@ fn standard_json(record: &Record, standard: Standard) -> Value {
         Standard::IsDeleted => Value::Bool(record.deleted_at.is_some()),
         Standard::DeletedAt => record.deleted_at.map_or(Value::Null, time_json),
         Standard::ArchivedAt => record.archived_at.map_or(Value::Null, time_json),
+        Standard::Notes => record.notes.clone().map_or(Value::Null, Value::String),
     }
 }
 

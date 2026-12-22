@@ -562,6 +562,7 @@ impl World {
                         track_history: None,
                         searchable: None,
                         in_navigation: None,
+                        notes_enabled: None,
                     },
                     context(),
                 )
@@ -1062,6 +1063,7 @@ async fn objects_the_member_may_read_later_bring_their_existing_records() {
                 track_history: None,
                 searchable: None,
                 in_navigation: None,
+                notes_enabled: None,
             },
             context(),
         )

@@ -230,6 +230,7 @@ mod tests {
             track_history: false,
             searchable: true,
             in_navigation: true,
+            notes_enabled: true,
             status: DefinitionStatus::Active,
             suspended: false,
             dormant: false,

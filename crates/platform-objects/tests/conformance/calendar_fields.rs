@@ -33,6 +33,7 @@ fn update(version: i64, start: Option<Option<&str>>, end: Option<Option<&str>>) 
         track_history: None,
         searchable: None,
         in_navigation: None,
+        notes_enabled: None,
     }
 }
 

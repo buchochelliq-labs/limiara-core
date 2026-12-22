@@ -11,7 +11,7 @@ const access = {read: true, create: true, edit: true, delete: true, view_all: fa
 const field = (apiName: string, label: string, type: ObjectField['type'], indexed = true): ObjectField => ({apiName, label, description: null, type, origin: 'workspace', required: false, unique: false, indexed, options: [], referenceObject: null, deleteBehaviour: null, trackHistory: false, version: 1});
 const booking: ObjectDescription = {
   apiName: 'custom:booking', label: 'Booking', pluralLabel: 'Bookings', description: null, origin: 'workspace', keyPrefix: '002', nameLabel: 'Booking name', inNavigation: true,
-  sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, pathField: null, version: 4, access,
+  sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, notesEnabled: true, pathField: null, version: 4, access,
   fields: [field('custom:starts', 'Starts', 'date_time'), field('custom:ends', 'Ends', 'date_time', false), field('custom:due', 'Due', 'date'), field('custom:followup', 'Follow-up', 'date', false), field('custom:note', 'Note', 'text')],
 };
 

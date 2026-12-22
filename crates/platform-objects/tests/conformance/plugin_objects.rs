@@ -1050,5 +1050,6 @@ fn update_object(version: i64) -> UpdateObject {
         track_history: None,
         searchable: None,
         in_navigation: None,
+        notes_enabled: None,
     }
 }

@@ -15,6 +15,7 @@ pub fn remote(record: &Record) -> RemoteRecord {
     RemoteRecord {
         public_id: record.public_id.clone(),
         name: record.name.clone(),
+        notes: record.notes.clone(),
         owner_id: record.owner_id,
         values: record
             .values

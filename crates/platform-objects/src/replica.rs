@@ -19,6 +19,9 @@ const APPEARANCE_MODES: [&str; 3] = ["system", "light", "dark"];
 pub struct RemoteRecord {
     pub public_id: String,
     pub name: String,
+    /// The record's notes (ADR 0051 §4); the server sends none while the
+    /// object has them turned off.
+    pub notes: Option<String>,
     pub owner_id: Option<Uuid>,
     /// Values by field API name.
     pub values: Map<String, Value>,
@@ -100,6 +103,27 @@ impl ObjectService {
             let taken = remembered.map(|taken| taken.version);
             let stale = taken.is_some_and(|taken| remote.version <= taken);
             let unchanged = |current: &Record| Applied::Unchanged(present(current.clone()));
+            // Turning notes on or off changes no record's version, so the
+            // copy the replica holds takes the notes the server now sends
+            // when the member has not edited it since (ADR 0051 §4).
+            let notes = remote.notes.clone().filter(|_| object.notes_enabled);
+            if pushed.is_none()
+                && taken == Some(remote.version)
+                && taken == Some(current.version)
+                && current.notes != notes
+            {
+                let mut record = current.clone();
+                record.notes = notes;
+                // Boxed: replica saves nest deep enough as it is.
+                Box::pin(take_notes(tx.as_mut(), &object, &record)).await?;
+                tx.commit().await?;
+                self.observe(crate::ReplicaEvent::RecordStored {
+                    object: object.api_name.clone(),
+                    record: record.public_id.clone(),
+                    deleted: record.deleted_at.is_some(),
+                });
+                return Ok(Applied::Updated(present(record)));
+            }
             let decision = match pushed {
                 // The member edited again after the push: keep the edit, and
                 // remember the server version it now builds on.
@@ -162,6 +186,8 @@ impl ObjectService {
             object_id: object.id,
             public_id: remote.public_id.clone(),
             name: remote.name.clone(),
+            // A device never keeps notes the object has turned off.
+            notes: remote.notes.clone().filter(|_| object.notes_enabled),
             owner_id: remote.owner_id,
             record_type_id: existing.and_then(|current| current.record_type_id),
             values: defined_values(object, &remote.values),
@@ -589,6 +615,19 @@ impl ObjectService {
     }
 }
 
+/// Stores the notes a replica record takes from the server's copy of the
+/// same version, with its index rows (ADR 0051 §4).
+async fn take_notes(
+    tx: &mut dyn crate::ObjectTx,
+    object: &ObjectDefinition,
+    record: &Record,
+) -> Result<(), ObjectError> {
+    if !tx.update_record(record, record.version).await? {
+        return Err(ObjectError::VersionConflict);
+    }
+    index_replica_record(tx, object, record).await
+}
+
 /// Writes a replica record's index rows. A lookup whose target the replica
 /// does not hold keeps its value and is remembered, so the target's arrival
 /// indexes it.
@@ -715,6 +754,7 @@ struct Plan {
 fn merged_fields(
     object: &ObjectDefinition,
     name: &str,
+    notes: Option<&str>,
     owner: Option<Uuid>,
     values: &BTreeMap<String, Value>,
 ) -> BTreeMap<String, Value> {
@@ -725,6 +765,13 @@ fn merged_fields(
             owner.map_or(Value::Null, |owner| Value::String(owner.to_string())),
         ),
     ]);
+    // Notes merge like the name while the object has them (ADR 0051 §4).
+    if object.notes_enabled {
+        fields.insert(
+            crate::values::NOTES.to_owned(),
+            notes.map_or(Value::Null, |notes| Value::String(notes.to_owned())),
+        );
+    }
     for field in object.fields.iter().filter(|field| {
         field.is_active() && !matches!(field.field_type, FieldType::Formula | FieldType::Rollup)
     }) {
@@ -737,11 +784,17 @@ fn merged_fields(
 }
 
 /// The fields whose value differs between two versions of a record, with
-/// their value before: `name`, `owner` and stored values.
+/// their value before: `name`, `notes`, `owner` and stored values.
 pub(crate) fn changed_fields(before: &Record, after: &Record) -> Vec<(String, Value)> {
     let mut changed = Vec::new();
     if before.name != after.name {
         changed.push(("name".to_owned(), Value::String(before.name.clone())));
+    }
+    if before.notes != after.notes {
+        changed.push((
+            crate::values::NOTES.to_owned(),
+            before.notes.clone().map_or(Value::Null, Value::String),
+        ));
     }
     if before.owner_id != after.owner_id {
         changed.push((
@@ -956,10 +1009,17 @@ impl ObjectService {
             .ok_or(ObjectError::NotFound)?;
         let taken = tx.remote_version(local.id).await?;
         let local_changed = tx.replica_bases(local.id).await?;
-        let local_values = merged_fields(&object, &local.name, local.owner_id, &local.values);
+        let local_values = merged_fields(
+            &object,
+            &local.name,
+            local.notes.as_deref(),
+            local.owner_id,
+            &local.values,
+        );
         let server_values = merged_fields(
             &object,
             &remote.name,
+            remote.notes.as_deref(),
             remote.owner_id,
             &defined_values(&object, &remote.values),
         );

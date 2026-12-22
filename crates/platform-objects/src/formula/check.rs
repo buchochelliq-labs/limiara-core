@@ -323,7 +323,9 @@ impl<'a> Catalog<'a> {
             .split_last()
             .ok_or_else(|| FormulaError::new(position, "expected a field"))?;
         let object = self.object_through(through, position)?;
-        let leaf = match Standard::parse(last) {
+        // Formulas do not read notes (ADR 0051 §4): a stored value would
+        // keep them where an object that turns them off could not hide it.
+        let leaf = match Standard::parse(last).filter(|standard| *standard != Standard::Notes) {
             Some(standard) => Leaf::Standard(standard),
             None => {
                 let field = object.field(last).ok_or_else(|| {

@@ -26,7 +26,7 @@ function respond(status: number, body: unknown = {}) {
 }
 
 const project: ObjectDescription = {
-  apiName: 'custom:project', label: 'Project', pluralLabel: 'Projects', description: null, origin: 'workspace', keyPrefix: '000', nameLabel: 'Project name', inNavigation: true, sharingModel: 'private', grantHierarchy: true, trackHistory: true, pathField: null, version: 1,
+  apiName: 'custom:project', label: 'Project', pluralLabel: 'Projects', description: null, origin: 'workspace', keyPrefix: '000', nameLabel: 'Project name', inNavigation: true, sharingModel: 'private', grantHierarchy: true, trackHistory: true, notesEnabled: true, pathField: null, version: 1,
   access: {read: true, create: true, edit: true, delete: true, view_all: false, modify_all: false},
   fields: [
     {apiName: 'custom:status', label: 'Status', description: null, type: 'picklist', origin: 'workspace', required: true, unique: false, indexed: true, options: [{value: 'open', label: 'Open', active: true, default: true}, {value: 'lost', label: 'Lost', active: false, default: false}], referenceObject: null, deleteBehaviour: null, trackHistory: false, version: 1},
@@ -43,6 +43,31 @@ describe('workspace objects client', () => {
     expect(record.values).toEqual({'custom:code': 'AP-1'});
     expect(record.version).toBe(3);
     expect(record.owner).toEqual({id: 'u1', name: 'Grace'});
+  });
+
+  it('reads notes as a standard field, never as a value (ADR 0051 §4)', () => {
+    const shape = {id: '000abc', object: 'custom:project', name: 'Apollo', owner: null, created_at: '2026-01-01T00:00:00Z', created_by: null, updated_at: '2026-01-02T00:00:00Z', updated_by: null, touched_at: '2026-01-02T00:00:00Z', version: 3, archived_at: null, is_deleted: false, deleted_at: null, 'custom:code': 'AP-1'};
+    const noted = recordFromApi({...shape, notes: 'Gate code 4512.\nAsk for Rita.'});
+    expect(noted.notes).toBe('Gate code 4512.\nAsk for Rita.');
+    expect(noted.values).toEqual({'custom:code': 'AP-1'});
+    // An object with notes turned off sends none; anything but text is none too.
+    expect(recordFromApi(shape).notes).toBeNull();
+    expect(recordFromApi({...shape, notes: 42}).notes).toBeNull();
+  });
+
+  it('says whether an object has notes, on unless turned off (ADR 0051 §4)', async () => {
+    const described = {api_name: 'custom:job', label: 'Job', plural_label: 'Jobs', description: null, origin: 'workspace', key_prefix: 'a0J', name_label: 'Job name', in_navigation: true, version: 2, fields: []};
+    expect((await createObjectsApiClient(workspace, respond(200, described)).describe('custom:job')).notesEnabled).toBe(true);
+    expect((await createObjectsApiClient(workspace, respond(200, {...described, notes_enabled: false})).describe('custom:job')).notesEnabled).toBe(false);
+    const fetcher = respond(200, {...described, notes_enabled: false, version: 3});
+    await createObjectsApiClient(workspace, fetcher).updateObject('custom:job', 2, {notes_enabled: false});
+    const [, init] = vi.mocked(fetcher).mock.calls[0] ?? [];
+    expect(JSON.parse(String(init?.body))).toEqual({notes_enabled: false, expected_version: 2});
+    const fixture = createFixtureObjectsClient();
+    const [first] = (await fixture.listObjects()).objects;
+    expect(first?.notesEnabled).toBe(true);
+    const off = await fixture.updateObject(first?.apiName ?? '', first?.version ?? 0, {notes_enabled: false});
+    expect(off.notesEnabled).toBe(false);
   });
 
   it('sends the version with partial updates and maps problems to reasons', async () => {
@@ -585,7 +610,7 @@ describe('automations (ADR 0022)', () => {
   });
 
   it('describes when an automation runs and what it does', () => {
-    const objects = [{apiName: 'custom:task', label: 'Task', pluralLabel: 'Tasks', description: null, origin: 'workspace' as const, keyPrefix: '001', nameLabel: 'Subject', inNavigation: true, sharingModel: 'read_write' as const, grantHierarchy: true, trackHistory: false, pathField: null, version: 1, access: project.access}];
+    const objects = [{apiName: 'custom:task', label: 'Task', pluralLabel: 'Tasks', description: null, origin: 'workspace' as const, keyPrefix: '001', nameLabel: 'Subject', inNavigation: true, sharingModel: 'read_write' as const, grantHierarchy: true, trackHistory: false, notesEnabled: true, pathField: null, version: 1, access: project.access}];
     expect(automationWhen(before)).toBe('A record is created or updated, before saving');
     expect(automationWhen({trigger: 'update', timing: 'after_save'})).toBe('A record is updated, after saving');
     expect(automationDoes({actions: [

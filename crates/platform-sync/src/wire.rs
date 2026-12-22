@@ -17,10 +17,11 @@ use uuid::Uuid;
 
 /// Keys of a record that are not field values: the standard fields of ADR
 /// 0014, reference names and objects, and the caller's rights.
-const RECORD_KEYS: [&str; 16] = [
+const RECORD_KEYS: [&str; 17] = [
     "id",
     "object",
     "name",
+    "notes",
     "owner",
     "created_at",
     "created_by",
@@ -49,6 +50,12 @@ pub fn remote_record(value: &Value) -> Result<RemoteRecord, SyncError> {
     Ok(RemoteRecord {
         public_id: text(map, "id")?,
         name: text(map, "name")?,
+        // Sent only while the object has notes turned on (ADR 0051 §4).
+        notes: match map.get("notes") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(notes)) => Some(notes.clone()),
+            Some(_) => return Err(SyncError::protocol("`notes` is text")),
+        },
         owner_id: user(map, "owner")?,
         values,
         version: map
@@ -99,6 +106,10 @@ fn user(map: &Map<String, Value>, key: &str) -> Result<Option<Uuid>, SyncError> 
     }
 }
 
+fn notes_on() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 struct ObjectBody {
     api_name: String,
@@ -116,6 +127,10 @@ struct ObjectBody {
     track_history: bool,
     searchable: bool,
     in_navigation: bool,
+    /// Servers before ADR 0051 §4 send none: every object had no notes to
+    /// hide.
+    #[serde(default = "notes_on")]
+    notes_enabled: bool,
     /// Servers before ADR 0037 send none.
     #[serde(default)]
     path_field: Option<String>,
@@ -292,6 +307,7 @@ pub fn remote_object(
         track_history: body.track_history,
         searchable: body.searchable,
         in_navigation: body.in_navigation,
+        notes_enabled: body.notes_enabled,
         path_field: body.path_field,
         calendar_start: body.calendar_start,
         calendar_end: body.calendar_end,
@@ -481,6 +497,7 @@ mod tests {
             "id": "a0B000000000001AAA",
             "object": "custom:account",
             "name": "Acme",
+            "notes": "Gate code 4512.\nAsk for Rita.",
             "owner": {"id": "0190a6f2-27f8-7c55-a2a9-8e6a1e0f4b10", "name": null},
             "created_at": "2026-11-01T10:00:00Z",
             "created_by": null,
@@ -502,6 +519,10 @@ mod tests {
         assert!(record.owner_id.is_some() && record.created_by.is_none());
         assert!(record.deleted_at.is_some());
         assert!(record.archived_at.is_none());
+        assert_eq!(
+            record.notes.as_deref(),
+            Some("Gate code 4512.\nAsk for Rita.")
+        );
         let archived = remote_record(&json!({
             "id": "a0B000000000003AAA", "name": "Old", "owner": null,
             "created_at": "2026-11-01T10:00:00Z", "created_by": null,
@@ -514,10 +535,21 @@ mod tests {
             archived.archived_at.map(|at| at.to_rfc3339()),
             Some("2026-11-02T10:00:00+00:00".to_owned())
         );
+        // A record of an object with notes turned off comes without them.
+        assert_eq!(archived.notes, None);
         assert_eq!(
             record.values.keys().collect::<Vec<_>>(),
             vec!["custom:parent", "custom:tier"]
         );
+        let mut bad = json!({
+            "id": "a0B000000000003AAA", "name": "Old", "notes": 3, "owner": null,
+            "created_at": "2026-11-01T10:00:00Z", "created_by": null,
+            "updated_at": "2026-11-02T10:00:00Z", "updated_by": null,
+            "touched_at": "2026-11-02T10:00:00Z", "version": 2
+        });
+        assert!(remote_record(&bad).is_err(), "notes are text");
+        bad["notes"] = json!(null);
+        assert_eq!(remote_record(&bad).expect("null notes").notes, None);
     }
 
     #[test]
@@ -586,6 +618,7 @@ mod tests {
             "path_field": "custom:stage",
             "calendar_start": "custom:starts",
             "calendar_end": "custom:ends",
+            "notes_enabled": false,
             "version": 1,
             "fields": [{
                 "api_name": "custom:stage",
@@ -609,6 +642,7 @@ mod tests {
         assert_eq!(object.path_field.as_deref(), Some("custom:stage"));
         assert_eq!(object.calendar_start.as_deref(), Some("custom:starts"));
         assert_eq!(object.calendar_end.as_deref(), Some("custom:ends"));
+        assert!(!object.notes_enabled);
         let options = &object.fields[0].options;
         assert_eq!(options[0].outcome, platform_objects::OptionOutcome::Open);
         assert_eq!(options[0].weight, Some(20));
@@ -616,16 +650,19 @@ mod tests {
             options[1].outcome,
             platform_objects::OptionOutcome::Positive
         );
-        // A server from before ADR 0037 sends neither, and one from before
-        // the calendar fields sends no schedule.
+        // A server from before ADR 0037 sends neither, one from before the
+        // calendar fields sends no schedule, and one from before notes
+        // means them on.
         if let Some(map) = described.as_object_mut() {
             map.remove("path_field");
             map.remove("calendar_start");
             map.remove("calendar_end");
+            map.remove("notes_enabled");
         }
         let older = remote_object(&described, None, None).expect("object");
         assert_eq!(older.path_field, None);
         assert_eq!((older.calendar_start, older.calendar_end), (None, None));
+        assert!(older.notes_enabled);
     }
 
     #[test]

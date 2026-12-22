@@ -101,7 +101,7 @@ impl Writer {
 const RECORD_COLUMNS: &str =
     "r.id, r.object_id, r.public_id, r.name, r.owner_id, r.record_type_id, \
      r.data, r.version, r.created_at, r.created_by, r.updated_at, r.updated_by, r.touched_at, \
-     r.archived_at, r.deleted_at";
+     r.archived_at, r.deleted_at, r.notes";
 
 fn column(alias: &str, column: Column) -> String {
     let name = match column {
@@ -727,7 +727,7 @@ pub fn search(dialect: Dialect, tenant_id: Uuid, plan: &crate::search::SearchPla
     }
     writer.push(
         ")) SELECT id, object_id, public_id, name, owner_id, record_type_id, data, version, \
-         created_at, created_by, updated_at, updated_by, touched_at, archived_at, deleted_at, score \
+         created_at, created_by, updated_at, updated_by, touched_at, archived_at, deleted_at, notes, score \
          FROM ranked WHERE place <= ",
     );
     writer.bind(Param::Int(i64::from(plan.per_object) + 1));

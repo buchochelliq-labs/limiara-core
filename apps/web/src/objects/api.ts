@@ -254,6 +254,11 @@ export type ObjectSummary = {
   sharingModel: SharingModel;
   grantHierarchy: boolean;
   trackHistory: boolean;
+  /**
+   * Whether records have the standard Notes field (ADR 0051 §4). On unless
+   * an administrator turned it off; turned off, records carry no notes.
+   */
+  notesEnabled: boolean;
   /** The single-value picklist shown as the record's path (ADR 0037 §2). */
   pathField: string | null;
   /**
@@ -288,6 +293,8 @@ export type ObjectRecord = {
   isDeleted: boolean;
   /** When the record was archived (ADR 0035 G1); archived records leave default lists but stay readable. */
   archivedAt: string | null;
+  /** The standard Notes field (ADR 0051 §4): long text, `null` when empty or when the object has notes turned off. */
+  notes?: string | null;
   values: Record<string, unknown>;
   /** Names of lookup targets the caller can read, by record id. */
   related: Record<string, string>;
@@ -352,9 +359,9 @@ const messages: Record<ObjectsErrorReason, string> = {
   unavailable: 'The service is unavailable. Try again in a moment.',
 };
 
-export type NewObject = {name: string; label: string; plural_label: string; description?: string; name_label?: string; in_navigation?: boolean; sharing_model?: SharingModel; grant_hierarchy?: boolean; track_history?: boolean};
+export type NewObject = {name: string; label: string; plural_label: string; description?: string; name_label?: string; in_navigation?: boolean; sharing_model?: SharingModel; grant_hierarchy?: boolean; track_history?: boolean; notes_enabled?: boolean};
 export type NameFrom = {fields: string[]; separator: string};
-export type ObjectChanges = {sharing_model?: SharingModel; grant_hierarchy?: boolean; in_navigation?: boolean; track_history?: boolean; path_field?: string | null; calendar_start?: string | null; calendar_end?: string | null};
+export type ObjectChanges = {sharing_model?: SharingModel; grant_hierarchy?: boolean; in_navigation?: boolean; track_history?: boolean; path_field?: string | null; calendar_start?: string | null; calendar_end?: string | null; notes_enabled?: boolean};
 export type FieldChanges = {track_history?: boolean; label?: string; required?: boolean; lookup_filter?: string | null; shown_for?: ShownFor | null; reference_objects?: string[]; read_permission?: string | null; write_permission?: string | null; options?: PicklistOption[]};
 export type NewField = {name: string; label: string; field_type: FieldType; required?: boolean; unique?: boolean; indexed?: boolean; track_history?: boolean; options?: {value: string; label: string; default?: boolean}[]; reference_object?: string; reference_objects?: string[]; delete_behaviour?: 'clear' | 'restrict'; hierarchy?: boolean; shown_for?: ShownFor; lookup_filter?: string; formula?: string; formula_type?: FieldType; scale?: number; rollup?: {function: RollupFunction; object: string; relationship: string; field?: string}; read_permission?: string; write_permission?: string};
 export type RolePermission = {roleId: string; roleName: string; access: ObjectAccess};
@@ -540,11 +547,11 @@ export type ObjectsClient = {
 
 type ApiField = {api_name: string; label: string; description: string | null; field_type: FieldType; origin: ObjectField['origin']; required: boolean; unique: boolean; indexed: boolean; track_history?: boolean; options?: PicklistOption[]; reference_object: string | null; reference_objects?: string[] | null; delete_behaviour: ObjectField['deleteBehaviour']; hierarchy?: boolean; shown_for?: unknown; lookup_filter?: string | null; formula?: string | null; formula_type?: FieldType | null; rollup?: FieldRollup | null; read_permission?: string | null; write_permission?: string | null; access?: {read?: unknown; edit?: unknown}; version: number};
 type ApiHistory = {id: string; kind: HistoryEntry['kind']; field: string | null; old_value: unknown; new_value: unknown; old_user?: UserReference; new_user?: UserReference; changed_at: string; changed_by: UserReference; source?: unknown};
-type ApiObject = {api_name: string; label: string; plural_label: string; description: string | null; origin: ObjectSummary['origin']; key_prefix: string; name_label: string; in_navigation: boolean; sharing_model?: SharingModel; grant_hierarchy?: boolean; track_history?: boolean; path_field?: string | null; calendar_start?: string | null; calendar_end?: string | null; name_from?: NameFrom | null; name_auto?: unknown; version: number; access?: ObjectAccess; fields?: ApiField[]};
+type ApiObject = {api_name: string; label: string; plural_label: string; description: string | null; origin: ObjectSummary['origin']; key_prefix: string; name_label: string; in_navigation: boolean; sharing_model?: SharingModel; grant_hierarchy?: boolean; track_history?: boolean; notes_enabled?: boolean; path_field?: string | null; calendar_start?: string | null; calendar_end?: string | null; name_from?: NameFrom | null; name_auto?: unknown; version: number; access?: ObjectAccess; fields?: ApiField[]};
 type ApiShare = {grantee_kind: 'user' | 'role'; grantee_id: string; grantee_name: string | null; access: 'read' | 'edit'; created_at: string};
 type ApiRecord = Record<string, unknown> & {id: string; name: string; owner: UserReference; created_at: string; created_by: UserReference; updated_at: string; updated_by: UserReference; version: number; is_deleted: boolean; related?: Record<string, string>; access?: RecordRights};
 
-const standardKeys = new Set(['id', 'object', 'name', 'owner', 'created_at', 'created_by', 'updated_at', 'updated_by', 'touched_at', 'version', 'archived_at', 'is_deleted', 'deleted_at', 'related', 'related_objects', 'access', 'lookups_restored']);
+const standardKeys = new Set(['id', 'object', 'name', 'notes', 'owner', 'created_at', 'created_by', 'updated_at', 'updated_by', 'touched_at', 'version', 'archived_at', 'is_deleted', 'deleted_at', 'related', 'related_objects', 'access', 'lookups_restored']);
 
 type ApiRule = {name: string; description: string | null; condition: string; message: string; error_field: string | null; active: boolean; version: number};
 export function ruleFromApi(rule: ApiRule): ValidationRule {
@@ -611,7 +618,7 @@ export function engineNamed(object: Pick<ObjectDescription, 'nameFrom' | 'nameAu
 }
 
 function objectFromApi(object: ApiObject): ObjectDescription {
-  return {apiName: object.api_name, label: object.label, pluralLabel: object.plural_label, description: object.description ?? null, origin: object.origin, keyPrefix: object.key_prefix, nameLabel: object.name_label, inNavigation: object.in_navigation, sharingModel: object.sharing_model ?? 'read_write', grantHierarchy: object.grant_hierarchy !== false, trackHistory: object.track_history === true, pathField: typeof object.path_field === 'string' ? object.path_field : null, ...(typeof object.calendar_start === 'string' ? {calendarStart: object.calendar_start} : {}), ...(typeof object.calendar_end === 'string' ? {calendarEnd: object.calendar_end} : {}), nameFrom: nameFromApi(object.name_from), nameAuto: nameAutoApi(object.name_auto), version: object.version, access: object.access ?? noAccess, fields: (object.fields ?? []).map(fieldFromApi)};
+  return {apiName: object.api_name, label: object.label, pluralLabel: object.plural_label, description: object.description ?? null, origin: object.origin, keyPrefix: object.key_prefix, nameLabel: object.name_label, inNavigation: object.in_navigation, sharingModel: object.sharing_model ?? 'read_write', grantHierarchy: object.grant_hierarchy !== false, trackHistory: object.track_history === true, notesEnabled: object.notes_enabled !== false, pathField: typeof object.path_field === 'string' ? object.path_field : null, ...(typeof object.calendar_start === 'string' ? {calendarStart: object.calendar_start} : {}), ...(typeof object.calendar_end === 'string' ? {calendarEnd: object.calendar_end} : {}), nameFrom: nameFromApi(object.name_from), nameAuto: nameAutoApi(object.name_auto), version: object.version, access: object.access ?? noAccess, fields: (object.fields ?? []).map(fieldFromApi)};
 }
 
 type ApiReport = {id: string; name: string; description: string | null; query: string; chart: ReportChart; label_column: string | null; value_column: string | null; visibility: 'private' | 'workspace'; owner?: UserReference; version: number; updated_at: string; can_edit?: boolean; owner_plugin?: string | null};
@@ -661,7 +668,7 @@ function lookupRestoreFromApi(value: unknown): LookupRestore | null {
 export function recordFromApi(record: ApiRecord): ObjectRecord {
   const values: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) if (!standardKeys.has(key)) values[key] = value;
-  return {id: record.id, name: record.name, owner: record.owner ?? null, createdAt: record.created_at, createdBy: record.created_by ?? null, updatedAt: record.updated_at, updatedBy: record.updated_by ?? null, version: record.version, isDeleted: record.is_deleted === true, archivedAt: typeof record.archived_at === 'string' ? record.archived_at : null, values, related: record.related && typeof record.related === 'object' ? Object.fromEntries(Object.entries(record.related).filter(([, name]) => typeof name === 'string')) : {}, relatedObjects: stringMap(record.related_objects), ...(isRights(record.access) ? {rights: record.access} : {})};
+  return {id: record.id, name: record.name, owner: record.owner ?? null, createdAt: record.created_at, createdBy: record.created_by ?? null, updatedAt: record.updated_at, updatedBy: record.updated_by ?? null, version: record.version, isDeleted: record.is_deleted === true, archivedAt: typeof record.archived_at === 'string' ? record.archived_at : null, notes: typeof record.notes === 'string' ? record.notes : null, values, related: record.related && typeof record.related === 'object' ? Object.fromEntries(Object.entries(record.related).filter(([, name]) => typeof name === 'string')) : {}, relatedObjects: stringMap(record.related_objects), ...(isRights(record.access) ? {rights: record.access} : {})};
 }
 
 function isRights(value: unknown): value is RecordRights {
@@ -964,7 +971,7 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
   const timelines = options.timelines ?? {};
   const reports: Report[] = [];
   const objects: ObjectDescription[] = [{
-    apiName: 'custom:project', label: 'Project', pluralLabel: 'Projects', description: 'Client engagements', origin: 'workspace', keyPrefix: '000', nameLabel: 'Project name', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: true, pathField: 'custom:status', version: 1, access: fullAccess,
+    apiName: 'custom:project', label: 'Project', pluralLabel: 'Projects', description: 'Client engagements', origin: 'workspace', keyPrefix: '000', nameLabel: 'Project name', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: true, notesEnabled: true, pathField: 'custom:status', version: 1, access: fullAccess,
     fields: [
       field('custom:status', 'Status', 'picklist', {indexed: true, trackHistory: true, options: [{value: 'open', label: 'Open', active: true, default: true, outcome: 'open', weight: 20}, {value: 'won', label: 'Won', active: true, default: false, outcome: 'positive', weight: 100}]}),
       field('custom:code', 'Code', 'text', {unique: true, indexed: true}),
@@ -1004,7 +1011,7 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
     async createObject(input) {
       const apiName = `custom:${input.name}`;
       if (objects.some(item => item.apiName === apiName)) throw new ObjectsApiError('conflict', 'objects.duplicate_api_name');
-      const created: ObjectDescription = {apiName, label: input.label, pluralLabel: input.plural_label, description: input.description ?? null, origin: 'workspace', keyPrefix: String(objects.length).padStart(3, '0'), nameLabel: input.name_label ?? `${input.label} name`, inNavigation: input.in_navigation ?? true, sharingModel: input.sharing_model ?? 'read_write', grantHierarchy: input.grant_hierarchy ?? true, trackHistory: input.track_history ?? false, pathField: null, version: 1, access: fullAccess, fields: []};
+      const created: ObjectDescription = {apiName, label: input.label, pluralLabel: input.plural_label, description: input.description ?? null, origin: 'workspace', keyPrefix: String(objects.length).padStart(3, '0'), nameLabel: input.name_label ?? `${input.label} name`, inNavigation: input.in_navigation ?? true, sharingModel: input.sharing_model ?? 'read_write', grantHierarchy: input.grant_hierarchy ?? true, trackHistory: input.track_history ?? false, notesEnabled: input.notes_enabled ?? true, pathField: null, version: 1, access: fullAccess, fields: []};
       objects.push(created);
       records[apiName] = [];
       return structuredClone(created);
@@ -1026,7 +1033,7 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
         if (end !== null && (!startField || !endField || endField.type !== startField.type || end === start)) throw new ObjectsApiError('invalid', 'validation.failed', [{field: 'calendar_end', code: 'objects.calendar_field_invalid', detail: 'the calendar end must be another of the object\'s active fields of the start\'s type'}]);
         Object.assign(object, {calendarStart: start ?? undefined, calendarEnd: end ?? undefined});
       }
-      Object.assign(object, {version: object.version + 1}, changes.path_field === undefined ? {} : {pathField: changes.path_field}, changes.track_history === undefined ? {} : {trackHistory: changes.track_history}, changes.sharing_model ? {sharingModel: changes.sharing_model} : {}, changes.grant_hierarchy === undefined ? {} : {grantHierarchy: changes.grant_hierarchy}, changes.in_navigation === undefined ? {} : {inNavigation: changes.in_navigation});
+      Object.assign(object, {version: object.version + 1}, changes.path_field === undefined ? {} : {pathField: changes.path_field}, changes.track_history === undefined ? {} : {trackHistory: changes.track_history}, changes.notes_enabled === undefined ? {} : {notesEnabled: changes.notes_enabled}, changes.sharing_model ? {sharingModel: changes.sharing_model} : {}, changes.grant_hierarchy === undefined ? {} : {grantHierarchy: changes.grant_hierarchy}, changes.in_navigation === undefined ? {} : {inNavigation: changes.in_navigation});
       return structuredClone(object);
     },
     async createField(apiName, input) {

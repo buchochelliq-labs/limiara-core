@@ -598,6 +598,7 @@ pub async fn replica(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let remote = RemoteRecord {
         public_id: public_id.clone(),
         name: "Campus".into(),
+        notes: None,
         owner_id: None,
         values: body(json!({HOME: address})),
         version: 3,

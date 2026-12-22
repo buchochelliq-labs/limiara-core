@@ -17,7 +17,7 @@ function field(apiName: string, label: string, extra: Partial<ObjectField> = {})
 const kind = field('custom:kind', 'Kind', {type: 'picklist', options: [{value: 'home', label: 'Home', active: true, default: true}, {value: 'business', label: 'Business', active: true, default: false}]});
 const company = field('custom:company', 'Company name', {required: true, shownFor: {field: 'custom:kind', values: ['business']}});
 const site: ObjectDescription = {
-  apiName: 'custom:site', label: 'Site', pluralLabel: 'Sites', description: null, origin: 'workspace', keyPrefix: '000', nameLabel: 'Site name', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, pathField: null, version: 1,
+  apiName: 'custom:site', label: 'Site', pluralLabel: 'Sites', description: null, origin: 'workspace', keyPrefix: '000', nameLabel: 'Site name', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, notesEnabled: true, pathField: null, version: 1,
   access: {read: true, create: true, edit: true, delete: true, view_all: false, modify_all: false},
   fields: [kind, company],
 };

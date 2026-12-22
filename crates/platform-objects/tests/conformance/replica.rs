@@ -16,6 +16,7 @@ fn remote(public_id: &str, name: &str, version: i64) -> RemoteRecord {
     RemoteRecord {
         public_id: public_id.into(),
         name: name.into(),
+        notes: None,
         owner_id: Some(Uuid::now_v7()),
         values: serde_json::Map::new(),
         version,

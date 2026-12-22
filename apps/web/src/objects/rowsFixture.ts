@@ -20,7 +20,7 @@ const fullAccess: ObjectAccess = {read: true, create: true, edit: true, delete: 
 
 export function rowsFixtureObject(access: Partial<ObjectAccess> = {}): ObjectDescription {
   return {
-    apiName: ROWS_OBJECT, label: 'Appointment', pluralLabel: 'Appointments', description: null, origin: 'workspace', keyPrefix: 'apt', nameLabel: 'Title', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: true,
+    apiName: ROWS_OBJECT, label: 'Appointment', pluralLabel: 'Appointments', description: null, origin: 'workspace', keyPrefix: 'apt', nameLabel: 'Title', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: true, notesEnabled: true,
     pathField: ROWS_STATUS, calendarStart: ROWS_STARTS, calendarEnd: ROWS_ENDS, version: 1, access: {...fullAccess, ...access},
     fields: [
       field(ROWS_STATUS, 'Status', 'picklist', {required: true, options: [

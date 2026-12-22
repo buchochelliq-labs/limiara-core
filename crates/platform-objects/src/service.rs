@@ -543,6 +543,7 @@ impl ObjectService {
             track_history: input.track_history.unwrap_or(false),
             searchable: input.searchable.unwrap_or(true),
             in_navigation: input.in_navigation.unwrap_or(true),
+            notes_enabled: input.notes_enabled.unwrap_or(true),
             // A new object has no fields yet; its path field is chosen later.
             path_field: None,
             calendar_start: None,
@@ -581,7 +582,8 @@ impl ObjectService {
         tx.lock_metadata().await?;
         let mut object = self.active_object(tx.as_mut(), api_name).await?;
         // A plugin object's labels and flags are the plugin's; only its
-        // sharing settings are the workspace's to choose (ADR 0033 §2).
+        // sharing settings and whether it has notes (ADR 0051 §4) are the
+        // workspace's to choose (ADR 0033 §2).
         if object.is_plugin_owned()
             && (input.label.is_some()
                 || input.plural_label.is_some()
@@ -685,10 +687,22 @@ impl ObjectService {
         if let Some(navigation) = input.in_navigation {
             object.in_navigation = navigation;
         }
+        // Turning notes off keeps what records hold, unseen, for when they
+        // are turned on again (ADR 0051 §4).
+        let notes_switched = input
+            .notes_enabled
+            .is_some_and(|enabled| enabled != object.notes_enabled);
+        if let Some(enabled) = input.notes_enabled {
+            object.notes_enabled = enabled;
+        }
         self.write_object(tx.as_mut(), &mut object, input.expected_version)
             .await?;
         self.record_change(tx.as_mut(), context, Change::ObjectUpdated(&object))
             .await?;
+        // Search finds words in notes only while they are on.
+        if notes_switched {
+            reindex(tx.as_mut(), &object).await?;
+        }
         if renaming {
             self.rename_records(tx.as_mut(), &object, context).await?;
         }
@@ -1707,6 +1721,10 @@ impl ObjectService {
     /// The record's values restricted to the object's active fields.
     pub(crate) fn project(object: &ObjectDefinition, mut record: Record) -> Record {
         record.values.retain(|key, _| object.field(key).is_some());
+        // Notes turned off are hidden, not cleared (ADR 0051 §4).
+        if !object.notes_enabled {
+            record.notes = None;
+        }
         record
     }
 
@@ -2255,6 +2273,7 @@ impl ObjectService {
             object_id: object.id,
             public_id,
             name,
+            notes: change.notes.flatten(),
             owner_id: actor,
             record_type_id: None,
             values: change.values,
@@ -2274,6 +2293,9 @@ impl ObjectService {
             }
         }
         let mut changed = change.changed;
+        if record.notes.is_some() {
+            changed.push(crate::values::NOTES.into());
+        }
         let trusted = self
             .before_save(tx, object, None, &mut record, &mut changed, context, run)
             .await?;
@@ -2586,6 +2608,12 @@ impl ObjectService {
             }
             record.name = name;
         }
+        if let Some(notes) = change.notes {
+            if notes != record.notes {
+                changed.push(crate::values::NOTES.into());
+            }
+            record.notes = notes;
+        }
         record.values = change.values;
         if access.is_none() && changed.is_empty() {
             return Ok(current);
@@ -2748,6 +2776,16 @@ impl ObjectService {
                         Some("name".into()),
                         Some(Value::String(before.name.clone())),
                         Some(Value::String(after.name.clone())),
+                        HistoryKind::Changed,
+                    ));
+                }
+                // Notes are standard, kept like the name (ADR 0051 §4).
+                if before.notes != after.notes {
+                    let text = |notes: &Option<String>| notes.clone().map(Value::String);
+                    entries.push(entry(
+                        Some(crate::values::NOTES.into()),
+                        text(&before.notes),
+                        text(&after.notes),
                         HistoryKind::Changed,
                     ));
                 }
@@ -4028,6 +4066,8 @@ impl ObjectService {
         let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
         entries.retain(|entry| match entry.field.as_deref() {
             None | Some("name") | Some("owner") => true,
+            // Notes turned off are hidden in history too (ADR 0051 §4).
+            Some(crate::values::NOTES) => object.notes_enabled,
             Some(field) => object.field(field).is_some() && !hidden.contains(field),
         });
         let mut names = BTreeMap::new();
@@ -4908,7 +4948,13 @@ pub(crate) fn stored_index(
     references: &BTreeMap<Uuid, Uuid>,
     formulas: &[crate::formula_fields::StoredFormula],
 ) -> RecordIndex {
-    let mut index = record_index(object, &record.name, &record.values, references);
+    let mut index = record_index(
+        object,
+        &record.name,
+        record.notes.as_deref(),
+        &record.values,
+        references,
+    );
     crate::formula_fields::index_formulas(formulas, record, &mut index);
     if record.deleted_at.is_some() {
         index.uniques.clear();
