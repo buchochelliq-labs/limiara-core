@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-11-18); slice 1 delivered. Builds on ADR 0011 (UX: the record form and its
+Accepted (2026-11-18); slices 1 and 3 delivered. Builds on ADR 0011 (UX: the record form and its
 states), ADR 0015 (metadata-driven objects), ADR 0016 (sharing), ADR 0017
 (field history), ADR 0021 (validation rules), ADR 0024 (the device
 replica, §5 the local command bridge, "Encryption at rest" and "Continual
@@ -26,6 +26,21 @@ that honours a field's `access` once describe carries it. The engine has
 no user deactivation yet, so the deletion of a deactivated user's keys
 waits for it (`platform_db::delete_user_draft_keys` is ready; deleting a
 user deletes their keys). Slices 2 to 4 remain.
+
+**Slice 3 delivered (2026-12-22):** drafts on the device, in the replica's
+`replica_drafts` table (SQLite migration 0067) with `replica_draft_notices`,
+both keyed by `tenant_id` and member; the bridge's draft routes as §10
+lists them, plus `POST .../drafts/sweep` and `POST .../drafts/notices`, and
+its `drafts` contribution (`store: "host"`); the web shell's host store; the
+expiry taken at every sync and swept after it; and drafts left out of the
+push queue, the change feed, the assistant bridge and backup copies, which
+are made with the table emptied. It also delivers ADR 0041 §8's unsent
+notes: a record that leaves the replica because the member lost access
+keeps their edits not yet sent as a draft of kind `kept`, holding only the
+fields they changed and may still read, with the values they typed and no
+start values. The member sees it on the Drafts page and can copy it or
+discard it. What "send to the office" means is not decided; it is in
+`docs/roadmap/README.md`.
 
 Decided by the product owner before design (2026-11-17):
 

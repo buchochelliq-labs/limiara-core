@@ -39,6 +39,7 @@ pub mod formula;
 pub mod formula_fields;
 pub mod guided_creates;
 pub mod import;
+pub mod local_drafts;
 pub mod model;
 pub mod naming;
 pub mod personal_widgets;
@@ -90,6 +91,10 @@ pub use field_security::{FieldAccess, FieldSecurity, FIELD_NOT_WRITABLE};
 pub use guided_creates::{
     PluginGuidedCreateIssue, ResolvedCreateOption, ResolvedCreateRecord, ResolvedGuidedCreate,
     ResolvedGuidedStep, ResolvedRelationship, ResolvedSet,
+};
+pub use local_drafts::{
+    LocalDraft, LocalDraftNotices, PutLocalDraft, KEPT_DRAFT_KIND, LOCAL_DRAFTS_MAX,
+    LOCAL_DRAFT_BYTES_MAX,
 };
 pub use model::*;
 pub use personal_widgets::{

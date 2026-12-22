@@ -66,6 +66,8 @@ pub struct SyncReport {
     pub directory: Option<(usize, usize)>,
     /// The version of the workspace settings taken, when they changed.
     pub workspace_settings: Option<i64>,
+    /// The member's drafts on the device that expired (ADR 0036 §9).
+    pub drafts_expired: i64,
 }
 
 /// Clears a background sync's deadline when dropped.
@@ -204,6 +206,11 @@ impl<T: SyncTransport> SyncClient<T> {
         self.engine.apply_directory(&directory).await?;
         report.directory = Some((directory.members.len(), directory.roles.len()));
         self.take_workspace_settings(&mut report).await?;
+        // The draft expiry, one small read: drafts sweep with the
+        // workspace's setting (ADR 0036 §9).
+        if let Some(days) = self.net(self.transport.draft_expiry_days()).await? {
+            self.engine.apply_remote_draft_settings(days).await?;
+        }
         self.sync_appearance().await?;
         if self.revoke.load(Ordering::Relaxed) {
             report.revoked = self.revocations().await?;
@@ -228,6 +235,9 @@ impl<T: SyncTransport> SyncClient<T> {
             // Merged edits push against the server's version straight away.
             self.push(&mut report, context).await?;
         }
+        // On a device, drafts expire after each sync too (ADR 0036 §9),
+        // revoked records' kept drafts included.
+        report.drafts_expired = self.engine.sweep_local_drafts().await?;
         Ok(report)
     }
 

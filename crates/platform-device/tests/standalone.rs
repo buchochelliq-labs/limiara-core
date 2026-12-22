@@ -867,6 +867,34 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/owner",
         false,
     ),
+    // Drafts are the member's own, kept in the file (ADR 0036 §10).
+    ("GET", "/api/v1/workspaces/:workspace_id/drafts", true),
+    ("DELETE", "/api/v1/workspaces/:workspace_id/drafts", true),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/drafts/sweep",
+        true,
+    ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/drafts/notices",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/drafts/:draft_id",
+        true,
+    ),
+    (
+        "PUT",
+        "/api/v1/workspaces/:workspace_id/drafts/:draft_id",
+        true,
+    ),
+    (
+        "DELETE",
+        "/api/v1/workspaces/:workspace_id/drafts/:draft_id",
+        true,
+    ),
 ];
 
 /// The route paths a source file declares: each string literal starting

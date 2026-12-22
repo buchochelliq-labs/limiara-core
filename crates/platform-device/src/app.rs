@@ -898,7 +898,8 @@ impl Controller {
                 platform_objects::store::sqlite::SQLITE_MIGRATIONS,
             )
             .with_keys(Arc::new(ExistingKeys(services.local_keys.clone())))
-            .existing_only(),
+            .existing_only()
+            .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES),
         );
         Arc::new(Self {
             directory,

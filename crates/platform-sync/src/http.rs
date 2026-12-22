@@ -305,6 +305,20 @@ impl SyncTransport for HttpTransport {
         }
     }
 
+    async fn draft_expiry_days(&self) -> Result<Option<i32>, SyncError> {
+        let (status, body) = self
+            .call(Method::GET, "/objects/draft-settings", &[], None)
+            .await?;
+        match status {
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
+            status if status.is_success() => Ok(body
+                .get("expiry_days")
+                .and_then(Value::as_i64)
+                .and_then(|days| i32::try_from(days).ok())),
+            status => Err(server(status, &body)),
+        }
+    }
+
     async fn composite(
         &self,
         request: &CompositeRequest,

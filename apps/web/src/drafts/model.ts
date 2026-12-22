@@ -34,6 +34,7 @@ export function changedFields(start: Record<string, DraftInput>, current: Record
 export function kindLabel(key: DraftKey): string {
   if (key.kind === 'edit') return 'Edit';
   if (key.kind === 'action') return 'Action';
+  if (key.kind === 'kept') return 'Unsent changes';
   return 'New';
 }
 

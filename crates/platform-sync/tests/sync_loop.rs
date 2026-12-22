@@ -294,6 +294,13 @@ impl SyncTransport for LocalTransport {
         })))
     }
 
+    async fn draft_expiry_days(&self) -> Result<Option<i32>, SyncError> {
+        self.check()?;
+        // Read as the member, as `GET .../objects/draft-settings` is.
+        let settings = self.server.draft_settings().await.map_err(server_error)?;
+        Ok(Some(settings.expiry_days))
+    }
+
     async fn quick_actions(&self, api_name: &str) -> Result<Option<Vec<Value>>, SyncError> {
         self.check()?;
         match self.server.quick_actions(api_name).await {
@@ -2557,4 +2564,182 @@ async fn the_device_takes_an_older_version_of_the_settings_too() {
         (read.time_zone.as_deref(), read.version),
         (Some("Europe/Lisbon"), 3)
     );
+}
+
+/// A visit reassigned while the member was offline, with notes they had
+/// not sent (ADR 0041 §8): it leaves the device, and the notes stay as
+/// their draft, holding only what they typed.
+async fn reassigned_with_unsent_notes(world: &World) -> Record {
+    let visit = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Visit at Rua Augusta 12", "custom:tier": "gold"}),
+        )
+        .await;
+    world.sync().await;
+    // The office reassigns it and renames it; under a private sharing
+    // model the member can no longer read it.
+    let admin_id = world.admin.caller().user_id();
+    let renamed = world
+        .edit(
+            &world.admin,
+            ACCOUNT,
+            &visit.public_id,
+            json!({"name": "Office only: renamed visit"}),
+        )
+        .await;
+    world
+        .admin
+        .change_owner(
+            ACCOUNT,
+            &visit.public_id,
+            admin_id,
+            renamed.version,
+            context(),
+        )
+        .await
+        .expect("reassign");
+    // Offline, the member writes notes on the copy the device still holds.
+    world
+        .edit(
+            world.device(),
+            ACCOUNT,
+            &visit.public_id,
+            json!({"custom:notes": "Gate code 4411; client wants a call first"}),
+        )
+        .await;
+    world.client.reconnected();
+    let report = world.sync().await;
+    assert_eq!(report.revoked, 1, "{report:?}");
+    visit
+}
+
+#[tokio::test]
+async fn a_visit_that_leaves_keeps_its_unsent_notes_as_a_draft() {
+    let world = World::new().await;
+    let visit = reassigned_with_unsent_notes(&world).await;
+    assert!(
+        world.on_device(ACCOUNT, &visit.public_id).await.is_none(),
+        "the record leaves the replica"
+    );
+    let drafts = world.device().local_drafts().await.expect("drafts");
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    let draft = &drafts[0];
+    assert_eq!(draft.kind, KEPT_DRAFT_KIND);
+    assert_eq!(draft.object, ACCOUNT);
+    assert_eq!(
+        draft.key,
+        format!(r#"["kept","{ACCOUNT}","{}"]"#, visit.public_id)
+    );
+    let kept = &draft.document["kept"]["values"];
+    assert_eq!(
+        kept["custom:notes"]["value"],
+        "Gate code 4411; client wants a call first"
+    );
+    // Only the member's own edit: no name, no tier, no start value, and
+    // nothing the server holds that the member can no longer read.
+    assert_eq!(kept.as_object().map(Map::len), Some(1), "{kept}");
+    let text = draft.document.to_string();
+    for server_value in ["Office only", "Rua Augusta", "gold"] {
+        assert!(!text.contains(server_value), "{server_value} in {text}");
+    }
+    assert!(draft.document.get("record").is_none());
+    assert_eq!(draft.document["fields"], json!({}));
+    let notices = world
+        .device()
+        .take_local_draft_notices()
+        .await
+        .expect("notices");
+    assert_eq!(notices.kept, 1);
+    // Nothing of it pushes, and the server's record is untouched.
+    assert!(world.device().push_queue().await.expect("queue").is_empty());
+    let on_server = world.on_server(ACCOUNT, &visit.public_id).await;
+    assert!(on_server
+        .values
+        .get("custom:notes")
+        .is_none_or(Value::is_null));
+    // The member may discard it.
+    world
+        .device()
+        .delete_local_draft(draft.id)
+        .await
+        .expect("discard");
+    assert!(world
+        .device()
+        .local_drafts()
+        .await
+        .expect("drafts")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_record_lost_without_unsent_edits_keeps_no_draft() {
+    let world = World::new().await;
+    let lost = world
+        .create(&world.member, ACCOUNT, json!({"name": "Lost"}))
+        .await;
+    world.sync().await;
+    let admin_id = world.admin.caller().user_id();
+    world
+        .admin
+        .change_owner(ACCOUNT, &lost.public_id, admin_id, lost.version, context())
+        .await
+        .expect("transfer");
+    world.client.reconnected();
+    assert_eq!(world.sync().await.revoked, 1);
+    assert!(world
+        .device()
+        .local_drafts()
+        .await
+        .expect("drafts")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn kept_drafts_expire_with_the_workspaces_setting_after_a_sync() {
+    let world = World::new().await;
+    reassigned_with_unsent_notes(&world).await;
+    // The office shortens the expiry; the device takes it at the next sync.
+    world
+        .admin
+        .update_draft_settings(
+            serde_json::from_value(json!({"expiry_days": 1, "expected_version": 0}))
+                .expect("change"),
+            context(),
+        )
+        .await
+        .expect("expiry");
+    let report = world.sync().await;
+    assert_eq!(report.drafts_expired, 0, "kept a moment ago");
+    assert_eq!(
+        world
+            .device()
+            .draft_settings()
+            .await
+            .expect("settings")
+            .expiry_days,
+        1
+    );
+    let tomorrow = chrono::Utc::now().timestamp_millis() + 86_400_000;
+    assert_eq!(
+        world
+            .device()
+            .sweep_local_drafts_at(tomorrow)
+            .await
+            .expect("sweep"),
+        1
+    );
+    assert!(world
+        .device()
+        .local_drafts()
+        .await
+        .expect("drafts")
+        .is_empty());
+    let notices = world
+        .device()
+        .take_local_draft_notices()
+        .await
+        .expect("notices");
+    assert_eq!((notices.expired, notices.kept), (1, 1));
 }

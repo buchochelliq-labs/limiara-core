@@ -755,8 +755,8 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
         assert_eq!(status, 403, "{method} {path}: {refused}");
         assert_eq!(refused["code"], "sync.server_only", "{method} {path}");
     }
-    // Reading it answers from the replica; the bridge offers no drafts yet,
-    // so its contributions carry no drafts block (ADR 0036 §3).
+    // Reading it answers from the replica, and the bridge's contributions
+    // name the replica as the drafts store with that expiry (ADR 0036 §10).
     let (status, settings) = world
         .call("GET", &world.path("/objects/draft-settings"), None)
         .await;
@@ -765,7 +765,8 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
     let (_, contributions) = world
         .call("GET", &world.path("/ui/contributions"), None)
         .await;
-    assert!(contributions.get("drafts").is_none(), "{contributions}");
+    assert_eq!(contributions["drafts"]["store"], "host", "{contributions}");
+    assert_eq!(contributions["drafts"]["expiry_days"], 7, "{contributions}");
     let (status, objects) = world.call("GET", &world.path("/objects"), None).await;
     assert_eq!(
         objects["data"].as_array().map(Vec::len),
@@ -1699,5 +1700,262 @@ async fn apps_reach_the_replica_filtered_for_the_member() {
         assert_eq!(status, 404, "{missing}: {problem}");
         assert_eq!(problem["code"], "resource.unavailable", "{problem}");
     }
+    world.finish().await;
+}
+
+fn form_draft(key: &str, revision: i64, text: &str) -> Value {
+    json!({
+        "key": key,
+        "kind": "edit",
+        "object": ACCOUNT,
+        "document": {"format": 1, "fields": {"custom:notes": {"start": "", "value": text, "type": "text"}}},
+        "expected_revision": revision,
+        "writer": "tab-1",
+    })
+}
+
+#[tokio::test]
+async fn drafts_are_kept_on_the_device_for_the_member_and_never_pushed() {
+    let world = World::new().await;
+    let (status, ui) = world
+        .call("GET", &world.path("/ui/contributions"), None)
+        .await;
+    assert_eq!(status, 200, "{ui}");
+    assert_eq!(
+        ui["drafts"],
+        json!({"store": "host", "expiry_days": 7, "max_drafts": 50, "max_bytes": 1_048_576})
+    );
+    let id = Uuid::now_v7();
+    let one = world.path(&format!("/drafts/{id}"));
+    let (status, saved) = world
+        .call(
+            "PUT",
+            &one,
+            Some(form_draft(
+                "[\"edit\",\"custom:account\",\"r1\"]",
+                0,
+                "Gate code",
+            )),
+        )
+        .await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["revision"], 1);
+    // A stale revision is another tab's newer write.
+    let (status, stale) = world
+        .call("PUT", &one, Some(form_draft("k", 0, "Older")))
+        .await;
+    assert_eq!(
+        (status, stale["code"].as_str()),
+        (409, Some("drafts.revision_conflict"))
+    );
+    let (status, saved) = world
+        .call("PUT", &one, Some(form_draft("k", 1, "Gate code 4411")))
+        .await;
+    assert_eq!((status, saved["revision"].as_i64()), (200, Some(2)));
+    let (status, listed) = world.call("GET", &world.path("/drafts"), None).await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        listed["data"][0]["document"]["fields"]["custom:notes"]["value"],
+        "Gate code 4411"
+    );
+    // A form never writes the replica's own kind, nor a draft too large.
+    let mut kept = form_draft("k2", 0, "x");
+    kept["kind"] = json!("kept");
+    let (status, refused) = world
+        .call(
+            "PUT",
+            &world.path(&format!("/drafts/{}", Uuid::now_v7())),
+            Some(kept),
+        )
+        .await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (422, Some("drafts.invalid"))
+    );
+    let large = form_draft("k3", 0, &"x".repeat(1_048_577));
+    let (status, refused) = world
+        .call(
+            "PUT",
+            &world.path(&format!("/drafts/{}", Uuid::now_v7())),
+            Some(large),
+        )
+        .await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (413, Some("drafts.too_large"))
+    );
+    // No change log entry, so nothing pushes.
+    assert!(world
+        .client
+        .engine()
+        .push_queue()
+        .await
+        .expect("queue")
+        .is_empty());
+    let (status, _) = world.call("DELETE", &one, None).await;
+    assert_eq!(status, 204);
+    let (status, gone) = world.call("GET", &one, None).await;
+    assert_eq!(
+        (status, gone["code"].as_str()),
+        (404, Some("drafts.not_found"))
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn draft_routes_are_scoped_to_the_workspace_and_the_member() {
+    let world = World::new().await;
+    let id = Uuid::now_v7();
+    let one = world.path(&format!("/drafts/{id}"));
+    let (status, _) = world
+        .call("PUT", &one, Some(form_draft("k", 0, "Ada's notes")))
+        .await;
+    assert_eq!(status, 200);
+    // Another workspace is concealed, as the server conceals it.
+    let elsewhere = format!("/api/v1/workspaces/{}/drafts", Uuid::now_v7());
+    let (status, hidden) = world.call("GET", &elsewhere, None).await;
+    assert_eq!(
+        (status, hidden["code"].as_str()),
+        (404, Some("workspace.not_found"))
+    );
+    // Another member on the same device file sees none of Ada's drafts,
+    // cannot read, overwrite or discard them, and keeps their own apart.
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(world.device_files.clone()));
+    let colleague = Bridge::new(DeviceHost::new(
+        ObjectService::new(
+            store,
+            ObjectCaller::new(
+                world.workspace,
+                world.colleague,
+                BTreeSet::new(),
+                vec![world.role],
+            ),
+        )
+        .with_replica()
+        .with_client_ids(),
+        Member {
+            display_name: "Grace Hopper".into(),
+            email: None,
+            permissions: BTreeSet::new(),
+            roles: BTreeSet::new(),
+        },
+        Workspace {
+            name: "Analytical Engines".into(),
+        },
+    ));
+    let call = |method: &str, path: &str, body: Option<Value>| {
+        let mut request = http::Request::builder().method(method).uri(path);
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let bytes = body
+            .map(|body| serde_json::to_vec(&body).expect("body"))
+            .unwrap_or_default();
+        let request = request.body(bytes).expect("request");
+        let colleague = colleague.clone();
+        async move {
+            let response = colleague.handle(request).await;
+            let value: Value = if response.body().is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(response.body()).expect("JSON")
+            };
+            (response.status().as_u16(), value)
+        }
+    };
+    let (status, listed) = call("GET", &world.path("/drafts"), None).await;
+    assert_eq!(
+        (status, listed["data"].as_array().map(Vec::len)),
+        (200, Some(0))
+    );
+    let (status, _) = call("GET", &one, None).await;
+    assert_eq!(status, 404);
+    let (status, _) = call("DELETE", &one, None).await;
+    assert_eq!(status, 204, "nothing of theirs to discard");
+    let (status, _) = call("DELETE", &world.path("/drafts"), None).await;
+    assert_eq!(status, 204);
+    let (status, theirs) = call("PUT", &one, Some(form_draft("k", 0, "Grace's notes"))).await;
+    assert_eq!((status, theirs["revision"].as_i64()), (200, Some(1)));
+    let (status, mine) = world.call("GET", &one, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        mine["document"]["fields"]["custom:notes"]["value"],
+        "Ada's notes"
+    );
+    assert_eq!(mine["revision"], 1);
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn an_expired_lease_locks_drafts_and_a_sync_brings_them_back() {
+    let world = World::new().await;
+    let one = world.path(&format!("/drafts/{}", Uuid::now_v7()));
+    let (status, _) = world
+        .call("PUT", &one, Some(form_draft("k", 0, "Kept")))
+        .await;
+    assert_eq!(status, 200);
+    world
+        .client
+        .engine()
+        .record_contact_at(chrono::Utc::now() - chrono::Duration::hours(2))
+        .await
+        .expect("contact two hours ago");
+    for (method, path) in [
+        ("GET", world.path("/drafts")),
+        ("GET", one.clone()),
+        ("DELETE", one.clone()),
+    ] {
+        let (status, locked) = world.call(method, &path, None).await;
+        assert_eq!(
+            (status, locked["code"].as_str()),
+            (409, Some("sync.lease_expired")),
+            "{method} {path}"
+        );
+    }
+    world.client.sync_once(context()).await.expect("sync");
+    let (status, draft) = world.call("GET", &one, None).await;
+    assert_eq!(
+        status, 200,
+        "unavailable while locked, not deleted: {draft}"
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn a_wipe_deletes_the_members_drafts_with_the_file() {
+    let world = World::new().await;
+    let one = world.path(&format!("/drafts/{}", Uuid::now_v7()));
+    let (status, _) = world
+        .call("PUT", &one, Some(form_draft("k", 0, "Gate code 4411")))
+        .await;
+    assert_eq!(status, 200);
+    let file = world.device_files.path_for(world.workspace);
+    let bytes = std::fs::read(&file).expect("file");
+    assert!(
+        !bytes
+            .windows(b"Gate code 4411".len())
+            .any(|window| window == b"Gate code 4411"),
+        "drafts are encrypted with the workspace"
+    );
+    world
+        .device_files
+        .wipe(world.workspace)
+        .await
+        .expect("wipe");
+    assert!(!file.exists(), "the file goes, drafts with it");
+    // Opened again, the workspace is a new, empty file under a new key.
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(world.device_files.clone()));
+    let reopened = ObjectService::new(
+        store,
+        ObjectCaller::new(
+            world.workspace,
+            world.member_id,
+            BTreeSet::new(),
+            vec![world.role],
+        ),
+    )
+    .with_replica();
+    assert!(reopened.local_drafts().await.expect("drafts").is_empty());
     world.finish().await;
 }

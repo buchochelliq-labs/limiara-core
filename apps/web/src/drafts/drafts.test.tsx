@@ -243,9 +243,9 @@ describe('the draft key and runtime', () => {
     resetDraftRuntimeForTests();
     const refused = vi.fn(async () => new Response('{}', {status: 503})) as unknown as typeof fetch;
     expect(await createDraftRuntime({contribution, member, workspace, drafts: database, fetcher: refused})).toEqual({status: 'unavailable', contribution});
-    // No drafts block, or only a host store: no drafts in this slice.
+    // No drafts block: no drafts. A host store needs no browser key (ADR 0036 §10).
     expect(await createDraftRuntime({contribution: null, member, workspace, drafts: database, fetcher})).toBeNull();
-    expect(await createDraftRuntime({contribution: {...contribution, store: 'host'}, member, workspace, drafts: database, fetcher})).toBeNull();
+    expect((await createDraftRuntime({contribution: {...contribution, store: 'host'}, member, workspace, drafts: null, fetcher: refused}))?.status).toBe('ready');
     resetDraftRuntimeForTests();
     await expect(loadBrowserKey(database, vi.fn(async () => new Response(JSON.stringify({key: 'short'}), {status: 200})) as unknown as typeof fetch)).rejects.toThrow();
   });

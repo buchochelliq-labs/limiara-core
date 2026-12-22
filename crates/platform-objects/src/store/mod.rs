@@ -806,6 +806,49 @@ pub trait ObjectTx: Send {
     /// Forgets them, once the replica takes the server's copy.
     async fn clear_replica_bases(&mut self, record_id: Uuid) -> Result<(), ObjectError>;
 
+    /// The member's drafts on the device (ADR 0036 §10), newest first.
+    /// Device files only; every query names the member.
+    async fn local_drafts(&mut self, member: Uuid) -> Result<Vec<crate::LocalDraft>, ObjectError>;
+
+    /// One of the member's drafts; `None` for an id another member holds.
+    async fn local_draft(
+        &mut self,
+        member: Uuid,
+        id: Uuid,
+    ) -> Result<Option<crate::LocalDraft>, ObjectError>;
+
+    /// How many form drafts (not `kept` ones) the member holds.
+    async fn count_local_form_drafts(&mut self, member: Uuid) -> Result<i64, ObjectError>;
+
+    /// Writes a whole draft if it is still at `expected_revision`, where 0
+    /// means no draft with its id exists yet; `false` when it is not.
+    async fn put_local_draft(
+        &mut self,
+        member: Uuid,
+        draft: &crate::LocalDraft,
+        expected_revision: i64,
+    ) -> Result<bool, ObjectError>;
+
+    /// Deletes the member's drafts in `scope`, returning how many.
+    async fn delete_local_drafts(
+        &mut self,
+        member: Uuid,
+        scope: crate::local_drafts::DraftScope<'_>,
+    ) -> Result<u64, ObjectError>;
+
+    /// Adds to the member's notice counts.
+    async fn add_local_draft_notices(
+        &mut self,
+        member: Uuid,
+        notices: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError>;
+
+    /// Reads and resets the member's notice counts.
+    async fn take_local_draft_notices(
+        &mut self,
+        member: Uuid,
+    ) -> Result<crate::LocalDraftNotices, ObjectError>;
+
     /// Where the replica's sync stands; all zero and `None` before it has
     /// pushed or pulled.
     async fn sync_positions(&mut self) -> Result<SyncPositions, ObjectError>;

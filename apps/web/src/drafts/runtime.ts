@@ -1,5 +1,6 @@
 import {createContext, useContext} from 'react';
 import {BrowserDraftDatabase} from './browserStore';
+import {HostDraftStore} from './hostStore';
 import {decodeKey, deriveWorkspaceKey, importBrowserKey} from './crypto';
 import type {DraftsContribution, DraftStore} from './types';
 
@@ -67,12 +68,17 @@ export function resetDraftRuntimeForTests() {
 }
 
 /**
- * Builds the draft runtime of one workspace from the host's contribution.
- * Only the browser store exists in this slice; a host store (the device
- * bridge) is a later one, so a `host` contribution keeps no drafts yet.
+ * Builds the draft runtime of one workspace from the host's contribution:
+ * in a browser, IndexedDB encrypted with the server-held key; in the device
+ * app (`host`), the bridge's draft routes over the replica, which needs no
+ * key of its own because the replica's file is encrypted (ADR 0036 §10).
  */
 export async function createDraftRuntime({contribution, member, workspace, drafts = browserDrafts(), fetcher}: {contribution: DraftsContribution | null; member: string; workspace: string; drafts?: BrowserDraftDatabase | null; fetcher?: typeof fetch}): Promise<DraftRuntime | null> {
-  if (!contribution || contribution.store !== 'browser') return null;
+  if (!contribution) return null;
+  if (contribution.store === 'host') {
+    const store = new HostDraftStore(workspace, member, {expiryDays: contribution.expiryDays}, tabId(), fetcher);
+    return {status: 'ready', store, contribution, member, workspace};
+  }
   if (!drafts) return {status: 'unavailable', contribution};
   try {
     const {key} = await loadBrowserKey(drafts, fetcher);
