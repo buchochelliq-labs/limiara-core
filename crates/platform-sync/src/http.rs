@@ -511,6 +511,24 @@ impl SyncTransport for HttpTransport {
         Ok(())
     }
 
+    async fn device_contacts_export(
+        &self,
+        export: &platform_objects::device_exports::DeviceContactsExport,
+    ) -> Result<(), SyncError> {
+        self.ok(
+            Method::POST,
+            &format!(
+                "/objects/{}/records/{}/device-contacts-exports",
+                segment(&export.object),
+                segment(&export.record)
+            ),
+            &[],
+            Some(&json!({"exported_at": export.exported_at})),
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn revocations(
         &self,
         records: &BTreeMap<String, Vec<String>>,

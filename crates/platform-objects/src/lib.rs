@@ -32,6 +32,7 @@ pub mod bulk;
 pub mod composite;
 pub mod dashboard_cards;
 pub mod dashboard_layouts;
+pub mod device_exports;
 pub mod drafts;
 pub mod events;
 pub mod field_security;

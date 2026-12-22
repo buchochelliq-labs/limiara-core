@@ -833,6 +833,22 @@ pub trait ObjectTx: Send {
         directory: &ReplicaDirectory,
     ) -> Result<(), ObjectError>;
 
+    /// Saves to the phone's Contacts a replica keeps until a sync sends
+    /// them (ADR 0052 §4), oldest first, at most `limit`.
+    async fn device_contacts_exports(
+        &mut self,
+        limit: u16,
+    ) -> Result<Vec<crate::device_exports::DeviceContactsExport>, ObjectError>;
+
+    /// Keeps one save for the next sync.
+    async fn queue_device_contacts_export(
+        &mut self,
+        export: &crate::device_exports::DeviceContactsExport,
+    ) -> Result<(), ObjectError>;
+
+    /// Forgets a save the server has recorded.
+    async fn forget_device_contacts_export(&mut self, id: Uuid) -> Result<(), ObjectError>;
+
     /// The member's appearance the replica keeps; `None` before any.
     async fn replica_appearance(&mut self) -> Result<Option<ReplicaAppearance>, ObjectError>;
 

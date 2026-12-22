@@ -28,4 +28,5 @@ uuid.workspace = true
 [dev-dependencies]
 axum.workspace = true
 platform-storage.workspace = true
+sqlx.workspace = true
 tempfile = "3"

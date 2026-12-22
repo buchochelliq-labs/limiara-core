@@ -1178,6 +1178,13 @@ impl Bridge {
         Self { router, host }
     }
 
+    /// The open workspace's id, for the shell's own requests through the
+    /// bridge as its member (Add to Contacts reads a record and records a
+    /// save, ADR 0052 §3).
+    pub fn workspace_id(&self) -> Uuid {
+        self.host.caller().tenant_id
+    }
+
     /// The host the bridge answers over.
     pub(crate) fn host(&self) -> &DeviceHost {
         &self.host

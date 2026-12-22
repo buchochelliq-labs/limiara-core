@@ -3290,6 +3290,45 @@ pub async fn delete_share<H: ObjectsHost>(
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeviceContactsExportBody {
+    #[serde(default)]
+    exported_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `POST .../records/{id}/device-contacts-exports` (ADR 0052 §4): the
+/// member saved this record's person to the phone's own Contacts, at
+/// `exported_at`. Audited as `record.exported_to_device_contacts`, with no
+/// values; a device's bridge keeps it for the next sync. `204` once kept.
+pub async fn record_device_contacts_export<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, record)): Path<(Uuid, String, String)>,
+    Extension(caller): Extension<Caller>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<Json<DeviceContactsExportBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return invalid_body();
+    };
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .record_device_contacts_export(
+            &object,
+            &record,
+            body.exported_at,
+            context(&request_id, &caller),
+        )
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OwnerChange {

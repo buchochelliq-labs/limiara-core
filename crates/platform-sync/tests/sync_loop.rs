@@ -562,6 +562,22 @@ impl SyncTransport for LocalTransport {
         Ok(())
     }
 
+    async fn device_contacts_export(
+        &self,
+        export: &platform_objects::device_exports::DeviceContactsExport,
+    ) -> Result<(), SyncError> {
+        self.check()?;
+        self.server
+            .record_device_contacts_export(
+                &export.object,
+                &export.record,
+                Some(export.exported_at),
+                MutationContext::new(uuid::Uuid::now_v7()),
+            )
+            .await
+            .map_err(server_error)
+    }
+
     async fn revocations(
         &self,
         records: &BTreeMap<String, Vec<String>>,
@@ -577,6 +593,7 @@ const CONTACT: &str = "custom:contact";
 
 struct World {
     _directory: tempfile::TempDir,
+    databases: Arc<SqliteTenantDatabases>,
     store: Arc<dyn ObjectStore>,
     tenant: Uuid,
     admin: ObjectService,
@@ -600,7 +617,7 @@ impl World {
             directory.path(),
             SQLITE_MIGRATIONS,
         ));
-        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
         let tenant = Uuid::now_v7();
         let admin = ObjectService::new(
             store.clone(),
@@ -700,6 +717,7 @@ impl World {
         ));
         Self {
             _directory: directory,
+            databases,
             store,
             tenant,
             admin,
@@ -2557,4 +2575,95 @@ async fn the_device_takes_an_older_version_of_the_settings_too() {
         (read.time_zone.as_deref(), read.version),
         (Some("Europe/Lisbon"), 3)
     );
+}
+
+/// The server's audit entries of saves to the phone's Contacts, as
+/// `(target, metadata)`.
+async fn contacts_exports_audited(world: &World) -> Vec<(String, Value)> {
+    let pool = world.databases.pool(world.tenant).await.expect("pool");
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, metadata FROM audit_log \
+         WHERE action = 'record.exported_to_device_contacts' ORDER BY occurred_at",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    rows.into_iter()
+        .map(|(target, metadata)| (target, serde_json::from_str(&metadata).expect("metadata")))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_save_to_contacts_is_kept_offline_and_audited_at_the_next_sync() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme Lda", "custom:tier": "gold"}),
+        )
+        .await;
+    world.sync().await;
+
+    // Offline: the save waits on the device, with no values.
+    world.client.transport().down.store(true, Ordering::Relaxed);
+    world
+        .device()
+        .record_device_contacts_export(ACCOUNT, &acme.public_id, None, context())
+        .await
+        .expect("kept");
+    let waiting = world
+        .device()
+        .device_contacts_exports()
+        .await
+        .expect("queue");
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        (waiting[0].object.as_str(), waiting[0].record.as_str()),
+        (ACCOUNT, acme.public_id.as_str())
+    );
+    assert!(world.client.sync_once(context()).await.is_err());
+    assert_eq!(
+        world
+            .device()
+            .device_contacts_exports()
+            .await
+            .expect("queue")
+            .len(),
+        1,
+        "a failed sync keeps it"
+    );
+    assert!(contacts_exports_audited(&world).await.is_empty());
+
+    // Online again: the server records it once, and the device forgets it.
+    world
+        .client
+        .transport()
+        .down
+        .store(false, Ordering::Relaxed);
+    world.sync().await;
+    assert!(world
+        .device()
+        .device_contacts_exports()
+        .await
+        .expect("queue")
+        .is_empty());
+    let audited = contacts_exports_audited(&world).await;
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0].0, format!("record:{}", acme.public_id));
+    let text = audited[0].1.to_string();
+    assert!(
+        !text.contains("Acme") && !text.contains("gold"),
+        "no values: {text}"
+    );
+    assert_eq!(audited[0].1["object"], json!(ACCOUNT));
+    world.sync().await;
+    assert_eq!(contacts_exports_audited(&world).await.len(), 1, "only once");
+
+    // A record the member cannot read is not kept.
+    let missing = world
+        .device()
+        .record_device_contacts_export(ACCOUNT, "no-such-record", None, context())
+        .await;
+    assert!(matches!(missing, Err(ObjectError::NotFound)), "{missing:?}");
 }

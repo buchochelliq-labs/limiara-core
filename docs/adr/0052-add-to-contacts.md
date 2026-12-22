@@ -4,7 +4,8 @@
 
 ## Status
 
-Proposed (2026-12-22). A design decision only: nothing in it is built yet.
+Proposed (2026-12-22). Both slices are built: the setting (slice 1) and
+the New Contact screen from a record (slice 2); see As built.
 Builds on ADR 0040 (local capabilities), ADR 0041 (field service), ADR 0046
 (guided create, Pick from Contacts and the workspace settings it added) and
 ADR 0016 (record access).
@@ -120,6 +121,28 @@ administrator turns it on.
    Workspace settings on the web.
 2. The shell route and the iOS New Contact screen, and **Add to Contacts**
    on the record page, with the audit event.
+
+## As built (slice 2)
+
+- The record page's button follows the Call button's pattern: the
+  record's own fields, found by type and name (the names Pick from
+  Contacts reads), never a plugin's objects. The name is the first and
+  last name fields, else a field named like `client_name`, else the
+  record's name.
+- The shell re-reads the record through the bridge as the member and
+  refuses any value that is not one of its readable, unmasked values, so a
+  page cannot fill the screen with anything else.
+- The save is recorded through a record route,
+  `POST .../records/{id}/device-contacts-exports`, which the engine audits
+  at once on the server and in a local workspace, and which a synced
+  device's replica keeps (a table with the record and time, no values)
+  until its next push. The server records a save for a record the member
+  has lost access to since; one that does not exist gets the same answer
+  with nothing recorded, as record ids follow a sequence and a different
+  answer would say which records exist.
+- iOS: `CNContactViewController(forNewContact:)`, `CNMutableContact` and
+  `CNMutablePostalAddress` need iOS 9, below the app's deployment target
+  (iOS 14). The app has no Contacts usage string, as none is needed.
 
 ## Follow-up
 

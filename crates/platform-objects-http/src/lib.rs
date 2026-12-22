@@ -364,6 +364,10 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
             axum::routing::put(handlers::put_share::<H>).delete(handlers::delete_share::<H>),
         )
         .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/device-contacts-exports",
+            post(handlers::record_device_contacts_export::<H>),
+        )
+        .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/owner",
             post(handlers::change_owner::<H>),
         )

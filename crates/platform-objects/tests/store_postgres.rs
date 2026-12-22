@@ -2411,3 +2411,35 @@ async fn postgres_store_passes_the_notes_conformance_suite() {
     let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
     conformance::notes::run(store, tenant).await;
 }
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_audits_saves_to_device_contacts_without_values() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, $2)")
+        .bind(tenant)
+        .bind("Add to Contacts")
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let (record, actor) = conformance::device_exports::run(store, tenant).await;
+    let rows: Vec<(String, Option<Uuid>, serde_json::Value)> = sqlx::query_as(
+        "SELECT target, actor_id, metadata FROM audit_log \
+         WHERE tenant_id = $1 AND action = 'record.exported_to_device_contacts'",
+    )
+    .bind(tenant)
+    .fetch_all(&migrator)
+    .await
+    .expect("audit");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, format!("record:{record}"));
+    assert_eq!(rows[0].1, Some(actor));
+    let text = rows[0].2.to_string();
+    assert!(
+        !text.contains("Ana") && !text.contains("912345678"),
+        "{text}"
+    );
+}

@@ -4019,6 +4019,24 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
+    async fn device_contacts_exports(
+        &mut self,
+        _: u16,
+    ) -> Result<Vec<crate::device_exports::DeviceContactsExport>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn queue_device_contacts_export(
+        &mut self,
+        _: &crate::device_exports::DeviceContactsExport,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn forget_device_contacts_export(&mut self, _: Uuid) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
     async fn put_replica_appearance(
         &mut self,
         _: Option<&ReplicaAppearance>,

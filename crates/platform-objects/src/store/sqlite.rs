@@ -1323,6 +1323,25 @@ ALTER TABLE workspace_settings ADD COLUMN contacts_export_ios INTEGER NOT NULL D
   CHECK (contacts_export_ios IN (0, 1));
 "#,
     },
+    // Saves to the phone's Contacts a synced device keeps until a sync
+    // sends them to be audited (ADR 0052 §4): which record, and when, but
+    // never a value.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0066_replica_device_contacts_exports",
+        sql: r#"
+CREATE TABLE replica_device_contacts_exports (
+  tenant_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  object TEXT NOT NULL CHECK (length(object) BETWEEN 1 AND 255),
+  record TEXT NOT NULL CHECK (length(record) BETWEEN 1 AND 255),
+  exported_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE INDEX replica_device_contacts_exports_order
+  ON replica_device_contacts_exports (tenant_id, exported_at, id);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -5692,6 +5711,57 @@ impl ObjectTx for SqliteObjectTx {
             .execute(&mut *self.tx)
             .await?;
         }
+        Ok(())
+    }
+
+    async fn device_contacts_exports(
+        &mut self,
+        limit: u16,
+    ) -> Result<Vec<crate::device_exports::DeviceContactsExport>, ObjectError> {
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT id, object, record, exported_at FROM replica_device_contacts_exports \
+             WHERE tenant_id = ?1 ORDER BY exported_at, id LIMIT ?2",
+        )
+        .bind(&self.tenant)
+        .bind(i64::from(limit))
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.into_iter()
+            .map(|(id, object, record, exported_at)| {
+                Ok(crate::device_exports::DeviceContactsExport {
+                    id: Uuid::parse_str(&id).map_err(|_| ObjectError::Invariant)?,
+                    object,
+                    record,
+                    exported_at: parse(parse_timestamp(&exported_at))?,
+                })
+            })
+            .collect()
+    }
+
+    async fn queue_device_contacts_export(
+        &mut self,
+        export: &crate::device_exports::DeviceContactsExport,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "INSERT INTO replica_device_contacts_exports (tenant_id, id, object, record, exported_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(&self.tenant)
+        .bind(export.id.to_string())
+        .bind(&export.object)
+        .bind(&export.record)
+        .bind(timestamp(export.exported_at))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn forget_device_contacts_export(&mut self, id: Uuid) -> Result<(), ObjectError> {
+        sqlx::query("DELETE FROM replica_device_contacts_exports WHERE tenant_id = ?1 AND id = ?2")
+            .bind(&self.tenant)
+            .bind(id.to_string())
+            .execute(&mut *self.tx)
+            .await?;
         Ok(())
     }
 

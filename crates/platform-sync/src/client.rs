@@ -618,6 +618,7 @@ impl<T: SyncTransport> SyncClient<T> {
         report: &mut SyncReport,
         context: MutationContext,
     ) -> Result<(), SyncError> {
+        self.send_device_contacts_exports().await?;
         for _ in 0..PUSH_ROUNDS_MAX {
             self.check_time()?;
             let batch = self.engine.push_queue().await?;
@@ -643,6 +644,29 @@ impl<T: SyncTransport> SyncClient<T> {
             if !progress {
                 return Ok(());
             }
+        }
+        Ok(())
+    }
+
+    /// Sends the saves to the phone's Contacts the replica keeps (ADR 0052
+    /// §4), oldest first, for the server's audit trail, and forgets each
+    /// one the server recorded. One the server can never record (the
+    /// record or object never existed there, or the request is refused as
+    /// invalid) is forgotten too, with a warning, so it does not block the
+    /// rest; any other failure leaves it for the next push.
+    async fn send_device_contacts_exports(&self) -> Result<(), SyncError> {
+        for export in self.engine.device_contacts_exports().await? {
+            match self
+                .net(self.transport.device_contacts_export(&export))
+                .await
+            {
+                Ok(()) => {}
+                Err(SyncError::Server { status, code }) if matches!(status, 400 | 404 | 422) => {
+                    tracing::warn!(status, %code, "a save to Contacts could not be audited");
+                }
+                Err(error) => return Err(error),
+            }
+            self.engine.device_contacts_export_sent(export.id).await?;
         }
         Ok(())
     }
