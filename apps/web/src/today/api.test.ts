@@ -52,9 +52,18 @@ describe('the cards an app offers (ADR 0041 §5)', () => {
     expect(appCardsFromApi(routes.map((route, index) => ({...base, id: `p.x:c${index}`, route}))).map(card => card.route)).toEqual(routes.map(() => null));
   });
 
-  it('keeps the plugin\'s eight cards and the workspace\'s ten, and no more', () => {
-    const cards = Array.from({length: 20}, (_, index) => ({id: `p.x:c${index}`, plugin: 'p.x', label: `Card ${index}`, presentation: 'count', route: null}));
-    expect(appCardsFromApi(cards)).toHaveLength(18);
+  it('keeps the plugin\'s eight cards, the workspace\'s ten and the member\'s own thirty, and no more', () => {
+    const cards = Array.from({length: 50}, (_, index) => ({id: `p.x:c${index}`, plugin: 'p.x', label: `Card ${index}`, presentation: 'count', route: null}));
+    expect(appCardsFromApi(cards)).toHaveLength(48);
+  });
+
+  it('keeps the member\'s own widgets after a full app\'s plugin and workspace cards', () => {
+    const plugin = Array.from({length: 8}, (_, index) => ({id: `p.x:c${index}`, plugin: 'p.x', label: `Card ${index}`, presentation: 'count', route: null}));
+    const workspace = Array.from({length: 10}, (_, index) => ({id: `@report:018f0000-0000-7000-8000-${String(index).padStart(12, '0')}`, plugin: 'p.x', label: `Report ${index}`, presentation: 'report', route: null, workspace: true}));
+    const own = Array.from({length: 30}, (_, index) => ({id: `@widget:018f0000-0000-7000-9000-${String(index).padStart(12, '0')}`, plugin: 'p.x', label: `Mine ${index}`, presentation: 'count', route: null, personal: true}));
+    const kept = appCardsFromApi([...plugin, ...workspace, ...own]).map(card => card.id);
+    expect(kept).toHaveLength(48);
+    expect(kept.slice(18)).toEqual(own.map(card => card.id));
   });
 
   it('carries the cards on the app, and none when it lists none', () => {

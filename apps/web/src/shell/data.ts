@@ -70,10 +70,11 @@ const itemViews: readonly AppItemView[] = ['list', 'board', 'calendar'];
 const cardPresentations: readonly AppCardPresentation[] = ['list', 'count', 'next', 'report'];
 /**
  * The most cards an app's Today holds: the eight its manifest may list
- * (`ManifestError::InvalidApp`) and the ten reports the workspace may add
- * (`MAX_APP_REPORT_CARDS`).
+ * (`ManifestError::InvalidApp`), the ten reports the workspace may add
+ * (`MAX_APP_REPORT_CARDS`) and the thirty widgets a member may make of
+ * their own (`MAX_PERSONAL_WIDGETS`, ADR 0048 §5), which come last.
  */
-const MAX_APP_CARDS = 8 + 10;
+const MAX_APP_CARDS = 8 + 10 + 30;
 const isText = (value: unknown, max = 400): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
 /**
  * An in-app route: one path on this origin, never another origin or a script
