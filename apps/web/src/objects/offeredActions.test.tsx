@@ -100,6 +100,30 @@ describe('actions offered from some statuses on the record page (ADR 0041 §7)',
   });
 });
 
+describe('a quick action that does nothing', () => {
+  it('is refused with the engine\'s message when it neither asks for a field nor sets a preset', async () => {
+    const client = createFixtureObjectsClient();
+    const object = await client.describe('custom:project');
+    const create = vi.spyOn(client, 'createQuickAction');
+    await act(async () => { root.render(<QuickActions client={client} object={object} onNotice={vi.fn()} />); });
+    await settle();
+    await act(async () => { button('New quick action')?.click(); });
+    const label = Array.from(container.querySelectorAll<HTMLLabelElement>('label')).find(item => item.textContent === 'Label');
+    const input = label?.htmlFor ? container.querySelector<HTMLInputElement>(`#${CSS.escape(label.htmlFor)}`) : null;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'Mark won');
+      input?.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+    await act(async () => { button('Add quick action')?.click(); });
+    await settle();
+    expect(create).toHaveBeenCalledWith('custom:project', expect.objectContaining({kind: 'update', fields: [], presets: {}}));
+    expect(container.textContent).toContain('choose 1 to 20 fields, or none for an update action with presets');
+    expect(await client.quickActions('custom:project')).toEqual([]);
+    // With a preset and nothing to ask, it is a one-press action, and allowed.
+    await expect(client.createQuickAction('custom:project', {name: 'mark_won', label: 'Mark won', kind: 'update', fields: [], presets: {'custom:status': 'won'}})).resolves.toMatchObject({fields: []});
+  });
+});
+
 describe('a plugin\'s actions and rules in the Object Manager', () => {
   it('shows a plugin\'s action as the plugin\'s, without Edit or Delete', async () => {
     const client = createFixtureObjectsClient();

@@ -380,11 +380,13 @@ try {
   await quick.getByLabel('Label', {exact: true}).fill('Mark won');
   if (await quick.getByLabel('Action name').inputValue() !== 'mark_won') throw new Error('the action name must follow its label');
   if (await quick.getByRole('checkbox', {name: 'Code label'}).count()) throw new Error('formula fields cannot be chosen');
+  // An action that neither asks for a field nor sets a preset does nothing: refused, with the engine's message.
+  await quick.getByRole('button', {name: 'Add quick action'}).click();
+  await quick.getByText('choose 1 to 20 fields, or none for an update action with presets').first().waitFor();
+  if (await quick.getByRole('row', {name: /Mark won/}).count()) throw new Error('an action with no fields and no presets must not be added');
   await quick.getByRole('button', {name: 'Add preset'}).click();
   await quick.getByLabel('Preset field 1').selectOption({label: 'Status'});
   await quick.getByLabel('Value for preset 1').selectOption('won');
-  await quick.getByRole('button', {name: 'Add quick action'}).click();
-  await quick.getByText('choose 1 to 20 fields').first().waitFor();
   await quick.getByRole('checkbox', {name: 'Code', exact: true}).check();
   await quick.getByRole('button', {name: 'Add quick action'}).click();
   await quick.getByRole('row', {name: /Mark won/}).getByText('Status = Won').waitFor();
