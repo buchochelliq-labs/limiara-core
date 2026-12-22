@@ -242,6 +242,8 @@ struct QuickActionBody {
     fields: Vec<String>,
     #[serde(default)]
     presets: BTreeMap<String, Value>,
+    #[serde(default)]
+    offered_when: Option<platform_objects::OfferedWhen>,
     version: i64,
 }
 
@@ -324,6 +326,7 @@ pub fn remote_object(
                             target_field: action.target_field,
                             fields: action.fields,
                             presets: action.presets,
+                            offered_when: action.offered_when,
                             version: action.version,
                         })
                         .map_err(|error| SyncError::protocol(format!("a quick action: {error}")))

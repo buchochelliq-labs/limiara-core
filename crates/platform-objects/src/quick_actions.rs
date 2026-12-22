@@ -8,16 +8,29 @@
 //! type when the action is saved, with the same value validation as record
 //! writes. Deleting a field, a child object's reference field or an object
 //! updates or deletes the actions that depend on it in the same transaction.
+//!
+//! An update action may be offered only while one of the object's
+//! picklists holds some values ([`OfferedWhen`]), such as a visit's Start
+//! from the statuses before it. Running one through
+//! [`ObjectService::run_quick_action`] checks that against the record the
+//! member read, then saves the action's fields and presets through the
+//! normal update, as the member.
+//!
+//! A plugin may declare update actions on its objects
+//! (`[[objects.quick_actions]]`, ADR 0041 §7). The installer keeps them in
+//! line with the manifest ([`ObjectService::put_plugin_quick_actions`]);
+//! administrators cannot change or delete them (`objects.plugin_owned`).
 
 use crate::events::Change;
 use crate::service::{MutationContext, ObjectService};
 use crate::values;
 use crate::{
-    CreateQuickAction, FieldDefinition, FieldType, ObjectAccess, ObjectDefinition, ObjectError,
-    ObjectTx, QuickAction, QuickActionKind, UpdateQuickAction, ValidationIssue,
+    CreateQuickAction, FieldDefinition, FieldType, MutationSource, ObjectAccess, ObjectDefinition,
+    ObjectError, ObjectTx, OfferedWhen, QuickAction, QuickActionKind, Record, RunQuickAction,
+    UpdateQuickAction, ValidationIssue,
 };
 use chrono::Utc;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -28,6 +41,11 @@ pub const QUICK_ACTION_FIELDS_MAX: usize = 20;
 /// Presets one action may apply.
 pub const QUICK_ACTION_PRESETS_MAX: usize = 20;
 const LABEL_MAX: usize = 80;
+/// Values an action's `offered_when` may name.
+pub const OFFERED_WHEN_VALUES_MAX: usize = 50;
+/// The record no longer holds a value the action is offered from: it
+/// changed since it was read, or the action does not apply to it.
+pub const QUICK_ACTION_NOT_OFFERED: &str = "quick_actions.not_offered";
 
 fn issue(
     field: impl Into<String>,
@@ -186,10 +204,77 @@ pub(crate) fn check_action(
             Err(problem) => issues.push(issue(address, problem.code, problem.detail)),
         }
     }
+    if let Some(condition) = &action.offered_when {
+        issues.extend(check_offered_when(action.kind, object, condition));
+    }
     if issues.is_empty() {
         action.presets = presets;
     }
     issues
+}
+
+/// Checks an action's `offered_when`: an update action's, naming one of
+/// its object's single-value picklists and 1 to 50 of its values, each once.
+fn check_offered_when(
+    kind: QuickActionKind,
+    object: &ObjectDefinition,
+    condition: &OfferedWhen,
+) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    if kind != QuickActionKind::Update {
+        issues.push(issue(
+            "offered_when",
+            "quick_actions.offered_when_invalid",
+            "only update actions are offered by a record's values",
+        ));
+        return issues;
+    }
+    let Some(field) = object
+        .field(&condition.field)
+        .filter(|field| field.is_active() && field.field_type == FieldType::Picklist)
+    else {
+        issues.push(issue(
+            "offered_when.field",
+            "quick_actions.offered_when_invalid",
+            format!("choose a picklist field of {}", object.api_name),
+        ));
+        return issues;
+    };
+    if condition.values.is_empty() || condition.values.len() > OFFERED_WHEN_VALUES_MAX {
+        issues.push(issue(
+            "offered_when.values",
+            "quick_actions.offered_when_invalid",
+            format!("choose 1 to {OFFERED_WHEN_VALUES_MAX} values"),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for value in &condition.values {
+        if !seen.insert(value.as_str()) {
+            issues.push(issue(
+                "offered_when.values",
+                "quick_actions.offered_when_invalid",
+                "choose each value once",
+            ));
+        } else if !field.options.iter().any(|option| &option.value == value) {
+            issues.push(issue(
+                "offered_when.values",
+                "quick_actions.offered_when_invalid",
+                format!("{} has no value {value}", field.api_name),
+            ));
+        }
+    }
+    issues
+}
+
+/// Whether `action` is offered on `record` as the member read it: an
+/// update action whose condition, if it has one, holds. A condition on a
+/// field the member cannot read never holds, as the value is not there.
+pub fn offered_on(action: &QuickAction, record: &Record) -> bool {
+    action.kind == QuickActionKind::Update
+        && action
+            .offered_when
+            .as_ref()
+            .is_none_or(|condition| condition.holds(record.values.get(&condition.field)))
 }
 
 /// Whether the caller can complete `action` on the form object `form`
@@ -251,6 +336,67 @@ impl ObjectService {
         }
         tx.commit().await?;
         Ok(actions)
+    }
+
+    /// Runs the update action `action_name` on a record as the member: the
+    /// action must be offered on the record at the version they read, and
+    /// `input` may set only the fields its form asks for. Its presets are
+    /// applied on top, and the save is the normal update, with the member's
+    /// permissions, sharing, field-level security, validation rules,
+    /// automations and audit, recorded as made by the action.
+    pub async fn run_quick_action(
+        &self,
+        api_name: &str,
+        public_id: &str,
+        action_name: &str,
+        input: RunQuickAction,
+        context: MutationContext,
+    ) -> Result<Record, ObjectError> {
+        let action = self
+            .quick_actions(api_name)
+            .await?
+            .into_iter()
+            .find(|action| action.name == action_name && action.kind == QuickActionKind::Update)
+            .ok_or(ObjectError::NotFound)?;
+        let (record, rights) = self
+            .get_record_with_rights(api_name, public_id, false)
+            .await?;
+        if !rights.edit {
+            return Err(ObjectError::PermissionDenied);
+        }
+        if record.version != input.expected_version {
+            return Err(ObjectError::VersionConflict);
+        }
+        if !offered_on(&action, &record) {
+            return Err(ObjectError::Conflict(QUICK_ACTION_NOT_OFFERED));
+        }
+        let mut issues = Vec::new();
+        let mut values = Map::new();
+        for (key, value) in input.values {
+            if action.fields.iter().any(|field| field == &key) {
+                values.insert(key, value);
+            } else {
+                issues.push(issue(
+                    format!("values.{key}"),
+                    "quick_actions.field_not_in_action",
+                    "this action does not ask for this field",
+                ));
+            }
+        }
+        if !issues.is_empty() {
+            return Err(ObjectError::Validation(issues));
+        }
+        for (key, value) in &action.presets {
+            values.insert(key.clone(), value.clone());
+        }
+        self.update_record(
+            api_name,
+            public_id,
+            input.expected_version,
+            &values,
+            context.with_source(MutationSource::quick_action(&action.name)),
+        )
+        .await
     }
 
     pub async fn create_quick_action(
@@ -339,6 +485,8 @@ impl ObjectService {
             target_field: input.target_field.filter(|_| create),
             fields: input.fields,
             presets: input.presets,
+            offered_when: input.offered_when,
+            owner_plugin: None,
             version: 1,
             created_at: now,
             created_by: actor,
@@ -380,6 +528,9 @@ impl ObjectService {
         if action.version != input.expected_version {
             return Err(ObjectError::VersionConflict);
         }
+        if action.owner_plugin.is_some() {
+            return Err(ObjectError::Conflict(crate::service::PLUGIN_OWNED));
+        }
         if let Some(label) = input.label {
             action.label = label.trim().to_owned();
         }
@@ -391,6 +542,9 @@ impl ObjectService {
         }
         if let Some(presets) = input.presets {
             action.presets = presets;
+        }
+        if let Some(offered_when) = input.offered_when {
+            action.offered_when = offered_when;
         }
         let target = match action.target_object_id {
             Some(id) => tx
@@ -447,6 +601,9 @@ impl ObjectService {
             .into_iter()
             .find(|action| action.name == action_name)
             .ok_or(ObjectError::NotFound)?;
+        if action.owner_plugin.is_some() {
+            return Err(ObjectError::Conflict(crate::service::PLUGIN_OWNED));
+        }
         if action.version != expected_version
             || !tx.delete_quick_action(action.id, expected_version).await?
         {
@@ -491,7 +648,15 @@ impl ObjectService {
             let is_target = action.target_field.as_deref() == Some(api_name);
             let in_fields = action.fields.iter().any(|name| name == api_name);
             let in_presets = action.presets.contains_key(api_name);
-            if !is_target && !in_fields && !in_presets {
+            // An action offered by a field's values goes with the field:
+            // offering it on every record instead would change what it is.
+            let in_condition = action.kind == QuickActionKind::Update
+                && action.object_id == object.id
+                && action
+                    .offered_when
+                    .as_ref()
+                    .is_some_and(|condition| condition.field == api_name);
+            if !is_target && !in_fields && !in_presets && !in_condition {
                 continue;
             }
             let owner = match owners.get(&action.object_id) {
@@ -507,7 +672,7 @@ impl ObjectService {
             };
             action.fields.retain(|name| name != api_name);
             action.presets.remove(api_name);
-            if is_target || action.fields.is_empty() {
+            if is_target || in_condition || action.fields.is_empty() {
                 if !tx.delete_quick_action(action.id, action.version).await? {
                     return Err(ObjectError::VersionConflict);
                 }
@@ -595,6 +760,146 @@ impl ObjectService {
             }
             self.record_change(tx, context, Change::QuickActionDeleted(&owner, &action))
                 .await?;
+        }
+        Ok(())
+    }
+}
+
+/// A declaration's field name as an API name: `name`, or the plugin's own
+/// field.
+fn declared_field(plugin_id: &str, short: &str) -> String {
+    if short == "name" {
+        short.to_owned()
+    } else {
+        format!("{plugin_id}:{short}")
+    }
+}
+
+impl ObjectService {
+    /// Brings the update actions a plugin keeps on `object` in line with
+    /// its declaration, in the installation's transaction: declared actions
+    /// are added or changed to match, and the plugin's actions it no longer
+    /// declares are deleted. An action of the same name the workspace made
+    /// itself is left alone, and so is a declaration that would pass the
+    /// object's limit; neither stops the installation.
+    pub(crate) async fn put_plugin_quick_actions(
+        &self,
+        tx: &mut dyn ObjectTx,
+        plugin_id: &str,
+        object: &ObjectDefinition,
+        declared: &plugin_contract::ObjectDecl,
+        context: MutationContext,
+    ) -> Result<(), ObjectError> {
+        let existing = tx.quick_actions(object.id).await?;
+        let country = crate::workspace_settings::workspace_country(tx).await?;
+        let now = Utc::now();
+        let actor = Some(self.caller().user_id());
+        for stale in existing.iter().filter(|action| {
+            action.owner_plugin.as_deref() == Some(plugin_id)
+                && !declared
+                    .quick_actions
+                    .iter()
+                    .any(|decl| decl.name == action.name)
+        }) {
+            if !tx.delete_quick_action(stale.id, stale.version).await? {
+                return Err(ObjectError::VersionConflict);
+            }
+            self.record_change(tx, context, Change::QuickActionDeleted(object, stale))
+                .await?;
+        }
+        let mut count = existing
+            .iter()
+            .filter(|action| {
+                action.owner_plugin.as_deref() != Some(plugin_id)
+                    || declared
+                        .quick_actions
+                        .iter()
+                        .any(|decl| decl.name == action.name)
+            })
+            .count();
+        for (index, decl) in declared.quick_actions.iter().enumerate() {
+            let current = existing.iter().find(|action| action.name == decl.name);
+            if current.is_some_and(|action| action.owner_plugin.as_deref() != Some(plugin_id)) {
+                continue;
+            }
+            if current.is_none() && count >= QUICK_ACTIONS_PER_OBJECT_MAX {
+                continue;
+            }
+            let mut action = QuickAction {
+                id: current.map_or_else(Uuid::now_v7, |action| action.id),
+                object_id: object.id,
+                name: decl.name.clone(),
+                label: decl.label.trim().to_owned(),
+                kind: QuickActionKind::Update,
+                position: i32::try_from(index).map_err(|_| ObjectError::Invariant)?,
+                target_object_id: None,
+                target_object: None,
+                target_field: None,
+                fields: decl
+                    .fields
+                    .iter()
+                    .map(|name| declared_field(plugin_id, name))
+                    .collect(),
+                presets: decl
+                    .presets
+                    .iter()
+                    .map(|(name, value)| (declared_field(plugin_id, name), value.clone()))
+                    .collect(),
+                offered_when: decl.offered_when.as_ref().map(|condition| OfferedWhen {
+                    field: declared_field(plugin_id, &condition.field),
+                    values: condition.values.clone(),
+                }),
+                owner_plugin: Some(plugin_id.to_owned()),
+                version: current.map_or(1, |action| action.version),
+                created_at: current.map_or(now, |action| action.created_at),
+                created_by: current.map_or(actor, |action| action.created_by),
+                updated_at: now,
+                updated_by: actor,
+            };
+            // An action that asks for no field is still a form of one: the
+            // engine needs a field to show, so it asks for the first preset.
+            if action.fields.is_empty() {
+                action.fields = action.presets.keys().take(1).cloned().collect();
+            }
+            let issues = check_action(&mut action, object, None, country);
+            if !issues.is_empty() {
+                return Err(ObjectError::Validation(
+                    issues
+                        .into_iter()
+                        .map(|issue| ValidationIssue {
+                            field: format!(
+                                "{}/quick_actions/{}/{}",
+                                declared.name, decl.name, issue.field
+                            ),
+                            ..issue
+                        })
+                        .collect(),
+                ));
+            }
+            match current {
+                None => {
+                    tx.insert_quick_action(&action).await?;
+                    count += 1;
+                    self.record_change(tx, context, Change::QuickActionCreated(object, &action))
+                        .await?;
+                }
+                Some(current) => {
+                    let unchanged = current.label == action.label
+                        && current.position == action.position
+                        && current.fields == action.fields
+                        && current.presets == action.presets
+                        && current.offered_when == action.offered_when;
+                    if unchanged {
+                        continue;
+                    }
+                    action.version = current.version + 1;
+                    if !tx.update_quick_action(&action, current.version).await? {
+                        return Err(ObjectError::VersionConflict);
+                    }
+                    self.record_change(tx, context, Change::QuickActionUpdated(object, &action))
+                        .await?;
+                }
+            }
         }
         Ok(())
     }

@@ -8,7 +8,7 @@
 import {formatValue, type FieldType, type ObjectDescription, type ObjectField} from '../objects/api';
 import {addressText, isMaskedValue} from '../objects/address';
 import {routeObject} from '../shell/apps';
-import type {CardBody, CardCompare, CardRecord} from './api';
+import type {CardAction, CardBody, CardChecklist, CardCompare, CardRecord} from './api';
 
 /** Standard fields that hold a member's user id. */
 const USER_FIELDS = new Set(['owner', 'created_by', 'updated_by']);
@@ -20,14 +20,19 @@ const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[
 
 /** One field as a card shows it. */
 export type ShownField = {key: string; label: string; text: string};
-/** A record as a card shows it: its fields written out, empty ones left out. */
-export type ShownRecord = Omit<CardRecord, 'fields'> & {fields: ShownField[]};
+/**
+ * A record as a card shows it: its fields written out, empty ones left out.
+ * A `next` card whose first two fields are a start and an end shows them as
+ * one period (ADR 0041 §8), kept as the engine answered them for the
+ * component to write in the member's locale.
+ */
+export type ShownRecord = Omit<CardRecord, 'fields'> & {fields: ShownField[]; period?: {start: string; end: string}};
 
 /** A card ready to draw. */
 export type ShownCard =
   | {presentation: 'list'; records: ShownRecord[]}
   | {presentation: 'count'; count: number; compare?: CardCompare}
-  | {presentation: 'next'; record: ShownRecord | null}
+  | {presentation: 'next'; record: ShownRecord | null; actions: CardAction[]; checklist?: CardChecklist}
   | Extract<CardBody, {presentation: 'report'}>;
 
 /** Where formatting reads object describes and member names; both may fail, and the value is then written from its shape. */
@@ -114,7 +119,17 @@ export async function prepareCard(body: CardBody, lookups: CardLookups): Promise
     return {...record, fields};
   };
   if (body.presentation === 'list') return {presentation: 'list', records: body.records.map(show)};
-  return {presentation: 'next', record: body.record ? show(body.record) : null};
+  const next = body.record ? withPeriod(body.record, show) : null;
+  return {presentation: 'next', record: next, actions: next ? body.actions ?? [] : [], ...(next && body.checklist ? {checklist: body.checklist} : {})};
+}
+
+/** A `next` record whose first two fields hold date-times, the second not before the first: they are its period. */
+function withPeriod(record: CardRecord, show: (record: CardRecord) => ShownRecord): ShownRecord {
+  const [start, end] = record.fields;
+  const time = (value: unknown): value is string => typeof value === 'string' && ISO_DATE_TIME.test(value) && !Number.isNaN(Date.parse(value));
+  if (!start || !end || !time(start.value) || !time(end.value) || Date.parse(end.value) < Date.parse(start.value)) return show(record);
+  const shown = show({...record, fields: record.fields.slice(2)});
+  return {...shown, period: {start: start.value, end: end.value}};
 }
 
 /** Cards in the order Today shows them (ADR 0041 §5): `next` cards first, then the rest as the app lists them. */

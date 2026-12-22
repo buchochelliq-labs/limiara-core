@@ -1814,7 +1814,7 @@ impl ObjectService {
 
     /// What the caller may do with one record (ADR 0016); a detail record
     /// follows its primary master (ADR 0025).
-    async fn rights_on(
+    pub(crate) async fn rights_on(
         &self,
         tx: &mut dyn ObjectTx,
         access: &ObjectAccess,

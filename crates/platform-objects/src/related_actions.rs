@@ -194,6 +194,8 @@ impl ObjectService {
             target_field: Some(field.api_name.clone()),
             fields: action.fields.clone(),
             presets: action.presets.clone(),
+            offered_when: None,
+            owner_plugin: None,
             version: 1,
             created_at: now,
             created_by: actor,

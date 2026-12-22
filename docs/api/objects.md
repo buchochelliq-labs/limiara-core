@@ -1242,6 +1242,30 @@ nothing: running it uses the normal record create and update APIs.
   read-only, and sends its presets, shown or not, on create. A preset field
   the form also shows starts at the preset, and the member may change it.
   Administrators manage the actions in the Object Manager.
+- `offered_when` (optional, `null` by default) is `{"field": "…", "values":
+  ["…"]}`: one of the object's single-value picklists and 1 to 50 of its
+  values. An update action with one is offered, and runs, only while the
+  record's value is among them; problems are
+  `400 quick_actions.offered_when_invalid`. `PATCH` takes it too, and
+  `null` clears it.
+- `plugin` names the plugin that declared the action in its manifest
+  (`null` for a workspace's own). A plugin's actions are kept in line with
+  its manifest on every install and upgrade, and `PATCH` and `DELETE` on
+  them are `409 objects.plugin_owned`. Validation rules carry the same
+  `plugin`; on a plugin's rule, `PATCH` takes only `active`.
+- `POST /objects/{object}/records/{id}/quick-actions/{name}` runs an
+  update action on a record as the caller, with
+  `{"expected_version": 3, "values": {"custom:notes": "…"}}`: `values`
+  holds only fields in the action's `fields`
+  (`400 quick_actions.field_not_in_action` otherwise), the presets are
+  applied over them, and the record is saved through the normal update,
+  with its permissions, field-level security, validation rules,
+  automations, history and audit, recorded with the action as its source.
+  It answers the saved record. A caller who may not edit the record gets
+  `403 permission.denied`; an action not offered on the record now
+  `409 quick_actions.not_offered`; a stale version
+  `409 records.version_conflict`; an unknown or create action
+  `404 resource.unavailable`.
 - Deleting a field removes it from the `fields` and `presets` of the
   actions that use it; an action left with no fields is deleted. Deleting
   a create action's `target_field` or target object deletes the action,

@@ -798,6 +798,11 @@ const ROUTES: &[(&str, &str, bool)] = &[
     ),
     (
         "POST",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/quick-actions/:action",
+        true,
+    ),
+    (
+        "POST",
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/archive",
         false,
     ),

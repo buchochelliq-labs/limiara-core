@@ -27,6 +27,15 @@
 //! date, and when a record counts as open. The kernel knows nothing of what
 //! the records are; it serves every declared source the same way.
 //!
+//! An object may declare *quick actions* (`[[objects.quick_actions]]`, ADR
+//! 0032): update actions that set some of its fields, each offered only
+//! while one of its picklists holds some values. And it may declare
+//! *validation rules* (`[[objects.validation_rules]]`, ADR 0021): formulas
+//! that block a save, which may count the records of the plugin's other
+//! objects that point at the record (`RELATEDCOUNT`). The kernel keeps
+//! both in line with the manifest, as the plugin's own: administrators may
+//! turn a rule off, and change nothing else.
+//!
 //! An object may declare *starting automations* (`[[objects.automations]]`,
 //! ADR 0037 §6): values the engine sets on the record being saved, before
 //! it is saved, from formulas over the record. The kernel adds them as
@@ -56,6 +65,16 @@ pub const MAX_PLUGIN_REFERENCE_OBJECTS: usize = 10;
 pub const MAX_PLUGIN_RELATED_ACTIONS: usize = 10;
 /// Starting automations per declared object.
 pub const MAX_PLUGIN_AUTOMATIONS: usize = 10;
+/// Quick actions per declared object, as the engine allows (ADR 0032 §2).
+pub const MAX_PLUGIN_QUICK_ACTIONS: usize = 10;
+/// Validation rules per declared object.
+pub const MAX_PLUGIN_VALIDATION_RULES: usize = 20;
+/// Characters in a validation rule's condition.
+pub const MAX_PLUGIN_RULE_CONDITION: usize = 3_900;
+/// Characters in a validation rule's message, as in the engine.
+pub const MAX_PLUGIN_RULE_MESSAGE: usize = 255;
+/// Values an action's `offered_when` names.
+pub const MAX_OFFERED_WHEN_VALUES: usize = 50;
 /// Values one starting automation sets.
 pub const MAX_PLUGIN_AUTOMATION_VALUES: usize = 20;
 /// Characters in one of a starting automation's formulas.
@@ -147,11 +166,65 @@ pub struct ObjectDecl {
     /// Automations the engine adds when it creates the object.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automations: Vec<ObjectAutomationDecl>,
+    /// Update quick actions the plugin keeps on the object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quick_actions: Vec<QuickActionDecl>,
+    /// Validation rules the plugin keeps on the object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validation_rules: Vec<ValidationRuleDecl>,
     /// The records a synced device always keeps in full (ADR 0041 §8,
     /// "Always on the device"). The engine checks it when the plugin is
     /// installed: its cap, and that its filter bounds the records it keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_pin: Option<DevicePinDecl>,
+}
+
+/// An update quick action (ADR 0032) on the declaring object: a short form
+/// of `fields` with `presets` applied on save, offered on a record only
+/// while `offered_when` holds. Fields are the object's own, by short name;
+/// `name` is the record name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QuickActionDecl {
+    /// Unique per object: `[a-z][a-z0-9_]*`.
+    pub name: String,
+    pub label: String,
+    /// The fields the form asks for, possibly none.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// Constant values applied on save, by short field name.
+    #[serde(default)]
+    pub presets: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered_when: Option<OfferedWhenDecl>,
+}
+
+/// While one of the object's single-value picklists holds one of `values`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OfferedWhenDecl {
+    /// Short name of the picklist.
+    pub field: String,
+    pub values: Vec<String>,
+}
+
+/// A validation rule (ADR 0021) on the declaring object: when `condition`
+/// is true, the save is refused with `message`. Formulas name fields by API
+/// name (`<plugin id>:<field>`) and are checked by the engine when the rule
+/// is installed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ValidationRuleDecl {
+    /// Unique per object: `[a-z][a-z0-9_]*`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub condition: String,
+    pub message: String,
+    /// Short name of the field the message is shown on; on the record
+    /// without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_field: Option<String>,
 }
 
 /// A device pin (ADR 0041 §8): the records matching `filter`, read as the
@@ -869,6 +942,54 @@ pub fn validate_objects_with<'a>(
             }
             validate_automation(object, automation).map_err(issue)?;
         }
+        if object.quick_actions.len() > MAX_PLUGIN_QUICK_ACTIONS {
+            return Err(ObjectDeclIssue {
+                object: object.name.clone(),
+                field: Some("quick_actions".to_owned()),
+                reason: "an object may declare at most 10 quick actions",
+            });
+        }
+        let mut quick_actions = std::collections::BTreeSet::new();
+        for action in &object.quick_actions {
+            let issue = |reason| ObjectDeclIssue {
+                object: object.name.clone(),
+                field: Some(format!("quick_actions/{}", action.name)),
+                reason,
+            };
+            if !valid_object_name(&action.name) {
+                return Err(issue(
+                    "a quick action's name must be a lowercase letter followed by lowercase letters, digits or single underscores",
+                ));
+            }
+            if !quick_actions.insert(action.name.as_str()) {
+                return Err(issue("duplicate quick action name"));
+            }
+            validate_quick_action(object, action).map_err(issue)?;
+        }
+        if object.validation_rules.len() > MAX_PLUGIN_VALIDATION_RULES {
+            return Err(ObjectDeclIssue {
+                object: object.name.clone(),
+                field: Some("validation_rules".to_owned()),
+                reason: "an object may declare at most 20 validation rules",
+            });
+        }
+        let mut rules = std::collections::BTreeSet::new();
+        for rule in &object.validation_rules {
+            let issue = |reason| ObjectDeclIssue {
+                object: object.name.clone(),
+                field: Some(format!("validation_rules/{}", rule.name)),
+                reason,
+            };
+            if !valid_object_name(&rule.name) {
+                return Err(issue(
+                    "a validation rule's name must be a lowercase letter followed by lowercase letters, digits or single underscores",
+                ));
+            }
+            if !rules.insert(rule.name.as_str()) {
+                return Err(issue("duplicate validation rule name"));
+            }
+            validate_rule(object, rule).map_err(issue)?;
+        }
         if let Some(name_from) = &object.name_from {
             let issue = |reason| ObjectDeclIssue {
                 object: object.name.clone(),
@@ -1041,6 +1162,83 @@ fn validate_device_pin(
 
 /// Checks a starting automation against the object that declares it. The
 /// engine checks its formulas when it adds it.
+/// Checks a quick action against the object that declares it.
+fn validate_quick_action(
+    object: &ObjectDecl,
+    action: &QuickActionDecl,
+) -> Result<(), &'static str> {
+    if !printable(&action.label, MAX_LABEL_CHARS) {
+        return Err("a quick action's label must be 1 to 80 printable characters");
+    }
+    let stored =
+        |name: &str| name == "name" || object.fields.iter().any(|field| field.name == name);
+    if action.fields.len() > MAX_RELATED_ACTION_FIELDS
+        || action.presets.len() > MAX_RELATED_ACTION_PRESETS
+    {
+        return Err("a quick action asks for at most 20 fields and sets at most 20 presets");
+    }
+    if action.fields.is_empty() && action.presets.is_empty() {
+        return Err("a quick action asks for a field or sets a preset");
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for name in &action.fields {
+        if !stored(name) {
+            return Err("a quick action asks only for the object's own fields");
+        }
+        if !seen.insert(name.as_str()) {
+            return Err("a quick action asks for each field once");
+        }
+    }
+    if !action.presets.keys().all(|name| stored(name)) {
+        return Err("a quick action presets only the object's own fields");
+    }
+    if let Some(condition) = &action.offered_when {
+        let Some(field) = object.fields.iter().find(|field| {
+            field.name == condition.field && field.field_type == ObjectFieldType::Picklist
+        }) else {
+            return Err("offered_when names one of the object's single-value picklists");
+        };
+        if condition.values.is_empty() || condition.values.len() > MAX_OFFERED_WHEN_VALUES {
+            return Err("offered_when names 1 to 50 values");
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for value in &condition.values {
+            if !field.options.iter().any(|option| &option.value == value) {
+                return Err("offered_when names only the picklist's values");
+            }
+            if !seen.insert(value.as_str()) {
+                return Err("offered_when names each value once");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks a validation rule's text and error field. Its condition is
+/// checked by the engine, against the installed objects.
+fn validate_rule(object: &ObjectDecl, rule: &ValidationRuleDecl) -> Result<(), &'static str> {
+    let condition = rule.condition.trim();
+    if condition.is_empty() || rule.condition.chars().count() > MAX_PLUGIN_RULE_CONDITION {
+        return Err("a validation rule's condition must be a formula of at most 3900 characters");
+    }
+    if !printable(&rule.message, MAX_PLUGIN_RULE_MESSAGE) {
+        return Err("a validation rule's message must be 1 to 255 printable characters");
+    }
+    if rule
+        .description
+        .as_deref()
+        .is_some_and(|text| text.chars().count() > MAX_DESCRIPTION_CHARS)
+    {
+        return Err("a validation rule's description has at most 1000 characters");
+    }
+    if let Some(field) = &rule.error_field {
+        if field != "name" && !object.fields.iter().any(|declared| declared.name == *field) {
+            return Err("a validation rule's error field is one of the object's own fields");
+        }
+    }
+    Ok(())
+}
+
 fn validate_automation(
     object: &ObjectDecl,
     automation: &ObjectAutomationDecl,

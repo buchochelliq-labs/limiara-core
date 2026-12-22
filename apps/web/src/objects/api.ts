@@ -682,7 +682,7 @@ async function failure(response: Response): Promise<ObjectsApiError> {
 }
 
 /** The error a problem body (RFC 9457) with its status describes. */
-function problemError(status: number, value: unknown): ObjectsApiError {
+export function problemError(status: number, value: unknown): ObjectsApiError {
   const body = value !== null && typeof value === 'object' ? value as {code?: unknown; errors?: unknown} : {};
   const code = typeof body.code === 'string' ? body.code : '';
   const issues = Array.isArray(body.errors) ? body.errors.filter((issue): issue is ValidationIssue => issue !== null && typeof issue === 'object' && typeof (issue as ValidationIssue).field === 'string' && typeof (issue as ValidationIssue).code === 'string' && typeof (issue as ValidationIssue).detail === 'string') : [];

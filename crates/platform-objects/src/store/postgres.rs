@@ -372,7 +372,7 @@ fn field_from_row(row: &PgRow) -> Result<FieldDefinition, ObjectError> {
 }
 
 const RULE_COLUMNS: &str = "id, object_id, name, description, condition, message, error_field, \
-     active, version, created_at, created_by, updated_at, updated_by";
+     active, owner_plugin, version, created_at, created_by, updated_at, updated_by";
 
 fn rule_from_row(row: &PgRow) -> Result<ValidationRule, ObjectError> {
     Ok(ValidationRule {
@@ -384,6 +384,7 @@ fn rule_from_row(row: &PgRow) -> Result<ValidationRule, ObjectError> {
         message: row.try_get("message")?,
         error_field: row.try_get("error_field")?,
         active: row.try_get("active")?,
+        owner_plugin: row.try_get("owner_plugin")?,
         version: row.try_get("version")?,
         created_at: row.try_get("created_at")?,
         created_by: row.try_get("created_by")?,
@@ -394,13 +395,14 @@ fn rule_from_row(row: &PgRow) -> Result<ValidationRule, ObjectError> {
 
 const QUICK_ACTION_COLUMNS: &str = "q.id, q.object_id, q.name, q.label, q.kind, q.position, \
      q.target_object_id, t.api_name AS target_object, q.target_field, q.fields, q.presets, \
-     q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
+     q.offered_when, q.owner_plugin, q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
 const QUICK_ACTION_FROM: &str = "FROM quick_actions q LEFT JOIN object_definitions t \
      ON t.tenant_id = q.tenant_id AND t.id = q.target_object_id";
 
 fn quick_action_from_row(row: &PgRow) -> Result<crate::QuickAction, ObjectError> {
     let fields: Value = row.try_get("fields")?;
     let presets: Value = row.try_get("presets")?;
+    let offered_when: Option<Value> = row.try_get("offered_when")?;
     Ok(crate::QuickAction {
         id: row.try_get("id")?,
         object_id: row.try_get("object_id")?,
@@ -414,6 +416,11 @@ fn quick_action_from_row(row: &PgRow) -> Result<crate::QuickAction, ObjectError>
         target_field: row.try_get("target_field")?,
         fields: serde_json::from_value(fields).map_err(|_| ObjectError::Invariant)?,
         presets: serde_json::from_value(presets).map_err(|_| ObjectError::Invariant)?,
+        offered_when: offered_when
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| ObjectError::Invariant)?,
+        owner_plugin: row.try_get("owner_plugin")?,
         version: row.try_get("version")?,
         created_at: row.try_get("created_at")?,
         created_by: row.try_get("created_by")?,
@@ -422,10 +429,18 @@ fn quick_action_from_row(row: &PgRow) -> Result<crate::QuickAction, ObjectError>
     })
 }
 
-fn quick_action_json(action: &crate::QuickAction) -> Result<(Value, Value), ObjectError> {
+type QuickActionJson = (Value, Value, Option<Value>);
+
+fn quick_action_json(action: &crate::QuickAction) -> Result<QuickActionJson, ObjectError> {
     Ok((
         serde_json::to_value(&action.fields).map_err(|_| ObjectError::Invariant)?,
         serde_json::to_value(&action.presets).map_err(|_| ObjectError::Invariant)?,
+        action
+            .offered_when
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| ObjectError::Invariant)?,
     ))
 }
 
@@ -2001,8 +2016,8 @@ impl ObjectTx for PostgresObjectTx {
     async fn insert_validation_rule(&mut self, rule: &ValidationRule) -> Result<(), ObjectError> {
         sqlx::query(
             "INSERT INTO validation_rules (tenant_id, id, object_id, name, description, condition, message, \
-             error_field, active, version, created_at, created_by, updated_at, updated_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+             error_field, active, version, created_at, created_by, updated_at, updated_by, owner_plugin) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(self.tenant_id)
         .bind(rule.id)
@@ -2018,6 +2033,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(rule.created_by)
         .bind(rule.updated_at)
         .bind(rule.updated_by)
+        .bind(&rule.owner_plugin)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| {
@@ -2107,12 +2123,12 @@ impl ObjectTx for PostgresObjectTx {
         &mut self,
         action: &crate::QuickAction,
     ) -> Result<(), ObjectError> {
-        let (fields, presets) = quick_action_json(action)?;
+        let (fields, presets, offered_when) = quick_action_json(action)?;
         sqlx::query(
             "INSERT INTO quick_actions (tenant_id, id, object_id, name, label, kind, position, \
              target_object_id, target_field, fields, presets, version, created_at, created_by, \
-             updated_at, updated_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+             updated_at, updated_by, offered_when, owner_plugin) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
         )
         .bind(self.tenant_id)
         .bind(action.id)
@@ -2130,6 +2146,8 @@ impl ObjectTx for PostgresObjectTx {
         .bind(action.created_by)
         .bind(action.updated_at)
         .bind(action.updated_by)
+        .bind(offered_when)
+        .bind(&action.owner_plugin)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| {
@@ -2147,10 +2165,10 @@ impl ObjectTx for PostgresObjectTx {
         action: &crate::QuickAction,
         expected_version: i64,
     ) -> Result<bool, ObjectError> {
-        let (fields, presets) = quick_action_json(action)?;
+        let (fields, presets, offered_when) = quick_action_json(action)?;
         let result = sqlx::query(
             "UPDATE quick_actions SET label = $1, position = $2, fields = $3, presets = $4, \
-             version = $5, updated_at = $6, updated_by = $7 \
+             version = $5, updated_at = $6, updated_by = $7, offered_when = $11 \
              WHERE tenant_id = $8 AND id = $9 AND version = $10",
         )
         .bind(&action.label)
@@ -2163,6 +2181,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(self.tenant_id)
         .bind(action.id)
         .bind(expected_version)
+        .bind(offered_when)
         .execute(&mut *self.tx)
         .await?;
         Ok(result.rows_affected() == 1)
