@@ -365,7 +365,7 @@ mod tests {
         // A field the server's automations do not set from NOW() is never
         // the device's, nor one stored with another value.
         assert!(stamp
-            .audit_entry(&stored, &[begun.clone()], &BTreeSet::new())
+            .audit_entry(&stored, std::slice::from_ref(&begun), &BTreeSet::new())
             .is_none());
         let replaced =
             std::collections::BTreeMap::from([(begun.clone(), json!(received_at.to_rfc3339()))]);

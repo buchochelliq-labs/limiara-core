@@ -354,6 +354,13 @@ impl Formula {
                     *called == function || arguments.iter().any(|argument| walk(argument, function))
                 }
                 Node::Matches(subject, _) => walk(subject, function),
+                Node::Related(related) => {
+                    function == Function::RelatedCount
+                        || related
+                            .condition
+                            .as_ref()
+                            .is_some_and(|condition| walk(&condition.node, function))
+                }
             }
         }
         walk(&self.node, function)
@@ -383,6 +390,9 @@ impl Formula {
                     arguments.iter().for_each(|argument| walk(argument, out))
                 }
                 Node::Matches(subject, _) => walk(subject, out),
+                // The related records' condition reads their fields, not
+                // the record's.
+                Node::Related(_) => {}
             }
         }
         let mut out = BTreeSet::new();

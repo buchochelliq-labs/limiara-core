@@ -536,13 +536,13 @@ impl ObjectService {
         field: &str,
         hidden: &mut BTreeMap<Uuid, BTreeSet<String>>,
     ) -> Result<bool, ObjectError> {
-        if !hidden.contains_key(&object.id) {
-            let found = self.hidden_fields(tx, access, object).await?;
-            hidden.insert(object.id, found);
-        }
-        Ok(hidden
-            .get(&object.id)
-            .is_some_and(|fields| fields.contains(field)))
+        let fields = match hidden.entry(object.id) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(self.hidden_fields(tx, access, object).await?)
+            }
+        };
+        Ok(fields.contains(field))
     }
 
     /// Refuses a write naming a field the caller cannot read exactly as one
