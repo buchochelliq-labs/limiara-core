@@ -57,7 +57,7 @@ describe('an action that prepares a message, on the record page (ADR 0041 §9)',
 
   it('in the iPhone app, saves, then opens Messages with the prepared text, as My day does', async () => {
     vi.spyOn(messageHost, 'onPhone').mockResolvedValue(true);
-    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue(true);
+    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue('opened');
     const {client, prepare} = await withMessages(async () => ({status: 'ready', to: '+351912345678', body: 'Hi Maria'}));
     const run = vi.spyOn(client, 'runQuickAction');
     await page(client, apollo);
@@ -74,7 +74,7 @@ describe('an action that prepares a message, on the record page (ADR 0041 §9)',
 
   it('does the same after an action that asks for a field is saved', async () => {
     vi.spyOn(messageHost, 'onPhone').mockResolvedValue(true);
-    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue(false);
+    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue('not_opened');
     const {client, prepare} = await withMessages(async () => ({status: 'ready', to: '+351912345678', body: 'Hi Maria'}));
     await page(client, gemini);
     await act(async () => { button('Recode')?.click(); });
@@ -89,9 +89,82 @@ describe('an action that prepares a message, on the record page (ADR 0041 §9)',
     expect(notice()?.querySelector('p')?.textContent).toBe('Saved. Your message is written. Open Messages to read it and send it; nothing is sent until you do.');
   });
 
+  it('prepares nothing when the save is refused, nor at a Confirm step\'s first press', async () => {
+    vi.spyOn(messageHost, 'onPhone').mockResolvedValue(true);
+    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue('opened');
+    const {client, prepare} = await withMessages(async () => ({status: 'ready', to: '+351912345678', body: 'Hi Maria'}));
+    const run = vi.spyOn(client, 'runQuickAction').mockRejectedValue(new ObjectsApiError('denied'));
+    await page(client, apollo);
+    await act(async () => { button('Win')?.click(); });
+    await settle();
+    await settle();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(notice()).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(container);
+    const confirming = await withMessages(async () => ({status: 'ready', to: '+351912345678', body: 'Hi Maria'}));
+    const listed = confirming.client.quickActions.bind(confirming.client);
+    confirming.client.quickActions = async (apiName, signal) => (await listed(apiName, signal)).map(action => ({...action, confirm: true}));
+    const confirmed = vi.spyOn(confirming.client, 'runQuickAction');
+    await page(confirming.client, apollo);
+    await act(async () => { button('Win')?.click(); });
+    await settle();
+    // The first press only asks.
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(confirming.prepare).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    await act(async () => { button('Confirm')?.click(); });
+    await settle();
+    await settle();
+    expect(confirmed).toHaveBeenCalledTimes(1);
+    expect(confirming.prepare).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs once however often it is pressed at once', async () => {
+    vi.spyOn(messageHost, 'onPhone').mockResolvedValue(true);
+    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue('opened');
+    const {client, prepare} = await withMessages(async () => ({status: 'ready', to: '+351912345678', body: 'Hi Maria'}));
+    const run = vi.spyOn(client, 'runQuickAction');
+    await page(client, apollo);
+    const win = button('Win');
+    // Both presses land before the page draws again.
+    await act(async () => { win?.click(); win?.click(); });
+    await settle();
+    await settle();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers to prepare the message again when it could not be, without running the action again', async () => {
+    vi.spyOn(messageHost, 'onPhone').mockResolvedValue(true);
+    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue('opened');
+    let attempts = 0;
+    const {client, prepare} = await withMessages(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new ObjectsApiError('unavailable');
+      return {status: 'ready', to: '+351912345678', body: 'Hi Maria'};
+    });
+    const run = vi.spyOn(client, 'runQuickAction');
+    await page(client, apollo);
+    await act(async () => { button('Win')?.click(); });
+    await settle();
+    await settle();
+    expect(notice()?.querySelector('p')?.textContent).toBe('Saved. The message could not be prepared.');
+    await act(async () => { button('Prepare message')?.click(); });
+    await settle();
+    await settle();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(notice()?.querySelector('p')?.textContent).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
+  });
+
   it('only saves anywhere else, and says when no message could be prepared', async () => {
     const onPhone = vi.spyOn(messageHost, 'onPhone').mockResolvedValue(false);
-    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue(true);
+    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue('opened');
     const {client, prepare} = await withMessages(async () => ({status: 'no_number'}));
     await page(client, apollo);
     await act(async () => { button('Win')?.click(); });

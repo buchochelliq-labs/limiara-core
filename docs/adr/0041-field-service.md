@@ -849,13 +849,17 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
   the message is written. Its **Open Messages** button asks the shell
   again with the same number and text. When the message could not be
   prepared, **Prepare message** tries again without running the action
-  again. Android's `?body=` form follows with Android.
+  again. When the shell refuses the number or the text (`400`), which
+  asking again cannot change, the notice says the message could not be
+  prepared and offers no button. Android's `?body=` form follows with Android.
 - **The preview** in the editor is the engine's own writing
   (`POST …/action-messages/{name}/preview`): the text is checked as a
   save checks it, merged and cut as a message is, with the
   administrator's own name and workspace and each record detail's label
   between ‹ ›. A text a save would refuse is refused the same way, and
-  the editor says why before anything is saved. A workspace with its own
+  the editor says why before anything is saved; a text that comes out
+  empty answers `unprepared`, as preparing a message does, and the
+  editor says no message would be prepared. A workspace with its own
   text sees the app's current text beneath it.
 - **Why 0.1.10.** Main carried two different manifests under 0.1.9 (the
   Confirm step, then the review's new default texts with optional

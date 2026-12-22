@@ -1,6 +1,6 @@
-//! Messages a quick action prepares (ADR 0041 §9): once an action such as
-//! a visit's On my way has run, the member's phone opens its own Messages
-//! app with a text to the client already written. The platform sends
+//! Messages a quick action prepares (ADR 0041 §9): once the action has
+//! run, the member's phone opens its own Messages app with a text to the
+//! recipient already written. The platform sends
 //! nothing and records nothing as sent; the member reads, changes and
 //! sends the text themselves.
 //!
@@ -889,15 +889,17 @@ impl ObjectService {
     /// What `text` would write as `api_name`'s action's message, for the
     /// editor's preview: checked as a save checks it, merged and cut as a
     /// message is, with the sender's own name and workspace and, for each
-    /// detail of a record, its label between ‹ ›. Only who manages objects
-    /// may, as only they change the text. Nothing is saved.
+    /// detail of a record, its label between ‹ ›. `None` when the text
+    /// comes out empty, where preparing a message answers that there is
+    /// none. Only who manages objects may, as only they change the text.
+    /// Nothing is saved.
     pub async fn preview_action_message(
         &self,
         api_name: &str,
         action_name: &str,
         text: &str,
         sender: &MessageSender,
-    ) -> Result<String, ObjectError> {
+    ) -> Result<Option<String>, ObjectError> {
         self.caller().require_manage()?;
         let mut tx = self.begin().await?;
         let object = self.customisable_object(tx.as_mut(), api_name).await?;
@@ -945,7 +947,8 @@ impl ObjectService {
             values.insert(path.to_owned(), value.unwrap_or_default());
         }
         tx.commit().await?;
-        Ok(finish(&merged(&parts, &values).0))
+        let written = finish(&merged(&parts, &values).0);
+        Ok((!written.is_empty()).then_some(written))
     }
 
     /// Replaces an action's message template with the workspace's own

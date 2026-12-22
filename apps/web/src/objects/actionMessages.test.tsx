@@ -164,7 +164,7 @@ describe('the message template editor (ADR 0041 §9)', () => {
     expect(previewed()?.children.length).toBe(0);
     expect(plain(previewed()?.textContent)).toBe('<b>Hi</b> Ada<img src=x onerror=alert(1)> ‹Title›');
     // The preview is a captioned figure.
-    expect(previewed()?.closest('figure')?.querySelector('figcaption')?.textContent).toBe('Preview with sample details');
+    expect(previewed()?.closest('figure')?.querySelector('figcaption')?.textContent).toBe('Preview with your own name and workspace, and sample record details');
     const text = area();
     const count = (text?.getAttribute('aria-describedby') ?? '').split(' ').map(id => plain(document.getElementById(id)?.textContent))[1];
     expect(count).toBe(`${text?.value.length} of 500 characters, ${500 - (text?.value.length ?? 0)} left · Using the app's text`);
@@ -192,6 +192,14 @@ describe('the message template editor (ADR 0041 §9)', () => {
     await act(async () => { form?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
     expect(updateActionMessage).not.toHaveBeenCalled();
     expect(button('Save message')?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('says when a text would prepare no message, where the preview would be', async () => {
+    const previewActionMessage = vi.fn(async () => null);
+    await mount({actionMessages: vi.fn(async () => [template()]), updateActionMessage: vi.fn(), previewActionMessage});
+    await type('[[, {{member.first_name}}]]');
+    await waitForPreview('No message');
+    expect(plain(previewed()?.textContent)).toBe('No message would be prepared: with these details the text comes out empty.');
   });
 
   it('shows the app\'s current text beneath a workspace\'s own, so a changed default is seen', async () => {
@@ -301,5 +309,14 @@ describe('the message template routes', () => {
       {url: '/api/v1/workspaces/ws%201/objects/platform.fieldservice%3Avisit/action-messages/on_my_way', method: 'PUT', body: {expected_version: 2, body: 'Ours'}},
     ]);
     expect(actionMessageFromApi({action: {name: 'a', label: 'A', version: 1, message: null}})).toBeNull();
+  });
+
+  it('reads the engine\'s preview: a text, that none would be prepared, or an error for anything else', async () => {
+    const answering = (answer: unknown) => createObjectsApiClient('ws', (vi.fn(async () => new Response(JSON.stringify(answer), {status: 200, headers: {'content-type': 'application/json'}}))) as typeof fetch);
+    expect(await answering({status: 'ready', text: 'Hi Ada'}).previewActionMessage?.('o', 'a', 'Hi')).toBe('Hi Ada');
+    expect(await answering({status: 'unprepared'}).previewActionMessage?.('o', 'a', 'Hi')).toBeNull();
+    for (const odd of [{}, {text: 'Hi'}, {status: 'ready'}, {status: 'ready', text: 7}, {status: 'sent', text: 'Hi'}]) {
+      await expect(answering(odd).previewActionMessage?.('o', 'a', 'Hi')).rejects.toBeInstanceOf(ObjectsApiError);
+    }
   });
 });

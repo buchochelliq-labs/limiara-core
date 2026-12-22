@@ -903,8 +903,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             "Hi[[ {{record.client.name|first_word}}]] of {{record.client.town}}, {{member.first_name}} ({{member.name|first_word}}) from {{workspace.name}} for {{record.name}}."
         )
         .await
-        .expect("a preview"),
-        "Hi ‹Name› of ‹Town›, Ana (Ana) from Lume & Filhos for ‹Name›."
+        .expect("a preview")
+        .as_deref(),
+        Some("Hi ‹Name› of ‹Town›, Ana (Ana) from Lume & Filhos for ‹Name›.")
     );
     // A sender with no name: the optional part goes, as it will.
     let nameless = MessageSender::default();
@@ -917,12 +918,25 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
                 &nameless
             )
             .await
+            .expect("a preview")
+            .as_deref(),
+        Some("On my way.")
+    );
+    // A text that comes out empty would prepare no message: the preview
+    // says so, as preparing one does, rather than showing nothing.
+    assert_eq!(
+        office
+            .preview_action_message(CALL, "leave", "[[, {{member.first_name}}]]", &nameless)
+            .await
             .expect("a preview"),
-        "On my way."
+        None
     );
     // Cut as a message is cut.
     let long = format!("{} {{{{record.name}}}}", "word ".repeat(80).trim_end());
-    let cut = preview(&office, &long).await.expect("a preview");
+    let cut = preview(&office, &long)
+        .await
+        .expect("a preview")
+        .expect("a text");
     assert!(cut.chars().count() <= 300 && cut.ends_with("word"), "{cut}");
     // What a save refuses, the preview refuses the same way.
     for (text, code) in [

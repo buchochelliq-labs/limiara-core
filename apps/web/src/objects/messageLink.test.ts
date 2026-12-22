@@ -30,20 +30,22 @@ describe('opening Messages (ADR 0041 §9)', () => {
 
   it('hands the shell a number and a text, never a link, and reports whether the phone took it', async () => {
     const sent: unknown[] = [];
-    const fetcher = (answer: unknown, ok = true) => vi.fn(async (_path: RequestInfo | URL, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return {ok, json: async () => answer} as Response; });
-    expect(await messageHost.open('+351912345678', 'Hi Maria', fetcher({opened: true}))).toBe(true);
+    const fetcher = (answer: unknown, ok = true, status = 200) => vi.fn(async (_path: RequestInfo | URL, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return {ok, status, json: async () => answer} as Response; });
+    expect(await messageHost.open('+351912345678', 'Hi Maria', fetcher({opened: true}))).toBe('opened');
     expect(sent).toEqual([{to: '+351912345678', body: 'Hi Maria'}]);
-    expect(await messageHost.open('+351912345678', '👋'.repeat(MESSAGE_BODY_MAX), fetcher({opened: true}))).toBe(true);
+    expect(await messageHost.open('+351912345678', '👋'.repeat(MESSAGE_BODY_MAX), fetcher({opened: true}))).toBe('opened');
     sent.length = 1;
-    expect(await messageHost.open('+351912345678', 'Hi', fetcher({opened: false}))).toBe(false);
-    expect(await messageHost.open('+351912345678', 'Hi', fetcher({code: 'message.invalid'}, false))).toBe(false);
-    expect(await messageHost.open('+351912345678', 'Hi', vi.fn(async () => { throw new Error('offline'); }))).toBe(false);
+    expect(await messageHost.open('+351912345678', 'Hi', fetcher({opened: false}))).toBe('not_opened');
+    expect(await messageHost.open('+351912345678', 'Hi', fetcher({code: 'message.invalid'}, false, 400))).toBe('refused');
+    // Any other failure is the phone not taking it: the member may try again.
+    expect(await messageHost.open('+351912345678', 'Hi', fetcher({code: 'message.unavailable'}, false, 503))).toBe('not_opened');
+    expect(await messageHost.open('+351912345678', 'Hi', vi.fn(async () => { throw new Error('offline'); }))).toBe('not_opened');
     // What is no number, or no text, is never sent to the shell.
     const unasked = fetcher({opened: true});
-    expect(await messageHost.open('tel:112', 'Hi', unasked)).toBe(false);
-    expect(await messageHost.open('+351912345678', '  ', unasked)).toBe(false);
+    expect(await messageHost.open('tel:112', 'Hi', unasked)).toBe('refused');
+    expect(await messageHost.open('+351912345678', '  ', unasked)).toBe('refused');
     // Nor a text longer than a message is: 300 characters, counted whole.
-    expect(await messageHost.open('+351912345678', 'x'.repeat(MESSAGE_BODY_MAX + 1), unasked)).toBe(false);
+    expect(await messageHost.open('+351912345678', 'x'.repeat(MESSAGE_BODY_MAX + 1), unasked)).toBe('refused');
     expect(unasked).not.toHaveBeenCalled();
   });
 

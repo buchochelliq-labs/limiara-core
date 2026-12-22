@@ -20,7 +20,7 @@ const errorCodes: Record<string, MessageId> = {
 
 /**
  * The messages an object's actions prepare for the member to send from
- * their own phone (ADR 0041 §9), such as a visit's On my way. The
+ * their own phone (ADR 0041 §9). The
  * workspace may replace the plugin's text with its own; the engine checks
  * it when it is saved, and writes each message as the member who sends it.
  * An object whose actions prepare none shows nothing.
@@ -66,7 +66,7 @@ function mergeLabel(field: MergeField, t: ReturnType<typeof useT>): string {
   }
 }
 
-type Preview = {status: 'idle' | 'loading' | 'failed'} | {status: 'ready'; text: string} | {status: 'refused'; reason: MessageId};
+type Preview = {status: 'idle' | 'loading' | 'failed' | 'empty'} | {status: 'ready'; text: string} | {status: 'refused'; reason: MessageId};
 
 /** How long typing rests before the engine is asked for a preview. */
 const PREVIEW_DELAY = 250;
@@ -75,7 +75,8 @@ const PREVIEW_DELAY = 250;
  * What the engine would write for `text`, with sample details: its own
  * merging and cutting, not a copy of its rules here, so the preview is
  * what a message will be. A text the engine would refuse says why
- * instead. `null` asks for nothing.
+ * instead, and one that comes out empty says no message would be
+ * prepared. `null` asks for nothing.
  */
 function usePreview(client: Client, object: string, action: string, text: string | null): Preview {
   const [preview, setPreview] = useState<Preview>({status: 'idle'});
@@ -85,7 +86,7 @@ function usePreview(client: Client, object: string, action: string, text: string
     setPreview(current => current.status === 'ready' ? current : {status: 'loading'});
     const timer = setTimeout(() => {
       client.previewActionMessage?.(object, action, text, controller.signal)
-        .then(written => { if (!controller.signal.aborted) setPreview({status: 'ready', text: written}); })
+        .then(written => { if (!controller.signal.aborted) setPreview(written === null ? {status: 'empty'} : {status: 'ready', text: written}); })
         .catch((reason: unknown) => {
           if (controller.signal.aborted) return;
           if (reason instanceof ObjectsApiError && reason.reason === 'invalid') {
@@ -198,6 +199,7 @@ function MessageForm({client, object, template, onSaved, onStale}: {client: Clie
       <p className={`action-message__preview-text${preview.status === 'ready' ? '' : ' action-message__preview-text--note'}`} dir="auto" aria-live="polite">{
         preview.status === 'ready' ? preview.text
           : preview.status === 'refused' ? t(preview.reason)
+          : preview.status === 'empty' ? t('objects.messages.preview_empty')
           : preview.status === 'failed' ? t('objects.messages.preview_failed')
           : t('objects.messages.preview_loading')
       }</p>
