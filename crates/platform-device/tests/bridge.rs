@@ -2342,7 +2342,10 @@ async fn a_synced_device_prepares_the_message_itself() {
         .server_call(world.member_id, &manage, "GET", &elsewhere, None)
         .await;
     assert_eq!(status, 404, "{other}");
-    assert!(!other.to_string().contains("912"), "{other}");
+    // Not three digits alone: a time or an id can hold those by chance.
+    for part in ["+351", "912 345", "912345"] {
+        assert!(!other.to_string().contains(part), "{other}");
+    }
 
     // The editor on the device reads the text and cannot change it: the
     // text is the server's.
