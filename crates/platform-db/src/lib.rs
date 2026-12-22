@@ -22,7 +22,7 @@ pub use devices::*;
 pub use draft_keys::*;
 
 /// Latest core migration required before runtime services can report ready.
-pub const CORE_MIGRATION_SENTINEL: &str = "0079_quick_actions_presets_only.sql";
+pub const CORE_MIGRATION_SENTINEL: &str = "0080_quick_actions_presets_only.sql";
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error(transparent)]
@@ -1666,6 +1666,20 @@ pub async fn member_display_names(
     .await?;
     tx.commit().await?;
     Ok(rows.into_iter().collect())
+}
+
+/// A workspace's name, read under the workspace's own tenant context.
+pub async fn workspace_display_name(
+    pool: &PgPool,
+    tenant_id: Uuid,
+) -> Result<Option<String>, DbError> {
+    let mut tx = begin_tenant_tx(pool, tenant_id).await?;
+    let name: Option<String> = sqlx::query_scalar("SELECT display_name FROM tenants WHERE id = $1")
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(name)
 }
 
 /// The roles a member holds in a workspace, read under the workspace's

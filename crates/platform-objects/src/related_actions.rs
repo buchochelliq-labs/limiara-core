@@ -195,6 +195,7 @@ impl ObjectService {
             fields: action.fields.clone(),
             presets: action.presets.clone(),
             offered_when: None,
+            message: None,
             owner_plugin: None,
             confirm: false,
             version: 1,

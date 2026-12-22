@@ -6,6 +6,7 @@ import {failed, objectRoute, useObject, type Load} from './ObjectPages';
 import {Automations} from './Automations';
 import {NotesSetting} from './NotesSetting';
 import {QuickActions} from './QuickActions';
+import {ActionMessages} from './ActionMessages';
 import {suggestName} from './names';
 import {Issues, issuesText} from './issues';
 import './objects.css';
@@ -346,6 +347,7 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
       </section>
       {canManage && <ValidationRules client={client} object={object} onNotice={setNotice} />}
       {canManage && <QuickActions client={client} object={object} onNotice={setNotice} onChanged={() => setActionsRevision(value => value + 1)} />}
+      {canManage && client.actionMessages && <ActionMessages client={client} object={object} />}
       {canManage && <Automations client={client} object={object} onNotice={setNotice} />}
       {canManage && <AssistantAccess client={client} object={object} onNotice={setNotice} actionsRevision={actionsRevision} />}
       {canManage && <RecordAccessSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}

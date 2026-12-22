@@ -187,6 +187,10 @@
 .today-checklist__required { font-size: var(--text-xs, .75rem); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .today-next__failure { padding: var(--space-2) var(--space-3); border-inline-start: 3px solid currentColor; font-size: var(--text-sm); }
 .today-next__failure p, .today-next__failure ul { margin: 0; }
+/* What became of the message an action prepared (ADR 0041 §9): the way
+   back to Messages, or why there is none. */
+.today-next__message { display: grid; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-inline-start: 3px solid currentColor; font-size: var(--text-sm); }
+.today-next__message p { margin: 0; }
 .today-next__failure ul { padding-inline-start: var(--space-5); }
 @media (forced-colors: active) { .today-checklist { border: 1px solid CanvasText; } }
 

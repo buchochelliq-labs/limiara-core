@@ -225,6 +225,7 @@ impl RemoteObject {
                     offered_when: action.offered_when.clone(),
                     owner_plugin: action.owner_plugin.clone(),
                     confirm: action.confirm,
+                    message: action.message.clone(),
                     version: action.version,
                 })
                 .collect(),
@@ -313,6 +314,8 @@ pub struct RemoteQuickAction {
     pub owner_plugin: Option<String>,
     /// It always asks for a second press before it runs.
     pub confirm: bool,
+    /// The message an update action prepares once it has run.
+    pub message: Option<crate::ActionMessage>,
     pub version: i64,
 }
 
@@ -1186,6 +1189,7 @@ async fn put_quick_actions(
             fields: action.fields.clone(),
             presets: action.presets.clone(),
             offered_when: action.offered_when.clone(),
+            message: action.message.clone(),
             // Kept as the server has them: a card offers only its plugin's
             // own actions, and one that confirms asks for a second press.
             owner_plugin: action.owner_plugin.clone(),
@@ -1237,6 +1241,7 @@ async fn put_quick_actions(
                     && existing.presets == action.presets
                     && existing.offered_when == action.offered_when
                     && existing.confirm == action.confirm
+                    && existing.message == action.message
                     && existing.version == action.version;
                 if unchanged {
                     continue;

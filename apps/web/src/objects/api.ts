@@ -401,6 +401,38 @@ export type OfferedWhen = {field: string; values: string[]};
 export type NewQuickAction = {name: string; label: string; kind: QuickActionKind; position?: number; target_object?: string; target_field?: string; fields?: string[]; presets?: Record<string, unknown>; offered_when?: OfferedWhen};
 /** Kind and target are fixed once an action exists. */
 export type QuickActionChanges = {label?: string; position?: number; fields?: string[]; presets?: Record<string, unknown>};
+/** A detail a message template may hold: what to write, and how it reads. */
+export type MergeField = {token: string; kind: 'member_first_name' | 'member_name' | 'workspace_name' | 'field'; label: string | null; via: string | null};
+/**
+ * The message an action prepares for the member to send from their own
+ * phone (ADR 0041 §9): the workspace's own text, or null while it uses the
+ * plugin's, given by language.
+ */
+export type ActionMessageTemplate = {action: string; label: string; version: number; body: string | null; defaults: Record<string, string>; mergeFields: MergeField[]; maxTemplateLength: number; maxLength: number};
+type ApiActionMessage = {action?: {name?: unknown; label?: unknown; version?: unknown; message?: {body?: unknown; defaults?: unknown} | null}; merge_fields?: unknown; max_template_length?: unknown; max_length?: unknown};
+const mergeKinds: ReadonlySet<string> = new Set(['member_first_name', 'member_name', 'workspace_name', 'field']);
+/** A template of the documented shape, or null. */
+export function actionMessageFromApi(value: ApiActionMessage): ActionMessageTemplate | null {
+  const action = value.action;
+  if (!action || typeof action.name !== 'string' || typeof action.label !== 'string' || typeof action.version !== 'number' || !action.message) return null;
+  const defaults: Record<string, string> = {};
+  if (typeof action.message.defaults === 'object' && action.message.defaults !== null) {
+    for (const [locale, text] of Object.entries(action.message.defaults as Record<string, unknown>)) if (typeof text === 'string') defaults[locale] = text;
+  }
+  const mergeFields = (Array.isArray(value.merge_fields) ? value.merge_fields : []).flatMap((field: unknown): MergeField[] => {
+    if (typeof field !== 'object' || field === null) return [];
+    const {token, kind, label, via} = field as Record<string, unknown>;
+    if (typeof token !== 'string' || typeof kind !== 'string' || !mergeKinds.has(kind)) return [];
+    return [{token, kind: kind as MergeField['kind'], label: typeof label === 'string' ? label : null, via: typeof via === 'string' ? via : null}];
+  });
+  return {
+    action: action.name, label: action.label, version: action.version,
+    body: typeof action.message.body === 'string' ? action.message.body : null,
+    defaults, mergeFields,
+    maxTemplateLength: typeof value.max_template_length === 'number' ? value.max_template_length : 500,
+    maxLength: typeof value.max_length === 'number' ? value.max_length : 300,
+  };
+}
 /** Quick actions per object (ADR 0032 §2). */
 export const quickActionsMax = 10;
 /** The workspace's assistant switch (ADR 0034 §4): off, at version 0, until an administrator turns it on. */
@@ -546,6 +578,10 @@ export type ObjectsClient = {
   createQuickAction(apiName: string, input: NewQuickAction): Promise<QuickAction>;
   updateQuickAction(apiName: string, name: string, version: number, changes: QuickActionChanges): Promise<QuickAction>;
   deleteQuickAction(apiName: string, name: string, version: number): Promise<void>;
+  /** The messages an object's actions prepare (ADR 0041 §9), for whoever may customise it. */
+  actionMessages?(apiName: string, signal?: AbortSignal): Promise<ActionMessageTemplate[]>;
+  /** Saves the workspace's own text for an action's message; null goes back to the plugin's. */
+  updateActionMessage?(apiName: string, action: string, version: number, body: string | null): Promise<ActionMessageTemplate>;
   /** The workspace's assistant switch (ADR 0034 §4). */
   assistantSettings(signal?: AbortSignal): Promise<AssistantSettings>;
   updateAssistantSettings(version: number, enabled: boolean): Promise<AssistantSettings>;
@@ -905,6 +941,15 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     },
     async deleteQuickAction(apiName, name, version) {
       await request<unknown>(`${object(apiName)}/quick-actions/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE'});
+    },
+    async actionMessages(apiName, signal) {
+      const body = await request<{data?: ApiActionMessage[]}>(`${object(apiName)}/action-messages`, {signal});
+      return (Array.isArray(body.data) ? body.data : []).flatMap(item => actionMessageFromApi(item) ?? []);
+    },
+    async updateActionMessage(apiName, action, version, text) {
+      const saved = actionMessageFromApi(await request<ApiActionMessage>(`${object(apiName)}/action-messages/${encodeURIComponent(action)}`, {method: 'PUT', json: {expected_version: version, body: text}}));
+      if (!saved) throw new ObjectsApiError('unavailable');
+      return saved;
     },
     async assistantSettings(signal) {
       return assistantSettingsFromApi(await request<{enabled?: unknown; version?: unknown}>(`${base}/assistant-policy`, {signal}));

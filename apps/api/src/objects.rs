@@ -70,6 +70,14 @@ impl ObjectsHost for AppState {
             .unwrap_or_default()
     }
 
+    async fn workspace_name(&self, tenant_id: Uuid) -> Option<String> {
+        let pool = self.pool.as_ref()?;
+        platform_db::workspace_display_name(pool, tenant_id)
+            .await
+            .ok()
+            .flatten()
+    }
+
     async fn permission_catalog(
         &self,
         tenant_id: Uuid,

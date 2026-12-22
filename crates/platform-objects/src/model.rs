@@ -1607,6 +1607,10 @@ pub struct QuickAction {
     /// before the one the action sets. `None` offers it on every record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offered_when: Option<OfferedWhen>,
+    /// The message the action prepares for the member to send from their
+    /// own phone once it has run (ADR 0041 §9).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<crate::action_messages::ActionMessage>,
     /// The plugin that declared the action (`[[objects.quick_actions]]`),
     /// which keeps it in line with its manifest; administrators cannot
     /// change or delete it.

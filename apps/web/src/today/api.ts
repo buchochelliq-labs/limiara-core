@@ -52,7 +52,14 @@ export type CardActionField = {key: string; label: string; type: string};
  * An update quick action (ADR 0032) a `next` card offers on its record: the
  * engine offers only those the member may run on it now.
  */
-export type CardAction = {name: string; label: string; fields: CardActionField[]; confirm?: boolean};
+export type CardAction = {name: string; label: string; fields: CardActionField[]; confirm?: boolean; /** Whether the action prepares a message for the member to send from their own phone once it has run (ADR 0041 §9). */ message?: boolean};
+
+/**
+ * The message an action prepared for one record, written by the engine as
+ * the member: the number, a leading `+` and digits, and the merged text;
+ * or that there is no number the member can read.
+ */
+export type PreparedMessage = {status: 'ready'; to: string; body: string} | {status: 'no_number'};
 
 /** One item of a `next` card's checklist, as the member reads it. */
 export type CardChecklistItem = {id: string; name: string; done: boolean; required: boolean; version: number; editable: boolean};
@@ -99,6 +106,12 @@ export type DashboardCardsClient = {
    * the card offers no actions.
    */
   runAction?(object: string, record: string, action: string, version: number, values: Record<string, unknown>): Promise<void>;
+  /**
+   * The message `action` prepares for the record, written by the engine as
+   * the member in `locale`; nothing is sent or saved. Without it, an action
+   * only saves.
+   */
+  prepareMessage?(object: string, record: string, action: string, locale: string): Promise<PreparedMessage>;
   /** Ticks or unticks a checklist item as the member, through the normal record update. */
   tick?(object: string, item: string, field: string, done: boolean, version: number): Promise<void>;
 };
@@ -151,8 +164,16 @@ function actionsFromApi(value: unknown): CardAction[] {
     const asked = fields.flatMap(field => isRecord(field) && isKey(field.key) && typeof field.label === 'string' && typeof field.type === 'string' ? [{key: field.key, label: field.label, type: field.type}] : []);
     if (asked.length !== fields.length) return [];
     // An action that confirms always asks for a second press, whatever it asks for.
-    return [{name: entry.name, label: entry.label, fields: asked, ...(entry.confirm === true ? {confirm: true} : {})}];
+    return [{name: entry.name, label: entry.label, fields: asked, ...(entry.confirm === true ? {confirm: true} : {}), ...(entry.message === true ? {message: true} : {})}];
   }).slice(0, MAX_CARD_ACTIONS);
+}
+
+/** A prepared message of the documented shape; anything else is no message. */
+export function preparedMessageFromApi(value: unknown): PreparedMessage {
+  if (isRecord(value) && value.status === 'ready' && typeof value.to === 'string' && /^\+?\d{3,20}$/.test(value.to) && typeof value.body === 'string' && value.body.length <= 2000) {
+    return {status: 'ready', to: value.to, body: value.body};
+  }
+  return {status: 'no_number'};
 }
 
 function checklistFromApi(value: unknown): CardChecklist | undefined {
@@ -242,6 +263,18 @@ export function createDashboardCardsApiClient(workspaceId: string, fetcher: type
   }
   return {
     runAction: (object, record, action, version, values) => write(`${records(object)}/${encodeURIComponent(record)}/quick-actions/${encodeURIComponent(action)}`, 'POST', {expected_version: version, values}),
+    async prepareMessage(object, record, action, locale) {
+      let response: Response;
+      try {
+        response = await fetcher(`${records(object)}/${encodeURIComponent(record)}/quick-actions/${encodeURIComponent(action)}/message?locale=${encodeURIComponent(locale)}`, {headers: {accept: 'application/json'}, credentials: 'same-origin', cache: 'no-store'});
+      } catch {
+        throw new ObjectsApiError('unavailable');
+      }
+      let body: unknown = {};
+      try { body = await response.json(); } catch { /* no body */ }
+      if (!response.ok) throw problemError(response.status, body);
+      return preparedMessageFromApi(body);
+    },
     tick: (object, item, field, done, version) => write(`${records(object)}/${encodeURIComponent(item)}`, 'PATCH', {[field]: done, expected_version: version}),
     async card(id, presentation, signal) {
       let response: Response;

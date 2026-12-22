@@ -137,6 +137,10 @@ pub struct CardAction {
     pub fields: Vec<CardActionField>,
     /// It always asks for a second press before it runs.
     pub confirm: bool,
+    /// Whether the action prepares a message for the member to send from
+    /// their own phone once it has run (ADR 0041 §9).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub message: bool,
 }
 
 /// A field a card's quick action asks for.
@@ -1151,6 +1155,7 @@ impl ObjectService {
                         label: action.label.clone(),
                         fields,
                         confirm: action.confirm,
+                        message: action.message.is_some(),
                     });
                 }
             }

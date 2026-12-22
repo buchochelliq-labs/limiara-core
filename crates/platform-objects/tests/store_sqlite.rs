@@ -157,15 +157,16 @@ fn sqlite_store_installs_the_field_service_plugin() {
     });
 }
 
-/// 0068 makes `quick_actions` again, to let an update action ask for no
-/// fields: the actions a workspace file already holds keep every value, and
-/// do not confirm.
+/// 0074 makes `quick_actions` again, to let an update action ask for no
+/// fields: the actions a workspace file already holds keep every value, the
+/// message 0073 added included, and do not confirm. It runs after 0073, so a
+/// file that already took 0073 loses nothing.
 #[tokio::test]
-async fn sqlite_0072_keeps_the_quick_actions_a_file_already_holds() {
+async fn sqlite_0074_keeps_the_quick_actions_a_file_already_holds() {
     let directory = tempfile::tempdir().expect("temp dir");
     let before = SQLITE_MIGRATIONS
         .iter()
-        .position(|migration| migration.id == "0072_quick_actions_presets_only")
+        .position(|migration| migration.id == "0074_quick_actions_presets_only")
         .expect("0068");
     let tenant = uuid::Uuid::now_v7();
     let earlier = Arc::new(SqliteTenantDatabases::new(
@@ -214,8 +215,9 @@ async fn sqlite_0072_keeps_the_quick_actions_a_file_already_holds() {
     ] {
         sqlx::query(
             "INSERT INTO quick_actions (tenant_id, id, object_id, name, label, kind, position, \
-             fields, presets, version, created_at, updated_at, offered_when, owner_plugin) \
-             VALUES (?1, ?2, ?3, ?4, ?4, 'update', 0, ?5, ?6, 3, ?7, ?7, ?8, ?9)",
+             fields, presets, version, created_at, updated_at, offered_when, owner_plugin, \
+             message) \
+             VALUES (?1, ?2, ?3, ?4, ?4, 'update', 0, ?5, ?6, 3, ?7, ?7, ?8, ?9, ?10)",
         )
         .bind(tenant.to_string())
         .bind(id.to_string())
@@ -226,6 +228,8 @@ async fn sqlite_0072_keeps_the_quick_actions_a_file_already_holds() {
         .bind(&now)
         .bind(offered)
         .bind(owner)
+        // A file that already took main's messages (0073) keeps them.
+        .bind(owner.map(|_| r#"{"to":["phone"],"defaults":{"en":"On the way"},"body":"Coming"}"#))
         .execute(&pool)
         .await
         .expect("an action in the earlier file");
@@ -262,6 +266,19 @@ async fn sqlite_0072_keeps_the_quick_actions_a_file_already_holds() {
             )
         })
         .collect();
+    let close = actions
+        .iter()
+        .find(|action| action.name == "close")
+        .expect("close");
+    assert_eq!(
+        close.message,
+        Some(platform_objects::ActionMessage {
+            to: vec!["phone".into()],
+            defaults: [("en".to_owned(), "On the way".to_owned())].into(),
+            body: Some("Coming".into()),
+        }),
+        "the rebuilt table keeps each action's message"
+    );
     assert_eq!(
         kept,
         [
@@ -701,6 +718,54 @@ async fn sqlite_store_passes_the_workspace_settings_conformance_suite() {
         turned,
         [(false, true), (true, false), (false, true), (true, false)]
     );
+}
+
+/// The template's changes are audited and published without its text.
+#[tokio::test]
+async fn sqlite_store_prepares_action_messages() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+    let tenant = uuid::Uuid::now_v7();
+    conformance::action_messages::run(store, tenant).await;
+
+    let pool = databases.pool(tenant).await.expect("pool");
+    let audited: Vec<(String,)> = sqlx::query_as(
+        "SELECT metadata FROM audit_log WHERE action = 'objects.quick_action.message_changed'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    assert!(audited.len() >= 4, "{}", audited.len());
+    assert!(audited
+        .iter()
+        .any(|(metadata,)| metadata.contains("\"custom\":true")));
+    assert!(audited
+        .iter()
+        .any(|(metadata,)| metadata.contains("\"custom\":false")));
+    let events: Vec<(String,)> = sqlx::query_as(
+        "SELECT envelope FROM outbox \
+         WHERE event_type = 'platform.objects.quick-action-message-changed.v1'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("events");
+    assert_eq!(events.len(), audited.len());
+    // Neither holds the template, and nothing anywhere says a message was
+    // prepared or sent.
+    let mark = conformance::action_messages::TEMPLATE_MARK;
+    let everything: Vec<(String,)> =
+        sqlx::query_as("SELECT metadata FROM audit_log UNION ALL SELECT envelope FROM outbox")
+            .fetch_all(&pool)
+            .await
+            .expect("evidence");
+    assert!(everything.iter().all(|(text,)| !text.contains(mark)));
+    assert!(everything
+        .iter()
+        .all(|(text,)| !text.contains("message.sent") && !text.contains("message.prepared")));
 }
 
 #[tokio::test]

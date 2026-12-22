@@ -29,7 +29,10 @@
 //!
 //! An object may declare *quick actions* (`[[objects.quick_actions]]`, ADR
 //! 0032): update actions that set some of its fields, each offered only
-//! while one of its picklists holds some values. And it may declare
+//! while one of its picklists holds some values, and each may prepare a
+//! *message* for the member to send from their own phone
+//! (`[objects.quick_actions.message]`, ADR 0041 §9; see [`crate::messages`]).
+//! And it may declare
 //! *validation rules* (`[[objects.validation_rules]]`, ADR 0021): formulas
 //! that block a save, which may count the records of the plugin's other
 //! objects that point at the record (`RELATEDCOUNT`). The kernel keeps
@@ -201,6 +204,10 @@ pub struct QuickActionDecl {
     /// fields it asks for: for a step that cannot be taken back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
+    /// The message the action prepares for the member to send from their
+    /// own phone once it has run (ADR 0041 §9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<crate::messages::ActionMessageDecl>,
 }
 
 /// While one of the object's single-value picklists holds one of `values`.
@@ -1214,6 +1221,9 @@ fn validate_quick_action(
                 return Err("offered_when names each value once");
             }
         }
+    }
+    if let Some(message) = &action.message {
+        crate::messages::validate_action_message(message)?;
     }
     Ok(())
 }

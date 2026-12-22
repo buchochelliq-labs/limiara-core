@@ -9,6 +9,7 @@ import {DashboardCardsError, WorkspaceCardError, type CardBody, type DashboardCa
 import {countTrend, formatCardValue, orderCards} from './format';
 import {cardLayoutKey, readCardLayout, type CardLayout, type CardLayoutScope} from './layout';
 import {DashboardLayoutError, type DashboardLayoutClient} from './layoutStore';
+import {messageHost} from '../objects/messageLink';
 import {LONG_PRESS_MS, TodayCards, type WorkspaceCardsManagement} from './TodayCards';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -818,6 +819,128 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
   const plain = (text: string | null | undefined) => (text ?? '').replace(/[\u2068\u2069]/g, '');
   const next = () => section('next_visit');
   const buttons = () => Array.from(next()?.querySelectorAll<HTMLElement>('.today-next__actions a, .today-next__actions button') ?? []).map(element => element.textContent);
+
+  describe('On my way opens Messages (ADR 0041 §9)', () => {
+    const withMessage: CardBody = {presentation: 'next', record: record('scheduled', 3), actions: [
+      {name: 'on_my_way', label: 'On my way', fields: [], message: true},
+      {name: 'start', label: 'Start', fields: []},
+    ]};
+    const onTheWay: CardBody = {presentation: 'next', record: record('on_the_way', 4), actions: [{name: 'start', label: 'Start', fields: []}]};
+    const press = async (label: string) => {
+      const button = Array.from(next()?.querySelectorAll('button') ?? []).find(found => found.textContent === label);
+      await act(async () => { button?.click(); });
+      await settle();
+    };
+    const notice = () => next()?.querySelector('.today-next__message');
+    const phone = (onPhone: boolean) => {
+      vi.spyOn(messageHost, 'onPhone').mockReturnValue(onPhone);
+      return vi.spyOn(messageHost, 'open').mockImplementation(() => undefined);
+    };
+
+    it('on the phone, saves the status, then opens the sms link with the prepared text encoded', async () => {
+      const opened = phone(true);
+      const order: string[] = [];
+      const client = host([withMessage, onTheWay], {
+        prepareMessage: vi.fn(async () => { order.push('prepare'); return {status: 'ready' as const, to: '+351912345678', body: 'Hi Maria, Ada from Tuga & Co is on the way.'}; }),
+      });
+      opened.mockImplementation(() => { order.push('open'); });
+      const advance = client.runAction;
+      client.runAction = vi.fn(async (...args: Parameters<typeof advance>) => { order.push('run'); await advance(...args); });
+      await mount([card('next_visit', 'next')], client);
+      await press('On my way');
+      expect(order).toEqual(['run', 'prepare', 'open']);
+      expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 3, {});
+      expect(client.prepareMessage).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 'en');
+      const href = 'sms:+351912345678&body=Hi%20Maria%2C%20Ada%20from%20Tuga%20%26%20Co%20is%20on%20the%20way.';
+      expect(opened).toHaveBeenCalledWith(href);
+      // The notice says nothing was sent, and keeps a way back to Messages.
+      expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
+      const again = notice()?.querySelector('a');
+      expect(again?.getAttribute('href')).toBe(href);
+      expect(again?.textContent).toBe('Open Messages');
+      expect(plain(next()?.querySelector('[aria-live="polite"]')?.textContent)).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
+      // The card shows the visit as it is now.
+      expect(buttons()).toEqual(['Navigate', 'Start']);
+    });
+
+    it('on the web, only saves the status', async () => {
+      const opened = phone(false);
+      const client = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'ready' as const, to: '+351912345678', body: 'Hi'}))});
+      await mount([card('next_visit', 'next')], client);
+      await press('On my way');
+      expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 3, {});
+      expect(client.prepareMessage).not.toHaveBeenCalled();
+      expect(opened).not.toHaveBeenCalled();
+      expect(notice()).toBeNull();
+      expect(plain(next()?.querySelector('[aria-live="polite"]')?.textContent)).toBe('On my way: saved.');
+    });
+
+    it('says no message could be prepared when there is no number, with the status still saved', async () => {
+      const opened = phone(true);
+      const client = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'no_number' as const}))});
+      await mount([card('next_visit', 'next')], client);
+      await press('On my way');
+      expect(client.runAction).toHaveBeenCalledTimes(1);
+      expect(opened).not.toHaveBeenCalled();
+      expect(plain(notice()?.textContent)).toBe('Saved. No message could be prepared: there is no phone number for this client that you can see.');
+      expect(notice()?.querySelector('a')).toBeNull();
+      expect(buttons()).toEqual(['Navigate', 'Start']);
+    });
+
+    it('opens nothing when the answer is not a number and a text, or cannot be had', async () => {
+      const opened = phone(true);
+      const odd = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'ready' as const, to: '+351912345678,+1999&body=x', body: 'Hi'}))});
+      await mount([card('next_visit', 'next')], odd);
+      await press('On my way');
+      expect(opened).not.toHaveBeenCalled();
+      expect(plain(notice()?.textContent)).toContain('No message could be prepared');
+      act(() => root?.unmount());
+      container?.remove();
+      const failing = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => { throw new ObjectsApiError('unavailable'); })});
+      await mount([card('next_visit', 'next')], failing);
+      await press('On my way');
+      expect(failing.runAction).toHaveBeenCalledTimes(1);
+      expect(opened).not.toHaveBeenCalled();
+      expect(plain(notice()?.textContent)).toBe('Saved. The message could not be prepared. Try again in a moment.');
+    });
+
+    it('prepares no message when the action is refused, or prepares none', async () => {
+      const opened = phone(true);
+      const refused = host([withMessage], {runAction: vi.fn(async () => { throw new ObjectsApiError('denied'); }), prepareMessage: vi.fn(async () => ({status: 'no_number' as const}))});
+      await mount([card('next_visit', 'next')], refused);
+      await press('On my way');
+      expect(refused.prepareMessage).not.toHaveBeenCalled();
+      await press('Start');
+      expect(refused.prepareMessage).not.toHaveBeenCalled();
+      expect(opened).not.toHaveBeenCalled();
+      expect(notice()).toBeNull();
+    });
+
+    it('asks for the text in the member\'s language, and says so in European Portuguese', async () => {
+      const opened = phone(true);
+      const client = host([withMessage, onTheWay], {prepareMessage: vi.fn(async (_object: string, _record: string, _action: string, locale: string) => locale === 'pt-PT' ? {status: 'ready' as const, to: '+351912345678', body: 'Olá Maria, daqui Ada (Tuga). Estou a caminho.'} : {status: 'no_number' as const})});
+      container = document.createElement('div');
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () => { root?.render(<LanguageProvider preferred={['pt-PT']}><TodayCards cards={[card('next_visit', 'next')]} client={client} describe={describeVisit} userName={userName} onNavigate={vi.fn()} layouts={unserved()} /></LanguageProvider>); });
+      for (let index = 0; index < 400 && !next()?.textContent?.includes('Navegar'); index += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      await press('On my way');
+      expect(client.prepareMessage).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 'pt-PT');
+      expect(opened).toHaveBeenCalledWith('sms:+351912345678&body=Ol%C3%A1%20Maria%2C%20daqui%20Ada%20%28Tuga%29.%20Estou%20a%20caminho.');
+      expect(plain(notice()?.querySelector('p')?.textContent)).toBe('A sua mensagem está pronta na aplicação Mensagens. Nada é enviado até a enviar.');
+      expect(notice()?.querySelector('a')?.textContent).toBe('Abrir Mensagens');
+      act(() => root?.unmount());
+      container?.remove();
+      const none = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'no_number' as const}))});
+      container = document.createElement('div');
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () => { root?.render(<LanguageProvider preferred={['pt-PT']}><TodayCards cards={[card('next_visit', 'next')]} client={none} describe={describeVisit} userName={userName} onNavigate={vi.fn()} layouts={unserved()} /></LanguageProvider>); });
+      for (let index = 0; index < 400 && !next()?.textContent?.includes('Navegar'); index += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      await press('On my way');
+      expect(plain(notice()?.textContent)).toBe('Guardado. Não foi possível preparar a mensagem: não há um número de telefone deste cliente que possa ver.');
+    });
+  });
 
   it('offers Navigate, On my way and Start on a scheduled visit, under its period', async () => {
     await mount([card('next_visit', 'next', {label: 'Next visit'})], host([before]));

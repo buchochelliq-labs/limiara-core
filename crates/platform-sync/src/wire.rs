@@ -248,6 +248,8 @@ struct QuickActionBody {
     plugin: Option<String>,
     #[serde(default)]
     confirm: bool,
+    #[serde(default)]
+    message: Option<platform_objects::ActionMessage>,
     version: i64,
 }
 
@@ -335,6 +337,7 @@ pub fn remote_object(
                             offered_when: action.offered_when,
                             owner_plugin: action.plugin,
                             confirm: action.confirm,
+                            message: action.message,
                             version: action.version,
                         })
                         .map_err(|error| SyncError::protocol(format!("a quick action: {error}")))
