@@ -454,6 +454,9 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
         | (&Method::POST, ["objects", _, "records"])
         | (&Method::PATCH | &Method::DELETE, ["objects", _, "records", _])
         | (&Method::POST, ["objects", _, "records", _, "undelete" | "owner"]) => true,
+        // A save to the phone's Contacts (ADR 0052 §4), kept here and sent
+        // by the sync loop to be audited on the server.
+        (&Method::POST, ["objects", _, "records", _, "device-contacts-exports"]) => true,
         // A read with a body: which held records the member may no longer see.
         (&Method::POST, ["sync", "revocations"]) => true,
         // A read with a body: a typed value checked as a save would check
@@ -536,6 +539,9 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "records"] if object(name) => get || post,
         ["objects", name, "records", _] if object(name) => get || patch || delete,
         ["objects", name, "records", _, "undelete"] if object(name) => post,
+        // A save to the phone's Contacts (ADR 0052 §4), audited in the
+        // workspace's own trail under the same rules as on a server.
+        ["objects", name, "records", _, "device-contacts-exports"] if object(name) => post,
         ["objects", name, "records", _, "related"]
         | ["objects", name, "records", _, "related", _, _]
         | ["objects", name, "records", _, "timeline" | "history" | "activity"]
