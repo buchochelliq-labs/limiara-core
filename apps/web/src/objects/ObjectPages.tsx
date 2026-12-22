@@ -296,6 +296,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const [notice, setNotice] = useState('');
   const [running, setRunning] = useState<QuickAction | null>(null);
   const [pressing, setPressing] = useState<string | null>(null);
+  const runningNow = useRef(false);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [relatedRefresh, setRelatedRefresh] = useState(0);
   // What became of the message the last action prepared (ADR 0041 §9), as on My day.
@@ -428,13 +429,15 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   // An action that asks for nothing runs on one press, through its own route;
   // one that confirms asks for a second press first.
   const runNow = async (action: QuickAction) => {
-    if (pressing !== null) return;
+    // A ref, not state: two presses before the page draws again run once.
+    if (runningNow.current) return;
     setError('');
     if (action.confirm && confirming !== action.name) {
       setConfirming(action.name);
       return;
     }
     setConfirming(null);
+    runningNow.current = true;
     setPressing(action.name);
     messages.clear();
     try {
@@ -451,6 +454,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       // Show the record as it is now: what changed it, or why the action went.
       if (stale) await refreshRecord();
     } finally {
+      runningNow.current = false;
       setPressing(null);
     }
   };

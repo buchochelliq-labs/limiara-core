@@ -2962,6 +2962,7 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     )
     .await;
     assert_eq!(status, 200, "{previewed}");
+    assert_eq!(previewed["status"], "ready", "{previewed}");
     let text = previewed["text"].as_str().expect("a preview");
     assert!(
         text.starts_with("Hi ‹") && text.ends_with("›, Ada from Tuga."),

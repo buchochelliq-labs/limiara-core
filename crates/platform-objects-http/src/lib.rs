@@ -69,7 +69,7 @@ pub trait ObjectsHost: Clone + Send + Sync + 'static {
         None
     }
 
-    /// The member's name as a message to a client may carry it; `None`
+    /// The member's name as a message they send may carry it; `None`
     /// when all the host has is their address or sign-in identifier. The
     /// engine refuses a name that looks like either as well.
     async fn message_sender_name(&self, tenant_id: Uuid, user_id: Uuid) -> Option<String> {

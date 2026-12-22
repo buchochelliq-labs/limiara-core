@@ -832,9 +832,9 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       await settle();
     };
     const notice = () => next()?.querySelector('.today-next__message');
-    const phone = (onPhone: boolean, accepted = true) => {
+    const phone = (onPhone: boolean, accepted: boolean | 'refused' = true) => {
       vi.spyOn(messageHost, 'onPhone').mockResolvedValue(onPhone);
-      return vi.spyOn(messageHost, 'open').mockResolvedValue(accepted);
+      return vi.spyOn(messageHost, 'open').mockResolvedValue(accepted === 'refused' ? 'refused' : accepted ? 'opened' : 'not_opened');
     };
 
     it('on the phone, saves the status, then opens the sms link with the prepared text encoded', async () => {
@@ -843,7 +843,7 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       const client = host([withMessage, onTheWay], {
         prepareMessage: vi.fn(async () => { order.push('prepare'); return {status: 'ready' as const, to: '+351912345678', body: 'Hi Maria, Ada from Tuga & Co is on the way.'}; }),
       });
-      opened.mockImplementation(async () => { order.push('open'); return true; });
+      opened.mockImplementation(async () => { order.push('open'); return 'opened' as const; });
       const advance = client.runAction;
       client.runAction = vi.fn(async (...args: Parameters<typeof advance>) => { order.push('run'); await advance(...args); });
       await mount([card('next_visit', 'next')], client);
@@ -874,7 +874,7 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       expect(notice()?.querySelector('a')).toBeNull();
       // Open Messages asks the shell again with the same number and text,
       // and says the text is ready once the phone takes it.
-      opened.mockResolvedValue(true);
+      opened.mockResolvedValue('opened');
       await act(async () => { notice()?.querySelector('button')?.click(); });
       await settle();
       expect(opened).toHaveBeenCalledTimes(2);
@@ -882,6 +882,17 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       expect(client.prepareMessage).toHaveBeenCalledTimes(1);
       expect(client.runAction).toHaveBeenCalledTimes(1);
       expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
+    });
+
+    it('says the message could not be prepared, with no button that cannot work, when the shell refuses the text', async () => {
+      const opened = phone(true, 'refused');
+      const client = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'ready' as const, to: '+351912345678', body: 'Hi Maria'}))});
+      await mount([card('next_visit', 'next')], client);
+      await press('On my way');
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Saved. The message could not be prepared.');
+      // Asking the shell again, or preparing the same text again, would be refused the same way.
+      expect(notice()?.querySelector('a, button')).toBeNull();
     });
 
     it('offers to prepare the message again when it could not be, without running the action again', async () => {
@@ -917,19 +928,19 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       await press('Start');
       expect(client.runAction).toHaveBeenCalledTimes(1);
       expect(client.prepareMessage).toHaveBeenCalledTimes(1);
-      let taken: (value: boolean) => void = () => {};
-      opened.mockImplementation(() => new Promise<boolean>(resolve => { taken = resolve; }));
+      let taken: (value: 'opened' | 'not_opened') => void = () => {};
+      opened.mockImplementation(() => new Promise<'opened' | 'not_opened'>(resolve => { taken = resolve; }));
       await act(async () => { release({status: 'ready', to: '+351912345678', body: 'Hi Maria'}); });
       await settle();
       expect(opened).toHaveBeenCalledTimes(1);
-      await act(async () => { taken(false); });
+      await act(async () => { taken('not_opened'); });
       await settle();
       // The fallback button, pressed twice at once, asks the shell once.
       const reopen = notice()?.querySelector('button');
       await act(async () => { reopen?.click(); reopen?.click(); });
       await settle();
       expect(opened).toHaveBeenCalledTimes(2);
-      await act(async () => { taken(true); });
+      await act(async () => { taken('opened'); });
       await settle();
       expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
     });

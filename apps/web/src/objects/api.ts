@@ -618,8 +618,8 @@ export type ObjectsClient = {
   actionMessages?(apiName: string, signal?: AbortSignal): Promise<ActionMessageTemplate[]>;
   /** Saves the workspace's own text for an action's message; null goes back to the plugin's. */
   updateActionMessage?(apiName: string, action: string, version: number, body: string | null): Promise<ActionMessageTemplate>;
-  /** What a text would write as an action's message, with sample details: the engine's own writing, refused as a save would be. Nothing is saved. */
-  previewActionMessage?(apiName: string, action: string, body: string, signal?: AbortSignal): Promise<string>;
+  /** What a text would write as an action's message, with sample details: the engine's own writing, refused as a save would be; null when it comes out empty and no message would be prepared. Nothing is saved. */
+  previewActionMessage?(apiName: string, action: string, body: string, signal?: AbortSignal): Promise<string | null>;
   /** The message an action prepares for one record, written by the engine as the member. Nothing is sent or stored. */
   prepareActionMessage?(apiName: string, record: string, action: string, locale: string): Promise<PreparedMessage>;
   /** The workspace's assistant switch (ADR 0034 §4). */
@@ -992,8 +992,9 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
       return saved;
     },
     async previewActionMessage(apiName, action, text, signal) {
-      const answer = await request<{text?: unknown}>(`${object(apiName)}/action-messages/${encodeURIComponent(action)}/preview`, {method: 'POST', json: {body: text}, signal});
-      if (typeof answer.text !== 'string') throw new ObjectsApiError('unavailable');
+      const answer = await request<{status?: unknown; text?: unknown}>(`${object(apiName)}/action-messages/${encodeURIComponent(action)}/preview`, {method: 'POST', json: {body: text}, signal});
+      if (answer.status === 'unprepared') return null;
+      if (answer.status !== 'ready' || typeof answer.text !== 'string') throw new ObjectsApiError('unavailable');
       return answer.text;
     },
     async prepareActionMessage(apiName, record, action, locale) {

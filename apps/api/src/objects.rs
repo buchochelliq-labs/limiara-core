@@ -71,7 +71,7 @@ impl ObjectsHost for AppState {
     }
 
     /// A member who signed in with no name has their address or their
-    /// sign-in subject as one: neither goes to a client.
+    /// sign-in subject as one: neither goes into a message.
     async fn message_sender_name(&self, tenant_id: Uuid, user_id: Uuid) -> Option<String> {
         let pool = self.pool.as_ref()?;
         platform_db::member_message_name(pool, tenant_id, user_id)

@@ -22,6 +22,9 @@ const answerOf = async (response: Response): Promise<Record<string, unknown>> =>
   return answer !== null && typeof answer === 'object' && !Array.isArray(answer) ? answer as Record<string, unknown> : {};
 };
 
+/** What became of asking the shell to open Messages. */
+export type MessageOpening = 'opened' | 'not_opened' | 'refused';
+
 /** What a prepared message needs of where the app runs; tests replace it. */
 export const messageHost = {
   /**
@@ -41,15 +44,18 @@ export const messageHost = {
   /**
    * Asks the shell to open Messages to `to` with `body` written. The shell
    * is given the number and the text, never a link: it builds and checks
-   * the `sms:` link itself. True only when the phone took it.
+   * the `sms:` link itself. `opened` only when the phone took it;
+   * `refused` when the number or the text is one the shell will not open,
+   * which asking again cannot change; `not_opened` for anything else.
    */
-  async open(to: string, body: string, fetcher: typeof fetch = fetch): Promise<boolean> {
-    if (!isMessageNumber(to) || !isMessageBody(body)) return false;
+  async open(to: string, body: string, fetcher: typeof fetch = fetch): Promise<MessageOpening> {
+    if (!isMessageNumber(to) || !isMessageBody(body)) return 'refused';
     try {
       const response = await fetcher(messagePath, {method: 'POST', headers: {Accept: 'application/json', 'Content-Type': 'application/json'}, body: JSON.stringify({to, body})});
-      return response.ok && (await answerOf(response)).opened === true;
+      if (response.status === 400) return 'refused';
+      return response.ok && (await answerOf(response)).opened === true ? 'opened' : 'not_opened';
     } catch {
-      return false;
+      return 'not_opened';
     }
   },
 };

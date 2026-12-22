@@ -1619,8 +1619,9 @@ pub struct PreviewActionMessage {
 }
 
 /// `POST .../objects/{object}/action-messages/{action}/preview`: what a
-/// text would write, with sample details, for whoever may change it. It
-/// is refused as a save of that text would be, and saves nothing.
+/// text would write, with sample details, for whoever may change it:
+/// `ready` and the text, or `unprepared` when it comes out empty. It is
+/// refused as a save of that text would be, and saves nothing.
 pub async fn preview_action_message<H: ObjectsHost>(
     State(state): State<H>,
     Path((_workspace, object, action)): Path<(Uuid, String, String)>,
@@ -1644,9 +1645,13 @@ pub async fn preview_action_message<H: ObjectsHost>(
         .preview_action_message(&object, &action, &input.body, &sender)
         .await
     {
-        Ok(text) => (
+        Ok(written) => (
             [(axum::http::header::CACHE_CONTROL, "private, no-store")],
-            Json(json!({"text": text})),
+            Json(match written {
+                Some(text) => json!({"status": "ready", "text": text}),
+                // The text comes out empty: no message would be prepared.
+                None => json!({"status": "unprepared"}),
+            }),
         )
             .into_response(),
         Err(error) => error_response(error),

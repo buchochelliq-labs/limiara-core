@@ -18,7 +18,7 @@ type Asked = {object: string; record: string; action: string};
 /** What became of the message the last action prepared. */
 export type MessageOutcome =
   | Asked & {state: 'ready' | 'written'; to: string; body: string}
-  | Asked & {state: 'no_number' | 'not_here' | 'unprepared' | 'failed'};
+  | Asked & {state: 'no_number' | 'not_here' | 'unprepared' | 'failed' | 'refused'};
 
 /** What is said of each outcome. */
 export const messageNotices = {
@@ -28,6 +28,8 @@ export const messageNotices = {
   not_here: 'today.next.message_not_here',
   unprepared: 'today.next.message_unprepared',
   failed: 'today.next.message_failed',
+  // The shell will not open this number or text: asking again cannot help.
+  refused: 'today.next.message_failed',
 } as const satisfies Record<MessageOutcome['state'], MessageId>;
 
 export type PreparedMessages = {
@@ -72,9 +74,12 @@ export function usePreparedMessage(prepare: PrepareMessage | undefined): Prepare
       // Only a number and a text reach the shell, whatever the host answered.
       if (prepared.status === 'ready' && !(isMessageNumber(prepared.to) && isMessageBody(prepared.body))) throw new ObjectsApiError('unavailable');
       // "Ready in Messages" only once the phone took it.
-      next = prepared.status === 'ready'
-        ? {...asked, state: await messageHost.open(prepared.to, prepared.body) ? 'ready' : 'written', to: prepared.to, body: prepared.body}
-        : {...asked, state: prepared.status};
+      if (prepared.status === 'ready') {
+        const opening = await messageHost.open(prepared.to, prepared.body);
+        next = opening === 'refused' ? {...asked, state: 'refused'} : {...asked, state: opening === 'opened' ? 'ready' : 'written', to: prepared.to, body: prepared.body};
+      } else {
+        next = {...asked, state: prepared.status};
+      }
     } catch {
       next = {...asked, state: 'failed'};
     }
@@ -89,9 +94,10 @@ export function usePreparedMessage(prepare: PrepareMessage | undefined): Prepare
     run: (object, record, action) => guarded(() => write({object, record, action}), null),
     reopen: () => guarded(async () => {
       if (!outcome || !('to' in outcome)) return;
-      const state = await messageHost.open(outcome.to, outcome.body) ? 'ready' : 'written';
-      setOutcome({...outcome, state});
-      setSaid(t(messageNotices[state]));
+      const opening = await messageHost.open(outcome.to, outcome.body);
+      const next: MessageOutcome = opening === 'refused' ? {object: outcome.object, record: outcome.record, action: outcome.action, state: 'refused'} : {...outcome, state: opening === 'opened' ? 'ready' : 'written'};
+      setOutcome(next);
+      setSaid(t(messageNotices[next.state]));
     }, undefined),
     retry: () => guarded(async () => {
       if (!outcome || outcome.state !== 'failed') return;

@@ -278,7 +278,9 @@ app has it, and it has not yet been checked on an iPhone.
   no control, hidden, direction or private-use character and no line
   separator (the zero-width joiner and non-joiner stay). It is
   percent-encoded in full. Anything else, and a request over 8 KiB, is
-  `400 message.invalid`.
+  `400 message.invalid`; the web then says the message could not be
+  prepared and offers no way to ask again, since the answer would be the
+  same.
 - **A typed native call.** The system plugin's call takes only a checked
   message link: `sms:`, one number, `&body=`, unreserved characters and
   whole percent-escapes (a lone `%` or `%zz` is refused), at most 4096
