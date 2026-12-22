@@ -726,6 +726,8 @@
   "guided.contacts.pick": "Pick from Contacts",
   "guided.matches.intro": "Choose one to use it instead of making a new one.",
   "guided.matches.title": "Already in your contacts?",
+  "objects.record.call": "Call",
+  "objects.record.call_name": "Call {name}",
   "objects.rows.call": "Call",
   "objects.rows.navigate": "Navigate",
   "objects.rows.reschedule": "Reschedule",

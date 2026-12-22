@@ -6,6 +6,7 @@
 // delete through the objects API, as the member.
 
 import {mapsDirectionsUrl} from './address';
+import {ownPhone} from './callTarget';
 import {pathFieldOf} from './RecordPath';
 import {canEditField, canReadField, optionOutcome, type ObjectDescription, type ObjectField, type ObjectRecord, type PicklistOption} from './api';
 
@@ -31,12 +32,7 @@ export function runsOnFullSwipe(action: RowAction): boolean {
   return action.kind === 'call' || action.kind === 'navigate';
 }
 
-/** A stored phone number as a `tel:` link, keeping the international `+` and the digits; null when there are none. */
-export function telHref(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const digits = value.replace(/[^+\d]/g, '').replace(/(?!^)\+/g, '');
-  return /\d/.test(digits) ? `tel:${digits}` : null;
-}
+export {telHref} from './callTarget';
 
 /**
  * The one value of the path field that completes a record: its only active
@@ -75,11 +71,8 @@ export function rowActionsFor(object: ObjectDescription, record: ObjectRecord): 
   const canDelete = record.rights ? record.rights.delete : object.access.delete;
   const actions: RowAction[] = [];
 
-  for (const field of object.fields) {
-    if (field.type !== 'phone' || !canReadField(field)) continue;
-    const href = telHref(record.values[field.apiName]);
-    if (href) { actions.push({kind: 'call', side: 'leading', href, field}); break; }
-  }
+  const phone = ownPhone(object, record);
+  if (phone) actions.push({kind: 'call', side: 'leading', ...phone});
   for (const field of object.fields) {
     if (field.type !== 'address' || !canReadField(field)) continue;
     const href = mapsDirectionsUrl(record.values[field.apiName]);

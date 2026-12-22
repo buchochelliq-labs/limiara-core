@@ -1,3 +1,4 @@
+import {Phone} from '@phosphor-icons/react';
 import React, {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Modal, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
@@ -24,6 +25,7 @@ import {issueMessage} from './issues';
 import {PhoneInput} from './PhoneInput';
 import {RecordRows} from './RecordRows';
 import {useT} from '../i18n';
+import {telHref, useCallTarget} from './callTarget';
 import './objects.css';
 
 export {editableFields, toApiValue, toDraftValue, type DraftValue} from './formValues';
@@ -273,6 +275,7 @@ function FieldValue({field, value, related, relatedObjects = {}, onNavigate}: {f
     return <a href={route} onClick={event => { event.preventDefault(); onNavigate(route); }}>{text}</a>;
   }
   if (field.type === 'email') return <a href={`mailto:${text}`}>{text}</a>;
+  if (field.type === 'phone') { const href = telHref(value); if (href) return <a href={href}>{text}</a>; }
   if (field.type === 'url' && /^https?:\/\//i.test(text)) return <a href={text} rel="noreferrer noopener" target="_blank">{text}</a>;
   return <>{text}</>;
 }
@@ -294,6 +297,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const [closing, setClosing] = useState<PicklistOption | null>(null);
   const object = objectLoad.status === 'ready' ? objectLoad.value : undefined;
   const actions = useQuickActions(client, apiName);
+  const t = useT();
   // A draft of this record (ADR 0036 §8): a quiet notice, or opened straight from Drafts.
   const [draftsSeen, setDraftsSeen] = useState(0);
   const drafts = useDraftList(draftsSeen);
@@ -310,6 +314,8 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   }, [client, apiName, recordId, attempt]);
 
   const record = load.status === 'ready' ? load.value : undefined;
+  // Call (the record's own phone, or the first related record's): a link only, so it grants nothing.
+  const call = useCallTarget(client, object, record && !record.isDeleted ? record : undefined);
   useEffect(() => { if (record) document.title = `${record.name} - Limiara`; }, [record]);
   // Open from Drafts: an edit draft opens Edit, an action draft its action, or Edit when the action is gone (ADR 0036 §5).
   useEffect(() => {
@@ -396,6 +402,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
 
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={record.name} headingRef={headingRef} badge={record.archivedAt && <Badge variant="warning">Archived</Badge>}>
+      {call && <a className="ui-button ui-button--secondary ui-button--medium" href={call.href}><span><Phone aria-hidden="true" weight="bold" />{call.own ? t('objects.record.call') : t('objects.record.call_name', {name: call.name})}</span></a>}
       {available.map(action => <Button key={action.name} variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setRunning(action); }}>{action.label}</Button>)}
       {canEdit && <Button variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Edit</Button>}
       {canEdit && <Button variant="secondary" disabled={archiving} aria-busy={archiving || undefined} onClick={() => void toggleArchive()}>{record.archivedAt ? 'Unarchive' : 'Archive'}</Button>}

@@ -726,6 +726,8 @@
   "guided.contacts.pick": "Escolher dos Contactos",
   "guided.matches.intro": "Escolha um para o usar em vez de criar um novo.",
   "guided.matches.title": "Já está nos seus contactos?",
+  "objects.record.call": "Ligar",
+  "objects.record.call_name": "Ligar a {name}",
   "objects.rows.call": "Ligar",
   "objects.rows.navigate": "Navegar",
   "objects.rows.reschedule": "Reagendar",
