@@ -171,6 +171,48 @@ impl ObjectService {
         })
     }
 
+    /// Takes the server's answer to one step of a record's changes (ADR
+    /// 0041 §8): the record builds on the server's new version from now on,
+    /// and keeps its later changes, which push next. The server's values of
+    /// the fields the step sent become their base for a later merge. The
+    /// rest of the server's copy arrives with the record's last step.
+    pub(crate) async fn take_pushed_step(
+        &self,
+        api_name: &str,
+        remote: &RemoteRecord,
+        through: i64,
+        sent: &Map<String, Value>,
+    ) -> Result<bool, ObjectError> {
+        let mut tx = self.begin().await?;
+        let object = self.active_object(tx.as_mut(), api_name).await?;
+        let Some(record) = tx.record(object.id, &remote.public_id).await? else {
+            tx.commit().await?;
+            return Ok(false);
+        };
+        let taken = tx.remote_version(record.id).await?;
+        if taken.is_some_and(|taken| remote.version <= taken.version || taken.through >= through) {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        tx.set_remote_version(record.id, remote.taken(through))
+            .await?;
+        let mut bases = tx.replica_bases(record.id).await?;
+        for field in sent.keys() {
+            let value = match field.as_str() {
+                "name" => Value::String(remote.name.clone()),
+                crate::values::NOTES => remote.notes.clone().map_or(Value::Null, Value::String),
+                _ => remote.values.get(field).cloned().unwrap_or(Value::Null),
+            };
+            bases.insert(field.clone(), value);
+        }
+        tx.clear_replica_bases(record.id).await?;
+        for (field, value) in &bases {
+            tx.remember_base(record.id, field, value).await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Stores the server's copy of a record as the local one, whatever the
     /// member changed: its version, owner, stamps, values, archive and
     /// recycle bin state. The member's changes so far count as part of the copy.

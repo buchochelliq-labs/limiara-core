@@ -31,6 +31,12 @@ const PUSH_PAUSE: Duration = Duration::from_millis(750);
 /// the stream stays open, so a connected device's offline lease never runs
 /// out (ADR 0024 §4).
 const RENEW_EVERY: Duration = Duration::from_secs(5 * 60);
+/// How often a sync asks for the member's device pins when nothing else
+/// calls for it (ADR 0041 §8). A pin's window moves with the day and the
+/// change log brings most of what it keeps, so fifteen minutes keeps a
+/// device current without a query per sync; new definitions and a
+/// reconnect ask at once.
+const PINS_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// A record the member and the server both changed in ways that need the
 /// member's choice. The app shows `merge` and calls [`SyncClient::settle`].
@@ -69,6 +75,12 @@ pub struct SyncReport {
     /// Records the member's device pins keep that the replica did not hold,
     /// fetched in full by this sync (ADR 0041 §8).
     pub pinned: usize,
+    /// Whether this sync asked for the device pins: after new definitions,
+    /// a reconnect, or once [`SyncClient::with_pins_every`] has passed.
+    pub pins_checked: bool,
+    /// The error code that stopped this sync's device pins, which never
+    /// stops the sync: the next one asks again.
+    pub pins_failed: Option<String>,
 }
 
 /// Clears a background sync's deadline when dropped.
@@ -105,6 +117,10 @@ pub struct SyncClient<T: SyncTransport> {
     step: tokio::sync::Mutex<()>,
     /// Told when each step starts and ends ([`SyncClient::with_marks`]).
     marks: Option<Arc<dyn StepMarks>>,
+    /// When the device pins were last taken in full, so a sync asks for
+    /// them only now and then (`PINS_EVERY`).
+    pins_at: std::sync::Mutex<Option<tokio::time::Instant>>,
+    pins_every: Duration,
 }
 
 impl<T: SyncTransport> SyncClient<T> {
@@ -122,7 +138,16 @@ impl<T: SyncTransport> SyncClient<T> {
             deadline: std::sync::Mutex::new(None),
             step: tokio::sync::Mutex::new(()),
             marks: None,
+            pins_at: std::sync::Mutex::new(None),
+            pins_every: PINS_EVERY,
         }
+    }
+
+    /// How often a sync asks for the device pins when neither new
+    /// definitions nor a reconnect call for it; fifteen minutes by default.
+    pub fn with_pins_every(mut self, every: Duration) -> Self {
+        self.pins_every = every;
+        self
     }
 
     /// Marks each step while it runs, for the device's battery reports.
@@ -208,7 +233,8 @@ impl<T: SyncTransport> SyncClient<T> {
         report.directory = Some((directory.members.len(), directory.roles.len()));
         self.take_workspace_settings(&mut report).await?;
         self.sync_appearance().await?;
-        if self.revoke.load(Ordering::Relaxed) {
+        let reconnected = self.revoke.load(Ordering::Relaxed);
+        if reconnected {
             report.revoked = self.revocations().await?;
             self.revoke.store(false, Ordering::Relaxed);
         }
@@ -227,7 +253,22 @@ impl<T: SyncTransport> SyncClient<T> {
         };
         self.pull(pulled, metadata_version, &mut report, context)
             .await?;
-        self.keep_pinned(&mut report, context).await?;
+        if self.pins_due(reconnected || report.definitions.is_some()) {
+            report.pins_checked = true;
+            // Pins only keep more on the device: one that fails never
+            // stops the sync or the push of merged edits below.
+            match self.keep_pinned(&mut report, context).await {
+                Ok(()) => self.set_pins_at(Some(tokio::time::Instant::now())),
+                // A wipe, a refused token or the end of a wake's budget
+                // stop the sync as anywhere else.
+                Err(
+                    error @ (SyncError::OutOfTime
+                    | SyncError::WipeRequired
+                    | SyncError::Unauthorized),
+                ) => return Err(error),
+                Err(error) => report.pins_failed = Some(pins_error_code(&error)),
+            }
+        }
         if !report.merged.is_empty() {
             // Merged edits push against the server's version straight away.
             self.push(&mut report, context).await?;
@@ -618,6 +659,23 @@ impl<T: SyncTransport> SyncClient<T> {
         Ok(forgotten)
     }
 
+    /// Whether this sync asks for the device pins: when `asked`, the first
+    /// time, or once `pins_every` has passed since they were last taken.
+    fn pins_due(&self, asked: bool) -> bool {
+        let last = *self
+            .pins_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        asked || last.is_none_or(|at| at.elapsed() >= self.pins_every)
+    }
+
+    fn set_pins_at(&self, at: Option<tokio::time::Instant>) {
+        *self
+            .pins_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+    }
+
     /// Fetches the records the member's device pins keep that the replica
     /// does not hold (ADR 0041 §8), through the record API as any pulled
     /// record is, so sharing decides as it always does. The server names
@@ -891,5 +949,19 @@ fn appearance_skipped(result: Result<(), SyncError>) -> Result<bool, SyncError> 
             Ok(false)
         }
         other => other.map(|()| true),
+    }
+}
+
+/// A stable code for why the device pins failed, for [`SyncReport`].
+fn pins_error_code(error: &SyncError) -> String {
+    match error {
+        SyncError::Server { code, .. } => code.clone(),
+        SyncError::Transport(_) => "sync.transport".to_owned(),
+        SyncError::Protocol(_) => "sync.protocol".to_owned(),
+        SyncError::PositionExpired => "changes.position_expired".to_owned(),
+        SyncError::Engine(_) => "sync.engine".to_owned(),
+        SyncError::WipeRequired => "auth.device_wipe_required".to_owned(),
+        SyncError::Unauthorized => "auth.unauthorized".to_owned(),
+        SyncError::OutOfTime => "sync.out_of_time".to_owned(),
     }
 }

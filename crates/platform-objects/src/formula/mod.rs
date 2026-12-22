@@ -342,6 +342,56 @@ impl Formula {
 }
 
 impl Formula {
+    /// Whether the formula calls `function` anywhere, however it is
+    /// spelled or spaced, or through a formula field it uses.
+    pub fn calls(&self, function: Function) -> bool {
+        fn walk(node: &Node, function: Function) -> bool {
+            match node {
+                Node::Const(_) | Node::Field(_) | Node::Prior(_) | Node::Changed(_) => false,
+                Node::Unary(_, operand) => walk(operand, function),
+                Node::Binary(_, left, right) => walk(left, function) || walk(right, function),
+                Node::Call(called, arguments) => {
+                    *called == function || arguments.iter().any(|argument| walk(argument, function))
+                }
+                Node::Matches(subject, _) => walk(subject, function),
+            }
+        }
+        walk(&self.node, function)
+    }
+
+    /// The record's own fields the formula reads, by API name, directly or
+    /// through a formula field it uses: a field it reads on the record, its
+    /// prior value or whether it changed, and each lookup it follows
+    /// first. Standard fields go by their names (`name`, `owner`).
+    pub fn own_fields(&self) -> BTreeSet<String> {
+        fn walk(node: &Node, out: &mut BTreeSet<String>) {
+            match node {
+                Node::Const(_) => {}
+                Node::Field(field) | Node::Prior(field) | Node::Changed(field) => {
+                    match (field.hops.first(), &field.leaf) {
+                        (Some(lookup), _) => out.insert(lookup.clone()),
+                        (None, Leaf::Field { api_name, .. }) => out.insert(api_name.clone()),
+                        (None, Leaf::Standard(standard)) => out.insert(standard.as_str().into()),
+                    };
+                }
+                Node::Unary(_, operand) => walk(operand, out),
+                Node::Binary(_, left, right) => {
+                    walk(left, out);
+                    walk(right, out);
+                }
+                Node::Call(_, arguments) => {
+                    arguments.iter().for_each(|argument| walk(argument, out))
+                }
+                Node::Matches(subject, _) => walk(subject, out),
+            }
+        }
+        let mut out = BTreeSet::new();
+        walk(&self.node, &mut out);
+        out
+    }
+}
+
+impl Formula {
     /// Whether the formula reads a field of `kind`, on the record or on a
     /// record its lookups lead to, directly or through a formula field it
     /// uses (formula fields are inlined into `node`).

@@ -66,6 +66,11 @@ pub struct PushOperation {
     /// carries as its own operation: it is made again after the answer and
     /// pushes next time.
     pub held_owner: Option<Uuid>,
+    /// Set when the operation sends only the first step of the record's
+    /// changes (ADR 0041 §8): the change-log position the step runs
+    /// through. Its answer moves the server version the record builds on,
+    /// and the record keeps its later changes, which push next.
+    pub step_through: Option<i64>,
 }
 
 /// The server's answer to one operation, by its reference.
@@ -124,12 +129,13 @@ impl ObjectService {
         positions.pushed = sent_through(tx.as_mut(), positions.pushed).await?;
         tx.set_sync_positions(positions).await?;
         tx.prune_assistant_marks(positions.pushed).await?;
+        tx.prune_change_values(positions.pushed).await?;
         let candidates = queued(tx.as_mut(), positions.pushed).await?;
         let security = FieldSecurity::for_caller(self.caller());
         let mut operations = Vec::new();
         // Records this batch creates on the server, before the one at hand.
         let mut arriving = BTreeSet::new();
-        for (record_id, fields) in candidates {
+        for (record_id, fields, changes) in candidates {
             if operations.len() == COMPOSITE_MAX {
                 break;
             }
@@ -149,18 +155,72 @@ impl ObjectService {
                 .await?
                 .map_or(0, |taken| taken.through);
             let assistant = tx.assistant_mark(record.id, taken).await?;
+            // What each unsent change wrote, and the device's trusted
+            // elapsed time as it made it.
+            let written = tx.change_values(record.id, taken).await?;
             // Date-time values the device's own clock set, through a
             // before-save automation's NOW() run here (ADR 0041 §8): the
-            // server records them as asserted by the device.
+            // server records them as asserted by the device, each with the
+            // trusted reading of the change that set it.
             let clock_fields = crate::device_clock::clock_fields(tx.as_mut(), &object).await?;
-            let device_clock = |values: &Map<String, Value>| {
+            let device_clock = |values: &Map<String, Value>, through: Option<i64>| {
                 let fields: Vec<String> = clock_fields
                     .iter()
                     .filter(|field| values.get(*field).is_some_and(|value| !value.is_null()))
                     .cloned()
                     .collect();
+                let mut changed = BTreeMap::new();
+                for (_, change) in written
+                    .iter()
+                    .filter(|(position, _)| through.is_none_or(|through| **position <= through))
+                {
+                    for field in &fields {
+                        match (&change.trusted, change.values.contains_key(field)) {
+                            (Some(trusted), true) => {
+                                changed.insert(field.clone(), trusted.clone());
+                            }
+                            (None, true) => {
+                                changed.remove(field);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 (!fields.is_empty())
-                    .then(|| crate::DeviceClock::now(fields, self.trusted_now().as_ref()))
+                    .then(|| crate::DeviceClock::now(fields, self.trusted_now().as_ref(), changed))
+            };
+            // A record whose changes move a step field more than once goes
+            // one step at a time, in order (`first_step`). A step's values are what its
+            // changes wrote; a step whose values are not all kept, or that
+            // sends nothing, goes with the rest as one update.
+            let steps = step_fields(tx.as_mut(), &object).await?;
+            let step = match (&pending, first_step(&changes, &steps)) {
+                (Pending::Update(..), Some((through, step_fields))) => {
+                    let allowed = record_values(&security, &object, &record, Some(&step_fields));
+                    let mut values = Map::new();
+                    let mut complete = true;
+                    for change in changes.iter().filter(|change| change.position <= through) {
+                        match written.get(&change.position) {
+                            Some(found) => values.extend(
+                                found
+                                    .values
+                                    .iter()
+                                    .filter(|(field, _)| allowed.contains_key(*field))
+                                    .map(|(field, value)| (field.clone(), value.clone())),
+                            ),
+                            None => complete = false,
+                        }
+                    }
+                    (complete && !values.is_empty()).then_some((through, values))
+                }
+                _ => None,
+            };
+            let step_through = step.as_ref().map(|(through, _)| *through);
+            let pending = match (pending, step) {
+                (Pending::Update(version, _), Some((_, values))) => {
+                    Pending::Update(version, values)
+                }
+                (pending, _) => pending,
             };
             let id = record.public_id.clone();
             let (operation, held_back) = match pending {
@@ -173,7 +233,7 @@ impl ObjectService {
                         Some(marker) => Some(create_marker(tx.as_mut(), &object, marker).await?),
                         None => None,
                     };
-                    let device_clock = device_clock(&values);
+                    let device_clock = device_clock(&values, None);
                     (
                         CompositeOperation::Create {
                             reference,
@@ -191,7 +251,7 @@ impl ObjectService {
                     if values.is_empty() {
                         continue;
                     }
-                    let device_clock = device_clock(&values);
+                    let device_clock = device_clock(&values, step_through);
                     (
                         CompositeOperation::Update {
                             reference,
@@ -236,10 +296,11 @@ impl ObjectService {
                 ),
             };
             let held_owner = match &operation {
+                // An owner change goes with the record's last step.
                 CompositeOperation::Create { .. }
                 | CompositeOperation::Update { .. }
                 | CompositeOperation::Undelete { .. }
-                    if owner_changed(&fields) =>
+                    if step_through.is_none() && owner_changed(&fields) =>
                 {
                     record.owner_id
                 }
@@ -251,6 +312,7 @@ impl ObjectService {
                 local_version: record.version,
                 held_back,
                 held_owner,
+                step_through,
             });
         }
         tx.commit().await?;
@@ -281,6 +343,19 @@ impl ObjectService {
             };
             match answer {
                 PushAnswer::Done(remote) => {
+                    if let (Some(through), CompositeOperation::Update { values, .. }) =
+                        (pushed.step_through, &pushed.operation)
+                    {
+                        if self
+                            .take_pushed_step(object, remote, through, values)
+                            .await?
+                        {
+                            report.stored.push(pushed.public_id.clone());
+                        } else {
+                            report.edited_since.push(pushed.public_id.clone());
+                        }
+                        continue;
+                    }
                     match self
                         .apply_remote(object, remote, Some(pushed.local_version))
                         .await?
@@ -319,6 +394,7 @@ impl ObjectService {
         positions.pushed = sent_through(tx.as_mut(), positions.pushed).await?;
         tx.set_sync_positions(positions).await?;
         tx.prune_assistant_marks(positions.pushed).await?;
+        tx.prune_change_values(positions.pushed).await?;
         tx.commit().await?;
         Ok(report)
     }
@@ -537,9 +613,10 @@ async fn since_taken(
 async fn queued(
     tx: &mut dyn ObjectTx,
     after: i64,
-) -> Result<Vec<(Uuid, BTreeSet<String>)>, ObjectError> {
+) -> Result<Vec<(Uuid, BTreeSet<String>, Vec<RecordChange>)>, ObjectError> {
     let mut order: Vec<Uuid> = Vec::new();
     let mut fields: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
+    let mut changes: BTreeMap<Uuid, Vec<RecordChange>> = BTreeMap::new();
     let (entries, whole) = scan(tx, after).await?;
     for change in since_taken(tx, &entries).await? {
         fields
@@ -548,18 +625,110 @@ async fn queued(
                 order.push(change.record_id);
                 BTreeSet::new()
             })
-            .extend(change.fields);
+            .extend(change.fields.iter().cloned());
+        changes.entry(change.record_id).or_default().push(change);
     }
     Ok(order
         .into_iter()
         .map(|id| {
             let mut named = fields.remove(&id).unwrap_or_default();
+            let mut entries = changes.remove(&id).unwrap_or_default();
             if !whole {
                 named.insert(EVERY_FIELD.to_owned());
+                // The record's later changes are not read: it goes whole.
+                entries.clear();
             }
-            (id, named)
+            (id, named, entries)
         })
         .collect())
+}
+
+/// The fields whose every change is a step of its own (ADR 0041 §8): the
+/// object's path field (ADR 0037 §2) and the fields its update quick
+/// actions set. They move a record through its stages, which history and
+/// after-save automations follow on the server.
+async fn step_fields(
+    tx: &mut dyn ObjectTx,
+    object: &ObjectDefinition,
+) -> Result<BTreeSet<String>, ObjectError> {
+    let mut fields: BTreeSet<String> = object.path_field.iter().cloned().collect();
+    for action in tx.quick_actions(object.id).await? {
+        if action.kind == crate::QuickActionKind::Update {
+            fields.extend(action.presets.keys().cloned());
+        }
+    }
+    Ok(fields)
+}
+
+/// The first step of a record's unsent changes, when they hold more than
+/// one (ADR 0041 §8): a record's changes merge into one update until one
+/// changes again a step field (`step_fields`) that an earlier change in the
+/// update already changed, which starts the next. So each change of a step
+/// field reaches the server as its own update, in the order made, and every
+/// other change goes with the step it was made in or after; repeated edits
+/// to any other field still merge. Returns the position the step runs
+/// through and the fields it changed; `None` when everything goes as one.
+fn first_step(
+    changes: &[RecordChange],
+    steps: &BTreeSet<String>,
+) -> Option<(i64, BTreeSet<String>)> {
+    if steps.is_empty()
+        || changes
+            .iter()
+            .any(|change| change.kind != crate::ChangeKind::Updated)
+    {
+        return None;
+    }
+    let mut fields: BTreeSet<String> = BTreeSet::new();
+    let mut through = None;
+    for change in changes {
+        let repeats = change
+            .fields
+            .iter()
+            .any(|field| steps.contains(field) && fields.contains(field));
+        if repeats {
+            return through.map(|through| (through, fields));
+        }
+        fields.extend(change.fields.iter().cloned());
+        through = Some(change.position);
+    }
+    None
+}
+
+/// What one of the member's changes on a device wrote, with the device's
+/// trusted elapsed time as it made it (ADR 0041 §8), kept until it is
+/// pushed.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeValues {
+    /// The fields the change wrote, with their values after it.
+    pub values: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<crate::TrustedReading>,
+}
+
+impl ChangeValues {
+    pub(crate) fn of(
+        record: &Record,
+        fields: &[String],
+        trusted: Option<&crate::TrustedInstant>,
+    ) -> Self {
+        let values = fields
+            .iter()
+            .map(|field| {
+                let value = match field.as_str() {
+                    "name" => Value::String(record.name.clone()),
+                    crate::values::NOTES => record.notes.clone().map_or(Value::Null, Value::String),
+                    _ => record.values.get(field).cloned().unwrap_or(Value::Null),
+                };
+                (field.clone(), value)
+            })
+            .collect();
+        Self {
+            values,
+            trusted: trusted.map(crate::TrustedReading::from_instant),
+        }
+    }
 }
 
 /// What a record still has to send, if anything. `fields` names the

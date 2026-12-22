@@ -4099,6 +4099,27 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
+    async fn put_change_values(
+        &mut self,
+        _: i64,
+        _: Uuid,
+        _: &crate::push::ChangeValues,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn change_values(
+        &mut self,
+        _: Uuid,
+        _: i64,
+    ) -> Result<BTreeMap<i64, crate::push::ChangeValues>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn prune_change_values(&mut self, _: i64) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
     async fn savepoint(&mut self) -> Result<(), ObjectError> {
         sqlx::query("SAVEPOINT object_step")
             .execute(&mut *self.tx)

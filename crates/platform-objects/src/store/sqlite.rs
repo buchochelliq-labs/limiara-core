@@ -1347,6 +1347,25 @@ ALTER TABLE quick_actions ADD COLUMN owner_plugin TEXT;
 ALTER TABLE validation_rules ADD COLUMN owner_plugin TEXT;
 "#,
     },
+    // What each of the member's changes on a device wrote, and the device's
+    // trusted elapsed time as it made it (ADR 0041 §8), until it is pushed:
+    // a record's steps go to the server one by one, in order, each with its
+    // own values and readings. Replicas only.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0068_replica_change_values",
+        sql: r#"
+CREATE TABLE replica_change_values (
+  tenant_id TEXT NOT NULL,
+  position INTEGER NOT NULL CHECK (position >= 1),
+  record_id TEXT NOT NULL,
+  change TEXT NOT NULL CHECK (json_valid(change)),
+  PRIMARY KEY (tenant_id, position)
+);
+CREATE INDEX replica_change_values_record_idx
+  ON replica_change_values (tenant_id, record_id, position);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -5810,6 +5829,7 @@ impl ObjectTx for SqliteObjectTx {
             "DELETE FROM replica_pending_references WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_assistant_marks WHERE tenant_id = ?1 AND record_id = ?2",
+            "DELETE FROM replica_change_values WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM record_cleared_lookups WHERE tenant_id = ?1 \
              AND (deleted_record_id = ?2 OR record_id = ?2)",
             "DELETE FROM records WHERE tenant_id = ?1 AND id = ?2",
@@ -5921,6 +5941,59 @@ impl ObjectTx for SqliteObjectTx {
 
     async fn prune_assistant_marks(&mut self, through: i64) -> Result<(), ObjectError> {
         sqlx::query("DELETE FROM replica_assistant_marks WHERE tenant_id = ?1 AND position <= ?2")
+            .bind(&self.tenant)
+            .bind(through)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    async fn put_change_values(
+        &mut self,
+        position: i64,
+        record_id: Uuid,
+        change: &crate::push::ChangeValues,
+    ) -> Result<(), ObjectError> {
+        let text = serde_json::to_string(change).map_err(|_| ObjectError::Invariant)?;
+        sqlx::query(
+            "INSERT INTO replica_change_values (tenant_id, position, record_id, change) \
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (tenant_id, position) \
+             DO UPDATE SET record_id = excluded.record_id, change = excluded.change",
+        )
+        .bind(&self.tenant)
+        .bind(position)
+        .bind(record_id.to_string())
+        .bind(text)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn change_values(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<BTreeMap<i64, crate::push::ChangeValues>, ObjectError> {
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT position, change FROM replica_change_values \
+             WHERE tenant_id = ?1 AND record_id = ?2 AND position > ?3 ORDER BY position",
+        )
+        .bind(&self.tenant)
+        .bind(record_id.to_string())
+        .bind(after)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.into_iter()
+            .map(|(position, text)| {
+                serde_json::from_str(&text)
+                    .map(|change| (position, change))
+                    .map_err(|_| ObjectError::Invariant)
+            })
+            .collect()
+    }
+
+    async fn prune_change_values(&mut self, through: i64) -> Result<(), ObjectError> {
+        sqlx::query("DELETE FROM replica_change_values WHERE tenant_id = ?1 AND position <= ?2")
             .bind(&self.tenant)
             .bind(through)
             .execute(&mut *self.tx)
