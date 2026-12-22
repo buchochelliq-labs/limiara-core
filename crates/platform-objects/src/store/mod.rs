@@ -831,12 +831,15 @@ pub trait ObjectTx: Send {
         id: Uuid,
     ) -> Result<Option<crate::LocalDraft>, ObjectError>;
 
-    /// The member's `kept` draft with `key`, if they hold one. Other
+    /// The member's `kept` draft with `key` kept when `local_record` left,
+    /// if they hold one. A kept draft from before drafts recorded the local
+    /// record (none is recorded) is taken when no other matches. Other
     /// kinds with the same key are never returned.
     async fn kept_local_draft(
         &mut self,
         member: Uuid,
         key: &str,
+        local_record: Uuid,
     ) -> Result<Option<crate::LocalDraft>, ObjectError>;
 
     /// How many form drafts (not `kept` ones) the member holds.

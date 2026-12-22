@@ -1724,9 +1724,11 @@ record]`, and its document holds only the fields the member changed and may
 still read, each with the value they typed:
 
 ```json
-"kept": {"reason": "access_lost", "values": {"notes": {"label": null, "type": "long_text", "value": "Gate code 4411"}}}
+"kept": {"reason": "access_lost", "local_record": "0190…", "values": {"notes": {"label": null, "type": "long_text", "value": "Gate code 4411"}}}
 ```
 
+`local_record` is the device's own id of the record that left, which ties
+the draft to that departure's conflict (absent on drafts kept before it).
 It holds no start values, no record name unless the member typed one, no
 owner, and none of the server's other values. Only the replica writes it;
 the member reads, copies and discards it on the Drafts page. Draft writes

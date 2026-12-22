@@ -2,6 +2,9 @@ import {canEditField, canReadField, holdsReference, isReference, ObjectsApiError
 import {toApiValue, toDraftValue} from '../objects/formValues';
 import type {DraftDocument, DraftField, DraftInput, DraftKey} from './types';
 
+/** A draft's id as the stores make them: a lowercase UUID. Anything else from a link or the bridge names no draft. */
+export const draftIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /** The record name is drafted like a field, under this key. */
 export const NAME = 'name';
 

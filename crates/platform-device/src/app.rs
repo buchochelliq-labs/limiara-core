@@ -3997,6 +3997,19 @@ mod tests {
         assert!(controller.create_local("Another", "Ada").await.is_ok());
     }
 
+    /// A backup copy a crash cut short, left under its temporary name in
+    /// the backup scratch, is gone once the app starts again.
+    #[tokio::test]
+    async fn a_temporary_copy_left_by_a_crash_is_removed_at_start() {
+        let directory = tempfile::tempdir().expect("dir");
+        let export = backup_scratch(directory.path()).join("0123456789abcdef");
+        std::fs::create_dir_all(&export).expect("scratch");
+        let leftover = export.join(".backup.workspace-backup.partial");
+        std::fs::write(&leftover, b"half a copy").expect("leftover");
+        let _ = offline(directory.path(), Uuid::now_v7()).await;
+        assert!(!leftover.exists());
+    }
+
     /// What of the workspace is left on disk.
     fn files_of(directory: &std::path::Path, workspace: Uuid) -> Vec<String> {
         let workspace = workspace.as_hyphenated().to_string();

@@ -4079,6 +4079,7 @@ impl ObjectTx for PostgresObjectTx {
         &mut self,
         _: Uuid,
         _: &str,
+        _: Uuid,
     ) -> Result<Option<crate::LocalDraft>, ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }

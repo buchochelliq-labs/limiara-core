@@ -571,7 +571,14 @@ SQLCipher with the workspace key and follow the replica's lease and wipe:
   so a record that left, came back (as a new local record) and left
   again keeping nothing never names the earlier draft. That earlier
   draft stays the member's, on the Drafts page, until they discard it or
-  it expires; a later departure that keeps edits replaces it.
+  it expires; a later departure that keeps edits replaces it. A kept draft
+  made before drafts recorded the local record is named as it was then,
+  by its record alone, so that old imprecision stays for those drafts
+  only. While the lease is locked, drafts are closed and no conflict
+  names one; a kept draft that cannot be read is not named. A record
+  held again while the card of its earlier departure is still listed has
+  two conflicts: settling takes the one for the record now on the
+  device, and removing a card takes the one for the record that left.
 - **Wipe and sign-out** delete the workspace file and its key, so drafts go
   with them. An interrupted wipe leaves nothing readable, because the key is
   destroyed first.
@@ -585,8 +592,10 @@ SQLCipher with the workspace key and follow the replica's lease and wipe:
   moved out and the file truncated as the transaction commits: it has no
   free pages, and no transient rebuild is held in memory. Only then is it
   renamed to its destination, so a crash never leaves a complete-looking
-  copy there; a temporary file a crash left is removed by the next
-  export and, being hidden, is never offered for restore. Drafts are
+  copy there. Each export goes to a fresh directory in the app's scratch,
+  which the app empties at start, so that is what removes a temporary file
+  a crash left (an export also removes one under its own name, as a
+  defence); restore reads only a file the member picks. Drafts are
   therefore never in the copy in plaintext, and nothing of them is left
   in it. This is equivalent to emptying the tables before encrypting,
   which would mean deleting them from the member's own file.

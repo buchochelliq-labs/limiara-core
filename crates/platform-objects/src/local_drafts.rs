@@ -16,6 +16,9 @@
 
 use crate::service::ObjectService;
 use crate::{ObjectDefinition, ObjectError, ObjectTx, Record};
+
+/// Drafts are closed: the replica's lease is locked.
+pub(crate) const LEASE_EXPIRED: &str = "sync.lease_expired";
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -135,7 +138,7 @@ fn option_labels(definition: &crate::FieldDefinition, value: &Value) -> Option<V
 impl ObjectService {
     /// Refuses the member while the replica's offline lease has run out
     /// (ADR 0036 §10): drafts are unavailable then, not deleted.
-    async fn drafts_open(&self, tx: &mut dyn ObjectTx) -> Result<(), ObjectError> {
+    pub(crate) async fn drafts_open(&self, tx: &mut dyn ObjectTx) -> Result<(), ObjectError> {
         if self.is_replica()
             && crate::replica::Lease::at(
                 &tx.replica_lease().await?,
@@ -144,7 +147,7 @@ impl ObjectService {
             )
             .locked
         {
-            return Err(ObjectError::Conflict("sync.lease_expired"));
+            return Err(ObjectError::Conflict(LEASE_EXPIRED));
         }
         Ok(())
     }
