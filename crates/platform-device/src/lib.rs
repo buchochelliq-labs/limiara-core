@@ -513,6 +513,10 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         // The member's own arrangement of an app's Today (ADR 0048 §10,
         // slice 1), kept in the workspace's file.
         ["apps", _, "layout"] => get || *method == Method::PUT || delete,
+        // The member's own widgets on an app's Today (ADR 0048 §10, slice
+        // 1), kept in the workspace's file.
+        ["apps", _, "widgets"] => get || post,
+        ["apps", _, "widgets", _] => *method == Method::PUT || delete,
         // Several record changes at once, all or none: how a guided create
         // makes its records (ADR 0046).
         ["composite"] => post,
@@ -917,6 +921,89 @@ async fn reset_dashboard_layout(
     .await
 }
 
+/// `GET .../apps/{app_id}/widgets`: the member's own widgets on an app of
+/// the carried plugins (ADR 0048 §5). Served in a local workspace; a
+/// synced device leaves them to the server until they sync (slice 5).
+async fn personal_widgets(
+    State(host): State<DeviceHost>,
+    Path((_workspace, app_id)): Path<(Uuid, String)>,
+) -> Response {
+    // The replica holds no copy of the server's, so it answers none
+    // rather than "no widgets".
+    if host.0.mode == Mode::Replica {
+        return server_only();
+    }
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    platform_objects_http::personal_widgets(&host, host.caller(), &manifests, &app_id).await
+}
+
+/// `POST .../apps/{app_id}/widgets`.
+async fn create_personal_widget(
+    State(host): State<DeviceHost>,
+    Path((_workspace, app_id)): Path<(Uuid, String)>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<
+        Json<platform_objects::PutPersonalWidget>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    platform_objects_http::create_personal_widget(
+        &host,
+        host.caller(),
+        &request_id,
+        &manifests,
+        &app_id,
+        body,
+    )
+    .await
+}
+
+/// `PUT .../apps/{app_id}/widgets/{widget_id}`.
+async fn update_personal_widget(
+    State(host): State<DeviceHost>,
+    Path((_workspace, app_id, widget_id)): Path<(Uuid, String, Uuid)>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<
+        Json<platform_objects::PutPersonalWidget>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    platform_objects_http::update_personal_widget(
+        &host,
+        host.caller(),
+        &request_id,
+        &manifests,
+        &app_id,
+        widget_id,
+        body,
+    )
+    .await
+}
+
+/// `DELETE .../apps/{app_id}/widgets/{widget_id}`.
+async fn delete_personal_widget(
+    State(host): State<DeviceHost>,
+    Path((_workspace, app_id, widget_id)): Path<(Uuid, String, Uuid)>,
+    Extension(request_id): Extension<RequestId>,
+) -> Response {
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    platform_objects_http::delete_personal_widget(
+        &host,
+        host.caller(),
+        &request_id,
+        &manifests,
+        &app_id,
+        widget_id,
+    )
+    .await
+}
+
 /// Objects a plugin keeps out of navigation because, on a server, its own
 /// pages serve them (Contacts, until ADR 0035 slice 6 moves those pages to
 /// the engine's). A local workspace has no plugin pages, so the engine's
@@ -1062,6 +1149,14 @@ impl Bridge {
                 get(dashboard_layout)
                     .put(put_dashboard_layout)
                     .delete(reset_dashboard_layout),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/apps/:app_id/widgets",
+                get(personal_widgets).post(create_personal_widget),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/apps/:app_id/widgets/:widget_id",
+                axum::routing::put(update_personal_widget).delete(delete_personal_widget),
             )
             .route(
                 "/api/v1/workspaces/:workspace_id/ui/route",

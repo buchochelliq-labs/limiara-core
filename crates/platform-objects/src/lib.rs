@@ -41,6 +41,7 @@ pub mod guided_creates;
 pub mod import;
 pub mod model;
 pub mod naming;
+pub mod personal_widgets;
 pub mod phone;
 pub mod plugin_objects;
 pub mod plugin_reports;
@@ -91,6 +92,11 @@ pub use guided_creates::{
     ResolvedGuidedStep, ResolvedRelationship, ResolvedSet,
 };
 pub use model::*;
+pub use personal_widgets::{
+    PersonalWidget, PutPersonalWidget, WidgetCompare, WidgetKind, MAX_PERSONAL_WIDGETS,
+    MAX_WIDGET_LABEL, MAX_WIDGET_QUERY, PERSONAL_WIDGET_INVALID, PERSONAL_WIDGET_PREFIX,
+    PERSONAL_WIDGET_UNUSABLE,
+};
 pub use plugin_objects::{AllowlistJoined, ObjectsWoken, PluginObjectsInstalled};
 pub use push::{PushAnswer, PushBatch, PushOperation, PushReport};
 pub use query::{QueryColumn, QueryRequest, QueryResult};

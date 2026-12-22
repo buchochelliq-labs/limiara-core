@@ -603,6 +603,37 @@ pub trait ObjectTx: Send {
         user_id: Uuid,
         app_id: &str,
     ) -> Result<bool, ObjectError>;
+    /// A member's own widgets (ADR 0048 §5), oldest first: on one app, or
+    /// on every app when `app_id` is `None`.
+    async fn personal_widgets(
+        &mut self,
+        user_id: Uuid,
+        app_id: Option<&str>,
+    ) -> Result<Vec<crate::PersonalWidget>, ObjectError>;
+    /// One of a member's own widgets, if it is theirs.
+    async fn personal_widget(
+        &mut self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<crate::PersonalWidget>, ObjectError>;
+    /// Keeps a new widget of a member's.
+    async fn insert_personal_widget(
+        &mut self,
+        user_id: Uuid,
+        widget: &crate::PersonalWidget,
+    ) -> Result<(), ObjectError>;
+    /// Replaces one of a member's widgets; whether it was theirs.
+    async fn update_personal_widget(
+        &mut self,
+        user_id: Uuid,
+        widget: &crate::PersonalWidget,
+    ) -> Result<bool, ObjectError>;
+    /// Deletes one of a member's widgets; whether it was theirs.
+    async fn delete_personal_widget(
+        &mut self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<bool, ObjectError>;
     /// The object serving a record resource (ADR 0035 G6), if any.
     async fn object_by_resource(
         &mut self,

@@ -44,6 +44,10 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// A card as one member may use it: what the shell needs to place it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResolvedCard {
@@ -62,6 +66,15 @@ pub struct ResolvedCard {
     /// a plugin declares.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub workspace: bool,
+    /// A widget the member made themselves (`crate::personal_widgets`),
+    /// which only they see.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal: bool,
+    /// Whether the card plans for the member now. Only a member's own
+    /// widget is ever listed when it does not, so they can delete it; it
+    /// answers nothing.
+    #[serde(skip_serializing_if = "is_true")]
+    pub available: bool,
     /// The saved report a `report` card shows, which its heading need not
     /// link to; kept to tell which reports an app's cards already show.
     #[serde(skip)]
@@ -141,7 +154,7 @@ pub struct CardAnswer {
 }
 
 /// A card that planned for the member, ready to answer.
-enum Usable {
+pub(crate) enum Usable {
     Query {
         prepared: Box<PreparedQuery>,
         request: QueryRequest,
@@ -155,7 +168,7 @@ enum Usable {
 }
 
 /// A count card's comparison, planned for the member.
-struct Comparison {
+pub(crate) struct Comparison {
     label: String,
     prepared: PreparedQuery,
     request: QueryRequest,
@@ -356,6 +369,22 @@ impl ObjectService {
             }
             return Ok(Some(Usable::Report(report.clone())));
         }
+        let readable = |definition: &ObjectDefinition, object: &str| {
+            may_read(manifest, namespace(object)) && owned_by(definition, namespace(object))
+        };
+        self.usable_query(tx, context, decl, &readable).await
+    }
+
+    /// A `list`, `count` or `next` card's query, ready to answer, when it
+    /// plans for the member. `readable` says whether the card may read the
+    /// `FROM` object at all, before the member's own access is checked.
+    pub(crate) async fn usable_query(
+        &self,
+        tx: &mut dyn ObjectTx,
+        context: &CardContext,
+        decl: &DashboardCardDecl,
+        readable: &(dyn Fn(&ObjectDefinition, &str) -> bool + Send + Sync),
+    ) -> Result<Option<Usable>, ObjectError> {
         let Some(text) = decl.query.as_deref() else {
             return Ok(None);
         };
@@ -366,13 +395,10 @@ impl ObjectService {
             return Ok(None);
         };
         let object = object.clone();
-        if !may_read(manifest, namespace(&object)) {
-            return Ok(None);
-        }
         let Some(definition) = tx
             .object_by_api_name(&object)
             .await?
-            .filter(|definition| owned_by(definition, namespace(&object)))
+            .filter(|definition| readable(definition, &object))
         else {
             return Ok(None);
         };
@@ -554,6 +580,8 @@ impl ObjectService {
             presentation: decl.presentation.as_str(),
             route,
             workspace: false,
+            personal: false,
+            available: true,
             report: match usable {
                 Usable::Report(report) => Some(report.id),
                 Usable::Query { .. } => None,
@@ -588,6 +616,8 @@ impl ObjectService {
                 presentation: CardPresentation::Report.as_str(),
                 route: Some(format!("/reports/{}", report.id)),
                 workspace: true,
+                personal: false,
+                available: true,
                 report: Some(report.id),
             },
             report.clone(),
@@ -728,6 +758,9 @@ impl ObjectService {
         card_id: &str,
         reports: bool,
     ) -> Result<CardAnswer, ObjectError> {
+        if let Some(id) = card_id.strip_prefix(crate::personal_widgets::PERSONAL_WIDGET_PREFIX) {
+            return self.answer_personal_widget(plugins, id).await;
+        }
         if let Some(report_id) = card_id.strip_prefix(WORKSPACE_CARD_PREFIX) {
             return self
                 .answer_workspace_card(plugins, report_id, reports)
@@ -751,6 +784,19 @@ impl ObjectService {
             .card_route(tx.as_mut(), &context, manifest, decl, &usable)
             .await?;
         let card = Self::resolved_card(manifest, decl, route, &usable);
+        self.answer_usable(tx, &context, decl.presentation, card, usable)
+            .await
+    }
+
+    /// Answers a card that planned for the member, and ends `tx`.
+    pub(crate) async fn answer_usable(
+        &self,
+        mut tx: Box<dyn ObjectTx>,
+        context: &CardContext,
+        presentation: CardPresentation,
+        card: ResolvedCard,
+        usable: Usable,
+    ) -> Result<CardAnswer, ObjectError> {
         let body = match usable {
             Usable::Report(report) => {
                 tx.commit().await?;
@@ -800,7 +846,7 @@ impl ObjectService {
                             .cloned(),
                     }
                 };
-                match decl.presentation {
+                match presentation {
                     CardPresentation::Count => {
                         let compare = match compare {
                             None => None,

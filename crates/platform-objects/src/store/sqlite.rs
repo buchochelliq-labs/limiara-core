@@ -1251,6 +1251,31 @@ CREATE TABLE dashboard_layouts (
 );
 "#,
     },
+    // Each member's own widgets on an app's Today (ADR 0048 §5): the record
+    // query the builder wrote, never its results. Kept in the workspace's
+    // file, so its backups carry them.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0061_personal_widgets",
+        sql: r#"
+CREATE TABLE personal_widgets (
+  tenant_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  app_id TEXT NOT NULL CHECK (length(app_id) BETWEEN 1 AND 200),
+  kind TEXT NOT NULL CHECK (kind IN ('count', 'list', 'next')),
+  label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 80),
+  query TEXT NOT NULL CHECK (length(query) BETWEEN 1 AND 4000),
+  fields TEXT NOT NULL CHECK (json_valid(fields) AND json_type(fields) = 'array'),
+  compare TEXT CHECK (compare IS NULL OR (json_valid(compare) AND json_type(compare) = 'object')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE INDEX personal_widgets_member_app
+  ON personal_widgets (tenant_id, user_id, app_id, created_at);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -4677,6 +4702,110 @@ impl ObjectTx for SqliteObjectTx {
         Ok(deleted == 1)
     }
 
+    async fn personal_widgets(
+        &mut self,
+        user_id: Uuid,
+        app_id: Option<&str>,
+    ) -> Result<Vec<crate::PersonalWidget>, ObjectError> {
+        let rows = sqlx::query(
+            "SELECT id, app_id, kind, label, query, fields, compare, created_at, updated_at \
+             FROM personal_widgets WHERE tenant_id = ?1 AND user_id = ?2 \
+             AND (?3 IS NULL OR app_id = ?3) ORDER BY created_at, id",
+        )
+        .bind(&self.tenant)
+        .bind(user_id.to_string())
+        .bind(app_id)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter().map(sqlite_personal_widget).collect()
+    }
+
+    async fn personal_widget(
+        &mut self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<crate::PersonalWidget>, ObjectError> {
+        let row = sqlx::query(
+            "SELECT id, app_id, kind, label, query, fields, compare, created_at, updated_at \
+             FROM personal_widgets WHERE tenant_id = ?1 AND user_id = ?2 AND id = ?3",
+        )
+        .bind(&self.tenant)
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.as_ref().map(sqlite_personal_widget).transpose()
+    }
+
+    async fn insert_personal_widget(
+        &mut self,
+        user_id: Uuid,
+        widget: &crate::PersonalWidget,
+    ) -> Result<(), ObjectError> {
+        let compare = widget.compare.as_ref().map(encode).transpose()?;
+        sqlx::query(
+            "INSERT INTO personal_widgets \
+             (tenant_id, id, user_id, app_id, kind, label, query, fields, compare, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        )
+        .bind(&self.tenant)
+        .bind(widget.id.to_string())
+        .bind(user_id.to_string())
+        .bind(&widget.app_id)
+        .bind(widget.kind.as_str())
+        .bind(&widget.label)
+        .bind(&widget.query)
+        .bind(encode(&widget.fields)?)
+        .bind(compare)
+        .bind(timestamp(widget.created_at))
+        .bind(timestamp(widget.updated_at))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn update_personal_widget(
+        &mut self,
+        user_id: Uuid,
+        widget: &crate::PersonalWidget,
+    ) -> Result<bool, ObjectError> {
+        let compare = widget.compare.as_ref().map(encode).transpose()?;
+        let updated = sqlx::query(
+            "UPDATE personal_widgets SET kind = ?4, label = ?5, query = ?6, fields = ?7, \
+             compare = ?8, updated_at = ?9 WHERE tenant_id = ?1 AND user_id = ?2 AND id = ?3",
+        )
+        .bind(&self.tenant)
+        .bind(user_id.to_string())
+        .bind(widget.id.to_string())
+        .bind(widget.kind.as_str())
+        .bind(&widget.label)
+        .bind(&widget.query)
+        .bind(encode(&widget.fields)?)
+        .bind(compare)
+        .bind(timestamp(widget.updated_at))
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(updated == 1)
+    }
+
+    async fn delete_personal_widget(
+        &mut self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<bool, ObjectError> {
+        let deleted = sqlx::query(
+            "DELETE FROM personal_widgets WHERE tenant_id = ?1 AND user_id = ?2 AND id = ?3",
+        )
+        .bind(&self.tenant)
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(deleted == 1)
+    }
+
     async fn delete_report(
         &mut self,
         id: Uuid,
@@ -5683,4 +5812,27 @@ impl ObjectTx for SqliteObjectTx {
         self.tx.commit().await?;
         Ok(())
     }
+}
+
+/// A member's widget as SQLite keeps it.
+fn sqlite_personal_widget(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<crate::PersonalWidget, ObjectError> {
+    let id: String = row.try_get("id")?;
+    let kind: String = row.try_get("kind")?;
+    let fields: String = row.try_get("fields")?;
+    let compare: Option<String> = row.try_get("compare")?;
+    Ok(crate::PersonalWidget {
+        id: Uuid::parse_str(&id).map_err(|_| ObjectError::Invariant)?,
+        app_id: row.try_get("app_id")?,
+        kind: crate::WidgetKind::parse(&kind).ok_or(ObjectError::Invariant)?,
+        label: row.try_get("label")?,
+        query: row.try_get("query")?,
+        fields: serde_json::from_str(&fields).map_err(|_| ObjectError::Invariant)?,
+        compare: compare
+            .map(|compare| serde_json::from_str(&compare).map_err(|_| ObjectError::Invariant))
+            .transpose()?,
+        created_at: time(row, "created_at")?,
+        updated_at: time(row, "updated_at")?,
+    })
 }

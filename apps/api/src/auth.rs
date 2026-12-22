@@ -1178,6 +1178,8 @@ mod tests {
             "apps/platform.sales:sales/cards",
             "apps/platform.sales:sales/cards/018f0000-0000-7000-8000-000000000003",
             "apps/platform.sales:sales/layout",
+            "apps/platform.sales:sales/widgets",
+            "apps/platform.sales:sales/widgets/018f0000-0000-7000-8000-000000000004",
             "contacts/people",
             "objectsx",
             "bulkhead",

@@ -41,6 +41,7 @@ pub mod names;
 pub mod numbered_names;
 pub mod optional_dependencies;
 pub mod paths;
+pub mod personal_widgets;
 pub mod phones;
 pub mod plugin_objects;
 pub mod plugin_settings;

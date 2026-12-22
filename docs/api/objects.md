@@ -2038,6 +2038,47 @@ clients are refused. A local workspace on a device serves all three; a
 synced device answers `403 sync.server_only`, and the web app then keeps
 the arrangement in the browser.
 
+### Your own widgets
+
+Each member may make widgets of their own on an app's Today, which only
+they see ([ADR 0048](../adr/0048-dashboards.md) §3 to §5). A widget is a
+record query and a way to show it, and keeps no results:
+
+- `GET /api/v1/workspaces/{id}/apps/{app id}/widgets` answers
+  `{"widgets": [...]}`, the caller's own on that app, oldest first, each
+  `{"id", "app_id", "kind", "label", "query", "fields", "compare",
+  "created_at", "updated_at"}`.
+- `POST` on the same path with `{"kind", "label", "query", "fields",
+  "compare"}` makes one and answers `201` with it. `kind` is `count`,
+  `list` or `next`, as a plugin's cards; `label` is 1 to 80 characters;
+  `query` is a record query of at most 4,000 characters: `SELECT COUNT()`
+  without `GROUP BY` for a count, records for a list or next. `fields`, for
+  a list or next only, names up to three fields the query selects, shown
+  beside each record's name. `compare`, for a count only, is `{"query",
+  "label"}`: a second count over the same object and a label of 1 to 40
+  characters.
+- `PUT .../widgets/{widget id}` with the same body replaces one, keeping
+  its id, and answers it; `DELETE` on the same path deletes it and answers
+  `204`.
+
+A body of the wrong shape is `400 validation.failed` with
+`dashboards.widget_invalid`. A widget is kept only when its query plans for
+the caller, as a card's would: an object or field they cannot read, or a
+query its kind cannot show, is `400 validation.failed` with
+`dashboards.widget_unusable`. More than 30 widgets on one app is `409
+dashboards.widgets_limit_reached`. A widget that is not the caller's, or
+not on that app, is `404 resource.unavailable`, as is an app no plugin of
+the workspace declares.
+
+A widget joins the app's cards in the UI contributions, after the plugin's
+and the workspace's, with `"personal": true` and the id `@widget:<id>`,
+and is answered by `GET .../dashboard-cards/@widget:<id>` like any card,
+planned and run as the caller every time: sharing and field-level
+security apply. One whose query no longer plans for the caller is still
+listed, with `"available": false` and no route, so they can delete it, and
+answering it is `404`. A local workspace on a device serves all four
+routes; a synced device answers `403 sync.server_only`.
+
 ## Appearance
 
 `GET /api/v1/workspaces/{workspace_id}/me/appearance` returns the theme and
@@ -2288,7 +2329,11 @@ taken off an app's Today (`platform.objects.app-card-added.v1`,
 report's name or query), Today arrangements saved and reset
 (`platform.objects.dashboard-layout-saved.v1`, `-reset.v1`, audited as
 `apps.layout.saved` and `apps.layout.reset` on `app:<app id>`, naming the
-app and, when saved, how many widgets are shown and hidden), the record draft expiry
+app and, when saved, how many widgets are shown and hidden), members' own
+widgets made, changed and deleted (`platform.objects.personal-widget-created.v1`,
+`-updated.v1`, `-deleted.v1`, audited as `apps.widget.created`,
+`apps.widget.updated` and `apps.widget.deleted` on `app:<app id>`, naming
+the app, the widget's id and its kind, never its name or query), the record draft expiry
 (`platform.objects.draft-settings-updated.v1`, naming the old and new number
 of days), the workspace settings
 (`platform.objects.workspace-settings-updated.v1`, naming the old and new

@@ -215,6 +215,15 @@ async fn main() -> anyhow::Result<()> {
                 .put(put_dashboard_layout)
                 .delete(reset_dashboard_layout),
         )
+        // Each member's own widgets on an app's Today (ADR 0048 §5).
+        .route(
+            "/api/v1/workspaces/:workspace_id/apps/:app_id/widgets",
+            get(personal_widgets).post(create_personal_widget),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/apps/:app_id/widgets/:widget_id",
+            axum::routing::put(update_personal_widget).delete(delete_personal_widget),
+        )
         .route(
             "/api/v1/workspaces/:workspace_id/ui/pages/:page_id",
             get(ui_delivery::page),
@@ -608,6 +617,94 @@ async fn reset_dashboard_layout(
         principal.activation.active_manifests().collect();
     platform_objects_http::reset_dashboard_layout(&state, &caller, &request_id, &manifests, &app_id)
         .await
+}
+
+/// The member's own widgets on an app of the workspace's active plugins.
+async fn personal_widgets(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, app_id)): Path<(Uuid, String)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::personal_widgets(&state, &caller, &manifests, &app_id).await
+}
+
+/// Makes a widget of the member's own on an app's Today.
+async fn create_personal_widget(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, app_id)): Path<(Uuid, String)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<
+        axum::Json<platform_objects::PutPersonalWidget>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::create_personal_widget(
+        &state,
+        &caller,
+        &request_id,
+        &manifests,
+        &app_id,
+        body,
+    )
+    .await
+}
+
+/// Changes one of the member's own widgets.
+async fn update_personal_widget(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, app_id, widget_id)): Path<(Uuid, String, Uuid)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<
+        axum::Json<platform_objects::PutPersonalWidget>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::update_personal_widget(
+        &state,
+        &caller,
+        &request_id,
+        &manifests,
+        &app_id,
+        widget_id,
+        body,
+    )
+    .await
+}
+
+/// Deletes one of the member's own widgets.
+async fn delete_personal_widget(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, app_id, widget_id)): Path<(Uuid, String, Uuid)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+    Extension(request_id): Extension<RequestId>,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::delete_personal_widget(
+        &state,
+        &caller,
+        &request_id,
+        &manifests,
+        &app_id,
+        widget_id,
+    )
+    .await
 }
 
 async fn ui(

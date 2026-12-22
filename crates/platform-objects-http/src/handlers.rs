@@ -514,6 +514,118 @@ pub async fn reset_dashboard_layout<H: ObjectsHost>(
     }
 }
 
+/// `GET .../apps/{app_id}/widgets`: the caller's own widgets on an app's
+/// Today (ADR 0048 §5), oldest first, with their queries, for the builder.
+pub async fn personal_widgets<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    plugins: &[&plugin_contract::Manifest],
+    app_id: &str,
+) -> Response {
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.personal_widgets(plugins, app_id).await {
+        Ok(widgets) => private_json(json!({ "widgets": widgets })),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `POST .../apps/{app_id}/widgets`: makes a widget of the caller's. Any
+/// member may; it is always their own, and kept only when its query plans
+/// for them.
+pub async fn create_personal_widget<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    request_id: &RequestId,
+    plugins: &[&plugin_contract::Manifest],
+    app_id: &str,
+    body: Result<
+        Json<platform_objects::PutPersonalWidget>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    let Ok(Json(input)) = body else {
+        return invalid_body();
+    };
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .create_personal_widget(plugins, app_id, input, context(request_id, caller))
+        .await
+    {
+        Ok(widget) => (
+            StatusCode::CREATED,
+            [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+            Json(json!(widget)),
+        )
+            .into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `PUT .../apps/{app_id}/widgets/{widget_id}`: changes one of the
+/// caller's widgets, whole.
+pub async fn update_personal_widget<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    request_id: &RequestId,
+    plugins: &[&plugin_contract::Manifest],
+    app_id: &str,
+    widget_id: Uuid,
+    body: Result<
+        Json<platform_objects::PutPersonalWidget>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    let Ok(Json(input)) = body else {
+        return invalid_body();
+    };
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .update_personal_widget(
+            plugins,
+            app_id,
+            widget_id,
+            input,
+            context(request_id, caller),
+        )
+        .await
+    {
+        Ok(widget) => private_json(json!(widget)),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `DELETE .../apps/{app_id}/widgets/{widget_id}`: deletes one of the
+/// caller's widgets.
+pub async fn delete_personal_widget<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    request_id: &RequestId,
+    plugins: &[&plugin_contract::Manifest],
+    app_id: &str,
+    widget_id: Uuid,
+) -> Response {
+    let service = match service(state, caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .delete_personal_widget(plugins, app_id, widget_id, context(request_id, caller))
+        .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 /// Engine objects follow feature navigation.
 const OBJECT_NAVIGATION_ORDER: i32 = 1000;
 /// Reports follow the objects they report on.

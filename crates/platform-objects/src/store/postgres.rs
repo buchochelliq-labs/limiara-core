@@ -3361,6 +3361,120 @@ impl ObjectTx for PostgresObjectTx {
         Ok(deleted == 1)
     }
 
+    async fn personal_widgets(
+        &mut self,
+        user_id: Uuid,
+        app_id: Option<&str>,
+    ) -> Result<Vec<crate::PersonalWidget>, ObjectError> {
+        let rows = sqlx::query(
+            "SELECT id, app_id, kind, label, query, fields, compare, created_at, updated_at \
+             FROM personal_widgets WHERE tenant_id = $1 AND user_id = $2 \
+             AND ($3::text IS NULL OR app_id = $3) ORDER BY created_at, id",
+        )
+        .bind(self.tenant_id)
+        .bind(user_id)
+        .bind(app_id)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter().map(postgres_personal_widget).collect()
+    }
+
+    async fn personal_widget(
+        &mut self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<crate::PersonalWidget>, ObjectError> {
+        let row = sqlx::query(
+            "SELECT id, app_id, kind, label, query, fields, compare, created_at, updated_at \
+             FROM personal_widgets WHERE tenant_id = $1 AND user_id = $2 AND id = $3",
+        )
+        .bind(self.tenant_id)
+        .bind(user_id)
+        .bind(id)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.as_ref().map(postgres_personal_widget).transpose()
+    }
+
+    async fn insert_personal_widget(
+        &mut self,
+        user_id: Uuid,
+        widget: &crate::PersonalWidget,
+    ) -> Result<(), ObjectError> {
+        let fields = serde_json::to_value(&widget.fields).map_err(|_| ObjectError::Invariant)?;
+        let compare = widget
+            .compare
+            .as_ref()
+            .map(|compare| serde_json::to_value(compare).map_err(|_| ObjectError::Invariant))
+            .transpose()?;
+        sqlx::query(
+            "INSERT INTO personal_widgets \
+             (tenant_id, id, user_id, app_id, kind, label, query, fields, compare, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(self.tenant_id)
+        .bind(widget.id)
+        .bind(user_id)
+        .bind(&widget.app_id)
+        .bind(widget.kind.as_str())
+        .bind(&widget.label)
+        .bind(&widget.query)
+        .bind(fields)
+        .bind(compare)
+        .bind(widget.created_at)
+        .bind(widget.updated_at)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn update_personal_widget(
+        &mut self,
+        user_id: Uuid,
+        widget: &crate::PersonalWidget,
+    ) -> Result<bool, ObjectError> {
+        let fields = serde_json::to_value(&widget.fields).map_err(|_| ObjectError::Invariant)?;
+        let compare = widget
+            .compare
+            .as_ref()
+            .map(|compare| serde_json::to_value(compare).map_err(|_| ObjectError::Invariant))
+            .transpose()?;
+        let updated = sqlx::query(
+            "UPDATE personal_widgets SET kind = $4, label = $5, query = $6, fields = $7, \
+             compare = $8, updated_at = $9 WHERE tenant_id = $1 AND user_id = $2 AND id = $3",
+        )
+        .bind(self.tenant_id)
+        .bind(user_id)
+        .bind(widget.id)
+        .bind(widget.kind.as_str())
+        .bind(&widget.label)
+        .bind(&widget.query)
+        .bind(fields)
+        .bind(compare)
+        .bind(widget.updated_at)
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(updated == 1)
+    }
+
+    async fn delete_personal_widget(
+        &mut self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<bool, ObjectError> {
+        let deleted = sqlx::query(
+            "DELETE FROM personal_widgets WHERE tenant_id = $1 AND user_id = $2 AND id = $3",
+        )
+        .bind(self.tenant_id)
+        .bind(user_id)
+        .bind(id)
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(deleted == 1)
+    }
+
     async fn delete_report(
         &mut self,
         id: Uuid,
@@ -3944,4 +4058,26 @@ impl ObjectTx for PostgresObjectTx {
         self.tx.commit().await?;
         Ok(())
     }
+}
+
+/// A member's widget as PostgreSQL keeps it.
+fn postgres_personal_widget(
+    row: &sqlx::postgres::PgRow,
+) -> Result<crate::PersonalWidget, ObjectError> {
+    let kind: String = row.try_get("kind")?;
+    let fields: Value = row.try_get("fields")?;
+    let compare: Option<Value> = row.try_get("compare")?;
+    Ok(crate::PersonalWidget {
+        id: row.try_get("id")?,
+        app_id: row.try_get("app_id")?,
+        kind: crate::WidgetKind::parse(&kind).ok_or(ObjectError::Invariant)?,
+        label: row.try_get("label")?,
+        query: row.try_get("query")?,
+        fields: serde_json::from_value(fields).map_err(|_| ObjectError::Invariant)?,
+        compare: compare
+            .map(|compare| serde_json::from_value(compare).map_err(|_| ObjectError::Invariant))
+            .transpose()?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
 }
