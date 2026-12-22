@@ -1620,12 +1620,66 @@ block naming where the shell keeps drafts, with the expiry and the limits:
 ```
 
 The server always says `browser`. A host that sends no block (or `null`)
-keeps no drafts, and forms behave as before; the device bridge sends none
-until device drafts exist (ADR 0036 slice 3). The block is part of the
+keeps no drafts, and forms behave as before. The device bridge says `host`,
+with the expiry its replica took from the server, and keeps drafts in the
+replica through the routes below (ADR 0036 §10). The block is part of the
 contribution `revision`, so a changed expiry reaches open shells on their
 next revalidation. Limits: 50 drafts per member per workspace in one browser
 (new forms then stop autosaving; nothing is evicted), and 1 MiB per draft
 document before encryption.
+
+### Drafts on a device
+
+The device bridge (never the server, until ADR 0036 §12) answers these
+routes as the signed-in member, over the workspace's encrypted replica:
+
+| Route | What it does |
+| --- | --- |
+| `GET /drafts` | The member's drafts, newest first, as `{"data": [...]}`. |
+| `DELETE /drafts` | Discards all of them (`204`). |
+| `GET /drafts/{draft}` | One draft, or `404 drafts.not_found`. |
+| `PUT /drafts/{draft}` | Writes a form's whole draft (below). |
+| `DELETE /drafts/{draft}` | Discards one (`204`, also when it is not there). |
+| `POST /drafts/sweep` | Deletes drafts past the expiry now: `{"expired": 1}`. |
+| `POST /drafts/notices` | Reads and resets the counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1}`. |
+
+A draft is `{"id", "key", "kind", "object", "changed_at", "revision",
+"writer", "size", "document"}`, with `changed_at` in milliseconds by the
+device's clock. `PUT` takes `{"key", "kind", "object", "document",
+"expected_revision", "writer"}`, where `expected_revision` is 0 for a new
+draft, and answers the stored draft. Refusals:
+
+- `409 drafts.revision_conflict`: another tab or view wrote a newer
+  revision;
+- `422 drafts.limit`: a new draft past 50 form drafts (existing drafts keep
+  saving; nothing is evicted);
+- `413 drafts.too_large`: a document over 1 MiB;
+- `422 drafts.invalid`: a malformed body, or a `kind` other than `edit`,
+  `action` or `create`;
+- `409 drafts.kept_read_only`: the draft is a `kept` one (below);
+- `409 sync.lease_expired`: the replica is locked (ADR 0024 §4); drafts are
+  unavailable, not deleted, until the next sync. The sweep still runs.
+
+Requests for another workspace answer `404 workspace.not_found`, and every
+query names the signed-in member, so no route reads or changes another
+member's drafts.
+
+**Kept drafts.** When a record leaves the replica because the member can no
+longer read it on the server (reassigned, unshared, or deleted and purged),
+the edits they had not pushed to it are kept as a draft of kind `kept`
+(ADR 0041 §8) instead of being dropped. Its key is `["kept", object,
+record]`, and its document holds only the fields the member changed and may
+still read, each with the value they typed:
+
+```json
+"kept": {"reason": "access_lost", "values": {"notes": {"label": null, "type": "long_text", "value": "Gate code 4411"}}}
+```
+
+It holds no start values, no record name unless the member typed one, no
+owner, and none of the server's other values. Only the replica writes it;
+the member reads, copies and discards it on the Drafts page. Draft writes
+enter no change log, push queue, change feed or assistant operation, and a
+backup copy of a local workspace is made without them.
 
 ### The browser draft key
 

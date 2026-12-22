@@ -100,6 +100,13 @@ pub trait SyncTransport: Send + Sync {
     /// which leaves the replica's as they are.
     async fn workspace_settings(&self, known_version: i64) -> Result<Option<Value>, SyncError>;
 
+    /// `GET /objects/draft-settings`: the workspace's record draft expiry
+    /// in days (ADR 0036 §9), which every member may read, or `None` when
+    /// the server does not serve it, which leaves the replica's as it is.
+    async fn draft_expiry_days(&self) -> Result<Option<i32>, SyncError> {
+        Ok(None)
+    }
+
     /// `POST /composite`, with each operation's result in order.
     async fn composite(
         &self,

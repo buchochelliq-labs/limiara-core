@@ -347,6 +347,7 @@ class BrowserDraftStore implements DraftStore {
     return expired.length;
   }
 
+  /** The browser keeps no `kept` drafts; it holds only expired and dropped counts, read and reset together. */
   async takeNotices(): Promise<DraftNotices> {
     const db = await this.database.db();
     const tx = db.transaction(NOTICES, 'readwrite', strict);

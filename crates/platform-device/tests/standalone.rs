@@ -170,6 +170,51 @@ async fn the_owner_makes_linked_records_in_one_composite() {
     world.finish().await;
 }
 
+/// The phone's own workspace keeps drafts as a synced one does (ADR 0036
+/// §10): written, read, listed, swept and discarded through the same
+/// routes, with no server and no lease.
+#[tokio::test]
+async fn the_owner_keeps_drafts_in_a_standalone_workspace() {
+    let world = World::new();
+    let (status, ui) = world
+        .call("GET", &world.path("/ui/contributions"), None)
+        .await;
+    assert_eq!(status, 200, "{ui}");
+    assert_eq!(ui["drafts"]["store"], "host", "{ui}");
+    let id = Uuid::now_v7();
+    let one = world.path(&format!("/drafts/{id}"));
+    let draft = json!({
+        "key": "[\"create\",\"custom:ticket\",1]",
+        "kind": "create",
+        "object": "custom:ticket",
+        "document": {"format": 1, "fields": {"name": {"start": "", "value": "Leaking tap", "type": "text"}}},
+        "expected_revision": 0,
+        "writer": "tab-1",
+    });
+    let (status, saved) = world.call("PUT", &one, Some(draft.clone())).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["revision"], 1);
+    // The same write again, as after a lost answer, changes nothing.
+    let (status, again) = world.call("PUT", &one, Some(draft)).await;
+    assert_eq!((status, again["revision"].clone()), (200, json!(1)));
+    let (status, read) = world.call("GET", &one, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(read["document"]["fields"]["name"]["value"], "Leaking tap");
+    let (_, listed) = world.call("GET", &world.path("/drafts"), None).await;
+    assert_eq!(listed["data"].as_array().map(Vec::len), Some(1));
+    let (status, swept) = world.call("POST", &world.path("/drafts/sweep"), None).await;
+    assert_eq!((status, swept["expired"].clone()), (200, json!(0)));
+    let (status, notices) = world
+        .call("GET", &world.path("/drafts/notices"), None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(notices, json!({"expired": 0, "dropped": 0, "kept": 0}));
+    let (status, _) = world.call("DELETE", &one, None).await;
+    assert_eq!(status, 204);
+    let (status, _) = world.call("GET", &one, None).await;
+    assert_eq!(status, 404);
+}
+
 #[tokio::test]
 async fn the_owner_defines_objects_and_works_with_records() {
     let world = World::new();
@@ -908,6 +953,39 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "POST",
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/owner",
         false,
+    ),
+    // Drafts are the member's own, kept in the file (ADR 0036 §10).
+    ("GET", "/api/v1/workspaces/:workspace_id/drafts", true),
+    ("DELETE", "/api/v1/workspaces/:workspace_id/drafts", true),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/drafts/sweep",
+        true,
+    ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/drafts/notices",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/drafts/notices",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/drafts/:draft_id",
+        true,
+    ),
+    (
+        "PUT",
+        "/api/v1/workspaces/:workspace_id/drafts/:draft_id",
+        true,
+    ),
+    (
+        "DELETE",
+        "/api/v1/workspaces/:workspace_id/drafts/:draft_id",
+        true,
     ),
     (
         "POST",

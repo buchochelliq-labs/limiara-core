@@ -345,3 +345,71 @@ async fn a_workspace_just_made_is_copied() {
             .expect("export");
     }
 }
+
+#[tokio::test]
+async fn tables_cleared_in_copies_are_empty_in_the_copy_and_kept_in_the_file() {
+    let key = DatabaseKey::generate();
+    let directory = tempfile::tempdir().expect("dir");
+    let keys = Arc::new(MemoryKeys::new());
+    // `tags` is cleared in copies; `missing` is a table the file lacks.
+    let source = SqliteTenantDatabases::new(directory.path().join("live"), &[NOTES, TAGS])
+        .with_keys(keys)
+        .clearing_in_copies(&["tags", "missing"]);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    let mut tx = source.begin(tenant).await.expect("transaction");
+    sqlx::query("INSERT INTO tags (tenant_id, name) VALUES (?1, 'private draft text')")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("tag");
+    tx.commit().await.expect("commit");
+    let backup = directory.path().join("backup.sqlite");
+    source
+        .export_copy(tenant, &backup, &key, MANIFEST)
+        .await
+        .expect("export");
+    let pool = source.pool(tenant).await.expect("pool");
+    let live: i64 = sqlx::query_scalar("SELECT count(*) FROM tags")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(live, 1, "the workspace's own file keeps them");
+    source.close_all().await;
+
+    let (restored, _) = databases(&directory.path().join("restored"), &[NOTES, TAGS]);
+    restored
+        .import_copy(tenant, &backup, &key)
+        .await
+        .expect("import");
+    let pool = restored.pool(tenant).await.expect("pool");
+    let copied: i64 = sqlx::query_scalar("SELECT count(*) FROM tags")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(copied, 0, "the copy holds none");
+    let notes: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(notes, 1, "everything else is copied");
+    restored.close_all().await;
+}
+
+#[tokio::test]
+async fn a_cleared_table_that_is_not_a_plain_name_refuses_the_copy() {
+    let key = DatabaseKey::generate();
+    let directory = tempfile::tempdir().expect("dir");
+    let source = SqliteTenantDatabases::new(directory.path().join("live"), &[NOTES])
+        .with_keys(Arc::new(MemoryKeys::new()))
+        .clearing_in_copies(&["notes; DROP TABLE notes"]);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    let backup = directory.path().join("backup.sqlite");
+    assert!(source
+        .export_copy(tenant, &backup, &key, MANIFEST)
+        .await
+        .is_err());
+    assert!(!backup.exists(), "a refused copy is removed");
+    source.close_all().await;
+}
