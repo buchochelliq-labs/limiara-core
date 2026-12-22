@@ -1484,9 +1484,10 @@ fn storage(error: SqliteStoreError) -> ObjectError {
         SqliteStoreError::Io(error) => ObjectError::Database(sqlx::Error::Io(error)),
         // Only copying a workspace's file for a backup gives these, never
         // a store's own reads and writes.
-        SqliteStoreError::NotACopy | SqliteStoreError::NewerCopy | SqliteStoreError::Exists => {
-            ObjectError::Invariant
-        }
+        SqliteStoreError::NotACopy
+        | SqliteStoreError::NewerCopy
+        | SqliteStoreError::Exists
+        | SqliteStoreError::NotATableName(_) => ObjectError::Invariant,
     }
 }
 

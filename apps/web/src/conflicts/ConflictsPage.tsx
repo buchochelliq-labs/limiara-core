@@ -2,7 +2,8 @@ import {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Button, EmptyState, Skeleton} from '../components/ui';
 import {quote, useT} from '../i18n';
 import {formatValue, type ObjectDescription, type ObjectField, type ObjectsClient} from '../objects/api';
-import type {AvailableConflict, ConflictField, ConflictIssue, ConflictSide, HeldConflict, SettleChoice, SettleResult} from './api';
+import {draftsRoute} from '../drafts/DraftsPage';
+import type {AvailableConflict, ConflictField, ConflictIssue, ConflictSide, HeldConflict, SettleChoice, SettleResult, UnavailableConflict} from './api';
 import {conflictsRoute, useConflicts} from './context';
 import './conflicts.css';
 
@@ -112,14 +113,14 @@ export function ConflictsPage({client, onNavigate, headingRef}: {client: Objects
     {state.status === 'ready' && state.list.conflicts.length === 0 && <EmptyState title={t('conflicts.empty.title')} description={t('conflicts.empty.body')} action={<Button variant="secondary" onClick={() => onNavigate('/')}>{t('conflicts.empty.home')}</Button>} />}
     {state.status === 'ready' && state.list.conflicts.length > 0 && <ol className="conflicts-list">
       {state.list.conflicts.map(conflict => <li key={conflictRevision(conflict)}>
-        <ConflictCard conflict={conflict} description={descriptions[conflict.object]} names={state.list.names} onDone={done} onRetryDescribe={() => retryDescribe(conflict.object)} />
+        <ConflictCard conflict={conflict} description={descriptions[conflict.object]} names={state.list.names} onDone={done} onNavigate={onNavigate} onRetryDescribe={() => retryDescribe(conflict.object)} />
       </li>)}
     </ol>}
   </div>;
 }
 
-function ConflictCard({conflict, description, names, onDone, onRetryDescribe}: {conflict: HeldConflict; description: ObjectDescription | 'failed' | undefined; names: Record<string, string>; onDone: (message: string) => void; onRetryDescribe: () => void}) {
-  if (!conflict.available) return <UnavailableCard conflict={conflict} onDone={onDone} />;
+function ConflictCard({conflict, description, names, onDone, onNavigate, onRetryDescribe}: {conflict: HeldConflict; description: ObjectDescription | 'failed' | undefined; names: Record<string, string>; onDone: (message: string) => void; onNavigate: Navigate; onRetryDescribe: () => void}) {
+  if (!conflict.available) return <UnavailableCard conflict={conflict} onDone={onDone} onNavigate={onNavigate} />;
   if (description === 'failed') return <DescribeFailedCard conflict={conflict} onRetry={onRetryDescribe} />;
   if (!description) return <ReviewSkeleton />;
   return <ReviewCard conflict={conflict} description={description} names={names} onDone={onDone} />;
@@ -143,8 +144,11 @@ function ReviewSkeleton() {
   return <section className="conflict-card"><Skeleton label={t('conflicts.loading')} lines={4} /></section>;
 }
 
-/** A record the member may no longer see: nothing of it, not even its name. Their changes to it were not sent, so removing it asks first. */
-function UnavailableCard({conflict, onDone}: {conflict: HeldConflict; onDone: (message: string) => void}) {
+/**
+ * A record the member may no longer see: nothing of it, not even its name. Their changes to it were not sent; when the host
+ * kept them as a draft it says so and links to it, and only then. Removing it asks first, and leaves a kept draft as it is.
+ */
+function UnavailableCard({conflict, onDone, onNavigate}: {conflict: UnavailableConflict; onDone: (message: string) => void; onNavigate: Navigate}) {
   const t = useT();
   const runtime = useConflicts();
   const [busy, setBusy] = useState(false);
@@ -170,11 +174,12 @@ function UnavailableCard({conflict, onDone}: {conflict: HeldConflict; onDone: (m
   };
   return <section className="conflict-card conflict-card--unavailable" aria-labelledby={id}>
     <h2 id={id}>{t('conflicts.unavailable.title')}</h2>
-    <p>{t('conflicts.unavailable.body')}</p>
+    <p>{conflict.keptDraft ? t('conflicts.unavailable.body_kept') : t('conflicts.unavailable.body')}</p>
+    {conflict.keptDraft && <p><a href={`${draftsRoute}?draft=${conflict.keptDraft}`} onClick={event => { event.preventDefault(); onNavigate(`${draftsRoute}?draft=${conflict.keptDraft}`); }}>{t('conflicts.unavailable.open_kept')}</a></p>}
     {failed && <Alert variant="danger" title={t('conflicts.settle_failed')} />}
     {confirming
       ? <div className="conflict-card__confirm">
-        <p ref={confirmRef} tabIndex={-1} id={`${id}-confirm`}>{t('conflicts.unavailable.confirm')}</p>
+        <p ref={confirmRef} tabIndex={-1} id={`${id}-confirm`}>{conflict.keptDraft ? t('conflicts.unavailable.confirm_kept') : t('conflicts.unavailable.confirm')}</p>
         <div className="conflict-card__actions">
           <Button variant="danger" disabled={busy} aria-busy={busy || undefined} aria-describedby={`${id}-confirm`} onClick={() => void dismiss()}>{t('conflicts.unavailable.confirm_remove')}</Button>
           <Button variant="secondary" disabled={busy} onClick={() => setConfirming(false)}>{t('conflicts.cancel')}</Button>
