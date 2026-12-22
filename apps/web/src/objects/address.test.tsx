@@ -3,9 +3,10 @@ import {describe, expect, it} from 'vitest';
 import {createFixtureObjectsClient, fieldTypes, formatValue, type ObjectDescription, type ObjectField} from './api';
 import {AddressDisplay, AddressInput} from './AddressField';
 import {
-  addressApiValue, addressDraft, addressFormat, addressFormats, addressLines, COUNTRY_CODES, countryName,
-  countryFromLocale, countryOptions, linkSafe, mapsDirectionsUrl, mapsWebUrl, readAddress, withDraftPart,
+  addressApiValue, addressDraft, addressFormat, addressFormats, addressLines, addressText, COUNTRY_CODES, countryName,
+  countryFromLocale, countryOptions, draftPart, linkSafe, mapsDirectionsUrl, mapsWebUrl, readAddress, withDraftPart, withTypedPart,
 } from './address';
+import {LanguageProvider, loadMessages} from '../i18n';
 import {RecordForm} from './ObjectPages';
 import {toApiValue, toDraftValue} from './formValues';
 
@@ -61,14 +62,17 @@ describe('address fields (ADR 0041)', () => {
   });
 
   it('orders and labels the form by the country, with the same parts everywhere', () => {
-    const form = (country: string) => labels(renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={withDraftPart(addressDraft(null), 'country', country)} onChange={() => undefined} />));
+    const allLabels = (country: string) => labels(renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={withDraftPart(addressDraft(null), 'country', country)} onChange={() => undefined} />));
+    // The door's parts (ADR 0053) have their own test below.
+    const door = ['Flat or unit', 'Floor', 'Building or house name'];
+    const form = (country: string) => allLabels(country).filter(label => !door.includes(label));
     expect(form('GB')).toEqual(['Country', 'Address line 1', 'Address line 2', 'Town or city', 'County', 'Postcode', 'Latitude', 'Longitude']);
     expect(form('US')).toEqual(['Country', 'Address line 1', 'Address line 2', 'City', 'State', 'ZIP code', 'Latitude', 'Longitude']);
     expect(form('FR')).toEqual(['Country', 'Address line 1', 'Address line 2', 'Postcode', 'City', 'Region', 'Latitude', 'Longitude']);
     expect(form('IE')).toContain('Eircode');
     expect(form('')).toEqual(['Country', 'Address line 1', 'Address line 2', 'City', 'Region', 'Postal code', 'Latitude', 'Longitude']);
     for (const format of Object.values(addressFormats)) {
-      expect(format.rows.flat().sort()).toEqual(['line1', 'line2', 'locality', 'postcode', 'region']);
+      expect(format.rows.flat().sort()).toEqual(['building', 'floor', 'line1', 'line2', 'locality', 'postcode', 'region', 'unit']);
     }
     expect(addressFormat('us').required).toContain('region');
     expect(addressFormat('GB').required).not.toContain('region');
@@ -85,7 +89,7 @@ describe('address fields (ADR 0041)', () => {
     // Nothing typed yet: the default country is chosen, and the map position is not asked.
     const empty = form(addressDraft(null), 'GB');
     expect(empty).toContain('<option value="GB" selected="">United Kingdom</option>');
-    expect(labels(empty)).toEqual(['Country', 'Address line 1', 'Address line 2', 'Town or city', 'County', 'Postcode']);
+    expect(labels(empty)).toEqual(['Country', 'Flat or unit', 'Floor', 'Building or house name', 'Address line 1', 'Address line 2', 'Town or city', 'County', 'Postcode']);
     // A country already in the address is kept.
     expect(form(withDraftPart(addressDraft(null), 'country', 'FR'), 'GB')).toContain('<option value="FR" selected="">France</option>');
     // An address with parts but no country stays without one.
@@ -110,7 +114,7 @@ describe('address fields (ADR 0041)', () => {
   });
 
   it('is drafted part by part and sent as one value', () => {
-    expect(toDraftValue(home, cupertino)).toEqual(['1 Infinite Loop', '', 'Cupertino', 'CA', '95014', 'US', '37.3318', '-122.0312']);
+    expect(toDraftValue(home, cupertino)).toEqual(['1 Infinite Loop', '', 'Cupertino', 'CA', '95014', 'US', '37.3318', '-122.0312', '', '', '', '', '']);
     expect(toApiValue(home, toDraftValue(home, cupertino))).toEqual(cupertino);
     expect(toApiValue(home, [' 1 Main St ', '', '', '', '', 'us', '', ''])).toEqual({line1: '1 Main St', country: 'US'});
     expect(toApiValue(home, addressDraft(null))).toBeNull();
@@ -186,5 +190,118 @@ describe('address fields (ADR 0041)', () => {
     expect(markup).toContain('<legend>Site address</legend>');
     expect(markup).toContain('value="1 Infinite Loop"');
     expect(markup).toContain('ZIP code');
+  });
+});
+
+describe('the door of an address (ADR 0053)', () => {
+  const cottage = {unit: 'Flat 2', building: 'Rose Cottage', line1: '12 High Street', locality: 'Ambleside', postcode: 'LA22 0AA', country: 'GB'};
+  const flores = {building: 'Edifício Aurora', line1: 'Rua das Flores 12', floor: '3.º', unit: 'Esq', locality: 'Lisboa', postcode: '1100-148', country: 'PT'};
+  const uprn = {reference_type: 'uprn', reference: '100023336956'};
+
+  it('writes the building, unit and floor where the country writes them', () => {
+    expect(addressLines(cottage, 'en')).toEqual(['Flat 2', 'Rose Cottage', '12 High Street', 'Ambleside', 'LA22 0AA', 'United Kingdom']);
+    expect(addressLines({...cottage, floor: 'Second floor'}, 'en')[0]).toBe('Flat 2, Second floor');
+    expect(addressLines(flores, 'pt-PT')).toEqual(['Edifício Aurora', 'Rua das Flores 12, 3.º Esq', '1100-148 Lisboa', 'Portugal']);
+    // A missing part leaves no gap, and no comma without a street before it.
+    expect(addressLines({line1: 'Rua das Flores 12', unit: 'Esq', country: 'PT'}, 'en')).toEqual(['Rua das Flores 12, Esq', 'Portugal']);
+    expect(addressLines({floor: '3.º', unit: 'B', locality: 'Porto'}, 'en')).toEqual(['3.º B', 'Porto']);
+    // Number first without a table of its own, and street first for the rest.
+    expect(addressLines({unit: 'Unit 4', line1: '10 Long Street', locality: 'Cape Town', country: 'ZA'}, 'en').slice(0, 2)).toEqual(['Unit 4', '10 Long Street']);
+    expect(addressLines({unit: 'App. 4', line1: 'Musterstraße 1', postcode: '10115', locality: 'Berlin', country: 'DE'}, 'en')).toEqual(['Musterstraße 1, App. 4', '10115 Berlin', 'Germany']);
+    expect(addressLines({unit: 'B', line1: 'Somewhere 1'}, 'en')).toEqual(['Somewhere 1, B']);
+    // On one line, the same order with commas.
+    expect(addressText(cottage, 'en')).toBe('Flat 2, Rose Cottage, 12 High Street, Ambleside, LA22 0AA, United Kingdom');
+    // The reference is never part of the written address.
+    expect(addressText({...cottage, ...uprn}, 'en')).not.toContain('100023336956');
+  });
+
+  it('orders the form the same way, each part with a label and its limit', () => {
+    const form = (country: string) => renderToStaticMarkup(<AddressInput label="Site address" locale="en" position={false} value={withDraftPart(addressDraft(null), 'country', country)} onChange={() => undefined} />);
+    expect(labels(form('GB'))).toEqual(['Country', 'Flat or unit', 'Floor', 'Building or house name', 'Address line 1', 'Address line 2', 'Town or city', 'County', 'Postcode']);
+    expect(labels(form('PT'))).toEqual(['Country', 'Building or house name', 'Address line 1', 'Floor', 'Flat or unit', 'Address line 2', 'Postcode', 'City', 'Region']);
+    expect(labels(form('ZA')).slice(1, 5)).toEqual(['Flat or unit', 'Floor', 'Building or house name', 'Address line 1']);
+    expect(labels(form('')).slice(1, 5)).toEqual(['Building or house name', 'Address line 1', 'Floor', 'Flat or unit']);
+    const markup = form('PT');
+    const input = (name: string) => markup.match(new RegExp(`<input[^>]*name="${name}"[^>]*/>`))?.[0] ?? '';
+    expect(input('building')).toContain('maxLength="100"');
+    expect(input('unit')).toContain('maxLength="50"');
+    expect(input('floor')).toContain('maxLength="20"');
+    for (const name of ['building', 'unit', 'floor']) expect(input(name)).not.toContain('aria-required');
+    for (const format of [...Object.values(addressFormats), addressFormat('ZA'), addressFormat('')]) {
+      expect(format.rows.flat().sort()).toEqual(['building', 'floor', 'line1', 'line2', 'locality', 'postcode', 'region', 'unit']);
+    }
+  });
+
+  it('labels the new parts in Portuguese', async () => {
+    const markup = renderToStaticMarkup(<LanguageProvider preferred={['pt-PT']} initial={{language: 'pt-PT', messages: await loadMessages('pt-PT')}}><AddressInput label="Morada" locale="pt-PT" position={false} value={addressDraft({...flores, ...uprn})} onChange={() => undefined} /></LanguageProvider>);
+    expect(labels(markup)).toEqual(expect.arrayContaining(['Nome do edifício ou da casa', 'Andar', 'Fração']));
+    expect(markup).toContain('Referência do imóvel');
+  });
+
+  it('drafts the new parts after the old ones, so a kept draft still reads', () => {
+    const draft = toDraftValue(home, {...flores, ...uprn}) as string[];
+    expect(draft).toEqual(['Rua das Flores 12', '', 'Lisboa', '', '1100-148', 'PT', '', '', 'Edifício Aurora', 'Esq', '3.º', 'uprn', '100023336956']);
+    expect(toApiValue(home, draft)).toEqual({...flores, ...uprn});
+    // A draft kept before the parts existed.
+    const old = ['1 Main St', '', 'Springfield', '', '', 'US', '', ''];
+    expect(draftPart(old, 'unit')).toBe('');
+    expect(toApiValue(home, old)).toEqual({line1: '1 Main St', locality: 'Springfield', country: 'US'});
+    expect(toApiValue(home, withDraftPart(old, 'unit', ' Apt 4 '))).toEqual({line1: '1 Main St', locality: 'Springfield', country: 'US', unit: 'Apt 4'});
+  });
+
+  it('keeps a property reference only with a known type and by its rule', () => {
+    expect(readAddress({line1: 'x', ...uprn})).toEqual({line1: 'x', ...uprn});
+    for (const bad of [
+      {reference: '100023336956'},
+      {reference_type: 'uprn'},
+      {reference_type: 'parcel', reference: '1'},
+      {reference_type: 'uprn', reference: '1234567890123'},
+      {reference_type: 'uprn', reference: '12a'},
+      {reference_type: 'uprn', reference: '１２'},
+      {reference_type: 'uprn', reference: 12},
+      {reference_type: 'uprn', reference: '<img src=x>'},
+    ]) expect(readAddress({line1: 'x', ...bad})).toEqual({line1: 'x'});
+  });
+
+  it('clears the reference when the street or the door is typed over, and not otherwise', () => {
+    const draft = addressDraft({...cottage, ...uprn});
+    for (const name of ['line1', 'building', 'unit', 'floor'] as const) {
+      const next = withTypedPart(draft, name, 'changed');
+      expect(draftPart(next, name)).toBe('changed');
+      expect([draftPart(next, 'reference_type'), draftPart(next, 'reference')]).toEqual(['', '']);
+    }
+    for (const name of ['line2', 'locality', 'region', 'postcode', 'latitude'] as const) {
+      expect(draftPart(withTypedPart(draft, name, 'changed'), 'reference')).toBe('100023336956');
+    }
+    // Typing the same text changes nothing.
+    expect(draftPart(withTypedPart(draft, 'unit', 'Flat 2'), 'reference')).toBe('100023336956');
+  });
+
+  it('shows the reference as text the member can clear, never as an input', () => {
+    const markup = renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={addressDraft({...cottage, ...uprn})} onChange={() => undefined} />);
+    expect(markup).toContain('Property reference');
+    expect(markup).toContain('UPRN 100023336956');
+    expect(markup).toMatch(/<button[^>]*>.*Clear the property reference.*<\/button>/);
+    expect(markup).not.toMatch(/<input[^>]*name="reference/);
+    // None to show: no row.
+    expect(renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={addressDraft(cottage)} onChange={() => undefined} />)).not.toContain('Property reference');
+    const shown = renderToStaticMarkup(<AddressDisplay value={{...cottage, ...uprn}} locale="en" empty="Not set" />);
+    expect(shown).toContain('<span class="object-address__line">Flat 2</span>');
+    // The type and the value are isolated from the sentence around them.
+    expect(shown.replace(/[\u2068\u2069]/g, '')).toContain('Property reference: UPRN 100023336956');
+    expect(renderToStaticMarkup(<AddressDisplay value={cottage} locale="en" empty="Not set" />)).not.toContain('Property reference');
+    // Hostile text stays text.
+    const hostile = renderToStaticMarkup(<AddressDisplay value={{unit: '<script>alert(1)</script>', line1: 'x'}} locale="en" empty="Not set" />);
+    expect(hostile).toContain('&lt;script&gt;');
+    expect(hostile).not.toContain('<script>');
+  });
+
+  it('links to Maps with the door in the country\'s order, never the reference', () => {
+    expect(new URL(mapsWebUrl({...cottage, ...uprn}) ?? '').searchParams.get('q')).toBe('Flat 2, Rose Cottage, 12 High Street, Ambleside, LA22 0AA, GB');
+    expect(new URL(mapsWebUrl(flores) ?? '').searchParams.get('q')).toBe('Edifício Aurora, Rua das Flores 12, 3.º, Esq, Lisboa, 1100-148, PT');
+    expect(new URL(mapsDirectionsUrl(flores) ?? '').searchParams.get('daddr')).toBe('Edifício Aurora, Rua das Flores 12, 3.º, Esq, Lisboa, 1100-148, PT');
+    const hostile = new URL(mapsWebUrl({unit: 'B&ll=0,0#x', line1: 'x', reference_type: 'uprn', reference: '1'}) ?? '');
+    expect([...hostile.searchParams.keys()]).toEqual(['q']);
+    expect(hostile.hash).toBe('');
   });
 });

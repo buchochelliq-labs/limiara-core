@@ -5,14 +5,26 @@
 // record keeps the ISO 3166-1 alpha-2 code. Every value is data and is
 // rendered as text.
 
+/** The street and place parts of an address, as the API names them. */
+export type PlacePart = 'line1' | 'line2' | 'locality' | 'region' | 'postcode';
+
+/** The door's parts (ADR 0053 §3): a house or building name, a flat or other unit, and a floor, each kept as it is written. */
+export type DoorPart = 'building' | 'unit' | 'floor';
+
 /** The text parts of an address, as the API names them. */
-export type AddressPart = 'line1' | 'line2' | 'locality' | 'region' | 'postcode';
+export type AddressPart = PlacePart | DoorPart;
 
-/** A stored address, as the record API returns it. */
-export type AddressValue = Partial<Record<AddressPart | 'country', string>> & {latitude?: number; longitude?: number};
+/** The kinds of property reference (ADR 0053 §4): a closed list, each with the rule its value follows. */
+export const REFERENCE_RULES = {uprn: /^[0-9]{1,12}$/} as const;
+export type ReferenceType = keyof typeof REFERENCE_RULES;
 
-/** The engine's limits per part (ADR 0041). */
-export const ADDRESS_MAX_CHARS: Record<AddressPart, number> = {line1: 200, line2: 200, locality: 100, region: 100, postcode: 20};
+/** A stored address, as the record API returns it. A reference comes with its type or not at all. */
+export type AddressValue = Partial<Record<AddressPart | 'country', string>> & {latitude?: number; longitude?: number; reference_type?: ReferenceType; reference?: string};
+
+/** The engine's limits per part (ADR 0041, ADR 0053 §3). */
+export const ADDRESS_MAX_CHARS: Record<AddressPart, number> = {line1: 200, line2: 200, locality: 100, region: 100, postcode: 20, building: 100, unit: 50, floor: 20};
+
+const TEXT_PARTS = ['line1', 'line2', 'locality', 'region', 'postcode', 'building', 'unit', 'floor'] as const satisfies readonly AddressPart[];
 
 /**
  * UI strings, one complete message each so they translate as written; no
@@ -53,33 +65,55 @@ type LineToken = AddressPart | ',';
 export type AddressFormat = {
   /** The form's rows after the country, each with the parts it shows side by side. Every part appears once. */
   rows: AddressPart[][];
-  /** The label of each part. */
-  labels: Record<AddressPart, AddressMessage>;
+  /** The label of each street and place part; the door's parts are labelled the same in every country. */
+  labels: Record<PlacePart, AddressMessage>;
   /** Parts the country's addresses need; the form marks them. */
   required: AddressPart[];
   /** The written lines before the country; a part no line names is written on its own line after them. */
   lines: LineToken[][];
 };
 
-const street: AddressPart[][] = [['line1'], ['line2']];
-const streetLines: LineToken[][] = [['line1'], ['line2']];
+/**
+ * Countries that write the house number before the street, and so the
+ * unit and the building before both (ADR 0053 §3); the same list as
+ * `crates/platform-objects/src/address.rs`. Every other country writes the
+ * street first until it is given its own rule.
+ */
+export const NUMBER_FIRST: readonly string[] = ['AU', 'CA', 'FR', 'GB', 'IE', 'IN', 'NZ', 'PH', 'SG', 'US', 'ZA'];
+
+/** Number first: the unit and the floor, the building, then the street lines. */
+const street: AddressPart[][] = [['unit', 'floor'], ['building'], ['line1'], ['line2']];
+const streetLines: LineToken[][] = [['unit', ',', 'floor'], ['building'], ['line1'], ['line2']];
+/** Street first: the building, the street with the floor and the unit after it, then the second line. */
+const streetFirst: AddressPart[][] = [['building'], ['line1'], ['floor', 'unit'], ['line2']];
+const streetFirstLines: LineToken[][] = [['building'], ['line1', ',', 'floor', 'unit'], ['line2']];
 const baseLabels = {line1: 'line1', line2: 'line2'} as const;
 
 /** What the form and display use for a country this table does not name. */
 export const defaultAddressFormat: AddressFormat = {
-  rows: [...street, ['locality'], ['region', 'postcode']],
+  rows: [...streetFirst, ['locality'], ['region', 'postcode']],
   labels: {...baseLabels, locality: 'city', region: 'region', postcode: 'postalCode'},
   required: [],
+  lines: [...streetFirstLines, ['locality', 'region', 'postcode']],
+};
+
+/** The default for a number-first country this table does not name. */
+const numberFirstAddressFormat: AddressFormat = {
+  ...defaultAddressFormat,
+  rows: [...street, ['locality'], ['region', 'postcode']],
   lines: [...streetLines, ['locality', 'region', 'postcode']],
 };
 
 /** Postcode before the town, as most of continental Europe writes it. */
-const postcodeFirst = (region: AddressMessage, regionLine: boolean): AddressFormat => ({
-  rows: [...street, ['postcode', 'locality'], ['region']],
-  labels: {...baseLabels, locality: 'city', region, postcode: 'postcode'},
-  required: [],
-  lines: regionLine ? [...streetLines, ['postcode', 'locality'], ['region']] : [...streetLines, ['postcode', 'locality']],
-});
+const postcodeFirst = (region: AddressMessage, regionLine: boolean, numberFirst = false): AddressFormat => {
+  const lines = numberFirst ? streetLines : streetFirstLines;
+  return {
+    rows: [...(numberFirst ? street : streetFirst), ['postcode', 'locality'], ['region']],
+    labels: {...baseLabels, locality: 'city', region, postcode: 'postcode'},
+    required: [],
+    lines: regionLine ? [...lines, ['postcode', 'locality'], ['region']] : [...lines, ['postcode', 'locality']],
+  };
+};
 
 /** Country formats, by ISO 3166-1 alpha-2 code. */
 export const addressFormats: Readonly<Record<string, AddressFormat>> = {
@@ -119,20 +153,22 @@ export const addressFormats: Readonly<Record<string, AddressFormat>> = {
     required: ['line1', 'locality', 'postcode'],
     lines: [...streetLines, ['locality', 'postcode']],
   },
-  FR: {...postcodeFirst('region', false), required: ['line1', 'postcode', 'locality']},
+  FR: {...postcodeFirst('region', false, true), required: ['line1', 'postcode', 'locality']},
+  PT: {...postcodeFirst('region', true), required: ['line1', 'postcode', 'locality']},
   DE: {...postcodeFirst('state', false), required: ['line1', 'postcode', 'locality']},
   NL: {...postcodeFirst('province', false), required: ['line1', 'postcode', 'locality']},
   ES: {...postcodeFirst('province', true), required: ['line1', 'postcode', 'locality']},
   IT: {
-    rows: [...street, ['postcode', 'locality', 'region']],
+    rows: [...streetFirst, ['postcode', 'locality', 'region']],
     labels: {...baseLabels, locality: 'city', region: 'province', postcode: 'postcode'},
     required: ['line1', 'postcode', 'locality'],
-    lines: [...streetLines, ['postcode', 'locality', 'region']],
+    lines: [...streetFirstLines, ['postcode', 'locality', 'region']],
   },
 };
 
 export function addressFormat(country: string | undefined): AddressFormat {
-  return (country && addressFormats[country.toUpperCase()]) || defaultAddressFormat;
+  const code = country?.toUpperCase() ?? '';
+  return addressFormats[code] ?? (NUMBER_FIRST.includes(code) ? numberFirstAddressFormat : defaultAddressFormat);
 }
 
 /**
@@ -170,25 +206,30 @@ export function isMaskedValue(value: unknown): value is {masked: string} {
   return typeof value === 'object' && value !== null && !Array.isArray(value) && typeof (value as {masked?: unknown}).masked === 'string';
 }
 
-/** The stored address in `value`, or `null` when it is none (or masked). Unknown keys are ignored. */
+/** The stored address in `value`, or `null` when it is none (or masked). Unknown keys are ignored, and a property reference alone is no address. */
 export function readAddress(value: unknown): AddressValue | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value) || isMaskedValue(value)) return null;
   const source = value as Record<string, unknown>;
   const address: AddressValue = {};
-  for (const part of ['line1', 'line2', 'locality', 'region', 'postcode', 'country'] as const) {
+  for (const part of [...TEXT_PARTS, 'country'] as const) {
     const text = source[part];
     if (typeof text === 'string' && text.trim() !== '') address[part] = text;
   }
-  const {latitude, longitude} = source;
+  // A reference is kept only with a type from the list and by that type's rule.
+  const {latitude, longitude, reference_type: type, reference} = source;
+  if (typeof type === 'string' && typeof reference === 'string' && Object.hasOwn(REFERENCE_RULES, type) && REFERENCE_RULES[type as ReferenceType].test(reference)) {
+    address.reference_type = type as ReferenceType;
+    address.reference = reference;
+  }
   if (typeof latitude === 'number' && typeof longitude === 'number' && Number.isFinite(latitude) && Number.isFinite(longitude)
     && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) {
     address.latitude = latitude;
     address.longitude = longitude;
   }
-  return Object.keys(address).length ? address : null;
+  return Object.keys(address).some(key => key !== 'reference_type' && key !== 'reference') ? address : null;
 }
 
-/** The address as the lines its country writes, the country's name last. */
+/** The address as the lines its country writes, the country's name last. The property reference is no line. */
 export function addressLines(address: AddressValue, locale?: string): string[] {
   const format = addressFormat(address.country);
   const lines: string[] = [];
@@ -206,7 +247,7 @@ export function addressLines(address: AddressValue, locale?: string): string[] {
     if (text) lines.push(text);
   }
   // A part the country does not usually write is kept, never lost.
-  for (const part of ['line1', 'line2', 'locality', 'region', 'postcode'] as const) {
+  for (const part of TEXT_PARTS) {
     if (!written.has(part) && address[part]) lines.push(address[part]);
   }
   if (address.country) lines.push(countryName(address.country, locale));
@@ -243,6 +284,14 @@ export function linkSafe(text: string): string {
   return text.replace(UNSAFE_IN_LINKS, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/** The parts a link names, as stored and the country by its code: the door where the country writes it, the rest in one order everywhere. */
+function linkParts(address: AddressValue): string[] {
+  const door = NUMBER_FIRST.includes(address.country ?? '') ? ['unit', 'floor', 'building', 'line1'] as const : ['building', 'line1', 'floor', 'unit'] as const;
+  return ([...door, 'line2', 'locality', 'region', 'postcode', 'country'] as const)
+    .map(part => linkSafe(address[part] ?? ''))
+    .filter(part => part !== '');
+}
+
 /** The one host web links open: a fixed https origin, never one built from data. */
 export const MAPS_WEB_ORIGIN = 'https://maps.apple.com/';
 
@@ -256,9 +305,7 @@ export function mapsWebUrl(value: unknown): string | null {
   const address = readAddress(value);
   if (!address) return null;
   // Parts as stored, the country by its code: the same in every locale.
-  const parts = (['line1', 'line2', 'locality', 'region', 'postcode', 'country'] as const)
-    .map(part => linkSafe(address[part] ?? ''))
-    .filter(part => part !== '');
+  const parts = linkParts(address);
   const query = parts.map(encodeURIComponent).join(',%20');
   const position = address.latitude !== undefined && address.longitude !== undefined ? `ll=${address.latitude},${address.longitude}` : '';
   if (!query && !position) return null;
@@ -276,18 +323,17 @@ export function mapsDirectionsUrl(value: unknown): string | null {
   const address = readAddress(value);
   if (!address) return null;
   if (address.latitude !== undefined && address.longitude !== undefined) return `${MAPS_WEB_ORIGIN}?daddr=${address.latitude},${address.longitude}`;
-  const parts = (['line1', 'line2', 'locality', 'region', 'postcode', 'country'] as const)
-    .map(part => linkSafe(address[part] ?? ''))
-    .filter(part => part !== '');
+  const parts = linkParts(address);
   if (parts.length === 0) return null;
   return `${MAPS_WEB_ORIGIN}?daddr=${parts.map(encodeURIComponent).join(',%20')}`;
 }
 
 /**
  * What an address form holds while it is edited: each part's text in a
- * fixed order, so a draft stays a list of strings (ADR 0036).
+ * fixed order, so a draft stays a list of strings (ADR 0036). New parts
+ * are added at the end, so a draft kept before them still reads.
  */
-export const ADDRESS_DRAFT_KEYS = ['line1', 'line2', 'locality', 'region', 'postcode', 'country', 'latitude', 'longitude'] as const;
+export const ADDRESS_DRAFT_KEYS = ['line1', 'line2', 'locality', 'region', 'postcode', 'country', 'latitude', 'longitude', 'building', 'unit', 'floor', 'reference_type', 'reference'] as const;
 export type AddressDraftKey = typeof ADDRESS_DRAFT_KEYS[number];
 
 export function addressDraft(value: unknown): string[] {
@@ -324,6 +370,31 @@ export function withDraftPart(draft: unknown, key: AddressDraftKey, text: string
   const next = ADDRESS_DRAFT_KEYS.map(item => draftPart(draft, item));
   next[ADDRESS_DRAFT_KEYS.indexOf(key)] = text;
   return next;
+}
+
+/** The parts that say which door the address is: typing over one clears the property reference (ADR 0053 §4). */
+const NAMES_THE_DOOR: readonly AddressDraftKey[] = ['line1', 'building', 'unit', 'floor'];
+
+/**
+ * A draft with one part typed by the member. The property reference is
+ * dropped when the street or the door changes, since it no longer names
+ * what the address says.
+ */
+export function withTypedPart(draft: unknown, key: AddressDraftKey, text: string): string[] {
+  const next = withDraftPart(draft, key, text);
+  if (!NAMES_THE_DOOR.includes(key) || text === draftPart(draft, key)) return next;
+  return withoutReference(next);
+}
+
+/** A draft without its property reference. */
+export function withoutReference(draft: unknown): string[] {
+  return withDraftPart(withDraftPart(draft, 'reference_type', ''), 'reference', '');
+}
+
+/** The property reference a draft holds, when its type is known and its value follows the type's rule. */
+export function draftReference(draft: unknown): {type: ReferenceType; reference: string} | null {
+  const address = readAddress({line1: '-', reference_type: draftPart(draft, 'reference_type'), reference: draftPart(draft, 'reference')});
+  return address?.reference_type && address.reference ? {type: address.reference_type, reference: address.reference} : null;
 }
 
 /** A coordinate as a person types it: an optional sign, digits, an optional decimal fraction. */

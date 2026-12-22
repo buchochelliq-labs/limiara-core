@@ -55,7 +55,17 @@ async fn query_code(service: &ObjectService, q: &str) -> &'static str {
 
 /// Text of the addresses the suite writes, which no event, audit entry or
 /// change-log entry may carry (ADR 0041; ADR 0015 §5).
-pub const PART_TEXTS: [&str; 6] = ["Rivoli", "75001", "EC3N", "Tower Hill", "48.8606", "2.3376"];
+pub const PART_TEXTS: [&str; 9] = [
+    "Rivoli",
+    "75001",
+    "EC3N",
+    "Tower Hill",
+    "48.8606",
+    "2.3376",
+    "Cottage",
+    "Esq",
+    "100023336956",
+];
 
 /// Whether `text`, one of [`PART_TEXTS`], appears in `row` on its own: not
 /// as digits inside a longer number, such as a timestamp's fraction of a
@@ -388,6 +398,173 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .expect("deleted");
     }
 
+    // --- The door: building, unit, floor and a property reference ----------
+    // ADR 0053 §3 and §4: kept as written, never filtered on, searched by
+    // their text, and a reference only with its type and by its rule.
+    let cottage = admin
+        .create_record(
+            SITE,
+            &body(json!({"name": "Door", HOME: {
+                "unit": " Flat 2 ",
+                "floor": "",
+                "building": "Rose Cottage",
+                "line1": "12 High Street",
+                "locality": "Ambleside",
+                "postcode": "LA22 0AA",
+                "country": "gb",
+                "reference_type": "uprn",
+                "reference": " 100023336956 ",
+            }})),
+            context(),
+        )
+        .await
+        .expect("an address with its door");
+    assert_eq!(
+        cottage.values[HOME],
+        json!({
+            "unit": "Flat 2",
+            "building": "Rose Cottage",
+            "line1": "12 High Street",
+            "locality": "Ambleside",
+            "postcode": "LA22 0AA",
+            "country": "GB",
+            "reference_type": "uprn",
+            "reference": "100023336956",
+        })
+    );
+    let read = admin
+        .get_record(SITE, &cottage.public_id, false)
+        .await
+        .expect("read");
+    assert_eq!(
+        read.values[HOME], cottage.values[HOME],
+        "stored as answered"
+    );
+    assert_eq!(
+        names(&admin, "custom:home.postcode = 'la22 0aa'").await,
+        ["Door"]
+    );
+    for part in ["building", "unit", "floor"] {
+        assert_eq!(
+            query_code(
+                &admin,
+                &format!("SELECT name FROM custom:site WHERE custom:home.{part} = 'x'")
+            )
+            .await,
+            "query.address_part_not_filterable",
+            "{part}"
+        );
+    }
+    for key in ["reference", "reference_type"] {
+        assert_eq!(
+            query_code(
+                &admin,
+                &format!("SELECT name FROM custom:site WHERE custom:home.{key} = 'x'")
+            )
+            .await,
+            "query.address_part_unknown",
+            "{key}"
+        );
+    }
+    let found = |q: &'static str| {
+        let admin = &admin;
+        async move {
+            admin
+                .search(SearchRequest {
+                    q: q.into(),
+                    ..SearchRequest::default()
+                })
+                .await
+                .expect("search")
+                .into_iter()
+                .flat_map(|group| group.records.into_iter().map(|hit| hit.name))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(found("rose").await, ["Door"], "the building's name");
+    assert!(
+        found("100023336956").await.is_empty(),
+        "never the reference"
+    );
+    // A street-first address keeps its floor and side.
+    let flores = admin
+        .update_record(
+            SITE,
+            &cottage.public_id,
+            cottage.version,
+            &body(json!({HOME: {
+                "line1": "Rua das Flores 12", "floor": "3.º", "unit": "Esq",
+                "postcode": "1100-148", "locality": "Lisboa", "country": "PT",
+            }})),
+            context(),
+        )
+        .await
+        .expect("edited");
+    assert_eq!(
+        flores.values[HOME],
+        json!({
+            "line1": "Rua das Flores 12", "floor": "3.º", "unit": "Esq",
+            "postcode": "1100-148", "locality": "Lisboa", "country": "PT",
+        }),
+        "the whole value is replaced: the reference went with the old door"
+    );
+    for (value, code) in [
+        (
+            json!({"building": "x".repeat(101)}),
+            "records.address_part_invalid",
+        ),
+        (
+            json!({"unit": "x".repeat(51)}),
+            "records.address_part_invalid",
+        ),
+        (
+            json!({"floor": "x".repeat(21)}),
+            "records.address_part_invalid",
+        ),
+        (
+            json!({"unit": "B\u{202E}2"}),
+            "records.address_part_invalid",
+        ),
+        (
+            json!({"reference": "100023336956"}),
+            "records.address_reference_invalid",
+        ),
+        (
+            json!({"reference_type": "uprn"}),
+            "records.address_reference_invalid",
+        ),
+        (
+            json!({"reference_type": "parcel", "reference": "1"}),
+            "records.address_reference_invalid",
+        ),
+        (
+            json!({"reference_type": "uprn", "reference": "1234567890123"}),
+            "records.address_reference_invalid",
+        ),
+        (
+            json!({"reference_type": "uprn", "reference": "12A"}),
+            "records.address_reference_invalid",
+        ),
+    ] {
+        let refused = issues(
+            admin
+                .update_record(
+                    SITE,
+                    &cottage.public_id,
+                    flores.version,
+                    &body(json!({HOME: value})),
+                    context(),
+                )
+                .await
+                .expect_err("refused"),
+        );
+        assert_eq!(refused, [(HOME.to_owned(), code)], "{value}");
+    }
+    admin
+        .delete_record(SITE, &cottage.public_id, flores.version, context())
+        .await
+        .expect("deleted");
+
     // --- Search reads its text, never its coordinates ----------------------
     let hits = |q: &'static str| {
         let admin = &admin;
@@ -594,6 +771,8 @@ pub async fn replica(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let address = json!({
         "line1": "1 Infinite Loop", "locality": "Cupertino", "region": "CA",
         "postcode": "95014", "country": "US", "latitude": 37.3318, "longitude": -122.0312,
+        "building": "Campus", "unit": "Suite 4", "floor": "2",
+        "reference_type": "uprn", "reference": "100023336956",
     });
     let remote = RemoteRecord {
         public_id: public_id.clone(),
@@ -642,19 +821,33 @@ pub async fn replica(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         issues(error),
         [(HOME.to_owned(), "records.address_country_invalid")]
     );
+    let error = replica
+        .update_record(
+            SITE,
+            &public_id,
+            stored.version,
+            &body(json!({HOME: {"unit": "Suite 4", "reference": "100023336956"}})),
+            context(),
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(
+        issues(error),
+        [(HOME.to_owned(), "records.address_reference_invalid")]
+    );
     let edited = replica
         .update_record(
             SITE,
             &public_id,
             stored.version,
-            &body(json!({HOME: {"line1": "One Apple Park Way", "locality": "Cupertino", "country": "us"}})),
+            &body(json!({HOME: {"line1": "One Apple Park Way", "unit": " Suite 5 ", "locality": "Cupertino", "country": "us"}})),
             context(),
         )
         .await
         .expect("edited");
     assert_eq!(
         edited.values[HOME],
-        json!({"line1": "One Apple Park Way", "locality": "Cupertino", "country": "US"})
+        json!({"line1": "One Apple Park Way", "unit": "Suite 5", "locality": "Cupertino", "country": "US"})
     );
     assert_eq!(
         names(&replica, "custom:home.postcode = null").await,

@@ -1059,5 +1059,14 @@
   "conflicts.unavailable.confirm_kept": "Remover da lista? As alterações guardadas ficam nos seus rascunhos.",
   "conflicts.unavailable.confirm_remove": "Remover",
   "conflicts.cancel": "Cancelar",
-  "shell.title.conflicts": "Alterações a rever"
+  "shell.title.conflicts": "Alterações a rever",
+  "address.building": "Nome do edifício ou da casa",
+  "address.unit": "Fração",
+  "address.floor": "Andar",
+  "address.reference.label": "Referência do imóvel",
+  "address.reference.value": "Referência do imóvel: {type} {reference}",
+  "address.reference.clear": "Limpar a referência do imóvel",
+  "address.reference.help": "Preenchida pela pesquisa de moradas. É limpa quando altera a rua, o edifício, a fração ou o andar.",
+  "address.reference_type.uprn": "UPRN",
+  "issue.records.address_reference_invalid": "A referência do imóvel não é válida. Limpe-a e guarde novamente."
 }
