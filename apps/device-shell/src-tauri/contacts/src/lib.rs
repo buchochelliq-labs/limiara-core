@@ -1,13 +1,21 @@
-//! One contact the member picks from the platform's own contacts, for the
-//! shell's guided create: ContactsUI's picker on iOS. There is no native
-//! half elsewhere yet, so other platforms have no handle.
+//! The platform's own contacts for the shell, through ContactsUI on iOS.
+//! There is no native half elsewhere yet, so other platforms have no
+//! handle.
 //!
-//! The native half is thin. The system's picker runs out of the app's
-//! process, so the app needs no Contacts permission: it sees only the one
-//! contact the member chose, and hands back its parts as plain text. It
-//! holds no business logic: the shell (`src/contact_pick.rs`) allows one
-//! pick at a time and checks every part. It is not a capability plugins
-//! can declare or be granted: only the shell calls it.
+//! - **Pick** (ADR 0046): one contact the member picks, for guided create.
+//!   The system's picker runs out of the app's process, so the app sees
+//!   only the one contact the member chose, and hands back its parts as
+//!   plain text.
+//! - **Add** (ADR 0052): the system's New Contact screen, filled with the
+//!   parts the shell gives it. The member saves it with **Done** or leaves
+//!   with **Cancel**; the app learns only which, never reads the address
+//!   book, and never writes to it itself.
+//!
+//! Neither needs a Contacts permission or a usage string. The native half
+//! is thin and holds no business logic: the shell (`src/contact_pick.rs`,
+//! `src/contact_add.rs`) allows one at a time and checks every part, both
+//! ways. It is not a capability plugins can declare or be granted: only
+//! the shell calls it.
 
 use serde::{Deserialize, Serialize};
 use tauri::plugin::{Builder, TauriPlugin};
@@ -65,6 +73,48 @@ pub struct Contact {
     pub postal_addresses: Vec<PostalAddress>,
 }
 
+/// A postal address for the New Contact screen, part by part, already
+/// checked by the shell.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewAddress {
+    /// The street lines, joined with a line break.
+    pub street: String,
+    pub postal_code: String,
+    pub city: String,
+    pub state: String,
+    /// ISO 3166-1 alpha-2, upper case, or empty.
+    pub iso_country_code: String,
+}
+
+/// What the New Contact screen is filled with, already checked by the
+/// shell: inert text only. The organisation is never filled in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewContact {
+    pub given_name: String,
+    pub family_name: String,
+    pub phone_numbers: Vec<String>,
+    pub email_addresses: Vec<String>,
+    pub postal_address: Option<NewAddress>,
+}
+
+/// How the member left the New Contact screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Added {
+    /// They tapped **Done**: the system saved the contact.
+    Saved,
+    /// They tapped **Cancel**: nothing was saved.
+    Cancelled,
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(Deserialize)]
+struct AddAnswer {
+    result: Added,
+}
+
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 #[derive(Deserialize)]
 struct Picked {
@@ -74,7 +124,7 @@ struct Picked {
 
 #[cfg(target_os = "ios")]
 mod mobile {
-    use super::{Contact, ContactsError, Picked};
+    use super::{AddAnswer, Added, Contact, ContactsError, NewContact, Picked};
     use tauri::Runtime;
 
     /// The plugin's handle. A pick blocks until the member chooses a
@@ -100,6 +150,15 @@ mod mobile {
             self.0
                 .run_mobile_plugin::<Picked>("pick", ())
                 .map(|picked| picked.contact)
+                .map_err(|error| ContactsError(error.to_string()))
+        }
+
+        /// Shows the system's New Contact screen filled with `contact`:
+        /// whether the member saved it or cancelled.
+        pub fn add(&self, contact: &NewContact) -> Result<Added, ContactsError> {
+            self.0
+                .run_mobile_plugin::<AddAnswer>("add", contact)
+                .map(|answer| answer.result)
                 .map_err(|error| ContactsError(error.to_string()))
         }
     }
@@ -169,5 +228,39 @@ mod tests {
         assert!(none.contact.is_none());
         let bare: Contact = serde_json::from_value(json!({"familyName": "Costa"})).expect("bare");
         assert!(bare.phone_numbers.is_empty() && bare.given_name.is_none());
+    }
+
+    #[test]
+    fn a_new_contact_goes_as_plain_parts_and_comes_back_as_saved_or_cancelled() {
+        let contact = NewContact {
+            given_name: "Ana".into(),
+            family_name: "Silva".into(),
+            phone_numbers: vec!["+351912345678".into()],
+            email_addresses: vec!["ana@example.com".into()],
+            postal_address: Some(NewAddress {
+                street: "Rua das Flores 12".into(),
+                postal_code: "1200-195".into(),
+                city: "Lisboa".into(),
+                state: String::new(),
+                iso_country_code: "PT".into(),
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(&contact).expect("json"),
+            json!({
+                "givenName": "Ana", "familyName": "Silva",
+                "phoneNumbers": ["+351912345678"], "emailAddresses": ["ana@example.com"],
+                "postalAddress": {
+                    "street": "Rua das Flores 12", "postalCode": "1200-195", "city": "Lisboa",
+                    "state": "", "isoCountryCode": "PT"
+                }
+            })
+        );
+        let saved: AddAnswer = serde_json::from_value(json!({"result": "saved"})).expect("saved");
+        assert_eq!(saved.result, Added::Saved);
+        let cancelled: AddAnswer =
+            serde_json::from_value(json!({"result": "cancelled"})).expect("cancelled");
+        assert_eq!(cancelled.result, Added::Cancelled);
+        assert!(serde_json::from_value::<AddAnswer>(json!({"result": "maybe"})).is_err());
     }
 }

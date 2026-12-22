@@ -894,6 +894,11 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/owner",
         false,
     ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/device-contacts-exports",
+        true,
+    ),
 ];
 
 /// The route paths a source file declares: each string literal starting
@@ -1246,5 +1251,99 @@ async fn a_standalone_workspace_gives_local_capabilities_nothing() {
     assert_eq!(status, 403);
     assert_eq!(changes.try_next(), None);
     assert_eq!(services.routes().current(), None);
+    world.finish().await;
+}
+
+/// The audit entries of saves to the phone's Contacts in the workspace's
+/// own trail, as `(target, actor, metadata)`.
+async fn contacts_exports_audited(world: &World) -> Vec<(String, String, Value)> {
+    let pool = world.files.pool(world.workspace).await.expect("pool");
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT target, actor_id, metadata FROM audit_log \
+         WHERE action = 'records.record.exported_to_device_contacts'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    rows.into_iter()
+        .map(|(target, actor, metadata)| {
+            (
+                target,
+                actor,
+                serde_json::from_str(&metadata).expect("metadata"),
+            )
+        })
+        .collect()
+}
+
+/// Add to Contacts in a phone-only workspace (ADR 0052 §4) behaves as with
+/// a server: refused while the owner has not allowed it; once allowed, a
+/// save is audited in the workspace's own trail, once per save id, naming
+/// the record and never a value.
+#[tokio::test]
+async fn a_save_to_contacts_is_audited_in_the_workspace_itself() {
+    let world = World::new();
+    world
+        .ok(
+            "POST",
+            "/objects",
+            Some(json!({"name": "customer", "label": "Customer", "plural_label": "Customers"})),
+        )
+        .await;
+    world
+        .ok(
+            "POST",
+            "/objects/custom:customer/fields",
+            Some(json!({"name": "phone", "label": "Phone", "field_type": "phone"})),
+        )
+        .await;
+    let ana = world
+        .ok(
+            "POST",
+            "/objects/custom:customer/records",
+            Some(json!({"name": "Ana Silva", "custom:phone": "+351912345678"})),
+        )
+        .await;
+    let id = ana["id"].as_str().expect("id");
+    let exports = format!("/objects/custom:customer/records/{id}/device-contacts-exports");
+    let save = Uuid::now_v7();
+
+    // Off by default: refused, nothing recorded.
+    let (status, refused) = world
+        .call("POST", &world.path(&exports), Some(json!({"id": save})))
+        .await;
+    assert_eq!(
+        (status, refused["code"].clone()),
+        (403, json!("device_exports.off"))
+    );
+    assert!(contacts_exports_audited(&world).await.is_empty());
+
+    // The owner allows it in the workspace's settings.
+    let settings = world.ok("GET", "/objects/workspace-settings", None).await;
+    world
+        .ok(
+            "PUT",
+            "/objects/workspace-settings",
+            Some(json!({"contacts_export_ios": true, "expected_version": settings["version"]})),
+        )
+        .await;
+
+    // Done: audited once, even sent twice.
+    for _ in 0..2 {
+        let (status, body) = world
+            .call("POST", &world.path(&exports), Some(json!({"id": save})))
+            .await;
+        assert_eq!(status, 204, "{body}");
+    }
+    let audited = contacts_exports_audited(&world).await;
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0].0, format!("record:{id}"));
+    assert_eq!(audited[0].1, world.owner.to_string());
+    let text = audited[0].2.to_string();
+    assert!(
+        !text.contains("Ana") && !text.contains("912345678"),
+        "no values: {text}"
+    );
+    assert_eq!(audited[0].2["export_id"], json!(save));
     world.finish().await;
 }
