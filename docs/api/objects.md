@@ -1025,7 +1025,10 @@ several requests.
 
 A synced device takes its definitions from the routes above: `GET
 /objects/assistant-policy`, `GET /objects`, then `GET /objects/{api_name}`,
-its validation rules and its quick actions for each object, whenever a change page's `metadata_version` is newer than the one it
+its validation rules, its quick actions and its before-save automations
+(`GET /objects/{api_name}/before-save-automations`: the active ones that
+set only the record's own fields, readable by every member who reads the
+object) for each object, whenever a change page's `metadata_version` is newer than the one it
 applied. It reads each changed record with `include_deleted=true`, and pushes
 its queued changes as composite requests (ADR 0024). A related-to field
 keeps, on the device, only the objects of its allowlist the device holds.
@@ -1035,6 +1038,27 @@ be chosen for it offline until an allowed object returns. Values to other
 objects are kept as the server sent them and new ones are refused
 offline, so the server decides them on push. Device clients ignore `related_objects` as
 they do `related`.
+
+The device runs the before-save automations offline; one that does not
+compile against its definitions is left to the server, which runs every
+automation again on push.
+
+`GET /sync/pins` answers the ids of the records the caller's device pins
+keep, by object, with their lookups and children:
+`{"pinned": {"platform.fieldservice:visit": ["a0V…"], …}}`. It runs each
+pin's query as the caller, up to the pin's cap, so it never names a record
+the caller cannot read. A device fetches in full each pinned record it
+does not hold, after the pull.
+
+A composite create or update from a device's push may carry
+`"device_clock": {"fields": [...], "sent_at": "…", "trusted": {"boot":
+"…", "since_boot_ms": n}}` (`trusted` optional): the date-and-time fields
+that a before-save `NOW()` set with the device's clock. The values are kept
+as sent, and the record's audit entry records `device_clock` with
+`asserted_by: "device"`, the fields the change wrote, the device's clocks
+and the server's receive time. Only a synced device's push may send it;
+any other request has that operation refused (`400 validation.failed`,
+issue code `sync.device_clock_not_accepted`; ADR 0041 §8).
 
 ## Query
 

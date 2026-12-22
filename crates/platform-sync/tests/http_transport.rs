@@ -258,6 +258,7 @@ async fn the_transport_speaks_the_workspace_api() {
                 expected_version: 1,
                 values: serde_json::Map::new(),
                 assistant: None,
+                device_clock: None,
             }],
         })
         .await

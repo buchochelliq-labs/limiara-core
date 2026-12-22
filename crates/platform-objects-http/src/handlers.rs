@@ -696,6 +696,7 @@ fn object_json(object: &ObjectDefinition, access: Option<AccessFlags>, with_fiel
         "calendar_end": object.calendar_end,
         "name_from": object.name_from,
         "name_auto": object.name_auto,
+        "device_pin": object.device_pin,
         "version": object.version,
         "created_at": object.created_at,
         "updated_at": object.updated_at,
@@ -1141,6 +1142,38 @@ pub async fn list_validation_rules<H: ObjectsHost>(
         Ok(rules) => {
             Json(json!({"data": rules.iter().map(rule_json).collect::<Vec<_>>()})).into_response()
         }
+        Err(error) => error_response(error),
+    }
+}
+
+/// `GET /objects/{object}/before-save-automations`: the object's active
+/// before-save automations that set only its own fields, which a synced
+/// device runs too (ADR 0024 §3). Every member who can read the object may
+/// read them, as they may its validation rules.
+pub async fn list_replica_automations<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object)): Path<(Uuid, String)>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.replica_automations(&object).await {
+        Ok(automations) => Json(json!({
+            "data": automations
+                .iter()
+                .map(|automation| json!({
+                    "name": automation.name,
+                    "description": automation.description,
+                    "trigger": automation.trigger,
+                    "condition": automation.condition,
+                    "actions": automation.actions,
+                    "version": automation.version,
+                }))
+                .collect::<Vec<_>>()
+        }))
+        .into_response(),
         Err(error) => error_response(error),
     }
 }
@@ -2161,6 +2194,23 @@ pub async fn revocations<H: ObjectsHost>(
     };
     match service.revocations(&request.records).await {
         Ok(revoked) => Json(json!({"revoked": revoked})).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `GET /sync/pins`: the records the member's device pins keep (ADR 0041
+/// §8), by object API name, read as the member. The device fetches any it
+/// does not hold, so they are on the phone before it goes offline.
+pub async fn pinned_records<H: ObjectsHost>(
+    State(state): State<H>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.pinned_records().await {
+        Ok(pinned) => Json(json!({"pinned": pinned})).into_response(),
         Err(error) => error_response(error),
     }
 }

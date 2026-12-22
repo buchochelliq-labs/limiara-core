@@ -1323,6 +1323,17 @@ ALTER TABLE workspace_settings ADD COLUMN contacts_export_ios INTEGER NOT NULL D
   CHECK (contacts_export_ios IN (0, 1));
 "#,
     },
+    // Device pins (ADR 0041 §8): the records of a plugin object a synced
+    // device always keeps in full, as JSON. A replica takes it with the
+    // server's definitions.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0066_object_device_pins",
+        sql: r#"
+ALTER TABLE object_definitions ADD COLUMN device_pin TEXT
+  CHECK (device_pin IS NULL OR (json_valid(device_pin) AND length(device_pin) <= 4096));
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -1455,6 +1466,20 @@ fn name_auto(value: Option<String>) -> Result<Option<crate::NameAuto>, ObjectErr
         .transpose()
 }
 
+/// An object's device pin (ADR 0041 §8), stored as JSON text.
+fn device_pin(value: Option<String>) -> Result<Option<crate::DevicePin>, ObjectError> {
+    value
+        .map(|value| serde_json::from_str(&value).map_err(|_| ObjectError::Invariant))
+        .transpose()
+}
+
+fn device_pin_json(object: &ObjectDefinition) -> Option<String> {
+    object
+        .device_pin
+        .as_ref()
+        .and_then(|pin| serde_json::to_string(pin).ok())
+}
+
 fn name_auto_json(object: &ObjectDefinition) -> Option<String> {
     object
         .name_auto
@@ -1466,7 +1491,7 @@ const OBJECT_COLUMNS: &str =
     "id, api_name, label, plural_label, description, origin, owner_plugin, \
      key_prefix, name_label, sharing_model, searchable, in_navigation, status, version, \
      created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, suspended, \
-     path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled";
+     path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled, device_pin";
 const FIELD_COLUMNS: &str = "f.id, f.object_id, f.api_name, f.label, f.description, f.field_type, \
      f.origin, f.required, f.unique_value, f.indexed, f.searchable, f.max_length, f.scale, \
      f.options, f.default_value, f.reference_object_id, r.api_name AS reference_api, \
@@ -1557,6 +1582,7 @@ fn object_from_row(row: &SqliteRow) -> Result<ObjectDefinition, ObjectError> {
         notes_enabled: flag(row, "notes_enabled")?,
         name_from: name_from(row.try_get("name_from")?)?,
         name_auto: name_auto(row.try_get("name_auto")?)?,
+        device_pin: device_pin(row.try_get("device_pin")?)?,
         dormant: flag(row, "dormant")?,
         resource: row.try_get("resource")?,
         suspended_fields: Default::default(),
@@ -2200,8 +2226,8 @@ impl ObjectTx for SqliteObjectTx {
             "INSERT INTO object_definitions (tenant_id, id, api_name, label, plural_label, description, \
                origin, owner_plugin, key_prefix, name_label, sharing_model, searchable, in_navigation, \
                status, version, created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, \
-               suspended, path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
+               suspended, path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled, device_pin) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
         )
         .bind(&self.tenant)
         .bind(object.id.to_string())
@@ -2233,6 +2259,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&object.calendar_start)
         .bind(&object.calendar_end)
         .bind(object.notes_enabled)
+        .bind(device_pin_json(object))
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "objects.duplicate_api_name"))?;
@@ -2248,7 +2275,7 @@ impl ObjectTx for SqliteObjectTx {
             "UPDATE object_definitions SET label = ?4, plural_label = ?5, description = ?6, \
                name_label = ?7, sharing_model = ?8, searchable = ?9, in_navigation = ?10, \
                status = ?11, version = ?12, updated_at = ?13, updated_by = ?14, \
-               grant_hierarchy = ?15, track_history = ?16, suspended = ?17, path_field = ?18, dormant = ?19, name_from = ?20, resource = ?21, name_auto = ?22, calendar_start = ?23, calendar_end = ?24, notes_enabled = ?25, \
+               grant_hierarchy = ?15, track_history = ?16, suspended = ?17, path_field = ?18, dormant = ?19, name_from = ?20, resource = ?21, name_auto = ?22, calendar_start = ?23, calendar_end = ?24, notes_enabled = ?25, device_pin = ?26, \
                deleted_at = CASE WHEN ?11 = 'deleted' THEN coalesce(deleted_at, ?13) END \
              WHERE tenant_id = ?1 AND id = ?2 AND version = ?3",
         )
@@ -2277,6 +2304,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&object.calendar_start)
         .bind(&object.calendar_end)
         .bind(object.notes_enabled)
+        .bind(device_pin_json(object))
         .execute(&mut *self.tx)
         .await?
         .rows_affected();

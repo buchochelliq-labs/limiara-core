@@ -180,6 +180,10 @@ pub struct ObjectService {
     /// 0034 §6): every record change it makes is marked as the assistant's
     /// for the push.
     assistant_marker: Option<Arc<crate::AssistantMarker>>,
+    /// Set on the server for one operation of a device's push that says
+    /// which of its date-time values the device's clock set (ADR 0041 §8):
+    /// that record's change notes it in its audit entry.
+    device_clock: Option<Arc<crate::device_clock::DeviceClockStamp>>,
 }
 
 impl ObjectService {
@@ -192,7 +196,41 @@ impl ObjectService {
             trusted_clock: None,
             observer: None,
             assistant_marker: None,
+            device_clock: None,
         }
+    }
+
+    /// This engine for one operation of a device's push carrying
+    /// `device_clock`: the record's change records the times as asserted
+    /// by the device. Only a synced device's push may say so, and only to a
+    /// server's engine.
+    pub(crate) fn with_device_clock(
+        &self,
+        record: &str,
+        clock: Option<&crate::DeviceClock>,
+        context: MutationContext,
+    ) -> Result<Self, ObjectError> {
+        let Some(clock) = clock else {
+            return Ok(self.clone());
+        };
+        let device = context
+            .source
+            .is_some_and(|source| source.kind == crate::SourceKind::Device);
+        if !device || self.replica {
+            return Err(ObjectError::invalid(
+                "device_clock",
+                crate::device_clock::DEVICE_CLOCK_NOT_ACCEPTED,
+                "only a synced device's push may say a time came from its clock",
+            ));
+        }
+        clock.check()?;
+        let mut engine = self.clone();
+        engine.device_clock = Some(Arc::new(crate::device_clock::DeviceClockStamp {
+            record: record.to_owned(),
+            clock: clock.clone(),
+            received_at: Utc::now(),
+        }));
+        Ok(engine)
     }
 
     /// The engine a device's assistant bridge writes through (ADR 0034
@@ -328,6 +366,25 @@ impl ObjectService {
         change: Change<'_>,
     ) -> Result<(), ObjectError> {
         let (mut audit, mut event) = change.evidence(self.evidence(context));
+        // Times a device's clock set (ADR 0041 §8), on the marked record's
+        // own change only: the audit entry says the device asserted them.
+        if let (false, Some(stamp), Some((_, record, kind, fields))) = (
+            self.replica,
+            self.device_clock.as_deref(),
+            change.record_change(),
+        ) {
+            let written: Vec<String> = match kind {
+                crate::ChangeKind::Created => record.values.keys().cloned().collect(),
+                _ => fields,
+            };
+            if let (true, Some(entry), Some(map)) = (
+                record.public_id == stamp.record,
+                stamp.audit_entry(&written),
+                audit.metadata.as_object_mut(),
+            ) {
+                map.insert("device_clock".into(), entry);
+            }
+        }
         // A plugin's installation names the plugin in its evidence, next to
         // the member who changed the plugin's state (ADR 0033 §2).
         if let Some(plugin) = self.caller.installer() {
@@ -550,6 +607,7 @@ impl ObjectService {
             calendar_end: None,
             name_from: None,
             name_auto: None,
+            device_pin: None,
             status: DefinitionStatus::Active,
             suspended: false,
             dormant: false,

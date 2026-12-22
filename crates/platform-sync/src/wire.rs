@@ -145,6 +145,11 @@ struct ObjectBody {
     /// Servers before ADR 0045 E4 send none.
     #[serde(default)]
     name_auto: Option<platform_objects::NameAuto>,
+    /// Servers before ADR 0041 §8's device pins send none. Read leniently:
+    /// a pin this device cannot read keeps nothing more, and never stops a
+    /// sync.
+    #[serde(default)]
+    device_pin: Option<Value>,
     version: i64,
     #[serde(default)]
     access: Option<AccessFlags>,
@@ -242,6 +247,40 @@ struct QuickActionBody {
 
 /// An object as `GET /objects/{api_name}` describes it, with its rules
 /// and quick actions when the server shows them.
+#[derive(Deserialize)]
+struct AutomationBody {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    trigger: platform_objects::AutomationTrigger,
+    #[serde(default)]
+    condition: Option<String>,
+    actions: Vec<platform_objects::AutomationAction>,
+    version: i64,
+}
+
+/// The before-save automations the server lists for an object. One whose
+/// shape this device cannot read is left to the server, which runs it on
+/// push anyway.
+pub fn remote_automations(
+    listed: &[Value],
+) -> Vec<platform_objects::replica_definitions::RemoteAutomation> {
+    listed
+        .iter()
+        .filter_map(|automation| serde_json::from_value::<AutomationBody>(automation.clone()).ok())
+        .map(
+            |body| platform_objects::replica_definitions::RemoteAutomation {
+                name: body.name,
+                description: body.description,
+                trigger: body.trigger,
+                condition: body.condition,
+                actions: body.actions,
+                version: body.version,
+            },
+        )
+        .collect()
+}
+
 pub fn remote_object(
     described: &Value,
     rules: Option<&[Value]>,
@@ -313,6 +352,9 @@ pub fn remote_object(
         calendar_end: body.calendar_end,
         name_from: body.name_from,
         name_auto: body.name_auto,
+        device_pin: body
+            .device_pin
+            .and_then(|pin| serde_json::from_value(pin).ok()),
         version: body.version,
         access: body.access.unwrap_or_default(),
         fields: body
@@ -356,6 +398,7 @@ pub fn remote_object(
             .collect(),
         rules,
         quick_actions,
+        automations: None,
         assistant: None,
     })
 }

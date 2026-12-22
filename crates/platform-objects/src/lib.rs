@@ -32,6 +32,8 @@ pub mod bulk;
 pub mod composite;
 pub mod dashboard_cards;
 pub mod dashboard_layouts;
+pub mod device_clock;
+pub mod device_pins;
 pub mod drafts;
 pub mod events;
 pub mod field_security;
@@ -82,6 +84,8 @@ pub use dashboard_layouts::{
     DashboardLayout, LayoutWidget, PutDashboardLayout, WidgetSize, DASHBOARD_LAYOUT_INVALID,
     MAX_LAYOUT_WIDGETS, MAX_LAYOUT_WIDGET_ID,
 };
+pub use device_clock::{DeviceClock, TrustedReading};
+pub use device_pins::{DevicePin, DevicePinChild};
 pub use drafts::{
     DraftSettings, UpdateDraftSettings, DRAFT_EXPIRY_DAYS_DEFAULT, DRAFT_EXPIRY_DAYS_MAX,
     DRAFT_EXPIRY_DAYS_MIN,
