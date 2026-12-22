@@ -14,6 +14,7 @@ import {calendarFieldsOf} from './calendarRange';
 import {BlockedDraft, CancelChoice, CreateDraftChooser, DraftMessages, DraftStatus, formatDraftTime, RestorePrompt} from '../drafts/components';
 import {changedFields} from '../drafts/model';
 import {createDraftsFor, editDraftFor, useDraftList} from '../drafts/lists';
+import {RecordConflictNotice} from '../conflicts/ConflictsPage';
 import {useDrafts} from '../drafts/runtime';
 import {useFormDraft, type Restored} from '../drafts/useFormDraft';
 import type {DraftDocument, DraftKey, DraftParent, StoredDraft} from '../drafts/types';
@@ -414,6 +415,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <div className="sr-only" aria-live="polite">{notice}</div>
     {error && <Alert variant="danger" title={error} />}
     <ArchivedNotice record={record} />
+    <RecordConflictNotice apiName={object.apiName} recordId={record.id} onNavigate={onNavigate} />
     {editDraft && !editing && canEdit && <p className="draft-notice">Unsaved draft from {formatDraftTime(editDraft.meta.changedAt)} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Continue editing</Button></p>}
     {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title">
       <p id="object-confirm-title"><strong>Delete {record.name}?</strong> It moves to the recycle bin, where it can be restored.</p>

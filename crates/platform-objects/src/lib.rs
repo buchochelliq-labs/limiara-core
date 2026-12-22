@@ -42,6 +42,7 @@ pub mod field_security;
 pub mod formula;
 pub mod formula_fields;
 pub mod guided_creates;
+pub mod held_conflicts;
 pub mod import;
 pub mod model;
 pub mod naming;
@@ -100,6 +101,10 @@ pub use field_security::{FieldAccess, FieldSecurity, FIELD_NOT_WRITABLE};
 pub use guided_creates::{
     PluginGuidedCreateIssue, ResolvedCreateOption, ResolvedCreateRecord, ResolvedGuidedCreate,
     ResolvedGuidedStep, ResolvedRelationship, ResolvedSet,
+};
+pub use held_conflicts::{
+    ConflictChoice, ConflictReview, DroppedChange, HeldConflict, HeldConflictRow, ReviewedField,
+    SettledConflict, CHOICE_INVALID, CONFLICT_AVAILABLE, CONFLICT_NOT_HELD, CONFLICT_UNAVAILABLE,
 };
 pub use model::*;
 pub use personal_widgets::{

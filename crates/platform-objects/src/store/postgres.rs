@@ -4138,6 +4138,21 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
+    async fn hold_replica_conflict(
+        &mut self,
+        _: &crate::HeldConflictRow,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn held_replica_conflicts(&mut self) -> Result<Vec<crate::HeldConflictRow>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn release_replica_conflict(&mut self, _: Uuid) -> Result<bool, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
     async fn forget_record(&mut self, _: Uuid) -> Result<(), ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
