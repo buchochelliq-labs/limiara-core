@@ -14,6 +14,7 @@ on:
       - apps/web/**
       - Cargo.lock
       - scripts/test-device-ios.sh
+      - scripts/select-xcode.sh
       - scripts/ios-settings-bundle.sh
       - scripts/local-workspace-report.py
       - scripts/local-workspace-energy.py
@@ -33,6 +34,7 @@ on:
       - apps/web/**
       - Cargo.lock
       - scripts/test-device-ios.sh
+      - scripts/select-xcode.sh
       - scripts/ios-settings-bundle.sh
       - scripts/local-workspace-report.py
       - scripts/local-workspace-energy.py
@@ -43,10 +45,14 @@ on:
   workflow_dispatch:
 jobs:
   ios-simulator:
-    runs-on: macos-15
+    # The image and Xcode of the `testflight` workflow, so what is tested
+    # is what ships (#452).
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: bash scripts/select-xcode.sh 27
       - uses: dtolnay/rust-toolchain@1.95.0
         with: { targets: "aarch64-apple-ios,aarch64-apple-ios-sim" }
       - uses: pnpm/action-setup@v4

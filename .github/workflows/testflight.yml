@@ -114,13 +114,12 @@ jobs:
           } >>"$GITHUB_ENV"
           echo "Building $short_version ($build)"
 
-      # The App Store accepts only builds made with Xcode 26 or later and an
-      # iOS 26 SDK (Apple's upcoming requirements, since 28 April 2026).
-      - name: Check Xcode
-        run: |
-          xcodebuild -version
-          major=$(xcodebuild -version | awk '/^Xcode/ {split($2, v, "."); print v[1]}')
-          ((major >= 26)) || { echo "::error::Xcode $major is too old for App Store uploads; Xcode 26 or later is required"; exit 1; }
+      # From April 2027 the App Store accepts only builds made with Xcode 27
+      # or later and the iOS 27 SDK (App Store Connect warning 90725, #452).
+      # The runner image's default Xcode may be older, so pick the newest
+      # Xcode 27 or later that is installed, and fail if there is none.
+      - name: Select Xcode
+        run: bash scripts/select-xcode.sh 27
 
       # The toolchain of the `ios` workflow. No dependency cache: a release
       # build restores nothing another workflow could have written.
