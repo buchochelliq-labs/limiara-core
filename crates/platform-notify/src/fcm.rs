@@ -254,6 +254,47 @@ mod tests {
         })
     }
 
+
+    /// Every string and number in a JSON body, wherever it sits.
+    fn leaves(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => map.values().for_each(|value| leaves(value, out)),
+            serde_json::Value::Array(items) => items.iter().for_each(|value| leaves(value, out)),
+            serde_json::Value::String(text) => out.push(text.clone()),
+            other => out.push(other.to_string()),
+        }
+    }
+
+    /// ADR 0041 §8: a visit added to or moved in a member's day only wakes
+    /// the device to sync. The message Firebase receives names the device
+    /// and the workspace and nothing else: no value of a record reaches it.
+    #[tokio::test]
+    async fn no_record_values_reach_the_wire() {
+        let seen = Arc::new(Seen::default());
+        let base = serve(seen.clone()).await;
+        let notifier = notifier(&base);
+        let workspace = Uuid::now_v7();
+        notifier
+            .workspace_changed("device", workspace)
+            .await
+            .expect("delivered");
+        let messages = seen.messages.lock().expect("lock");
+        let (_, body) = messages.last().expect("sent");
+        let mut values = Vec::new();
+        leaves(body, &mut values);
+        values.sort();
+        let id = workspace.to_string();
+        let mut expected = vec![
+            "device".to_owned(),
+            id.clone(),
+            "high".to_owned(),
+            id,
+            "3600s".to_owned(),
+        ];
+        expected.sort();
+        assert_eq!(values, expected, "the body: {body}");
+    }
+
     #[derive(Default)]
     struct Seen {
         assertions: StdMutex<Vec<String>>,

@@ -225,6 +225,64 @@ mod tests {
         );
     }
 
+
+    /// Every string and number in a JSON body, wherever it sits.
+    fn leaves(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => map.values().for_each(|value| leaves(value, out)),
+            serde_json::Value::Array(items) => items.iter().for_each(|value| leaves(value, out)),
+            serde_json::Value::String(text) => out.push(text.clone()),
+            other => out.push(other.to_string()),
+        }
+    }
+
+    /// ADR 0041 §8: a visit added to or moved in a member's day only wakes
+    /// the device to sync. Whatever the change, the request Apple receives
+    /// names the device and the workspace and nothing else: the notifier is
+    /// never given a record, and no value of one reaches the wire.
+    #[tokio::test]
+    async fn no_record_values_reach_the_wire() {
+        let seen = Arc::new(Seen::default());
+        let base_url = serve(seen.clone()).await;
+        let (pem, _) = key_pem();
+        let notifier = ApnsNotifier::new(ApnsConfig {
+            key_pem: pem,
+            key_id: "KEY123".into(),
+            team_id: "TEAM456".into(),
+            topic: "com.example.app".into(),
+            base_url,
+        })
+        .expect("notifier");
+        let workspace = Uuid::now_v7();
+        notifier
+            .workspace_changed("abcd", workspace)
+            .await
+            .expect("delivered");
+        let requests = seen.requests.lock().expect("lock");
+        let (token, headers, body) = requests.last().expect("sent");
+        assert_eq!(token, "abcd");
+        let mut values = Vec::new();
+        leaves(body, &mut values);
+        values.sort();
+        let mut expected = vec!["1".to_owned(), workspace.to_string()];
+        expected.sort();
+        assert_eq!(values, expected, "the body: {body}");
+        for (name, value) in headers {
+            let value = value.to_str().expect("header");
+            match name.as_str() {
+                "apns-push-type" => assert_eq!(value, "background"),
+                "apns-priority" => assert_eq!(value, "5"),
+                "apns-topic" => assert_eq!(value, "com.example.app"),
+                "apns-collapse-id" => assert_eq!(value, workspace.to_string()),
+                "apns-expiration" => assert!(value.parse::<u64>().is_ok()),
+                "authorization" => assert!(value.starts_with("Bearer ")),
+                "content-type" => assert_eq!(value, "application/json"),
+                "content-length" | "host" | "accept" => {}
+                other => panic!("an unexpected header {other}: {value}"),
+            }
+        }
+    }
+
     #[derive(Default)]
     struct Seen {
         requests: std::sync::Mutex<Vec<(String, HeaderMap, serde_json::Value)>>,
