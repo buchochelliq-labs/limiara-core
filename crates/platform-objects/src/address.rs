@@ -155,6 +155,14 @@ impl ReferenceType {
         Self::ALL.into_iter().find(|kind| kind.as_str() == name)
     }
 
+    /// The country whose properties the kind names, when it has one: an
+    /// address that names another country cannot carry it.
+    pub fn country(self) -> Option<&'static str> {
+        match self {
+            Self::Uprn => Some("GB"),
+        }
+    }
+
     /// Whether `value` follows the kind's rule.
     pub fn accepts(self, value: &str) -> bool {
         match self {
@@ -180,7 +188,8 @@ pub enum AddressError {
     /// Coordinates out of range, or only one of them.
     Coordinates,
     /// A property reference of an unknown type, one that breaks its type's
-    /// rule, or a type and a value that do not come together.
+    /// rule, a type and a value that do not come together, a reference
+    /// beside no text part, or one beside another country than its type's.
     Reference,
 }
 
@@ -213,7 +222,7 @@ impl AddressError {
                 "country is a two-letter ISO 3166-1 code, such as FR or GB".to_owned()
             }
             Self::Coordinates => "give both latitude (-90 to 90) and longitude (-180 to 180), or neither".to_owned(),
-            Self::Reference => "give both reference_type and reference, or neither; a uprn reference is 1 to 12 digits".to_owned(),
+            Self::Reference => "give both reference_type and reference, or neither, beside the address they name; a uprn reference is 1 to 12 digits, for an address in GB".to_owned(),
         }
     }
 }
@@ -347,6 +356,18 @@ pub fn normalise(value: &Value) -> Result<Option<Value>, AddressError> {
         _ => return Err(AddressError::Coordinates),
     }
     if let Some((kind, reference)) = reference(input)? {
+        // A reference names a written address, in the country its type is
+        // for when the address names one.
+        let country = stored
+            .get(AddressPart::Country.as_str())
+            .and_then(Value::as_str);
+        let written = AddressPart::ALL
+            .iter()
+            .any(|part| stored.contains_key(part.as_str()));
+        let abroad = matches!((kind.country(), country), (Some(own), Some(named)) if own != named);
+        if !written || abroad {
+            return Err(AddressError::Reference);
+        }
         stored.insert(
             REFERENCE_TYPE.to_owned(),
             Value::String(kind.as_str().to_owned()),
@@ -358,14 +379,17 @@ pub fn normalise(value: &Value) -> Result<Option<Value>, AddressError> {
 
 /// The property reference `input` gives, checked: its type from the closed
 /// list, and a value that follows the type's rule. `None` when it gives
-/// neither.
+/// neither. The type is exact, so it is not trimmed; the value is.
 fn reference(input: &Map<String, Value>) -> Result<Option<(ReferenceType, String)>, AddressError> {
     let text = |key: &str| match input.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text.trim()).filter(|text| !text.is_empty())),
+        Some(Value::String(text)) => Ok(Some(text.as_str()).filter(|text| !text.is_empty())),
         Some(_) => Err(AddressError::Reference),
     };
-    match (text(REFERENCE_TYPE)?, text(REFERENCE)?) {
+    let value = text(REFERENCE)?
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    match (text(REFERENCE_TYPE)?, value) {
         (None, None) => Ok(None),
         (Some(kind), Some(value)) => ReferenceType::parse(kind)
             .filter(|kind| kind.accepts(value))
@@ -810,7 +834,7 @@ mod tests {
         // ADR 0053 §4.
         let stored = normalise(&json!({
             "line1": "12 High Street",
-            "reference_type": " uprn ",
+            "reference_type": "uprn",
             "reference": " 100023336956 ",
         }))
         .expect("valid")
@@ -828,8 +852,14 @@ mod tests {
             Ok(Some(json!({"line1": "x"})))
         );
         let code = |value: Value| normalise(&value).map(|_| ()).map_err(|error| error.code());
+        // Each reference beside a street line, so only the reference is at fault.
+        let beside = |reference: Value| {
+            let mut value = reference.as_object().cloned().unwrap_or_default();
+            value.insert("line1".to_owned(), json!("12 High Street"));
+            Value::Object(value)
+        };
         assert_eq!(
-            code(json!({"reference_type": "uprn", "reference": "1"})),
+            code(beside(json!({"reference_type": "uprn", "reference": "1"}))),
             Ok(())
         );
         for refused in [
@@ -837,6 +867,9 @@ mod tests {
             json!({"reference_type": "uprn"}),
             json!({"reference_type": "uprn", "reference": ""}),
             json!({"reference_type": "UPRN", "reference": "1"}),
+            // The type is exact: it is not trimmed.
+            json!({"reference_type": " uprn", "reference": "1"}),
+            json!({"reference_type": "uprn ", "reference": "1"}),
             json!({"reference_type": "parcel", "reference": "1"}),
             json!({"reference_type": "uprn", "reference": "1234567890123"}),
             json!({"reference_type": "uprn", "reference": "12a"}),
@@ -850,15 +883,54 @@ mod tests {
             json!({"reference_type": 1, "reference": "1"}),
         ] {
             assert_eq!(
-                code(refused.clone()),
+                code(beside(refused.clone())),
                 Err("records.address_reference_invalid"),
                 "{refused}"
             );
         }
         // The refusal never echoes what was sent.
-        let detail = normalise(&json!({"reference_type": "<b>", "reference": "1"}))
+        let detail = normalise(&beside(json!({"reference_type": "<b>", "reference": "1"})))
             .expect_err("refused")
             .detail();
         assert!(!detail.contains('<'), "{detail}");
+    }
+
+    #[test]
+    fn a_reference_names_a_written_address_in_its_own_country() {
+        let code = |value: Value| normalise(&value).map(|_| ()).map_err(|error| error.code());
+        let uprn = |mut value: Value| {
+            value["reference_type"] = json!("uprn");
+            value["reference"] = json!("100023336956");
+            value
+        };
+        // A reference alone, or beside coordinates alone, names no address.
+        for alone in [json!({}), json!({"latitude": 54.4, "longitude": -2.9})] {
+            assert_eq!(
+                code(uprn(alone.clone())),
+                Err("records.address_reference_invalid"),
+                "{alone}"
+            );
+        }
+        // A UPRN is the United Kingdom's: with no country, or with GB.
+        assert_eq!(code(uprn(json!({"line1": "12 High Street"}))), Ok(()));
+        assert_eq!(code(uprn(json!({"postcode": "LA22 0AA"}))), Ok(()));
+        for country in ["GB", "gb"] {
+            assert_eq!(
+                code(uprn(json!({"line1": "12 High Street", "country": country}))),
+                Ok(()),
+                "{country}"
+            );
+        }
+        for country in ["PT", "IE", "US"] {
+            assert_eq!(
+                code(uprn(
+                    json!({"line1": "Rua das Flores 12", "country": country})
+                )),
+                Err("records.address_reference_invalid"),
+                "{country}"
+            );
+        }
+        // A country alone is a text part.
+        assert_eq!(code(uprn(json!({"country": "GB"}))), Ok(()));
     }
 }

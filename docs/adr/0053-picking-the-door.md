@@ -4,8 +4,8 @@
 
 ## Status
 
-Proposed (2026-12-22), for confirmation. A design decision only: nothing in
-it is built yet. Builds on ADR 0041 (§2 the address field), ADR 0046 (§4
+Proposed (2026-12-22), for confirmation. Slice 1 is built (the parts and
+the reference on the address value); the other slices are not. Builds on ADR 0041 (§2 the address field), ADR 0046 (§4
 filling in from the address, and its notes on the **Find the address**
 box), ADR 0038 (personal data) and ADR 0040 (local capabilities).
 

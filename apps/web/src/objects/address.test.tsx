@@ -1,9 +1,10 @@
+import {readFileSync} from 'node:fs';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe, expect, it} from 'vitest';
 import {createFixtureObjectsClient, fieldTypes, formatValue, type ObjectDescription, type ObjectField} from './api';
 import {AddressDisplay, AddressInput} from './AddressField';
 import {
-  addressApiValue, addressDraft, addressFormat, addressFormats, addressLines, addressText, COUNTRY_CODES, countryName,
+  addressApiValue, addressDraft, addressFormat, addressFormats, addressLines, addressText, COUNTRY_CODES, draftReference, NUMBER_FIRST, countryName,
   countryFromLocale, countryOptions, draftPart, linkSafe, mapsDirectionsUrl, mapsWebUrl, readAddress, withDraftPart, withTypedPart,
 } from './address';
 import {LanguageProvider, loadMessages} from '../i18n';
@@ -114,7 +115,7 @@ describe('address fields (ADR 0041)', () => {
   });
 
   it('is drafted part by part and sent as one value', () => {
-    expect(toDraftValue(home, cupertino)).toEqual(['1 Infinite Loop', '', 'Cupertino', 'CA', '95014', 'US', '37.3318', '-122.0312', '', '', '', '', '']);
+    expect(toDraftValue(home, cupertino)).toEqual(['1 Infinite Loop', '', 'Cupertino', 'CA', '95014', 'US', '37.3318', '-122.0312', '', '', '', '', '', '']);
     expect(toApiValue(home, toDraftValue(home, cupertino))).toEqual(cupertino);
     expect(toApiValue(home, [' 1 Main St ', '', '', '', '', 'us', '', ''])).toEqual({line1: '1 Main St', country: 'US'});
     expect(toApiValue(home, addressDraft(null))).toBeNull();
@@ -240,7 +241,7 @@ describe('the door of an address (ADR 0053)', () => {
 
   it('drafts the new parts after the old ones, so a kept draft still reads', () => {
     const draft = toDraftValue(home, {...flores, ...uprn}) as string[];
-    expect(draft).toEqual(['Rua das Flores 12', '', 'Lisboa', '', '1100-148', 'PT', '', '', 'Edifício Aurora', 'Esq', '3.º', 'uprn', '100023336956']);
+    expect(draft).toEqual(['Rua das Flores 12', '', 'Lisboa', '', '1100-148', 'PT', '', '', 'Edifício Aurora', 'Esq', '3.º', 'uprn', '100023336956', '']);
     expect(toApiValue(home, draft)).toEqual({...flores, ...uprn});
     // A draft kept before the parts existed.
     const old = ['1 Main St', '', 'Springfield', '', '', 'US', '', ''];
@@ -249,32 +250,107 @@ describe('the door of an address (ADR 0053)', () => {
     expect(toApiValue(home, withDraftPart(old, 'unit', ' Apt 4 '))).toEqual({line1: '1 Main St', locality: 'Springfield', country: 'US', unit: 'Apt 4'});
   });
 
-  it('keeps a property reference only with a known type and by its rule', () => {
+  it('keeps a known reference by its rule, carries a well-formed one of a type it does not know, and drops the rest', () => {
     expect(readAddress({line1: 'x', ...uprn})).toEqual({line1: 'x', ...uprn});
+    // A type added after this client: kept as it is.
+    const parcel = {reference_type: 'parcel_id', reference: 'AB-12/3'};
+    expect(readAddress({line1: 'x', ...parcel})).toEqual({line1: 'x', ...parcel});
     for (const bad of [
       {reference: '100023336956'},
       {reference_type: 'uprn'},
-      {reference_type: 'parcel', reference: '1'},
       {reference_type: 'uprn', reference: '1234567890123'},
       {reference_type: 'uprn', reference: '12a'},
       {reference_type: 'uprn', reference: '１２'},
       {reference_type: 'uprn', reference: 12},
       {reference_type: 'uprn', reference: '<img src=x>'},
-    ]) expect(readAddress({line1: 'x', ...bad})).toEqual({line1: 'x'});
+      {reference_type: 'UPRN', reference: '1'},
+      {reference_type: ' uprn', reference: '1'},
+      {reference_type: '<b>', reference: '1'},
+      {reference_type: '__proto__', reference: '1'},
+      {reference_type: 'parcel_id', reference: ''},
+      {reference_type: 'parcel_id', reference: ' 1 '},
+      {reference_type: 'parcel_id', reference: 'a\u202Eb'},
+      {reference_type: 'parcel_id', reference: 'a\nb'},
+      {reference_type: 'parcel_id', reference: 'x'.repeat(101)},
+      {reference_type: 'p'.repeat(41), reference: '1'},
+    ]) expect(readAddress({line1: 'x', ...bad}), JSON.stringify(bad)).toEqual({line1: 'x'});
   });
 
-  it('clears the reference when the street or the door is typed over, and not otherwise', () => {
+  it('sends the reference the form shows, and none when the draft holds a damaged one', () => {
     const draft = addressDraft({...cottage, ...uprn});
-    for (const name of ['line1', 'building', 'unit', 'floor'] as const) {
+    expect(draftReference(draft)).toEqual({type: 'uprn', reference: '100023336956', known: true});
+    expect(toApiValue(home, draft)).toEqual({...cottage, ...uprn});
+    // A type this client does not know: shown, read-only, and sent as it came.
+    const future = addressDraft({...cottage, reference_type: 'parcel_id', reference: 'AB-12/3'});
+    expect(draftReference(future)).toEqual({type: 'parcel_id', reference: 'AB-12/3', known: false});
+    expect(toApiValue(home, future)).toEqual({...cottage, reference_type: 'parcel_id', reference: 'AB-12/3'});
+    const shown = renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={future} onChange={() => undefined} />);
+    expect(shown).toContain('parcel_id AB-12/3');
+    expect(shown).toContain('Clear the property reference');
+    expect(shown).not.toMatch(/<input[^>]*value="(parcel_id|AB-12\/3)"/);
+    expect(renderToStaticMarkup(<AddressDisplay value={{...cottage, reference_type: 'parcel_id', reference: 'AB-12/3'}} locale="en" empty="Not set" />).replace(/[\u2068\u2069]/g, '')).toContain('Property reference: parcel_id AB-12/3');
+    // Damaged: nothing is shown, so nothing is sent.
+    for (const [type, reference] of [['uprn', '12a'], ['uprn', ''], ['', '100023336956'], ['<b>', '1'], ['parcel_id', 'a\u202Eb']] as const) {
+      const damaged = withDraftPart(withDraftPart(addressDraft(cottage), 'reference_type', type), 'reference', reference);
+      expect(draftReference(damaged)).toBeNull();
+      expect(toApiValue(home, damaged)).toEqual(cottage);
+      expect(renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={damaged} onChange={() => undefined} />)).not.toContain('Property reference');
+    }
+  });
+
+  it('carries through the save a text part it does not know, unchanged', () => {
+    // A part added after this client, beside values that are not text.
+    const stored = {...flores, annex: ' B ', wing: 'East', count: 3, nested: {a: 1}, list: ['x'], flag: true, nothing: null};
+    const draft = toDraftValue(home, stored) as string[];
+    expect(draft).toHaveLength(14);
+    expect(toApiValue(home, draft)).toEqual({...flores, annex: ' B ', wing: 'East'});
+    // Editing a part the form knows keeps them.
+    expect(toApiValue(home, withTypedPart(draft, 'unit', 'Dto'))).toEqual({...flores, unit: 'Dto', annex: ' B ', wing: 'East'});
+    // They are never shown.
+    const markup = renderToStaticMarkup(<AddressInput label="Site address" locale="en" value={draft} onChange={() => undefined} />);
+    expect(markup).not.toContain('East');
+    expect(addressText(stored, 'en')).not.toContain('East');
+    expect(mapsWebUrl(stored)).not.toContain('East');
+    // An emptied address is cleared whole, whatever it carried.
+    let emptied: string[] = draft;
+    for (const key of ['building', 'line1', 'floor', 'unit', 'locality', 'postcode', 'country'] as const) emptied = withDraftPart(emptied, key, '');
+    expect(toApiValue(home, emptied)).toBeNull();
+    // A carried key never stands in for one the form knows, and a damaged slot carries nothing.
+    const forged = withDraftPart(addressDraft(flores), 'extra', JSON.stringify({line1: 'Elsewhere', latitude: '1', reference: '9', country: 'XX', annex: 'B', '__proto__': 'x', 'Bad Key': 'x', deep: {a: 1}}));
+    expect(toApiValue(home, forged)).toEqual({...flores, annex: 'B'});
+    for (const damaged of ['not json', '[1,2]', '"text"', 'null', '{"annex":']) {
+      expect(toApiValue(home, withDraftPart(addressDraft(flores), 'extra', damaged))).toEqual(flores);
+    }
+    // A draft kept before the slot existed.
+    expect(toApiValue(home, (toDraftValue(home, flores) as string[]).slice(0, 13))).toEqual(flores);
+  });
+
+  it('clears the reference when a part that names the property is typed over, and not otherwise', () => {
+    const draft = addressDraft({...cottage, region: 'Cumbria', ...uprn});
+    for (const name of ['line1', 'building', 'unit', 'floor', 'line2', 'locality', 'region', 'postcode', 'country'] as const) {
       const next = withTypedPart(draft, name, 'changed');
       expect(draftPart(next, name)).toBe('changed');
-      expect([draftPart(next, 'reference_type'), draftPart(next, 'reference')]).toEqual(['', '']);
+      expect([draftPart(next, 'reference_type'), draftPart(next, 'reference')], name).toEqual(['', '']);
     }
-    for (const name of ['line2', 'locality', 'region', 'postcode', 'latitude'] as const) {
-      expect(draftPart(withTypedPart(draft, name, 'changed'), 'reference')).toBe('100023336956');
+    for (const name of ['latitude', 'longitude'] as const) {
+      expect(draftPart(withTypedPart(draft, name, '1'), 'reference')).toBe('100023336956');
     }
     // Typing the same text changes nothing.
     expect(draftPart(withTypedPart(draft, 'unit', 'Flat 2'), 'reference')).toBe('100023336956');
+    expect(draftPart(withTypedPart(draft, 'country', 'GB'), 'reference')).toBe('100023336956');
+  });
+
+  it('keeps one list of number-first countries in the engine, the shell and the web', () => {
+    const list = (path: string) => {
+      const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+      const body = /const NUMBER_FIRST: \[&str; (\d+)\] = \[([^\]]*)\]/.exec(source);
+      expect(body, path).not.toBeNull();
+      const codes = [...(body?.[2] ?? '').matchAll(/"([A-Z]{2})"/g)].map(match => match[1]);
+      expect(codes).toHaveLength(Number(body?.[1]));
+      return codes;
+    };
+    expect(list('../../../../crates/platform-objects/src/address.rs')).toEqual([...NUMBER_FIRST]);
+    expect(list('../../../device-shell/src-tauri/src/address.rs')).toEqual([...NUMBER_FIRST]);
   });
 
   it('shows the reference as text the member can clear, never as an input', () => {
@@ -298,8 +374,12 @@ describe('the door of an address (ADR 0053)', () => {
 
   it('links to Maps with the door in the country\'s order, never the reference', () => {
     expect(new URL(mapsWebUrl({...cottage, ...uprn}) ?? '').searchParams.get('q')).toBe('Flat 2, Rose Cottage, 12 High Street, Ambleside, LA22 0AA, GB');
-    expect(new URL(mapsWebUrl(flores) ?? '').searchParams.get('q')).toBe('Edifício Aurora, Rua das Flores 12, 3.º, Esq, Lisboa, 1100-148, PT');
-    expect(new URL(mapsDirectionsUrl(flores) ?? '').searchParams.get('daddr')).toBe('Edifício Aurora, Rua das Flores 12, 3.º, Esq, Lisboa, 1100-148, PT');
+    // The floor and the unit as the text writes them: one part after the street, two before it.
+    expect(new URL(mapsWebUrl(flores) ?? '').searchParams.get('q')).toBe('Edifício Aurora, Rua das Flores 12, 3.º Esq, Lisboa, 1100-148, PT');
+    expect(new URL(mapsDirectionsUrl(flores) ?? '').searchParams.get('daddr')).toBe('Edifício Aurora, Rua das Flores 12, 3.º Esq, Lisboa, 1100-148, PT');
+    expect(new URL(mapsWebUrl({...cottage, floor: 'Second floor'}) ?? '').searchParams.get('q')).toBe('Flat 2, Second floor, Rose Cottage, 12 High Street, Ambleside, LA22 0AA, GB');
+    // A country code in small letters is the same country.
+    expect(new URL(mapsWebUrl({...cottage, country: 'gb'}) ?? '').searchParams.get('q')).toBe('Flat 2, Rose Cottage, 12 High Street, Ambleside, LA22 0AA, GB');
     const hostile = new URL(mapsWebUrl({unit: 'B&ll=0,0#x', line1: 'x', reference_type: 'uprn', reference: '1'}) ?? '');
     expect([...hostile.searchParams.keys()]).toEqual(['q']);
     expect(hostile.hash).toBe('');

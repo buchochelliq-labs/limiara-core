@@ -1,8 +1,8 @@
-import {useId, useState, type ReactNode} from 'react';
+import {useId, useRef, useState, type ReactNode} from 'react';
 import {MapPin, WarningCircle} from '@phosphor-icons/react';
 import {
   ADDRESS_DRAFT_KEYS, ADDRESS_MAX_CHARS, addressFormat, COUNTRY_CODES, addressLines, addressMessages, countryOptions, draftPart, draftReference,
-  isMaskedValue, mapsWebUrl, readAddress, withDraftPart, withoutReference, withTypedPart, type AddressPart, type DoorPart, type ReferenceType,
+  isMaskedValue, mapsWebUrl, readAddress, withDraftPart, withoutReference, withTypedPart, type AddressPart, type DoorPart,
 } from './address';
 import {Button} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
@@ -17,8 +17,10 @@ import type {FoundAddress} from '../workspace/addressLookup';
  * 0053 §3).
  *
  * A property reference (ADR 0053 §4) is shown as text when the address has
- * one: the member cannot type it, only clear it, and typing over the
- * street, the building, the unit or the floor clears it.
+ * one: the member cannot type it, only clear it, and changing any part
+ * that names the property (every text part and the country, not the map
+ * position) clears it. A polite live region says when it is cleared, and
+ * Clear moves focus to the first part, since its button is then gone.
  *
  * `defaultCountry` is shown while nothing is typed and the member has not
  * chosen a country, and is kept with the first part they type. Whether they
@@ -30,35 +32,46 @@ import type {FoundAddress} from '../workspace/addressLookup';
  * Above the parts, the phone's address lookup finds the address as the
  * member types (ADR 0046 §4.3); it shows only in the device app, online,
  * while the workspace has it on. A found address fills the parts in for the
- * member to check, keeping a second line they typed and dropping a map
- * position and a property reference kept for the old address. `find` false leaves it
+ * member to check, keeping a second line they typed and dropping the
+ * building, unit, floor, map position and property reference kept for the
+ * old address. `find` false leaves it
  * out, where the owner offers its own.
  */
 export function AddressInput({label, value, required = false, error, locale, defaultCountry, countryChosen: chosenByOwner, onCountryChosen, position = true, find = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; countryChosen?: boolean; onCountryChosen?: () => void; position?: boolean; find?: boolean; onChange: (draft: string[]) => void}) {
   const id = useId();
   const t = useT();
   const [chosenHere, setChosenHere] = useState(false);
+  const [referenceCleared, setReferenceCleared] = useState(false);
+  const fields = useRef<HTMLFieldSetElement>(null);
   const countryChosen = chosenByOwner ?? chosenHere;
   const errorId = error ? `${id}-error` : undefined;
   const blank = ADDRESS_DRAFT_KEYS.every(key => draftPart(value, key).trim() === '');
   const fallback = !countryChosen && blank && defaultCountry && COUNTRY_CODES.includes(defaultCountry) ? defaultCountry : '';
   const country = draftPart(value, 'country') || fallback;
-  const write = (name: Exclude<typeof ADDRESS_DRAFT_KEYS[number], 'country'>, text: string) =>
-    onChange(withTypedPart(fallback ? withDraftPart(value, 'country', fallback) : value, name, text));
+  // Every change goes through here, so losing the reference is always said.
+  const emit = (next: string[]) => {
+    const has = draftReference(next) !== null;
+    if (draftReference(value) !== null && !has) setReferenceCleared(true);
+    else if (has) setReferenceCleared(false);
+    onChange(next);
+  };
+  const write = (name: Exclude<typeof ADDRESS_DRAFT_KEYS[number], 'country' | 'extra'>, text: string) =>
+    emit(withTypedPart(fallback ? withDraftPart(value, 'country', fallback) : value, name, text));
   const format = addressFormat(country);
   const fill = (found: FoundAddress) => {
     let next: unknown = value;
     for (const name of ['line1', 'postcode', 'locality', 'region'] as const) next = withDraftPart(next, name, found[name] ?? '');
     // A map position kept for the old address is not the new one's: directions would go there.
     for (const name of ['latitude', 'longitude'] as const) next = withDraftPart(next, name, '');
-    // Nor is its property reference.
+    // Nor are its building, unit, floor and property reference.
+    for (const name of ['building', 'unit', 'floor'] as const) next = withDraftPart(next, name, '');
     next = withoutReference(next);
     if (found.country && COUNTRY_CODES.includes(found.country)) {
       next = withDraftPart(next, 'country', found.country);
       setChosenHere(true);
       onCountryChosen?.();
     } else if (fallback) next = withDraftPart(next, 'country', fallback);
-    onChange(next as string[]);
+    emit(next as string[]);
   };
   const reference = draftReference(value);
   const invalid = error ? true : undefined;
@@ -82,12 +95,17 @@ export function AddressInput({label, value, required = false, error, locale, def
       />
     </div>;
   };
-  return <fieldset className="object-address-input" aria-describedby={errorId} data-country={country || undefined}>
+  const clearReference = () => {
+    emit(withoutReference(value));
+    // The button unmounts with the reference: focus goes to the first part, not to the page.
+    fields.current?.querySelector<HTMLInputElement>('.object-address-input__row input')?.focus();
+  };
+  return <fieldset ref={fields} className="object-address-input" aria-describedby={errorId} data-country={country || undefined}>
     <legend>{label}{required && <span aria-hidden="true"> *</span>}</legend>
     {find && <AddressFinder onFound={fill} />}
     <div className="ui-field">
       <label className="ui-field__label" htmlFor={`${id}-country`}>{addressMessages.country}</label>
-      <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => { setChosenHere(true); onCountryChosen?.(); onChange(withDraftPart(value, 'country', event.target.value)); }}>
+      <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => { setChosenHere(true); onCountryChosen?.(); emit(withTypedPart(value, 'country', event.target.value)); }}>
         <option value="">{addressMessages.noCountry}</option>
         {countryOptions(locale).map(option => <option key={option.code} value={option.code}>{option.name}</option>)}
       </select>
@@ -96,9 +114,10 @@ export function AddressInput({label, value, required = false, error, locale, def
     {reference && <div className="object-address-input__reference" role="group" aria-labelledby={`${id}-reference`} aria-describedby={`${id}-reference-help`}>
       <span className="ui-field__label" id={`${id}-reference`}>{t('address.reference.label')}</span>
       <span className="object-address-input__reference-value">{referenceTypeLabel(t, reference.type)} {reference.reference}</span>
-      <Button type="button" variant="secondary" onClick={() => onChange(withoutReference(value))}>{t('address.reference.clear')}</Button>
+      <Button type="button" variant="secondary" onClick={clearReference}>{t('address.reference.clear')}</Button>
       <span className="ui-field__description" id={`${id}-reference-help`}>{t('address.reference.help')}</span>
     </div>}
+    <span className="sr-only" role="status" aria-live="polite">{referenceCleared ? t('address.reference.cleared') : ''}</span>
     {position && <fieldset className="object-address-input__position" aria-describedby={`${id}-position-help`}>
       <legend>{addressMessages.coordinates}</legend>
       <span className="ui-field__description" id={`${id}-position-help`}>{addressMessages.coordinatesHelp}</span>
@@ -114,14 +133,16 @@ export function AddressInput({label, value, required = false, error, locale, def
 }
 
 const doorLabels: Record<DoorPart, MessageId> = {building: 'address.building', unit: 'address.unit', floor: 'address.floor'};
-const referenceTypeLabels: Record<ReferenceType, MessageId> = {uprn: 'address.reference_type.uprn'};
+const referenceTypeLabels: Readonly<Record<string, MessageId>> = {uprn: 'address.reference_type.uprn'};
 
 function isDoorPart(name: AddressPart): name is DoorPart {
   return name === 'building' || name === 'unit' || name === 'floor';
 }
 
-function referenceTypeLabel(t: ReturnType<typeof useT>, type: ReferenceType): string {
-  return t(referenceTypeLabels[type]);
+/** A reference type's name, or the type as it is stored when this client does not know it: text, like any value. */
+function referenceTypeLabel(t: ReturnType<typeof useT>, type: string): string {
+  const id = Object.hasOwn(referenceTypeLabels, type) ? referenceTypeLabels[type] : undefined;
+  return id ? t(id) : type;
 }
 
 const autoComplete: Record<AddressPart, string> = {

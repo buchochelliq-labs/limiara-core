@@ -526,23 +526,42 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             "records.address_part_invalid",
         ),
         (
-            json!({"reference": "100023336956"}),
+            json!({"line1": "x", "reference": "100023336956"}),
             "records.address_reference_invalid",
         ),
         (
-            json!({"reference_type": "uprn"}),
+            json!({"line1": "x", "reference_type": "uprn"}),
             "records.address_reference_invalid",
         ),
         (
-            json!({"reference_type": "parcel", "reference": "1"}),
+            json!({"line1": "x", "reference_type": "parcel", "reference": "1"}),
             "records.address_reference_invalid",
         ),
         (
-            json!({"reference_type": "uprn", "reference": "1234567890123"}),
+            json!({"line1": "x", "reference_type": "uprn", "reference": "1234567890123"}),
             "records.address_reference_invalid",
         ),
         (
-            json!({"reference_type": "uprn", "reference": "12A"}),
+            json!({"line1": "12 High Street", "reference_type": "uprn", "reference": "12A"}),
+            "records.address_reference_invalid",
+        ),
+        // A reference with no text part names no address.
+        (
+            json!({"reference_type": "uprn", "reference": "100023336956"}),
+            "records.address_reference_invalid",
+        ),
+        (
+            json!({"latitude": 54.4, "longitude": -2.9, "reference_type": "uprn", "reference": "1"}),
+            "records.address_reference_invalid",
+        ),
+        // A UPRN is the United Kingdom's.
+        (
+            json!({"line1": "Rua das Flores 12", "country": "PT", "reference_type": "uprn", "reference": "1"}),
+            "records.address_reference_invalid",
+        ),
+        // The type is exact.
+        (
+            json!({"line1": "12 High Street", "reference_type": " uprn ", "reference": "1"}),
             "records.address_reference_invalid",
         ),
     ] {
@@ -772,7 +791,6 @@ pub async fn replica(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         "line1": "1 Infinite Loop", "locality": "Cupertino", "region": "CA",
         "postcode": "95014", "country": "US", "latitude": 37.3318, "longitude": -122.0312,
         "building": "Campus", "unit": "Suite 4", "floor": "2",
-        "reference_type": "uprn", "reference": "100023336956",
     });
     let remote = RemoteRecord {
         public_id: public_id.clone(),
@@ -826,7 +844,7 @@ pub async fn replica(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             SITE,
             &public_id,
             stored.version,
-            &body(json!({HOME: {"unit": "Suite 4", "reference": "100023336956"}})),
+            &body(json!({HOME: {"line1": "1 Infinite Loop", "country": "US", "reference_type": "uprn", "reference": "100023336956"}})),
             context(),
         )
         .await

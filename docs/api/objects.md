@@ -143,7 +143,8 @@ paragraph separator answers `records.address_part_invalid`, an unknown key
 `records.address_country_invalid`, coordinates out of range or without
 their pair `records.address_coordinates_invalid`, and anything but an
 object of text parts `records.value_type`. The parts are the same for
-every country; only clients order, label and write them out by country.
+every country; clients order and label them by country, and the door's
+parts are written by country everywhere (below).
 
 The door has three more optional text parts (ADR 0053), each kept as it is
 written and checked like the others: `building` (a house or building name,
@@ -151,11 +152,19 @@ up to 100 characters), `unit` (a flat or other unit, up to 50) and `floor`
 (up to 20). `line2` stays free text, and the house number stays in `line1`.
 A property reference comes as `reference_type` and `reference`, together or
 not at all. The only type is `uprn` (the United Kingdom's Unique Property
-Reference Number: 1 to 12 ASCII digits); an unknown type, a value that
-breaks its type's rule or one without the other answers
-`records.address_reference_invalid`. A write replaces the whole address,
-so a client that changes the street or the door leaves the reference out.
-The reference is read and hidden with the address, and is never searched.
+Reference Number: 1 to 12 ASCII digits, for an address whose `country` is
+`GB` or absent). The type is exact and not trimmed. An unknown type, a
+value that breaks its type's rule, one without the other, a reference
+beside no text part, or a `uprn` beside another country answers
+`records.address_reference_invalid`. The reference is read and hidden with
+the address, and is never searched.
+
+A write replaces the whole address. So a client that changes any text part
+or the country leaves the reference out, and a client sends back every key
+it read. Known limit: a client older than these parts rebuilds the value
+from the keys it knows, so saving an address from it drops `building`,
+`unit`, `floor` and the reference. The web form now carries text keys it
+does not know through a save.
 
 ```json
 {"custom:site": {"line1": "1 Rue de Rivoli", "locality": "Paris",

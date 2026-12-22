@@ -18,11 +18,39 @@ export type AddressPart = PlacePart | DoorPart;
 export const REFERENCE_RULES = {uprn: /^[0-9]{1,12}$/} as const;
 export type ReferenceType = keyof typeof REFERENCE_RULES;
 
-/** A stored address, as the record API returns it. A reference comes with its type or not at all. */
-export type AddressValue = Partial<Record<AddressPart | 'country', string>> & {latitude?: number; longitude?: number; reference_type?: ReferenceType; reference?: string};
+/**
+ * A stored address, as the record API returns it. A reference comes with
+ * its type or not at all; the type may be one added after this client,
+ * which is kept and shown as it is ({@link wellFormedReference}).
+ */
+export type AddressValue = Partial<Record<AddressPart | 'country', string>> & {latitude?: number; longitude?: number; reference_type?: string; reference?: string};
 
 /** The engine's limits per part (ADR 0041, ADR 0053 §3). */
 export const ADDRESS_MAX_CHARS: Record<AddressPart, number> = {line1: 200, line2: 200, locality: 100, region: 100, postcode: 20, building: 100, unit: 50, floor: 20};
+
+/** What a reference type looks like, for one this client does not know. */
+const REFERENCE_TYPE_SHAPE = /^[a-z][a-z0-9_]{0,39}$/;
+/** The longest reference of a type this client does not know. */
+const UNKNOWN_REFERENCE_MAX = 100;
+/** Characters no address text holds, as the engine refuses them: control, format, private-use and unassigned characters, and line and paragraph separators. */
+const REFUSED_CHARS = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}]/u;
+
+/**
+ * A reference and its type as they may be kept and shown, or `null`:
+ *
+ * - a type from {@link REFERENCE_RULES}, with a value that follows its rule;
+ * - a type this client does not know (one added later), when the pair is
+ *   well formed: a type of small letters, digits and underscores, and a
+ *   short, trimmed value without characters an address may not hold. It is
+ *   carried as it is and never edited here; the engine checks it.
+ */
+export function wellFormedReference(type: unknown, reference: unknown): {type: string; reference: string; known: boolean} | null {
+  if (typeof type !== 'string' || typeof reference !== 'string') return null;
+  if (Object.hasOwn(REFERENCE_RULES, type)) return REFERENCE_RULES[type as ReferenceType].test(reference) ? {type, reference, known: true} : null;
+  if (!REFERENCE_TYPE_SHAPE.test(type)) return null;
+  if (reference === '' || reference !== reference.trim() || reference.length > UNKNOWN_REFERENCE_MAX || REFUSED_CHARS.test(reference)) return null;
+  return {type, reference, known: false};
+}
 
 const TEXT_PARTS = ['line1', 'line2', 'locality', 'region', 'postcode', 'building', 'unit', 'floor'] as const satisfies readonly AddressPart[];
 
@@ -206,7 +234,7 @@ export function isMaskedValue(value: unknown): value is {masked: string} {
   return typeof value === 'object' && value !== null && !Array.isArray(value) && typeof (value as {masked?: unknown}).masked === 'string';
 }
 
-/** The stored address in `value`, or `null` when it is none (or masked). Unknown keys are ignored, and a property reference alone is no address. */
+/** The stored address in `value`, or `null` when it is none (or masked). Unknown keys are left out ({@link addressDraft} carries them), and a property reference alone is no address. */
 export function readAddress(value: unknown): AddressValue | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value) || isMaskedValue(value)) return null;
   const source = value as Record<string, unknown>;
@@ -215,11 +243,12 @@ export function readAddress(value: unknown): AddressValue | null {
     const text = source[part];
     if (typeof text === 'string' && text.trim() !== '') address[part] = text;
   }
-  // A reference is kept only with a type from the list and by that type's rule.
-  const {latitude, longitude, reference_type: type, reference} = source;
-  if (typeof type === 'string' && typeof reference === 'string' && Object.hasOwn(REFERENCE_RULES, type) && REFERENCE_RULES[type as ReferenceType].test(reference)) {
-    address.reference_type = type as ReferenceType;
-    address.reference = reference;
+  // A reference is kept by its type's rule, or as it is when well formed and of a type added later.
+  const {latitude, longitude} = source;
+  const kept = wellFormedReference(source.reference_type, source.reference);
+  if (kept) {
+    address.reference_type = kept.type;
+    address.reference = kept.reference;
   }
   if (typeof latitude === 'number' && typeof longitude === 'number' && Number.isFinite(latitude) && Number.isFinite(longitude)
     && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) {
@@ -284,12 +313,19 @@ export function linkSafe(text: string): string {
   return text.replace(UNSAFE_IN_LINKS, ' ').replace(/\s+/g, ' ').trim();
 }
 
-/** The parts a link names, as stored and the country by its code: the door where the country writes it, the rest in one order everywhere. */
+/**
+ * The parts a link names, as stored and the country by its code in
+ * capitals: the door where the country writes it, as the address's text
+ * does (the floor and the unit together after the street, apart before
+ * it), the rest in one order everywhere.
+ */
 function linkParts(address: AddressValue): string[] {
-  const door = NUMBER_FIRST.includes(address.country ?? '') ? ['unit', 'floor', 'building', 'line1'] as const : ['building', 'line1', 'floor', 'unit'] as const;
-  return ([...door, 'line2', 'locality', 'region', 'postcode', 'country'] as const)
-    .map(part => linkSafe(address[part] ?? ''))
-    .filter(part => part !== '');
+  const safe = (part: AddressPart) => linkSafe(address[part] ?? '');
+  const country = linkSafe(address.country ?? '').toUpperCase();
+  const door = NUMBER_FIRST.includes(country)
+    ? [safe('unit'), safe('floor'), safe('building'), safe('line1')]
+    : [safe('building'), safe('line1'), [safe('floor'), safe('unit')].filter(Boolean).join(' ')];
+  return [...door, safe('line2'), safe('locality'), safe('region'), safe('postcode'), country].filter(part => part !== '');
 }
 
 /** The one host web links open: a fixed https origin, never one built from data. */
@@ -332,16 +368,58 @@ export function mapsDirectionsUrl(value: unknown): string | null {
  * What an address form holds while it is edited: each part's text in a
  * fixed order, so a draft stays a list of strings (ADR 0036). New parts
  * are added at the end, so a draft kept before them still reads.
+ *
+ * The last, `extra`, is never shown: it holds, as JSON, the text parts of
+ * the stored address this client does not know (parts added after it), so
+ * a save sends them back unchanged instead of dropping them. The engine
+ * checks them like any part.
  */
-export const ADDRESS_DRAFT_KEYS = ['line1', 'line2', 'locality', 'region', 'postcode', 'country', 'latitude', 'longitude', 'building', 'unit', 'floor', 'reference_type', 'reference'] as const;
+export const ADDRESS_DRAFT_KEYS = ['line1', 'line2', 'locality', 'region', 'postcode', 'country', 'latitude', 'longitude', 'building', 'unit', 'floor', 'reference_type', 'reference', 'extra'] as const;
 export type AddressDraftKey = typeof ADDRESS_DRAFT_KEYS[number];
 
 export function addressDraft(value: unknown): string[] {
   const address = readAddress(value);
   return ADDRESS_DRAFT_KEYS.map(key => {
+    if (key === 'extra') return address ? carriedJson(value) : '';
     const part = address?.[key];
     return part === undefined ? '' : String(part);
   });
+}
+
+/** The keys this client reads itself: nothing carried may stand in for one. */
+const KNOWN_KEYS: readonly string[] = [...TEXT_PARTS, 'country', 'latitude', 'longitude', 'reference_type', 'reference', 'masked'];
+/** What a carried key looks like, as the engine names its parts. */
+const CARRIED_KEY_SHAPE = /^[a-z][a-z0-9_]{0,39}$/;
+/** The most parts carried, and the longest: beyond any part the engine keeps. */
+const MOST_CARRIED = 20;
+const CARRIED_MAX = 1_000;
+
+/** The text parts of `source` this client does not know, by key. */
+function carried(source: unknown): Record<string, string> {
+  const kept: Record<string, string> = {};
+  if (typeof source !== 'object' || source === null || Array.isArray(source)) return kept;
+  for (const [key, text] of Object.entries(source)) {
+    if (typeof text !== 'string' || text.length > CARRIED_MAX || !CARRIED_KEY_SHAPE.test(key) || KNOWN_KEYS.includes(key)) continue;
+    if (Object.keys(kept).length === MOST_CARRIED) break;
+    kept[key] = text;
+  }
+  return kept;
+}
+
+function carriedJson(source: unknown): string {
+  const kept = carried(source);
+  return Object.keys(kept).length ? JSON.stringify(kept) : '';
+}
+
+/** The parts a draft carries for the save, read again as untrusted text. */
+function carriedFromDraft(draft: unknown): Record<string, string> {
+  const text = draftPart(draft, 'extra');
+  if (!text) return {};
+  try {
+    return carried(JSON.parse(text));
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -372,17 +450,20 @@ export function withDraftPart(draft: unknown, key: AddressDraftKey, text: string
   return next;
 }
 
-/** The parts that say which door the address is: typing over one clears the property reference (ADR 0053 §4). */
-const NAMES_THE_DOOR: readonly AddressDraftKey[] = ['line1', 'building', 'unit', 'floor'];
+/**
+ * The parts that say which property the address names: typing over one
+ * clears the property reference (ADR 0053 §4). The map position does not.
+ */
+const NAMES_THE_PROPERTY: readonly AddressDraftKey[] = ['line1', 'line2', 'building', 'unit', 'floor', 'locality', 'region', 'postcode', 'country'];
 
 /**
- * A draft with one part typed by the member. The property reference is
- * dropped when the street or the door changes, since it no longer names
- * what the address says.
+ * A draft with one part changed by the member. The property reference is
+ * dropped when the part is one that names the property, since the
+ * reference no longer names what the address says.
  */
 export function withTypedPart(draft: unknown, key: AddressDraftKey, text: string): string[] {
   const next = withDraftPart(draft, key, text);
-  if (!NAMES_THE_DOOR.includes(key) || text === draftPart(draft, key)) return next;
+  if (!NAMES_THE_PROPERTY.includes(key) || text === draftPart(draft, key)) return next;
   return withoutReference(next);
 }
 
@@ -391,24 +472,28 @@ export function withoutReference(draft: unknown): string[] {
   return withDraftPart(withDraftPart(draft, 'reference_type', ''), 'reference', '');
 }
 
-/** The property reference a draft holds, when its type is known and its value follows the type's rule. */
-export function draftReference(draft: unknown): {type: ReferenceType; reference: string} | null {
-  const address = readAddress({line1: '-', reference_type: draftPart(draft, 'reference_type'), reference: draftPart(draft, 'reference')});
-  return address?.reference_type && address.reference ? {type: address.reference_type, reference: address.reference} : null;
+/**
+ * The property reference a draft holds, as the form shows it and the save
+ * sends it ({@link wellFormedReference}); `null` for none or a damaged one.
+ */
+export function draftReference(draft: unknown): {type: string; reference: string; known: boolean} | null {
+  return wellFormedReference(draftPart(draft, 'reference_type'), draftPart(draft, 'reference'));
 }
 
 /** A coordinate as a person types it: an optional sign, digits, an optional decimal fraction. */
 const DECIMAL = /^[+-]?\d+(?:\.\d+)?$/;
 
 /**
- * The value the record API takes for a draft, or `null` when every part is
- * empty. A coordinate that is not a plain decimal (`0x5A`, `1e2`,
+ * The value the record API takes for a draft, or `null` when every part
+ * the form shows is empty. A coordinate that is not a plain decimal (`0x5A`, `1e2`,
  * `Infinity`) is sent as typed, so the API refuses it and the form marks
  * the field invalid with its message.
  */
 export function addressApiValue(draft: unknown): Record<string, unknown> | null {
   const value: Record<string, unknown> = {};
   for (const key of ADDRESS_DRAFT_KEYS) {
+    // The reference and the carried parts are read below, as checked pairs.
+    if (key === 'reference_type' || key === 'reference' || key === 'extra') continue;
     const text = draftPart(draft, key).trim();
     if (!text) continue;
     if (key === 'latitude' || key === 'longitude') {
@@ -418,5 +503,14 @@ export function addressApiValue(draft: unknown): Record<string, unknown> | null 
       value[key] = key === 'country' ? text.toUpperCase() : text;
     }
   }
-  return Object.keys(value).length ? value : null;
+  // An address the member emptied is cleared whole.
+  if (Object.keys(value).length === 0) return null;
+  // Only the reference the form shows is sent: a damaged pair is dropped.
+  const reference = draftReference(draft);
+  if (reference) {
+    value.reference_type = reference.type;
+    value.reference = reference.reference;
+  }
+  // Parts this client does not know go back as they came, never in place of one it knows.
+  return {...carriedFromDraft(draft), ...value};
 }
