@@ -111,17 +111,22 @@ leaves the rest for the member:
   field is hidden everywhere and cannot be written; what it held is kept,
   and comes back when Notes are turned on again. Turning Notes off or on is
   audited like any object change.
-- Notes is an ordinary field otherwise: field-level security, history,
-  the query language, search and the record page treat it like any other
-  long-text field. It is not filterable, as long text is not.
+- Notes is a kernel standard field, like Name: it is stored on the record
+  itself, not as a field definition, and has the record's access. Whoever
+  can read the record can read its notes, and whoever can edit the record
+  can change them. Field-level permissions on Notes are a follow-up
+  (docs/roadmap); until then an administrator who needs notes kept from
+  some members turns them off for the object. History, the query
+  language, search and the record page treat it like a long-text field.
+  It is not filterable, as long text is not.
 - A record page offers **Voice note** beside the Notes field. A voice note
   is **added to the end** of the field, never in place of what is there,
   on a new paragraph that starts with the date and time and the member's
   first name: "22 Dec 10:32, Ana: the boiler pressure is low…". The member
   sees and can change the text before it is added.
 - Adding is an ordinary record update by the member, with the record's
-  version, so the member's permissions, field-level security, validation,
-  history and audit all apply. If the record changed meanwhile, the note
+  version, so the member's permissions, validation, history and audit all
+  apply. If the record changed meanwhile, the note
   is added to the newer text, never over it.
 - Offline, the update is queued like any other change on the phone.
 - A Notes field keeps the long-text limit of the platform. A note that
