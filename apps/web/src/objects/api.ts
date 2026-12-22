@@ -395,12 +395,45 @@ export type ValidationRuleChanges = {description?: string | null; condition?: st
 /** A quick action (ADR 0032): a record-page shortcut that updates chosen fields or creates a related record. */
 export type QuickActionKind = 'update' | 'create';
 /** `fields` and `presets` use field API names, `name` meaning the record name. Create actions name the child object and its reference field. */
-export type QuickAction = {name: string; label: string; kind: QuickActionKind; position: number; targetObject: string | null; targetField: string | null; fields: string[]; presets: Record<string, unknown>; version: number; offeredWhen?: OfferedWhen | null; ownerPlugin?: string | null; /** It always asks for a second press before it runs, whatever it asks for; a plugin declares it. */ confirm?: boolean};
+export type QuickAction = {name: string; label: string; kind: QuickActionKind; position: number; targetObject: string | null; targetField: string | null; fields: string[]; presets: Record<string, unknown>; version: number; offeredWhen?: OfferedWhen | null; ownerPlugin?: string | null; /** It always asks for a second press before it runs, whatever it asks for; a plugin declares it. */ confirm?: boolean; /** It prepares a message for the member to send from their own phone (ADR 0041 §9). */ message?: boolean};
 /** An update action offered only while one of the object's picklists holds one of `values`. */
 export type OfferedWhen = {field: string; values: string[]};
 export type NewQuickAction = {name: string; label: string; kind: QuickActionKind; position?: number; target_object?: string; target_field?: string; fields?: string[]; presets?: Record<string, unknown>; offered_when?: OfferedWhen};
 /** Kind and target are fixed once an action exists. */
 export type QuickActionChanges = {label?: string; position?: number; fields?: string[]; presets?: Record<string, unknown>};
+/** The most characters of a message, counted whole: the engine cuts one to 300, and the shell refuses more. */
+export const MESSAGE_BODY_MAX = 300;
+
+/** A number as the engine writes one: an optional `+` and 7 to 15 digits. */
+export const isMessageNumber = (to: string) => /^\+?\d{7,15}$/.test(to);
+
+/** A text a message can be: not blank, and at most 300 whole characters. */
+export const isMessageBody = (body: string) => body.trim() !== '' && Array.from(body).length <= MESSAGE_BODY_MAX;
+
+/**
+ * The message an action prepared for one record, written by the engine as
+ * the member: the number, a leading `+` and digits, and the merged text;
+ * or why there is none.
+ */
+export type PreparedMessage = {status: 'ready'; to: string; body: string} | {status: 'no_number' | 'not_here' | 'unprepared'};
+
+/**
+ * A prepared message of the documented shape. `no_number`: no number the
+ * member may use; `not_here`: a record it needs is not on this device;
+ * `unprepared`: the text cannot be written. Anything else, a text longer
+ * than a message is among it, is an error, never "no number".
+ */
+export function preparedMessageFromApi(value: unknown): PreparedMessage {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const answer = value as Record<string, unknown>;
+    if (answer.status === 'ready' && typeof answer.to === 'string' && isMessageNumber(answer.to) && typeof answer.body === 'string' && isMessageBody(answer.body)) {
+      return {status: 'ready', to: answer.to, body: answer.body};
+    }
+    if (answer.status === 'no_number' || answer.status === 'not_here' || answer.status === 'unprepared') return {status: answer.status};
+  }
+  throw new ObjectsApiError('unavailable');
+}
+
 /** A detail a message template may hold: what to write, and how it reads. */
 export type MergeField = {token: string; kind: 'member_first_name' | 'member_name' | 'workspace_name' | 'field'; label: string | null; via: string | null};
 /**
@@ -585,6 +618,10 @@ export type ObjectsClient = {
   actionMessages?(apiName: string, signal?: AbortSignal): Promise<ActionMessageTemplate[]>;
   /** Saves the workspace's own text for an action's message; null goes back to the plugin's. */
   updateActionMessage?(apiName: string, action: string, version: number, body: string | null): Promise<ActionMessageTemplate>;
+  /** What a text would write as an action's message, with sample details: the engine's own writing, refused as a save would be. Nothing is saved. */
+  previewActionMessage?(apiName: string, action: string, body: string, signal?: AbortSignal): Promise<string>;
+  /** The message an action prepares for one record, written by the engine as the member. Nothing is sent or stored. */
+  prepareActionMessage?(apiName: string, record: string, action: string, locale: string): Promise<PreparedMessage>;
   /** The workspace's assistant switch (ADR 0034 §4). */
   assistantSettings(signal?: AbortSignal): Promise<AssistantSettings>;
   updateAssistantSettings(version: number, enabled: boolean): Promise<AssistantSettings>;
@@ -625,7 +662,7 @@ type ApiRule = {name: string; description: string | null; condition: string; mes
 export function ruleFromApi(rule: ApiRule): ValidationRule {
   return {name: rule.name, description: rule.description ?? null, condition: rule.condition, message: rule.message, errorField: rule.error_field ?? null, active: rule.active === true, version: rule.version, ownerPlugin: typeof rule.plugin === 'string' ? rule.plugin : null};
 }
-type ApiQuickAction = {name: string; label: string; kind: QuickActionKind; position: number; target_object?: string | null; target_field?: string | null; fields?: unknown; presets?: unknown; version: number; offered_when?: unknown; plugin?: unknown; confirm?: unknown};
+type ApiQuickAction = {name: string; label: string; kind: QuickActionKind; position: number; target_object?: string | null; target_field?: string | null; fields?: unknown; presets?: unknown; version: number; offered_when?: unknown; plugin?: unknown; confirm?: unknown; message?: unknown};
 function offeredWhenFromApi(value: unknown): OfferedWhen | null {
   if (typeof value !== 'object' || value === null) return null;
   const {field, values} = value as {field?: unknown; values?: unknown};
@@ -635,7 +672,7 @@ function offeredWhenFromApi(value: unknown): OfferedWhen | null {
 export function quickActionFromApi(action: ApiQuickAction): QuickAction {
   const presets = typeof action.presets === 'object' && action.presets !== null && !Array.isArray(action.presets) ? {...action.presets as Record<string, unknown>} : {};
   const fields = Array.isArray(action.fields) ? action.fields.filter((field): field is string => typeof field === 'string') : [];
-  return {name: action.name, label: action.label, kind: action.kind === 'create' ? 'create' : 'update', position: typeof action.position === 'number' ? action.position : 0, targetObject: action.target_object ?? null, targetField: action.target_field ?? null, fields, presets, version: action.version, offeredWhen: offeredWhenFromApi(action.offered_when), ownerPlugin: typeof action.plugin === 'string' ? action.plugin : null, confirm: action.confirm === true};
+  return {name: action.name, label: action.label, kind: action.kind === 'create' ? 'create' : 'update', position: typeof action.position === 'number' ? action.position : 0, targetObject: action.target_object ?? null, targetField: action.target_field ?? null, fields, presets, version: action.version, offeredWhen: offeredWhenFromApi(action.offered_when), ownerPlugin: typeof action.plugin === 'string' ? action.plugin : null, confirm: action.confirm === true, ...(typeof action.message === 'object' && action.message !== null ? {message: true} : {})};
 }
 type ApiRun = {id: string; record: string; event: AutomationRun['event']; outcome: AutomationRun['outcome']; detail: string | null; saves: number; ran_at: string; ran_by: UserReference | null};
 export function runFromApi(run: ApiRun): AutomationRun {
@@ -953,6 +990,14 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
       const saved = actionMessageFromApi(await request<ApiActionMessage>(`${object(apiName)}/action-messages/${encodeURIComponent(action)}`, {method: 'PUT', json: {expected_version: version, body: text}}));
       if (!saved) throw new ObjectsApiError('unavailable');
       return saved;
+    },
+    async previewActionMessage(apiName, action, text, signal) {
+      const answer = await request<{text?: unknown}>(`${object(apiName)}/action-messages/${encodeURIComponent(action)}/preview`, {method: 'POST', json: {body: text}, signal});
+      if (typeof answer.text !== 'string') throw new ObjectsApiError('unavailable');
+      return answer.text;
+    },
+    async prepareActionMessage(apiName, record, action, locale) {
+      return preparedMessageFromApi(await request<unknown>(`${object(apiName)}/records/${encodeURIComponent(record)}/quick-actions/${encodeURIComponent(action)}/message?locale=${encodeURIComponent(locale)}`, {cache: 'no-store'}));
     },
     async assistantSettings(signal) {
       return assistantSettingsFromApi(await request<{enabled?: unknown; version?: unknown}>(`${base}/assistant-policy`, {signal}));

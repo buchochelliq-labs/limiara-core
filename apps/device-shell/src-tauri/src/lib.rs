@@ -106,9 +106,11 @@ pub struct Shell {
     address: Arc<address::Lookups>,
     /// Pick from Contacts, through the platform's contact picker.
     contact_pick: Arc<contact_pick::ContactPicks>,
-    message_open: Arc<message_open::MessageOpens>,
     /// Add to Contacts, through the platform's New Contact screen.
     contact_add: Arc<contact_add::ContactAdds>,
+    /// Opening Messages with a text written, where the device has it
+    /// (ADR 0041 §9): only the iPhone app.
+    message_open: Arc<message_open::MessageOpens>,
     /// Speech recognised on the phone only (ADR 0051 §2).
     speech: Arc<speech::Listening>,
     /// The platform's file sheets, for manual exports and restore.

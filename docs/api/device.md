@@ -273,16 +273,24 @@ app has it, and it has not yet been checked on an iPhone.
 - **One scheme, built by the shell.** The shell builds
   `sms:<number>&body=<text>` itself and hands the phone nothing else. No
   other scheme can be opened through this route.
-- **Checked again.** `to` is an optional `+` and 7 to 15 digits; `body`
-  is plain text of 1 to 300 characters with no control characters,
-  percent-encoded in full. Anything else is `400 message.invalid`.
-- **Nothing is kept or logged** but a failure's message, never the number
-  or the text, and nothing is recorded as sent.
+- **Checked again.** `to` is an optional `+` and 7 to 15 digits. `body`
+  is 1 to 300 characters of plain text as the engine writes a message:
+  no control, hidden, direction or private-use character and no line
+  separator (the zero-width joiner and non-joiner stay). It is
+  percent-encoded in full. Anything else, and a request over 8 KiB, is
+  `400 message.invalid`.
+- **A typed native call.** The system plugin's call takes only a checked
+  message link: `sms:`, one number, `&body=`, unreserved characters and
+  whole percent-escapes (a lone `%` or `%zz` is refused), at most 4096
+  bytes. The Swift half checks the same shape again before it opens.
+- **Nothing is kept or logged** of the number or the text. A failure
+  logs the platform's reason only when it is a plain word or code.
+  Nothing is recorded as sent.
 - **Error codes:** `message.invalid` (`400`) and `message.unavailable`
   (`503`, this device does not open Messages).
 - **iOS versions.** `UIApplication.open(_:options:completionHandler:)`
-  needs iOS 10, older than the app's deployment target (iOS 14), so
-  nothing is guarded.
+  needs iOS 10, older than the system plugin's package requires
+  (iOS 13), so nothing is guarded.
 
 ## Speech on a device
 

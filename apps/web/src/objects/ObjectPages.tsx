@@ -3,6 +3,7 @@ import React, {useEffect, useMemo, useRef, useState, type RefObject} from 'react
 import {Alert, Badge, Button, EmptyState, Modal, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
 import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, offeredOn, runsAsAction, canEditField, canReadField, canSetField, isShown, readableFields} from './api';
+import {PreparedMessageNotice, usePreparedMessage} from './PreparedMessage';
 import {SharingPanel} from './SharingPanel';
 import {HistoryPanel} from './HistoryPanel';
 import {ActivityTimeline} from './ActivityTimeline';
@@ -297,6 +298,8 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const [pressing, setPressing] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [relatedRefresh, setRelatedRefresh] = useState(0);
+  // What became of the message the last action prepared (ADR 0041 §9), as on My day.
+  const messages = usePreparedMessage(client.prepareActionMessage?.bind(client));
   // The path (ADR 0037 §2): a move in flight, and a closing value whose form is open.
   const [moving, setMoving] = useState(false);
   const [closing, setClosing] = useState<PicklistOption | null>(null);
@@ -415,6 +418,13 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     const allowed = action.kind === 'update' ? canEdit : form?.access.create === true;
     return allowed && form !== undefined && canCompleteAction(action, form) && offeredOn(action, record);
   });
+  // A saved action that prepares a message then has it written and opened,
+  // in the iPhone app only; everywhere else the action only saves.
+  const prepareMessage = async (action: QuickAction) => {
+    if (!action.message) return;
+    const told = await messages.run(object.apiName, record.id, action.name);
+    if (told) setNotice(told);
+  };
   // An action that asks for nothing runs on one press, through its own route;
   // one that confirms asks for a second press first.
   const runNow = async (action: QuickAction) => {
@@ -426,10 +436,12 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     }
     setConfirming(null);
     setPressing(action.name);
+    messages.clear();
     try {
       const saved = await client.runQuickAction(object.apiName, record.id, action.name, record.version, {});
       setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}});
       setNotice(t('objects.action.ran', {action: action.label, record: saved.name}));
+      await prepareMessage(action);
     } catch (reason) {
       const stale = reason instanceof ObjectsApiError && reason.reason === 'conflict';
       setError(reason instanceof ObjectsApiError && reason.code === 'quick_actions.not_offered' ? t('objects.action.not_offered')
@@ -462,6 +474,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     </PageHeader>
     <div className="sr-only" aria-live="polite">{notice}</div>
     {error && <Alert variant="danger" title={error} />}
+    <PreparedMessageNotice messages={messages} record={record.id} />
     <ArchivedNotice record={record} />
     <RecordConflictNotice apiName={object.apiName} recordId={record.id} onNavigate={onNavigate} />
     {editDraft && !editing && canEdit && <p className="draft-notice">Unsaved draft from {formatDraftTime(editDraft.meta.changedAt)} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Continue editing</Button></p>}
@@ -477,8 +490,11 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     }} />}
     {running?.kind === 'update' && <RecordModal client={client} object={object} record={record} title={running.label} only={running.fields} always={running.presets} offerNew={false} run={runsAsAction(running) ? running.name : undefined} draftContext={{action: {name: running.name, label: running.label}}} resume={resume} onNavigate={onNavigate} onClose={() => { setRunning(null); closeForm(); }} onSaved={saved => {
       setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}});
+      const ran = runsAsAction(running) ? running : null;
       setRunning(null);
       closeForm();
+      messages.clear();
+      if (ran) void prepareMessage(ran);
     }} />}
     {closing && pathField && <RecordModal client={client} object={object} record={record} title={`Close as ${closing.label}`} changes={{[pathField.apiName]: closing.value}} offerNew={false} onNavigate={onNavigate} onClose={() => setClosing(null)} onSaved={saved => {
       setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}});

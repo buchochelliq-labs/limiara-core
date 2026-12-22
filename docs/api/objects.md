@@ -1394,7 +1394,12 @@ nothing: running it uses the normal record create and update APIs.
   paragraph of plain text within the limits is
   `400 quick_actions.message_template_invalid`; a merge field that is not
   offered, `400 quick_actions.message_field_unknown`; a stale version,
-  `409 records.version_conflict`. The change is audited as
+  `409 records.version_conflict`.
+  `POST /objects/{object}/action-messages/{name}/preview` with
+  `{"body": "…"}` answers `{"text": "…"}`: what that text would write,
+  with the caller's own name and workspace and each record detail's label
+  between ‹ ›. It needs `objects.manage`, is refused as a save of that
+  text would be, and saves nothing. A change of the text is audited as
   `objects.quick_action.message_changed` and published as
   `platform.objects.quick-action-message-changed.v1`, with the object, the
   action, the reason (`edited`, `reset`, or `upgrade` when a plugin's

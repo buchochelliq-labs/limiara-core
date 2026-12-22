@@ -72,11 +72,11 @@ describe('the message template editor (ADR 0041 §9)', () => {
     expect(chips.map(found => found.querySelector('code')?.textContent)).toEqual(['{{member.first_name}}', '{{workspace.name}}', '{{record.name}}', '{{record.job.client_name}}']);
     expect(chips.every(found => found.classList.contains('action-message__chip'))).toBe(true);
     // One text serves everyone, and the editor says so.
-    expect(plain(container?.textContent)).toContain('One text serves every member, whatever language they use. Write it in the language your clients read.');
-    // A preview with sample details, as the client would read it.
-    expect(plain(container?.querySelector('.action-message__preview-text')?.textContent)).toBe('Hi ‹Client name›, this is Ana from Northstar Plumbing. I am on my way.');
+    expect(plain(container?.textContent)).toContain('One text serves every member, whatever language they use. Write it in the language of the people you message.');
+    // A client that writes no preview shows none.
+    expect(container?.querySelector('.action-message__preview')).toBeNull();
     // Nothing to save until the text changes, and nothing to go back to.
-    expect(button('Save message')?.disabled).toBe(true);
+    expect(button('Save message')?.getAttribute('aria-disabled')).toBe('true');
     expect(button('Use the app\'s text')).toBeUndefined();
     expect(container?.querySelector('h2')?.textContent).toBe('Messages');
   });
@@ -136,9 +136,9 @@ describe('the message template editor (ADR 0041 §9)', () => {
     await mount({actionMessages, updateActionMessage});
     await type('x'.repeat(501));
     expect(plain(error()?.textContent)).toBe('Shorten the message to 500 characters.');
-    expect(button('Save message')?.disabled).toBe(true);
+    expect(button('Save message')?.getAttribute('aria-disabled')).toBe('true');
     await type('   ');
-    expect(button('Save message')?.disabled).toBe(true);
+    expect(button('Save message')?.getAttribute('aria-disabled')).toBe('true');
     await type('Ours');
     await act(async () => { button('Save message')?.click(); });
     await settle();
@@ -146,15 +146,64 @@ describe('the message template editor (ADR 0041 §9)', () => {
     expect(actionMessages).toHaveBeenCalledTimes(2);
   });
 
-  it('previews the text as inert text, and counts what is left as it is typed', async () => {
-    await mount({actionMessages: vi.fn(async () => [template()]), updateActionMessage: vi.fn()});
-    await type('<b>Hi</b> {{ member.first_name }}<img src=x onerror=alert(1)> {{record.name|first_word}} {{record.secret}}[[ x]]');
-    const preview = container?.querySelector('.action-message__preview-text');
-    expect(preview?.children.length).toBe(0);
-    expect(plain(preview?.textContent)).toBe('<b>Hi</b> Ana<img src=x onerror=alert(1)> ‹Title› {{record.secret}} x');
+  const previewed = () => container?.querySelector('.action-message__preview-text');
+  const waitForPreview = async (text: string) => {
+    for (let index = 0; index < 100 && !previewed()?.textContent?.includes(text); index += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+  };
+
+  it('shows the preview the engine writes, as inert text, and counts what is left as it is typed', async () => {
+    const previewActionMessage = vi.fn(async (_object: string, _action: string, body: string) => body.includes('<b>') ? '<b>Hi</b> Ada<img src=x onerror=alert(1)> ‹Title›' : 'Hi ‹Client name›, this is Ada from Tuga. I am on my way.');
+    await mount({actionMessages: vi.fn(async () => [template()]), updateActionMessage: vi.fn(), previewActionMessage});
+    // The saved text is previewed as it opens: the engine's writing, not a copy of its rules here.
+    await waitForPreview('I am on my way.');
+    expect(previewActionMessage).toHaveBeenCalledWith('platform.fieldservice:visit', 'on_my_way', english, expect.anything());
+    expect(plain(previewed()?.textContent)).toBe('Hi ‹Client name›, this is Ada from Tuga. I am on my way.');
+    await type('<b>Hi</b> {{ member.first_name }}<img src=x onerror=alert(1)> {{record.name|first_word}}');
+    await waitForPreview('<b>Hi</b>');
+    expect(previewActionMessage).toHaveBeenLastCalledWith('platform.fieldservice:visit', 'on_my_way', '<b>Hi</b> {{ member.first_name }}<img src=x onerror=alert(1)> {{record.name|first_word}}', expect.anything());
+    expect(previewed()?.children.length).toBe(0);
+    expect(plain(previewed()?.textContent)).toBe('<b>Hi</b> Ada<img src=x onerror=alert(1)> ‹Title›');
+    // The preview is a captioned figure.
+    expect(previewed()?.closest('figure')?.querySelector('figcaption')?.textContent).toBe('Preview with sample details');
     const text = area();
     const count = (text?.getAttribute('aria-describedby') ?? '').split(' ').map(id => plain(document.getElementById(id)?.textContent))[1];
     expect(count).toBe(`${text?.value.length} of 500 characters, ${500 - (text?.value.length ?? 0)} left · Using the app's text`);
+  });
+
+  it('says what the engine would refuse where the preview would be, before anything is saved', async () => {
+    const previewActionMessage = vi.fn(async (_object: string, _action: string, body: string) => {
+      if (body.includes('{{record.secret}}')) throw new ObjectsApiError('invalid', 'validation.failed', [{field: 'body', code: 'quick_actions.message_field_unknown', detail: 'd'}]);
+      return body;
+    });
+    const updateActionMessage = vi.fn();
+    await mount({actionMessages: vi.fn(async () => [template()]), updateActionMessage, previewActionMessage});
+    await type('Hi {{record.secret}}');
+    await waitForPreview('not available');
+    expect(plain(previewed()?.textContent)).toBe('This text cannot be saved as it is. It uses a detail that is not available; add details from the list only.');
+    // A line break is flagged as it is typed, with its own message, and is never sent.
+    previewActionMessage.mockClear();
+    await type('Line one\nLine two');
+    await settle();
+    expect(plain(error()?.textContent)).toBe('Write the message as one paragraph: remove the line break.');
+    expect(area()?.getAttribute('aria-invalid')).toBe('true');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(previewActionMessage).not.toHaveBeenCalled();
+    const form = container?.querySelector('form');
+    await act(async () => { form?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
+    expect(updateActionMessage).not.toHaveBeenCalled();
+    expect(button('Save message')?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('shows the app\'s current text beneath a workspace\'s own, so a changed default is seen', async () => {
+    await mount({actionMessages: vi.fn(async () => [template({body: 'Ours {{workspace.name}}'})]), updateActionMessage: vi.fn()});
+    const current = container?.querySelector('.action-message__default');
+    expect(current?.querySelector('figcaption')?.textContent).toBe('The app\'s current text');
+    expect(current?.querySelector('p')?.textContent).toBe(english);
+    act(() => root?.unmount());
+    container?.remove();
+    // A workspace using the app's text sees it once, in the field.
+    await mount({actionMessages: vi.fn(async () => [template()]), updateActionMessage: vi.fn()});
+    expect(container?.querySelector('.action-message__default')).toBeNull();
   });
 
   it('shows who may not change the text a permission-denied state, and no Save', async () => {
@@ -172,6 +221,7 @@ describe('the message template editor (ADR 0041 §9)', () => {
 
   it('flags a detail that is no longer available, and says when not every detail is listed', async () => {
     await mount({actionMessages: vi.fn(async () => [template({body: 'Hi {{record.old}}', stale: ['{{record.old}}'], mergeFieldsTruncated: true})]), updateActionMessage: vi.fn()});
+    expect(container?.querySelector('.action-message__stale')?.getAttribute('role')).toBe('status');
     expect(plain(container?.querySelector('.action-message__stale')?.textContent)).toBe('This message uses a detail that is no longer available: {{record.old}}. It is left out of the message until the text is changed.');
     expect(plain(container?.querySelector('.action-message__more')?.textContent)).toBe('Not every detail is listed here. Any other can be typed in the same form, such as {{record.field}}.');
   });

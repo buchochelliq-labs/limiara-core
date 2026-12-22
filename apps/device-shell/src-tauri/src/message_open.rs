@@ -12,15 +12,17 @@
 //!
 //! - **One scheme, built here**: the request carries a number and a text,
 //!   never a link. The link is built in [`MessageLink::new`] as
-//!   `sms:<number>&body=<text>`, and nothing else can be handed to the
-//!   phone: an opener takes a [`MessageLink`] only, and
-//!   [`MessageLink::checked`] refuses any text that is not one.
+//!   `sms:<number>&body=<text>` and checked against that one shape by the
+//!   system plugin's `MessageLink::checked`, whose type is the only thing
+//!   the native call takes. The phone checks the same shape once more.
 //! - **A number is a number**: an optional leading `+` and 7 to 15 digits,
 //!   as the engine writes it. Anything else, a second number, a scheme or
 //!   a parameter among them, is `400 message.invalid`.
 //! - **The text is inert**: plain text of at most [`BODY_MAX`] characters
-//!   with no control characters, percent-encoded in full, so nothing in it
-//!   adds a recipient, a parameter or another scheme.
+//!   as the engine writes a message (no control, hidden, direction or
+//!   private-use character, no line separator; the two joiners stay),
+//!   percent-encoded in full, so nothing in it adds a recipient, a
+//!   parameter or another scheme.
 //! - **Nothing is kept**: neither the number nor the text is logged,
 //!   audited or stored; only a failure's message is logged.
 
@@ -44,9 +46,9 @@ const REQUEST_MAX: usize = 8 * 1024;
 pub enum LinkError {
     /// Not an optional `+` and 7 to 15 digits.
     Number,
-    /// Empty, too long, or with a control character.
+    /// Empty, too long, or not plain text.
     Body,
-    /// Not an `sms:` link of the one form the shell builds.
+    /// What was built is not a message link of the one shape.
     Scheme,
 }
 
@@ -62,10 +64,11 @@ impl std::fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
-/// An `sms:` link the shell built or checked: the only thing an opener is
-/// given.
+/// An `sms:` link the shell built from a number and a text: the only thing
+/// an opener is given. What it holds passed the system plugin's own check
+/// of a message link's shape, the type its native call takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageLink(String);
+pub struct MessageLink(device_system::MessageLink);
 
 fn is_number(to: &str) -> bool {
     let digits = to.strip_prefix('+').unwrap_or(to);
@@ -78,9 +81,14 @@ impl MessageLink {
         if !is_number(to) {
             return Err(LinkError::Number);
         }
+        // Plain text as the engine writes a message: no control, hidden,
+        // direction or private-use character, no line or paragraph
+        // separator, and no space but the space itself.
         if body.trim().is_empty()
             || body.chars().count() > BODY_MAX
-            || body.chars().any(char::is_control)
+            || body.chars().any(|c| {
+                platform_objects::message_refused_char(c) || (c.is_whitespace() && c != ' ')
+            })
         {
             return Err(LinkError::Body);
         }
@@ -92,29 +100,17 @@ impl MessageLink {
                 link.push_str(&format!("%{byte:02X}"));
             }
         }
-        Ok(Self(link))
-    }
-
-    /// `link`, when it is a message link of the form [`MessageLink::new`]
-    /// builds: the `sms:` scheme, a number, and a text percent-encoded in
-    /// full. Any other scheme, and any other shape, is refused.
-    pub fn checked(link: &str) -> Result<Self, LinkError> {
-        let rest = link.strip_prefix("sms:").ok_or(LinkError::Scheme)?;
-        let (to, body) = rest.split_once("&body=").ok_or(LinkError::Scheme)?;
-        if !is_number(to) {
-            return Err(LinkError::Number);
-        }
-        let encoded = !body.is_empty()
-            && body.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'%')
-            });
-        if !encoded {
-            return Err(LinkError::Body);
-        }
-        Ok(Self(link.to_owned()))
+        device_system::MessageLink::checked(&link)
+            .map(Self)
+            .map_err(|_| LinkError::Scheme)
     }
 
     pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// The link as the system plugin's native call takes it.
+    pub fn checked(&self) -> &device_system::MessageLink {
         &self.0
     }
 }
@@ -125,6 +121,21 @@ impl MessageLink {
 /// shown or matched on, so it stays a message.
 pub trait MessageOpener: Send + Sync {
     fn open(&self, link: &MessageLink) -> Result<bool, String>;
+}
+
+/// What is logged when the phone's call fails: the platform's reason when
+/// it is a plain word or code, and never anything that could hold a
+/// number or a text.
+fn failure_line(error: &str) -> String {
+    let plain = error.len() <= 80
+        && error
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '.' | ' '));
+    if plain {
+        format!("messages could not be opened: {error}")
+    } else {
+        "messages could not be opened".to_owned()
+    }
 }
 
 /// What the web sends: a number and a text, and nothing else.
@@ -187,7 +198,7 @@ impl MessageOpens {
         match opened {
             Ok(Ok(opened)) => crate::json_response(StatusCode::OK, &json!({"opened": opened})),
             Ok(Err(error)) => {
-                eprintln!("messages could not be opened: {error}");
+                eprintln!("{}", failure_line(&error));
                 crate::json_response(StatusCode::OK, &json!({"opened": false}))
             }
             Err(_) => crate::json_response(StatusCode::OK, &json!({"opened": false})),
@@ -207,8 +218,8 @@ mod tests {
             link.as_str(),
             "sms:+351912345678&body=Ol%C3%A1%20Maria%20%26%20Co%3F%20%C3%89%20j%C3%A1%3A%205%25"
         );
-        // What it builds, it accepts.
-        assert_eq!(MessageLink::checked(link.as_str()), Ok(link));
+        // What it built is what the native call's type holds.
+        assert_eq!(link.checked().as_str(), link.as_str());
         // A text cannot add a recipient, a parameter or a scheme.
         let sly =
             MessageLink::new("912345678", "x&body=y,+351999 sms:1 tel:2 ?a=b").expect("a link");
@@ -243,48 +254,35 @@ mod tests {
         ] {
             assert_eq!(MessageLink::new(to, "Hi"), Err(LinkError::Number), "{to:?}");
         }
-        for body in ["", "  ", "line\nbreak", "bell\u{7}"] {
+        for body in [
+            "",
+            "  ",
+            "line\nbreak",
+            "tab\there",
+            "bell\u{7}",
+            // Direction overrides and isolates, hidden and private-use
+            // characters, and the line and paragraph separators.
+            "a\u{202e}b",
+            "a\u{2066}b",
+            "a\u{200b}b",
+            "a\u{feff}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\u{e000}b",
+            "a\u{a0}b",
+        ] {
             assert_eq!(
                 MessageLink::new("912345678", body),
                 Err(LinkError::Body),
                 "{body:?}"
             );
         }
+        // The two joiners stay: an emoji sequence and a joined script.
+        for body in ["👩\u{200d}🔧 a caminho", "می\u{200c}خواهم"] {
+            assert!(MessageLink::new("912345678", body).is_ok(), "{body:?}");
+        }
         let long = "a".repeat(BODY_MAX + 1);
         assert_eq!(MessageLink::new("912345678", &long), Err(LinkError::Body));
-    }
-
-    #[test]
-    fn any_scheme_but_sms_is_refused() {
-        for link in [
-            "tel:+351912345678",
-            "https://example.test/?sms:912345678&body=x",
-            "javascript:alert(1)",
-            "mailto:a@example.test",
-            "SMS:912345678&body=x",
-            " sms:912345678&body=x",
-            "sms://912345678&body=x",
-            "sms:912345678",
-            "facetime:912345678&body=x",
-        ] {
-            assert!(MessageLink::checked(link).is_err(), "{link}");
-        }
-        assert_eq!(
-            MessageLink::checked("tel:912345678&body=x"),
-            Err(LinkError::Scheme)
-        );
-        assert_eq!(
-            MessageLink::checked("sms:12&body=x"),
-            Err(LinkError::Number)
-        );
-        assert_eq!(
-            MessageLink::checked("sms:912345678&body=a b"),
-            Err(LinkError::Body)
-        );
-        assert_eq!(
-            MessageLink::checked("sms:912345678&body=a&to=1"),
-            Err(LinkError::Body)
-        );
     }
 
     struct Phone(Mutex<Vec<String>>, bool);
@@ -294,6 +292,48 @@ mod tests {
             self.0.lock().expect("lock").push(link.as_str().to_owned());
             Ok(self.1)
         }
+    }
+
+    /// A phone whose platform call fails.
+    struct Broken;
+
+    impl MessageOpener for Broken {
+        fn open(&self, _: &MessageLink) -> Result<bool, String> {
+            Err("link_refused".to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failing_phone_and_a_long_request_open_nothing() {
+        let broken = MessageOpens::new(Some(Arc::new(Broken) as Arc<dyn MessageOpener>));
+        let failed = broken
+            .respond(&request(
+                Method::POST,
+                r#"{"to":"+351912345678","body":"Hi Maria"}"#,
+            ))
+            .await;
+        assert_eq!(failed.status(), StatusCode::OK);
+        assert_eq!(answer(&failed), json!({"opened": false}));
+        // What is logged of a failure names neither the number nor the text.
+        let logged = failure_line("link_refused");
+        assert_eq!(logged, "messages could not be opened: link_refused");
+        // A platform message that echoes the link is not logged as it is.
+        let echoed = failure_line("cannot open sms:+351912345678&body=Hi%20Maria");
+        assert!(
+            !echoed.contains("351912345678") && !echoed.contains("Maria"),
+            "{echoed}"
+        );
+
+        let phone = Arc::new(Phone(Mutex::new(Vec::new()), true));
+        let opens = MessageOpens::new(Some(phone.clone() as Arc<dyn MessageOpener>));
+        let long = format!(
+            r#"{{"to":"912345678","body":"Hi","pad":"{}"}}"#,
+            "a".repeat(8 * 1024)
+        );
+        let refused = opens.respond(&request(Method::POST, &long)).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(answer(&refused)["code"], "message.invalid");
+        assert!(phone.0.lock().expect("lock").is_empty());
     }
 
     fn request(method: Method, body: &str) -> Request<Vec<u8>> {

@@ -7,7 +7,9 @@
 
 import {isLocalRoute} from '../shell/data';
 import type {AppCardPresentation} from '../shell/types';
-import {ObjectsApiError, problemError, reportCharts, type QueryColumn, type ReportChart} from '../objects/api';
+import {ObjectsApiError, preparedMessageFromApi, problemError, reportCharts, type PreparedMessage, type QueryColumn, type ReportChart} from '../objects/api';
+
+export {preparedMessageFromApi, type PreparedMessage} from '../objects/api';
 
 /** The most records a `list` card shows. */
 export const MAX_CARD_RECORDS = 10;
@@ -53,13 +55,6 @@ export type CardActionField = {key: string; label: string; type: string};
  * engine offers only those the member may run on it now.
  */
 export type CardAction = {name: string; label: string; fields: CardActionField[]; confirm?: boolean; /** Whether the action prepares a message for the member to send from their own phone once it has run (ADR 0041 §9). */ message?: boolean};
-
-/**
- * The message an action prepared for one record, written by the engine as
- * the member: the number, a leading `+` and digits, and the merged text;
- * or that there is no number the member can read.
- */
-export type PreparedMessage = {status: 'ready'; to: string; body: string} | {status: 'no_number' | 'not_here' | 'unprepared'};
 
 /** One item of a `next` card's checklist, as the member reads it. */
 export type CardChecklistItem = {id: string; name: string; done: boolean; required: boolean; version: number; editable: boolean};
@@ -166,22 +161,6 @@ function actionsFromApi(value: unknown): CardAction[] {
     // An action that confirms always asks for a second press, whatever it asks for.
     return [{name: entry.name, label: entry.label, fields: asked, ...(entry.confirm === true ? {confirm: true} : {}), ...(entry.message === true ? {message: true} : {})}];
   }).slice(0, MAX_CARD_ACTIONS);
-}
-
-/**
- * A prepared message of the documented shape. `no_number`: no number the
- * member may use; `not_here`: a record it needs is not on this device;
- * `unprepared`: the text cannot be written. Anything else is an error,
- * never "no number".
- */
-export function preparedMessageFromApi(value: unknown): PreparedMessage {
-  if (isRecord(value)) {
-    if (value.status === 'ready' && typeof value.to === 'string' && /^\+?\d{7,15}$/.test(value.to) && typeof value.body === 'string' && value.body.trim() !== '' && value.body.length <= 2000) {
-      return {status: 'ready', to: value.to, body: value.body};
-    }
-    if (value.status === 'no_number' || value.status === 'not_here' || value.status === 'unprepared') return {status: value.status};
-  }
-  throw new ObjectsApiError('unavailable');
 }
 
 function checklistFromApi(value: unknown): CardChecklist | undefined {

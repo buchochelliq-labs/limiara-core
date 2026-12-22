@@ -460,6 +460,68 @@ pub fn energy_reports_from(answer: &serde_json::Value) -> Vec<EnergyReport> {
         .unwrap_or_default()
 }
 
+/// The most bytes of a message link: a number and 300 characters, each of
+/// at most four bytes, percent-encoded.
+pub const MESSAGE_LINK_MAX: usize = 4 * 1024;
+
+/// A link that opens Messages with a text written, of the one shape the
+/// shell builds: `sms:`, an optional `+` and 7 to 15 digits, `&body=`,
+/// and a text of unreserved characters and whole percent-escapes. It is
+/// the only thing [`System::open_message`] takes, and the phone checks the
+/// same shape again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageLink(String);
+
+/// Why a text is no [`MessageLink`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageLinkError {
+    /// Not `sms:<number>&body=<text>`.
+    Shape,
+    /// Not an optional `+` and 7 to 15 digits.
+    Number,
+    /// Empty, too long, or not percent-encoded in full.
+    Body,
+}
+
+impl MessageLink {
+    /// `link`, when it is a message link and nothing else.
+    pub fn checked(link: &str) -> Result<Self, MessageLinkError> {
+        let rest = link.strip_prefix("sms:").ok_or(MessageLinkError::Shape)?;
+        let (to, body) = rest.split_once("&body=").ok_or(MessageLinkError::Shape)?;
+        let digits = to.strip_prefix('+').unwrap_or(to);
+        if !(7..=15).contains(&digits.len()) || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(MessageLinkError::Number);
+        }
+        if body.is_empty() || link.len() > MESSAGE_LINK_MAX {
+            return Err(MessageLinkError::Body);
+        }
+        let bytes = body.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'%' => {
+                    let escape = bytes.get(at + 1..at + 3).ok_or(MessageLinkError::Body)?;
+                    if !escape.iter().all(u8::is_ascii_hexdigit) {
+                        return Err(MessageLinkError::Body);
+                    }
+                    at += 3;
+                }
+                byte if byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'-' | b'.' | b'_' | b'~') =>
+                {
+                    at += 1;
+                }
+                _ => return Err(MessageLinkError::Body),
+            }
+        }
+        Ok(Self(link.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// What a call that answers nothing reads as. The native half's
 /// `invoke.resolve()` with no value arrives as `null`, which an empty
 /// struct refuses, so a call that succeeded would read as failed.
@@ -551,11 +613,16 @@ mod ios {
                 .map_err(failed)
         }
 
-        /// Opens the phone's Messages with `link`, an `sms:` link the shell
-        /// built: whether the phone took it.
-        pub fn open_message(&self, link: &str) -> Result<bool, SystemError> {
+        /// Opens the phone's Messages with `link`: whether the phone took
+        /// it. Only a checked message link can be given.
+        pub fn open_message(&self, link: &super::MessageLink) -> Result<bool, SystemError> {
             self.0
-                .run_mobile_plugin::<Opened>("openMessage", Link { link })
+                .run_mobile_plugin::<Opened>(
+                    "openMessage",
+                    Link {
+                        link: link.as_str(),
+                    },
+                )
                 .map(|answer| answer.opened)
                 .map_err(failed)
         }
@@ -761,6 +828,50 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_message_link_is_one_number_and_an_encoded_text() {
+        for link in [
+            "sms:+351912345678&body=Hi%20Maria%2C%20on%20my%20way.",
+            "sms:9123456&body=a",
+            "sms:912345678&body=%C3%A1%e2%80%8d~_-.",
+        ] {
+            assert_eq!(
+                MessageLink::checked(link).map(|l| l.as_str().to_owned()),
+                Ok(link.to_owned())
+            );
+        }
+        for (link, why) in [
+            ("tel:+351912345678&body=x", MessageLinkError::Shape),
+            ("SMS:912345678&body=x", MessageLinkError::Shape),
+            (" sms:912345678&body=x", MessageLinkError::Shape),
+            ("sms:912345678", MessageLinkError::Shape),
+            ("sms:912345678?body=x", MessageLinkError::Shape),
+            (
+                "https://example.test/?sms:912345678&body=x",
+                MessageLinkError::Shape,
+            ),
+            ("sms://912345678&body=x", MessageLinkError::Number),
+            ("sms:12&body=x", MessageLinkError::Number),
+            ("sms:912345678,913000000&body=x", MessageLinkError::Number),
+            ("sms:+351 912345678&body=x", MessageLinkError::Number),
+            ("sms:1234567890123456&body=x", MessageLinkError::Number),
+            ("sms:912345678&body=", MessageLinkError::Body),
+            ("sms:912345678&body=a b", MessageLinkError::Body),
+            ("sms:912345678&body=a&to=1", MessageLinkError::Body),
+            ("sms:912345678&body=a&body=b", MessageLinkError::Body),
+            // A lone or a broken escape.
+            ("sms:912345678&body=100%", MessageLinkError::Body),
+            ("sms:912345678&body=%2", MessageLinkError::Body),
+            ("sms:912345678&body=%zz", MessageLinkError::Body),
+            ("sms:912345678&body=%2G", MessageLinkError::Body),
+            ("sms:912345678&body=\u{e1}", MessageLinkError::Body),
+        ] {
+            assert_eq!(MessageLink::checked(link), Err(why), "{link}");
+        }
+        let long = format!("sms:912345678&body={}", "a".repeat(MESSAGE_LINK_MAX));
+        assert_eq!(MessageLink::checked(&long), Err(MessageLinkError::Body));
+    }
 
     /// The native half answers a call that returns nothing with `null`
     /// (Swift's `invoke.resolve()`), or `{}`: both are success.

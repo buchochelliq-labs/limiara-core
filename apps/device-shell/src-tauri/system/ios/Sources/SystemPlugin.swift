@@ -411,11 +411,54 @@ class SystemPlugin: Plugin {
         folder.delete(invoke, try invoke.parseArgs(FolderDeleteArgs.self))
     }
 
-    /// Opens the phone's Messages with the link the shell built: an
-    /// `sms:` link and nothing else. Answers whether the phone took it.
+    /// Whether `link` is a message link of the one shape the shell builds:
+    /// `sms:`, an optional `+` and 7 to 15 digits, `&body=`, and a text of
+    /// unreserved characters and whole percent-escapes, of at most 4096
+    /// bytes in all. The shell checked it; this checks it again.
+    static func isMessageLink(_ link: String) -> Bool {
+        let bytes = Array(link.utf8)
+        let prefix = Array("sms:".utf8)
+        let separator = Array("&body=".utf8)
+        guard bytes.count <= 4096, bytes.starts(with: prefix) else { return false }
+        var at = prefix.count
+        if at < bytes.count, bytes[at] == UInt8(ascii: "+") { at += 1 }
+        let digitsFrom = at
+        while at < bytes.count, bytes[at] >= UInt8(ascii: "0"), bytes[at] <= UInt8(ascii: "9") { at += 1 }
+        guard (7...15).contains(at - digitsFrom) else { return false }
+        guard bytes[at...].starts(with: separator) else { return false }
+        at += separator.count
+        guard at < bytes.count else { return false }
+        func hex(_ byte: UInt8) -> Bool {
+            return (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
+                || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
+                || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "F"))
+        }
+        func unreserved(_ byte: UInt8) -> Bool {
+            return hex(byte)
+                || (byte >= UInt8(ascii: "g") && byte <= UInt8(ascii: "z"))
+                || (byte >= UInt8(ascii: "G") && byte <= UInt8(ascii: "Z"))
+                || byte == UInt8(ascii: "-") || byte == UInt8(ascii: ".")
+                || byte == UInt8(ascii: "_") || byte == UInt8(ascii: "~")
+        }
+        while at < bytes.count {
+            if bytes[at] == UInt8(ascii: "%") {
+                guard at + 2 < bytes.count, hex(bytes[at + 1]), hex(bytes[at + 2]) else { return false }
+                at += 3
+            } else if unreserved(bytes[at]) {
+                at += 1
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Opens the phone's Messages with the link the shell built: a
+    /// message link of the one shape and nothing else. Answers whether
+    /// the phone took it.
     @objc public func openMessage(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(LinkArgs.self)
-        guard let url = URL(string: args.link), url.scheme == "sms" else {
+        guard SystemPlugin.isMessageLink(args.link), let url = URL(string: args.link), url.scheme == "sms" else {
             invoke.reject("link_refused")
             return
         }

@@ -520,6 +520,12 @@ field that no longer exists, the workspace goes back to the plugin's and
 the audit says why. Only update actions the plugin declares may carry a
 message.
 
+The message is prepared wherever the action is run, My day's card and the
+record page alike, and is opened only by the iPhone app. The editor's
+preview is written by the engine with the administrator's own name and
+workspace, so it is what a message will be. The words the app shell uses
+around a message name no kind of recipient: the plugin's text does.
+
 ## Validation rules
 
 An object may declare validation rules (ADR 0022): conditions under which

@@ -5,7 +5,7 @@ import {quote, useLanguage, useT, type MessageId} from '../i18n';
 import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objects/address';
 import {ObjectsApiError, type ObjectDescription, type ObjectSummary, type Report, type ValidationIssue} from '../objects/api';
 import {issueMessage} from '../objects/issues';
-import {messageHost, smsHref} from '../objects/messageLink';
+import {PreparedMessageNotice, usePreparedMessage} from '../objects/PreparedMessage';
 import {routeObject} from '../shell/apps';
 import {formatCell} from '../objects/QueryConsole';
 import {ReportChartView} from '../objects/Reports';
@@ -878,16 +878,6 @@ function Fields({record}: {record: ShownRecord}) {
 }
 
 /** Why running an action or ticking an item failed, said in the member's language, with the engine's issues. */
-/** What the card says became of the message an action prepared. */
-const messageNotices = {
-  ready: 'today.next.message_ready',
-  written: 'today.next.message_written',
-  no_number: 'today.next.message_none',
-  not_here: 'today.next.message_not_here',
-  unprepared: 'today.next.message_unprepared',
-  failed: 'today.next.message_failed',
-} as const satisfies Record<string, MessageId>;
-
 type Refusal = {message: string; issues: ValidationIssue[]};
 
 function refusal(error: unknown, t: ReturnType<typeof useT>): Refusal {
@@ -935,9 +925,8 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
   const [values, setValues] = useState<Record<string, string>>({});
   const [failed, setFailed] = useState<Refusal | null>(null);
   const [said, setSaid] = useState('');
-  // What became of the message the last action prepared, for this record.
-  const [message, setMessage] = useState<{record: string; state: 'ready' | 'written'; href: string} | {record: string; state: 'no_number' | 'not_here' | 'unprepared' | 'failed'} | null>(null);
-  const {language} = useLanguage();
+  // What became of the message the last action prepared (ADR 0041 §9).
+  const messages = usePreparedMessage(client.prepareMessage);
   const address = readAddress(record.address);
   const maps = address ? mapsWebUrl(address) : null;
   const directions = address ? mapsDirectionsUrl(address) : null;
@@ -968,7 +957,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
     setBusy(action.name);
     setFailed(null);
     setSaid('');
-    setMessage(null);
+    messages.clear();
     const given = Object.fromEntries(action.fields.flatMap(field => {
       const value = (values[field.key] ?? '').trim();
       return value ? [[field.key, value]] : [];
@@ -979,29 +968,11 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       setOpen(null);
       setValues({});
       setSaid(t('today.next.ran', {action: action.label}));
-      // The action is saved. In the iPhone app, one that prepares a
-      // message then opens Messages with it (ADR 0041 §9): the engine
-      // wrote it as the member, and the shell builds the link from its
-      // number and text alone. Everywhere else the action only saves.
-      if (action.message && client.prepareMessage && await messageHost.onPhone()) {
-        try {
-          const prepared = await client.prepareMessage(object, record.id, action.name, language);
-          if (prepared.status === 'ready') {
-            const href = smsHref(prepared.to, prepared.body);
-            if (!href) throw new ObjectsApiError('unavailable');
-            // "Ready in Messages" only once the phone took it; otherwise
-            // the member is offered the link, and told nothing more.
-            const state = await messageHost.open(prepared.to, prepared.body) ? 'ready' : 'written';
-            setMessage({record: record.id, state, href});
-            setSaid(t(messageNotices[state]));
-          } else {
-            setMessage({record: record.id, state: prepared.status});
-            setSaid(t(messageNotices[prepared.status]));
-          }
-        } catch {
-          setMessage({record: record.id, state: 'failed'});
-          setSaid(t('today.next.message_failed'));
-        }
+      // The action is saved. One that prepares a message then has it
+      // written and opened, in the iPhone app only.
+      if (action.message) {
+        const told = await messages.run(object, record.id, action.name);
+        if (told) setSaid(told);
       }
       inFlight.current = false;
       onChanged();
@@ -1081,11 +1052,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       <p>{failed.message}</p>
       {failed.issues.length > 0 && <ul>{failed.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
     </div>}
-    {message && message.record === record.id && <div className={`today-next__message today-next__message--${message.state}`}>
-      {message.state === 'ready' || message.state === 'written'
-        ? <><p>{t(messageNotices[message.state])}</p><a className="ui-button ui-button--secondary ui-button--medium today-action" href={message.href}><span><ChatText aria-hidden="true" />{t('today.next.message_open')}</span></a></>
-        : <p>{t(messageNotices[message.state])}</p>}
-    </div>}
+    <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />
     <p className="sr-only" aria-live="polite">{said}</p>
   </div>;
 }

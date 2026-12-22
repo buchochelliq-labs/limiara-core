@@ -1,42 +1,18 @@
-// The link that opens the phone's own Messages app with a text already
-// written (ADR 0041 §9). Limiara sends nothing: the member reads, changes
-// and sends the text themselves.
+// Opening the phone's own Messages app with a text already written (ADR
+// 0041 §9). Limiara sends nothing: the member reads, changes and sends the
+// text themselves.
 //
 // Messages is opened by the iPhone app's shell, which is handed the number
-// and the text and builds the `sms:` link itself, allowing no other scheme.
-// The link built here is only the member's way back to Messages, shown on
-// the card. Both are built from two validated parts only: a number that is
-// a leading `+` and 7 to 15 digits, and a body that is percent-encoded in
-// full. No record text reaches a link any other way, so nothing in a name
-// or a field can add a recipient, a parameter or another scheme.
+// and the text and builds the `sms:` link itself, allowing no other
+// scheme. The web builds no link at all: it passes on two validated parts,
+// a number that is a leading `+` and 7 to 15 digits and a text of at most
+// 300 characters, so nothing in a name or a field can add a recipient, a
+// parameter or another scheme.
 
 import {inDeviceShell} from '../device/session';
+import {isMessageBody, isMessageNumber} from './api';
 
-/** The longest body a link carries; the engine cuts a message to 300 characters. */
-export const MESSAGE_BODY_MAX = 300;
-
-/** Characters `encodeURIComponent` leaves as they are, encoded too. */
-const encodeStrictly = (text: string) => encodeURIComponent(text).replace(/[!'()*]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
-
-/** A number as the engine writes one: an optional `+` and 7 to 15 digits. */
-export const isMessageNumber = (to: string) => /^\+?\d{7,15}$/.test(to);
-
-/**
- * An `sms:` link to `to` with `body` prefilled, in the form iOS documents
- * (`sms:<number>&body=<text>`); null when `to` is not a number or there is
- * no text, so Messages is never opened blank.
- */
-export function smsHref(to: string, body: string): string | null {
-  if (!isMessageNumber(to) || body.trim() === '') return null;
-  // Whole characters, so the cut never splits a surrogate pair.
-  const text = Array.from(body).slice(0, MESSAGE_BODY_MAX).join('');
-  try {
-    return `sms:${to}&body=${encodeStrictly(text)}`;
-  } catch {
-    // A lone surrogate cannot be encoded.
-    return null;
-  }
-}
+export {isMessageBody, isMessageNumber, MESSAGE_BODY_MAX, preparedMessageFromApi, type PreparedMessage} from './api';
 
 /** The shell route that opens Messages; only the iPhone app has it. */
 export const messagePath = '/api/device/message';
@@ -68,7 +44,7 @@ export const messageHost = {
    * the `sms:` link itself. True only when the phone took it.
    */
   async open(to: string, body: string, fetcher: typeof fetch = fetch): Promise<boolean> {
-    if (!isMessageNumber(to) || body.trim() === '') return false;
+    if (!isMessageNumber(to) || !isMessageBody(body)) return false;
     try {
       const response = await fetcher(messagePath, {method: 'POST', headers: {Accept: 'application/json', 'Content-Type': 'application/json'}, body: JSON.stringify({to, body})});
       return response.ok && (await answerOf(response)).opened === true;

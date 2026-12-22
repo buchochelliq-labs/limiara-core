@@ -547,7 +547,7 @@ struct PhoneMessages(device_system::System<tauri::Wry>);
 #[cfg(target_os = "ios")]
 impl crate::message_open::MessageOpener for PhoneMessages {
     fn open(&self, link: &crate::message_open::MessageLink) -> Result<bool, String> {
-        self.0.open_message(link.as_str()).map_err(|error| error.0)
+        self.0.open_message(link.checked()).map_err(|error| error.0)
     }
 }
 

@@ -194,7 +194,7 @@ permissions, with the change in the visit's history as the action's:
 
 | Quick action | Offered while | Does |
 | --- | --- | --- |
-| On my way | Scheduled | Sets the status to On the way. In the phone app, then opens Messages with a text to the client. |
+| On my way | Scheduled | Sets the status to On the way. In the iPhone app, then opens Messages with a text to the client. |
 | Start | Scheduled or On the way | Sets the status to In progress; Started at is noted. |
 | Done | In progress | Asks for the completion notes and sets the status to Done; Finished at is noted. |
 
@@ -207,14 +207,17 @@ words around it, so it still reads well. With no phone number you can
 see, the status is still saved and the card says no message could be
 prepared; on a synced phone it says so separately when the client's
 details are not on the device. If Messages does not open by itself, the
-card says the message is written and has an **Open Messages** link. This
-has not yet been checked on an iPhone. On the web, and in the Android and
-desktop apps, On my way saves the status only.
+card says the message is written and has an **Open Messages** button; if
+the message could not be prepared, **Prepare message** tries again. On my
+way does the same from the visit's own page as from My day. This has not
+yet been checked on an iPhone. On the web, and in the Android and desktop
+apps, On my way saves the status only.
 
 Only someone who manages the workspace's objects can change the text,
 under **Messages** in the Object Manager, with details such as the
 member's first name and the workspace name added from a list and a
-preview with sample details, or go back to the app's text. One text
+preview written with their own name and workspace, or go back to the
+app's text, which stays shown beneath their own. One text
 serves every member, whatever language they use; until a workspace
 writes its own, each member gets the app's text in their language. A
 phone-only workspace's one member manages it, so they can change the

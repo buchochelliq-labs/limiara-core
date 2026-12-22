@@ -831,15 +831,36 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
 - **Opening Messages.** Only the iPhone app opens Messages. The web asks
   the shell (`GET /api/device/message`), which says it can only there: a
   browser and the Android and desktop shells have no such command, and
-  On my way there only saves. The web hands the shell the number and the
-  text (`POST /api/device/message`), never a link. The shell, in Rust,
-  checks the number again, percent-encodes the whole text, builds
-  `sms:<number>&body=<text>` and gives the phone that link and no other:
-  the opener's type admits only a link built or checked that way, and the
-  Swift half refuses any scheme but `sms`. The card says the message is
+  the action there only saves. The web builds no link: it hands the shell
+  the number and the text (`POST /api/device/message`). The shell, in
+  Rust, checks the number again, refuses a text that is not plain as the
+  engine writes one (control, hidden, direction and private-use
+  characters and line separators; the two joiners stay) or is over 300
+  characters, percent-encodes the whole text and builds
+  `sms:<number>&body=<text>`. That link must pass the system plugin's
+  check of the one shape (the scheme, one number, `&body=`, only
+  unreserved characters and whole percent-escapes, a length cap) to
+  become the type its native call takes, and the Swift half checks the
+  same shape again before it opens anything.
+- **Where the action lives.** My day's next card and the record page run
+  the same step after the action is saved, so they behave alike, in a
+  standalone workspace as on a server. The notice says the message is
   ready in Messages only when the phone took the link; otherwise it says
-  the message is written and shows an **Open Messages** link for the
-  member to tap. Android's `?body=` form follows with Android.
+  the message is written. Its **Open Messages** button asks the shell
+  again with the same number and text. When the message could not be
+  prepared, **Prepare message** tries again without running the action
+  again. Android's `?body=` form follows with Android.
+- **The preview** in the editor is the engine's own writing
+  (`POST …/action-messages/{name}/preview`): the text is checked as a
+  save checks it, merged and cut as a message is, with the
+  administrator's own name and workspace and each record detail's label
+  between ‹ ›. A text a save would refuse is refused the same way, and
+  the editor says why before anything is saved. A workspace with its own
+  text sees the app's current text beneath it.
+- **Why 0.1.10.** Main carried two different manifests under 0.1.9 (the
+  Confirm step, then the review's new default texts with optional
+  parts). An install keeps its copy of a version, so only a new version
+  makes existing workspaces pick up the new defaults.
 - **Not yet checked on an iPhone.** The check to make: in the iPhone app,
   on a visit with a client phone number, tap **On my way**; Messages
   should open by itself to that number with the text written and nothing

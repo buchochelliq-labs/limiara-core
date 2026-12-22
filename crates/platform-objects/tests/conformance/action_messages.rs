@@ -882,6 +882,73 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         "{text}"
     );
 
+    // --- The preview is the engine's own writing, with sample details ------
+    let sampler = MessageSender {
+        member_name: Some("Ana Maria Costa".into()),
+        workspace_name: Some("Lume & Filhos".into()),
+    };
+    let preview = |service: &ObjectService, text: &str| {
+        let (service, text, sampler) = (service.clone(), text.to_owned(), sampler.clone());
+        async move {
+            service
+                .preview_action_message(CALL, "leave", &text, &sampler)
+                .await
+        }
+    };
+    // The member's and the workspace's own names, each record detail as
+    // its label, the first word where asked, optional parts as written.
+    assert_eq!(
+        preview(
+            &office,
+            "Hi[[ {{record.client.name|first_word}}]] of {{record.client.town}}, {{member.first_name}} ({{member.name|first_word}}) from {{workspace.name}} for {{record.name}}."
+        )
+        .await
+        .expect("a preview"),
+        "Hi ‹Name› of ‹Town›, Ana (Ana) from Lume & Filhos for ‹Name›."
+    );
+    // A sender with no name: the optional part goes, as it will.
+    let nameless = MessageSender::default();
+    assert_eq!(
+        office
+            .preview_action_message(
+                CALL,
+                "leave",
+                "On my way[[, {{member.first_name}}]].",
+                &nameless
+            )
+            .await
+            .expect("a preview"),
+        "On my way."
+    );
+    // Cut as a message is cut.
+    let long = format!("{} {{{{record.name}}}}", "word ".repeat(80).trim_end());
+    let cut = preview(&office, &long).await.expect("a preview");
+    assert!(cut.chars().count() <= 300 && cut.ends_with("word"), "{cut}");
+    // What a save refuses, the preview refuses the same way.
+    for (text, code) in [
+        ("Line one\nLine two", MESSAGE_TEMPLATE_INVALID),
+        ("Hi {{member.first_name", MESSAGE_TEMPLATE_INVALID),
+        ("Hi {{record.secret}}", MESSAGE_FIELD_UNKNOWN),
+    ] {
+        match preview(&office, text).await {
+            Err(ObjectError::Validation(issues)) => assert_eq!(issues[0].code, code, "{text}"),
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+    // Only who manages objects previews, as only they change the text.
+    assert!(matches!(
+        preview(&customiser, "Hi").await,
+        Err(ObjectError::PermissionDenied)
+    ));
+    // Nothing was saved by any of it.
+    assert_eq!(
+        office.quick_actions(CALL).await.expect("actions")[0]
+            .message
+            .as_ref()
+            .and_then(|message| message.body.clone()),
+        None
+    );
+
     // --- A stored template that is no template prepares nothing -------------
     let mut tx = store.begin(tenant).await.expect("tx");
     let call_object = tx
