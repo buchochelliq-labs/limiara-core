@@ -176,13 +176,11 @@ impl ObjectService {
             // What each unsent change wrote, and the device's trusted
             // elapsed time as it made it.
             let written = tx.change_values(record.id, taken).await?;
-            if !clocks.contains_key(&object.id) {
-                let found = crate::device_clock::clock_fields(tx.as_mut(), &object).await?;
-                clocks.insert(object.id, found);
+            if let std::collections::btree_map::Entry::Vacant(slot) = clocks.entry(object.id) {
+                slot.insert(crate::device_clock::clock_fields(tx.as_mut(), &object).await?);
             }
-            if !stepped.contains_key(&object.id) {
-                let found = step_fields(tx.as_mut(), &object).await?;
-                stepped.insert(object.id, found);
+            if let std::collections::btree_map::Entry::Vacant(slot) = stepped.entry(object.id) {
+                slot.insert(step_fields(tx.as_mut(), &object).await?);
             }
             let no_fields = BTreeSet::new();
             let clock_fields = clocks.get(&object.id).unwrap_or(&no_fields);

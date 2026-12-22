@@ -680,7 +680,9 @@ in order of start, with a `next` card on top.
       a later update;
     - a step whose answer is lost is recognised when the server's copy
       holds the step's values, and counts as taken, rather than standing
-      as a conflict against the member's own change;
+      as a conflict against the member's own change; a conflict held for
+      review over it, as a device before this rule held one, is released,
+      as it is when the steps carry on over a server edit;
     - a server edit to other fields than the member's, by the office or
       by an automation or roll-up after the step's answer, moves the
       version the steps build on, and the steps carry on, each with its

@@ -4684,7 +4684,7 @@ async fn a_queue_without_each_changes_values_goes_as_one_update() {
     clean(&world.sync().await);
     let server = world.on_server(VISIT, &visit.public_id).await;
     assert_eq!(server.values.get(&fs("status")), Some(&json!("done")));
-    assert!(server.values.get(&fs("started_at")).is_some());
+    assert!(server.values.contains_key(&fs("started_at")));
     assert_eq!(
         history_of(&world, VISIT, &visit.public_id, &fs("status")).await,
         vec![json!("done")],
