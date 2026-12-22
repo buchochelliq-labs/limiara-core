@@ -33,11 +33,13 @@ use crate::{
 };
 use chrono::Utc;
 use plugin_contract::messages::{
-    parse_message_template, ActionMessageDecl, TemplatePart, MAX_MESSAGE_CHARS,
+    parse_message_template, template_fields, ActionMessageDecl, TemplatePart, MAX_MESSAGE_CHARS,
     MAX_MESSAGE_LOCALES, MAX_MESSAGE_TO, MESSAGE_FALLBACK_LOCALE,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 /// A template that cannot be read, or holds characters it may not.
 pub const MESSAGE_TEMPLATE_INVALID: &str = "quick_actions.message_template_invalid";
@@ -47,12 +49,18 @@ pub const MESSAGE_FIELD_UNKNOWN: &str = "quick_actions.message_field_unknown";
 pub const MESSAGE_TO_INVALID: &str = "quick_actions.message_to_invalid";
 /// Merge fields offered to whoever writes a template.
 pub const MERGE_FIELDS_MAX: usize = 80;
-/// Fewest and most digits a number a message is sent to may have.
-const NUMBER_DIGITS: std::ops::RangeInclusive<usize> = 3..=20;
+/// Fewest and most digits a number a message is sent to may have: a short
+/// national number, and E.164's longest.
+const NUMBER_DIGITS: std::ops::RangeInclusive<usize> = 7..=15;
+/// How far back from the limit a message is cut to end on a whole word.
+const WORD_CUT_REACH: usize = 60;
 
 /// The message a quick action prepares once it has run (ADR 0041 §9).
+///
+/// Stored rows and the sync wire read it leniently: a field a later
+/// version adds is ignored here, so a rollback or an older device still
+/// reads the message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ActionMessage {
     /// Phone fields tried in order: a field of the action's record, or
     /// `<reference field>.<field>` of the record it points at.
@@ -108,6 +116,47 @@ pub enum PreparedMessage {
     Ready { to: String, body: String },
     /// The member can read no phone number to send to: no message.
     NoNumber,
+    /// A number would come from a record this store cannot show the
+    /// member: one they may not read or, on a device, one it does not
+    /// hold. The host says which it can be.
+    Unread,
+    /// The template cannot be read as one, or leaves nothing to say:
+    /// no message, rather than a blank or broken one.
+    Unprepared,
+}
+
+/// Why an action's message text changed, and what it was and became. The
+/// audit entry keeps a digest and length of each, never the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageChange<'a> {
+    /// `edited`, `reset`, or `upgrade` when a plugin upgrade made the
+    /// workspace's own text unusable and it went back to the plugin's.
+    pub reason: &'static str,
+    pub before: Option<&'a str>,
+    pub after: Option<&'a str>,
+}
+
+/// A text's SHA-256, in hex, and its length in characters: enough to show
+/// that a text changed, and to which, without keeping it.
+pub fn text_evidence(text: Option<&str>) -> serde_json::Value {
+    match text {
+        Some(text) => {
+            let digest = Sha256::digest(text.as_bytes());
+            let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            serde_json::json!({"sha256": hex, "length": text.chars().count()})
+        }
+        None => serde_json::Value::Null,
+    }
+}
+
+/// A member's name as a message may carry it: `None` for one that is an
+/// address, an identifier or no words at all, as the name of someone who
+/// never gave one is.
+pub fn sender_name(name: Option<&str>) -> Option<String> {
+    let name = plain(name?);
+    let wordless = !name.chars().any(char::is_alphabetic);
+    let identifier = uuid::Uuid::parse_str(&name).is_ok() || name.contains('|');
+    (!name.is_empty() && !name.contains('@') && !wordless && !identifier).then_some(name)
 }
 
 /// A workspace's change to an action's message.
@@ -137,20 +186,29 @@ pub struct MergeField {
 pub struct ActionMessageTemplate {
     pub action: QuickAction,
     pub merge_fields: Vec<MergeField>,
+    /// More merge fields exist than [`MERGE_FIELDS_MAX`] lists.
+    pub merge_fields_truncated: bool,
+    /// Whether the caller may change the text: only who manages objects.
+    pub can_edit: bool,
+    /// Merge fields the workspace's own text names that are no longer
+    /// there (a deleted field, or one out of service); they read as empty.
+    pub stale: Vec<String>,
 }
 
 /// A phone number as a text is sent to it: a leading `+` and digits, from
-/// the number as typed, stopping at an extension. `None` when what is left
-/// is no number.
+/// the number as typed. It is one number: it ends at the first character
+/// that is neither a digit nor a separator used within a number (a space,
+/// `-`, `.`, `(`, `)`), and at a second `+`. `None` when what is left is
+/// too short or too long to be a number.
 pub fn dialable(value: &str) -> Option<String> {
     let mut number = String::new();
-    for c in value.chars() {
-        if c == '+' && number.is_empty() {
-            number.push('+');
-        } else if c.is_ascii_digit() {
+    for c in value.trim().chars() {
+        if c.is_ascii_digit() {
             number.push(c);
-        } else if c.is_alphabetic() || matches!(c, ';' | ',' | '#' | '*') {
-            // An extension or a pause: what follows is not the number.
+        } else if c == '+' && number.is_empty() {
+            number.push('+');
+        } else if !matches!(c, ' ' | '-' | '.' | '(' | ')') {
+            // An extension, another number, or anything else.
             break;
         }
     }
@@ -158,65 +216,106 @@ pub fn dialable(value: &str) -> Option<String> {
     NUMBER_DIGITS.contains(&digits).then_some(number)
 }
 
+/// Whether `c` joins what is either side of it: the zero-width joiner of
+/// emoji sequences and the non-joiner some scripts need between letters.
+fn joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// Whether a message's text refuses `c`: every control, format (the
+/// bidirectional controls and zero-width characters among them),
+/// private-use and unassigned character, but for the two joiners, which
+/// [`plain`] keeps only between characters.
+pub fn message_refused_char(c: char) -> bool {
+    is_refused_char(c) && !joiner(c)
+}
+
 /// Text as a message carries it: line breaks and tabs become spaces, every
-/// other control, format (the bidirectional controls and zero-width
-/// characters among them), private-use and unassigned character is
-/// removed, and runs of spaces become one.
+/// refused character is removed, a joiner stays only between two
+/// characters it can join, and runs of spaces become one.
 pub fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut space = false;
+    // A joiner seen after a character, kept if another follows directly.
+    let mut held: Option<char> = None;
     for c in text.chars() {
         if c.is_whitespace() {
             space = true;
+            held = None;
+        } else if joiner(c) {
+            if !space && !out.is_empty() && held.is_none() {
+                held = Some(c);
+            }
         } else if !is_refused_char(c) {
             if space && !out.is_empty() {
                 out.push(' ');
             }
             space = false;
+            if let Some(joiner) = held.take() {
+                out.push(joiner);
+            }
             out.push(c);
+        } else {
+            held = None;
         }
     }
     out
 }
 
-/// A merged message: plain, with no space left before the punctuation an
-/// empty merge field stood next to, and at most [`MAX_MESSAGE_CHARS`]
-/// characters.
-fn finish(text: &str) -> String {
-    let mut tidy = plain(text);
-    for mark in [",", ".", "!", "?", ";", ":"] {
-        tidy = tidy.replace(&format!(" {mark}"), mark);
-    }
-    tidy.chars()
-        .take(MAX_MESSAGE_CHARS)
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+/// Whether `c` belongs to the character before it: a combining mark, a
+/// variation selector or a joiner.
+fn continues(c: char) -> bool {
+    joiner(c)
+        || matches!(
+            c.general_category(),
+            GeneralCategory::NonspacingMark
+                | GeneralCategory::SpacingMark
+                | GeneralCategory::EnclosingMark
+        )
 }
 
-/// A path's reference field, if it has one, and its field. A segment is a
-/// field's API name, or its short name when it has the namespace of the
-/// object it is on, so `job.client_name` and
-/// `example.tracker:job.example.tracker:client_name` are one path.
-fn split_path(path: &str) -> (&str, Option<&str>) {
-    let Some(colon) = path.find(':') else {
-        return match path.split_once('.') {
-            Some((first, second)) => (first, Some(second)),
-            None => (path, None),
-        };
-    };
-    // `job.custom:floor`: a short reference, then a workspace's own field.
-    // `custom` ends no plugin namespace, as in the query language.
-    if let Some(first) = path[..colon].strip_suffix(".custom") {
-        return (first, Some(&path[first.len() + 1..]));
+/// A merged message: plain, and at most [`MAX_MESSAGE_CHARS`] characters.
+/// A longer one is cut at the end of a word when one ends near the limit,
+/// and never between a character and the marks or joiner that follow it.
+fn finish(text: &str) -> String {
+    let tidy: Vec<char> = plain(text).chars().collect();
+    if tidy.len() <= MAX_MESSAGE_CHARS {
+        return tidy.into_iter().collect();
     }
-    match path[colon + 1..].find('.') {
-        Some(dot) => {
-            let end = colon + 1 + dot;
-            (&path[..end], Some(&path[end + 1..]))
+    let mut end = MAX_MESSAGE_CHARS;
+    // Never part a character from what continues it.
+    while end > 0 && (continues(tidy[end]) || joiner(tidy[end - 1])) {
+        end -= 1;
+    }
+    // Mid-word: go back to where the word began, if that is near.
+    if end > 0 && tidy[end] != ' ' && tidy[end - 1] != ' ' {
+        let floor = end.saturating_sub(WORD_CUT_REACH);
+        if let Some(space) = (floor..end).rev().find(|index| tidy[*index] == ' ') {
+            end = space;
         }
-        None => (path, None),
     }
+    tidy[..end].iter().collect::<String>().trim_end().to_owned()
+}
+
+/// A path's reference field, if it has one, and its field, read against
+/// `object`. A segment is a field's API name, or its short name when it
+/// has the namespace of the object it is on, so `job.client_name`,
+/// `job.example.loyalty:tier` and
+/// `example.tracker:job.example.tracker:client_name` are all a reference
+/// and a field. Namespaces hold dots, so only the object's own fields say
+/// where the reference ends: the path is one field when it names one, and
+/// otherwise splits after the first prefix that names a reference field.
+fn split_path<'a>(object: &ObjectDefinition, path: &'a str) -> (&'a str, Option<&'a str>) {
+    if path == "name" || object.field(&api_name(object, path)).is_some() {
+        return (path, None);
+    }
+    for (dot, _) in path.match_indices('.') {
+        let first = &path[..dot];
+        if object.field(&api_name(object, first)).is_some_and(follows) {
+            return (first, Some(&path[dot + 1..]));
+        }
+    }
+    (path, None)
 }
 
 /// A path segment as a field's API name on `object`: itself when it is
@@ -284,15 +383,17 @@ async fn path_known(
 ) -> Result<bool, ObjectError> {
     let known = |object: &ObjectDefinition, field: &str| {
         (name_allowed && field == "name")
-            || object.field(&api_name(object, field)).is_some_and(allowed)
+            || object
+                .field(&api_name(object, field))
+                .is_some_and(|field| field.is_active() && allowed(field))
     };
-    let (first, second) = split_path(path);
+    let (first, second) = split_path(object, path);
     let Some(second) = second else {
         return Ok(known(object, first));
     };
     let Some(target) = object
         .field(&api_name(object, first))
-        .filter(|field| follows(field))
+        .filter(|field| field.is_active() && follows(field))
         .and_then(|field| field.reference_object_id)
     else {
         return Ok(false);
@@ -321,19 +422,35 @@ async fn template_issues(
             )])
         }
     };
-    if text.chars().any(is_refused_char) {
+    if text.chars().any(message_refused_char) {
         return Ok(vec![ValidationIssue::new(
             address,
             MESSAGE_TEMPLATE_INVALID,
             "a message template is plain text, without hidden or formatting characters",
         )]);
     }
-    let mut issues = Vec::new();
-    for part in &parts {
-        let TemplatePart::Field { path, .. } = part else {
-            continue;
-        };
-        let known = match path.as_str() {
+    Ok(unknown_fields(tx, object, &parts)
+        .await?
+        .into_iter()
+        .map(|path| {
+            ValidationIssue::new(
+                address,
+                MESSAGE_FIELD_UNKNOWN,
+                format!("{{{{{path}}}}} is not a merge field this message can use"),
+            )
+        })
+        .collect())
+}
+
+/// The merge fields of a template that `object`'s action cannot use.
+async fn unknown_fields(
+    tx: &mut dyn ObjectTx,
+    object: &ObjectDefinition,
+    parts: &[TemplatePart],
+) -> Result<Vec<String>, ObjectError> {
+    let mut unknown = Vec::new();
+    for path in template_fields(parts) {
+        let known = match path {
             "member.name" | "member.first_name" | "workspace.name" => true,
             other => match other.strip_prefix("record.") {
                 Some(rest) => path_known(tx, object, rest, true, merges).await?,
@@ -341,14 +458,10 @@ async fn template_issues(
             },
         };
         if !known {
-            issues.push(ValidationIssue::new(
-                address,
-                MESSAGE_FIELD_UNKNOWN,
-                format!("{{{{{path}}}}} is not a merge field this message can use"),
-            ));
+            unknown.push(path.to_owned());
         }
     }
-    Ok(issues)
+    Ok(unknown)
 }
 
 /// What is wrong with an action's message: an update action's, to phone
@@ -402,6 +515,36 @@ pub(crate) async fn message_issues(
     Ok(issues)
 }
 
+/// A template's parts with each merge field's value in place, and whether
+/// every merge field had one. An optional part is left out when one of its
+/// merge fields has none.
+fn merged(parts: &[TemplatePart], values: &BTreeMap<String, String>) -> (String, bool) {
+    let mut text = String::new();
+    let mut complete = true;
+    for part in parts {
+        match part {
+            TemplatePart::Text(literal) => text.push_str(literal),
+            TemplatePart::Field { path, first_word } => {
+                let value = values.get(path).map(String::as_str).unwrap_or_default();
+                let value = if *first_word {
+                    value.split(' ').next().unwrap_or_default()
+                } else {
+                    value
+                };
+                complete &= !value.is_empty();
+                text.push_str(value);
+            }
+            TemplatePart::Optional(held) => {
+                let (held, whole) = merged(held, values);
+                if whole {
+                    text.push_str(&held);
+                }
+            }
+        }
+    }
+    (text, complete)
+}
+
 /// A record as the member reads it, with what they may do with each field.
 struct Readable {
     record: Record,
@@ -426,6 +569,7 @@ impl Readable {
     fn field(&self, field: &str) -> Option<&FieldDefinition> {
         self.object
             .field(&api_name(&self.object, field))
+            .filter(|found| found.is_active())
             .filter(|found| {
                 self.access
                     .get(&found.api_name)
@@ -498,43 +642,62 @@ impl ObjectService {
             }
         }
         let Some(to) = number else {
-            return Ok(PreparedMessage::NoNumber);
+            // A reference the member reads, to a record they cannot.
+            let unread = message.to.iter().any(|path| {
+                let (first, second) = split_path(&record.object, path);
+                second.is_some()
+                    && record.text(first).is_some()
+                    && related.get(first).is_some_and(Option::is_none)
+            });
+            return Ok(if unread {
+                PreparedMessage::Unread
+            } else {
+                PreparedMessage::NoNumber
+            });
         };
-        let template = message.template(locale).unwrap_or_default();
-        // A template the workspace can no longer read as one gives an
-        // empty text rather than its raw braces.
-        let parts = parse_message_template(template).unwrap_or_default();
-        let mut body = String::new();
-        for part in &parts {
-            match part {
-                TemplatePart::Text(text) => body.push_str(text),
-                TemplatePart::Field { path, first_word } => {
-                    let value = match path.as_str() {
-                        "member.name" | "member.first_name" => sender.member_name.clone(),
-                        "workspace.name" => sender.workspace_name.clone(),
-                        other => match other.strip_prefix("record.") {
-                            Some(rest) => {
-                                self.path_text(&record, &mut related, rest, true, merges)
-                                    .await?
-                            }
-                            None => None,
-                        },
-                    };
-                    // A value is text, never template: braces in it are
-                    // not read again.
-                    let value = plain(value.as_deref().unwrap_or_default());
-                    if *first_word || path == "member.first_name" {
-                        body.push_str(value.split(' ').next().unwrap_or_default());
-                    } else {
-                        body.push_str(&value);
-                    }
-                }
+        // A template that can no longer be read as one prepares nothing,
+        // rather than a blank text or its raw braces.
+        let Some(parts) = message
+            .template(locale)
+            .and_then(|template| parse_message_template(template).ok())
+        else {
+            return Ok(PreparedMessage::Unprepared);
+        };
+        let member = sender_name(sender.member_name.as_deref());
+        let workspace = sender
+            .workspace_name
+            .as_deref()
+            .map(plain)
+            .filter(|name| !name.is_empty());
+        // Every merge field's value, read once, as plain text: a value is
+        // text, never template, so braces in it are not read again.
+        let mut values: BTreeMap<String, String> = BTreeMap::new();
+        for path in template_fields(&parts) {
+            if values.contains_key(path) {
+                continue;
             }
+            let value = match path {
+                "member.name" => member.clone(),
+                "member.first_name" => member
+                    .as_deref()
+                    .and_then(|name| name.split(' ').next())
+                    .map(str::to_owned),
+                "workspace.name" => workspace.clone(),
+                other => match other.strip_prefix("record.") {
+                    Some(rest) => {
+                        self.path_text(&record, &mut related, rest, true, merges)
+                            .await?
+                    }
+                    None => None,
+                },
+            };
+            values.insert(path.to_owned(), plain(value.as_deref().unwrap_or_default()));
         }
-        Ok(PreparedMessage::Ready {
-            to,
-            body: finish(&body),
-        })
+        let body = finish(&merged(&parts, &values).0);
+        if body.is_empty() {
+            return Ok(PreparedMessage::Unprepared);
+        }
+        Ok(PreparedMessage::Ready { to, body })
     }
 
     /// The text `path` reaches from `record`, when the member reads every
@@ -555,7 +718,7 @@ impl ObjectService {
                 .then(|| readable.text(field).map(str::to_owned))
                 .flatten()
         };
-        let (first, second) = split_path(path);
+        let (first, second) = split_path(&record.object, path);
         let Some(second) = second else {
             return Ok(text(record, first));
         };
@@ -650,15 +813,31 @@ impl ObjectService {
                 Some(&reference.label),
             ));
         }
+        let merge_fields_truncated = merge_fields.len() > MERGE_FIELDS_MAX;
         merge_fields.truncate(MERGE_FIELDS_MAX);
-        tx.commit().await?;
-        Ok(actions
-            .into_iter()
-            .map(|action| ActionMessageTemplate {
+        let mut templates = Vec::with_capacity(actions.len());
+        for action in actions {
+            let body = action
+                .message
+                .as_ref()
+                .and_then(|message| message.body.as_deref());
+            let stale = match body.map(parse_message_template) {
+                Some(Ok(parts)) => unknown_fields(tx.as_mut(), &object, &parts).await?,
+                _ => Vec::new(),
+            };
+            templates.push(ActionMessageTemplate {
                 action,
                 merge_fields: merge_fields.clone(),
-            })
-            .collect())
+                merge_fields_truncated,
+                can_edit: self.caller().can_manage(),
+                stale: stale
+                    .into_iter()
+                    .map(|path| format!("{{{{{path}}}}}"))
+                    .collect(),
+            });
+        }
+        tx.commit().await?;
+        Ok(templates)
     }
 
     /// One action's message, as [`Self::action_message_templates`] lists
@@ -676,9 +855,9 @@ impl ObjectService {
     }
 
     /// Replaces an action's message template with the workspace's own
-    /// text, or goes back to the plugin's. Whoever may customise the object
-    /// may; the text is checked as [`message_issues`] checks it, and the
-    /// change is audited without the text.
+    /// text, or goes back to the plugin's. Only who manages objects may;
+    /// the text is checked as [`message_issues`] checks it, and the change
+    /// is audited with a digest of the text, never the text.
     pub async fn update_action_message(
         &self,
         api_name: &str,
@@ -686,6 +865,9 @@ impl ObjectService {
         input: UpdateActionMessage,
         context: MutationContext,
     ) -> Result<QuickAction, ObjectError> {
+        // The text goes to the workspace's clients: only who manages
+        // objects changes it, not whoever may customise this one object.
+        self.caller().require_manage()?;
         let mut tx = self.begin().await?;
         tx.lock_metadata().await?;
         let object = self.customisable_object(tx.as_mut(), api_name).await?;
@@ -698,6 +880,7 @@ impl ObjectService {
         let Some(mut message) = action.message.clone() else {
             return Err(ObjectError::NotFound);
         };
+        let before = message.body.clone();
         if action.version != input.expected_version {
             return Err(ObjectError::VersionConflict);
         }
@@ -720,10 +903,22 @@ impl ObjectService {
         if !tx.update_quick_action(&action, expected).await? {
             return Err(ObjectError::VersionConflict);
         }
+        let after = action
+            .message
+            .as_ref()
+            .and_then(|message| message.body.as_deref());
         self.record_change(
             tx.as_mut(),
             context,
-            Change::QuickActionMessageChanged(&object, &action),
+            Change::QuickActionMessageChanged(
+                &object,
+                &action,
+                MessageChange {
+                    reason: if after.is_some() { "edited" } else { "reset" },
+                    before: before.as_deref(),
+                    after,
+                },
+            ),
         )
         .await?;
         tx.commit().await?;
@@ -741,26 +936,32 @@ mod tests {
             ("+351 912 345 678", Some("+351912345678")),
             ("(+351) 912-345-678", Some("+351912345678")),
             ("912 345 678", Some("912345678")),
+            ("+351 (91) 234-56.78", Some("+351912345678")),
             ("+1 (415) 555-0100 ext. 22", Some("+14155550100")),
             ("+351 912 345 678;ext=9", Some("+351912345678")),
-            ("912+345+678", Some("912345678")),
-            ("++351912345678", Some("+351912345678")),
-            // Nothing that could end the number and start something else.
+            // One number, never two joined: it ends at the first thing
+            // that is not a digit or a separator within a number.
+            ("912 345 678 / 213 456 789", Some("912345678")),
+            ("912 345 678, 213 456 789", Some("912345678")),
+            ("912 345 678 ou 213 456 789", Some("912345678")),
+            ("+351 912 345 678 +351 213 456 789", Some("+351912345678")),
+            ("912+345+678", None),
             ("+351912345678?body=x&to=1", Some("+351912345678")),
-            ("+351912345678\u{202e}999", Some("+351912345678999")),
+            ("+351912345678\u{202e}999", Some("+351912345678")),
             ("call me", None),
+            ("Tel 912 345 678", None),
             ("", None),
             ("+", None),
             ("12", None),
-            ("123456789012345678901", None),
+            ("123456", None),
+            ("1234567", Some("1234567")),
+            ("123456789012345", Some("123456789012345")),
+            // More digits than a number has (E.164: 15) is no number.
+            ("1234567890123456", None),
+            ("912 345 678 213 456 789", None),
         ] {
             assert_eq!(dialable(typed).as_deref(), dialled, "{typed:?}");
         }
-        let dialled = dialable("+351 (91) 234-56.78 / 9").expect("a number");
-        assert!(dialled
-            .chars()
-            .enumerate()
-            .all(|(index, c)| c.is_ascii_digit() || (index == 0 && c == '+')));
     }
 
     #[test]
@@ -775,53 +976,41 @@ mod tests {
         assert_eq!(plain("\u{2066}a\u{2069}\u{061c}"), "a");
         // Letters of every script and emoji stay.
         assert_eq!(plain("Olá, João 👋 مرحبا"), "Olá, João 👋 مرحبا");
+        // A joiner inside an emoji sequence or a word stays; one with
+        // nothing to join goes.
         assert_eq!(
-            finish("Hi , Ana  is on the way ."),
-            "Hi, Ana is on the way."
+            plain("👩\u{200d}🔧 می\u{200c}خواهم"),
+            "👩\u{200d}🔧 می\u{200c}خواهم"
         );
+        assert_eq!(plain("\u{200d}a \u{200d} b\u{200c}"), "a b");
+        // Spacing before punctuation is the writer's: French keeps its own.
+        assert_eq!(finish("Ça va ? Oui : bien !"), "Ça va ? Oui : bien !");
     }
 
     #[test]
-    fn a_message_is_cut_to_its_longest() {
+    fn a_message_is_cut_at_a_word_and_never_inside_a_character() {
         let long = "é".repeat(MAX_MESSAGE_CHARS + 50);
         assert_eq!(finish(&long).chars().count(), MAX_MESSAGE_CHARS);
         let words = "word ".repeat(100);
         let cut = finish(&words);
         assert!(cut.chars().count() <= MAX_MESSAGE_CHARS);
-        assert!(!cut.ends_with(' '));
+        assert!(cut.ends_with("word"), "{cut}");
+        // The cut falls between words, not inside one.
+        let text = format!("{} tail-of-a-word", "a".repeat(MAX_MESSAGE_CHARS - 6));
+        assert_eq!(finish(&text), "a".repeat(MAX_MESSAGE_CHARS - 6));
+        // A base letter is never parted from its combining marks.
+        let marked = format!("{}e\u{301}\u{323}", "a".repeat(MAX_MESSAGE_CHARS - 2));
+        assert_eq!(finish(&marked), "a".repeat(MAX_MESSAGE_CHARS - 2));
     }
 
     #[test]
-    fn a_path_is_a_field_or_a_reference_and_its_field() {
-        assert_eq!(split_path("name"), ("name", None));
-        assert_eq!(split_path("custom:phone"), ("custom:phone", None));
-        assert_eq!(
-            split_path("example.tracker:phone"),
-            ("example.tracker:phone", None)
-        );
-        assert_eq!(
-            split_path("example.tracker:job.name"),
-            ("example.tracker:job", Some("name"))
-        );
-        assert_eq!(
-            split_path("example.tracker:job.example.tracker:client_phone"),
-            ("example.tracker:job", Some("example.tracker:client_phone"))
-        );
-        // Short names, in the namespace of the object they are on.
-        assert_eq!(split_path("client_phone"), ("client_phone", None));
-        assert_eq!(
-            split_path("job.client_phone"),
-            ("job", Some("client_phone"))
-        );
-        assert_eq!(split_path("job.name"), ("job", Some("name")));
-        assert_eq!(
-            split_path("job.custom:floor"),
-            ("job", Some("custom:floor"))
-        );
-        assert_eq!(
-            split_path("custom:job.custom:floor"),
-            ("custom:job", Some("custom:floor"))
-        );
+    fn a_stored_message_tolerates_fields_it_does_not_know() {
+        let message: ActionMessage = serde_json::from_str(
+            r#"{"to": ["custom:phone"], "defaults": {"en": "Hi"}, "body": null, "later": {"x": 1}}"#,
+        )
+        .expect("a later version's message still reads");
+        assert_eq!(message.to, ["custom:phone"]);
+        assert_eq!(message.defaults["en"], "Hi");
     }
 
     #[test]

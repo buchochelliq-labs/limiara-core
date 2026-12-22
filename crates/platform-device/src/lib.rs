@@ -398,6 +398,11 @@ impl ObjectsHost for DeviceHost {
     async fn workspace_name(&self, _tenant_id: Uuid) -> Option<String> {
         Some(self.0.workspace.name.clone())
     }
+
+    /// A replica holds what the sync brought, not every record.
+    fn holds_part_of_the_workspace(&self) -> bool {
+        self.0.mode == Mode::Replica
+    }
 }
 
 fn problem(status: StatusCode, code: &str, detail: &str) -> Response {

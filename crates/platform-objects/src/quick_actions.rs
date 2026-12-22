@@ -925,6 +925,8 @@ impl ObjectService {
                 updated_by: actor,
             };
             let mut issues = check_action(&mut action, object, None, country);
+            // The workspace's own text, when this upgrade drops it.
+            let mut dropped: Option<String> = None;
             if let Some(message) = &action.message {
                 // A workspace's own text that the upgraded plugin's fields
                 // no longer allow goes back to the plugin's.
@@ -932,7 +934,7 @@ impl ObjectService {
                     crate::action_messages::message_issues(tx, object, &action, message).await?;
                 if found.iter().all(|issue| issue.field == "body") && !found.is_empty() {
                     if let Some(message) = action.message.as_mut() {
-                        message.body = None;
+                        dropped = message.body.take();
                     }
                     found.clear();
                 }
@@ -976,6 +978,24 @@ impl ObjectService {
                     }
                     self.record_change(tx, context, Change::QuickActionUpdated(object, &action))
                         .await?;
+                    // Text a workspace wrote for its clients does not go
+                    // without a trace.
+                    if let Some(before) = dropped.as_deref() {
+                        self.record_change(
+                            tx,
+                            context,
+                            Change::QuickActionMessageChanged(
+                                object,
+                                &action,
+                                crate::action_messages::MessageChange {
+                                    reason: "upgrade",
+                                    before: Some(before),
+                                    after: None,
+                                },
+                            ),
+                        )
+                        .await?;
+                    }
                 }
             }
         }

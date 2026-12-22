@@ -69,6 +69,22 @@ pub trait ObjectsHost: Clone + Send + Sync + 'static {
         None
     }
 
+    /// The member's name as a message to a client may carry it; `None`
+    /// when all the host has is their address or sign-in identifier. The
+    /// engine refuses a name that looks like either as well.
+    async fn message_sender_name(&self, tenant_id: Uuid, user_id: Uuid) -> Option<String> {
+        self.member_names(tenant_id, &[user_id])
+            .await
+            .remove(&user_id)
+    }
+
+    /// Whether this host holds only part of the workspace's records, as a
+    /// device's replica does: a record it cannot show may simply not be
+    /// here.
+    fn holds_part_of_the_workspace(&self) -> bool {
+        false
+    }
+
     /// The permissions roles in the workspace can be given, by id with
     /// their descriptions, for field permissions (G5); `None` when the
     /// host keeps no catalog, as a device's replica does.

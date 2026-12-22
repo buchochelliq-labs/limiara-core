@@ -234,7 +234,11 @@ pub enum Change<'a> {
     QuickActionDeleted(&'a ObjectDefinition, &'a crate::QuickAction),
     /// A workspace changed the template of the message an action prepares
     /// (ADR 0041 §9), or went back to the plugin's.
-    QuickActionMessageChanged(&'a ObjectDefinition, &'a crate::QuickAction),
+    QuickActionMessageChanged(
+        &'a ObjectDefinition,
+        &'a crate::QuickAction,
+        crate::action_messages::MessageChange<'a>,
+    ),
     /// The workspace's assistant switch changed (ADR 0034 §4).
     AssistantSettingsUpdated(&'a crate::assistant_policy::AssistantSettings),
     /// One object's assistant policy changed.
@@ -529,7 +533,7 @@ impl Change<'_> {
             // Names the action and whether the workspace now has its own
             // text. The template is administrator text and stays out; no
             // message a member prepares or sends is ever recorded.
-            Self::QuickActionMessageChanged(object, action) => (
+            Self::QuickActionMessageChanged(object, action, change) => (
                 QUICK_ACTION_MESSAGE_CHANGED_V1,
                 "objects.quick_action.message_changed",
                 quick_action_target(object, action),
@@ -540,6 +544,7 @@ impl Change<'_> {
                         .message
                         .as_ref()
                         .is_some_and(|message| message.body.is_some()),
+                    "reason": change.reason,
                     "version": action.version,
                 }),
             ),
@@ -707,6 +712,20 @@ impl Change<'_> {
             payload.clone(),
         );
         let mut metadata = payload;
+        // The audit entry alone can show which text was replaced by
+        // which: a digest and a length of each, never the text.
+        if let (Self::QuickActionMessageChanged(_, _, change), Some(map)) =
+            (self, metadata.as_object_mut())
+        {
+            map.insert(
+                "before".into(),
+                crate::action_messages::text_evidence(change.before),
+            );
+            map.insert(
+                "after".into(),
+                crate::action_messages::text_evidence(change.after),
+            );
+        }
         if let Some(object) = metadata.as_object_mut() {
             object.insert("event_id".into(), json!(event.id));
         }

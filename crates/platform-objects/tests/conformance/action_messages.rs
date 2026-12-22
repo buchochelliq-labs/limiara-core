@@ -21,6 +21,8 @@ const NUMBERS: &str = "calls.numbers.read";
 const CODES: &str = "calls.codes.read";
 /// Text the workspace's template holds, which no audit entry or event may.
 pub const TEMPLATE_MARK: &str = "Zebra crossing";
+/// The workspace's text an upgrade drops; its digest is in the audit.
+pub const UPGRADE_MARK: &str = "Quokka";
 
 fn field(name: &str) -> String {
     format!("{PLUGIN}:{name}")
@@ -102,6 +104,13 @@ field_type = "lookup"
 reference_object = "example.calls:client"
 
 [[objects.fields]]
+name = "agent"
+label = "Agent"
+field_type = "lookup"
+reference_object = "example.calls:client"
+read_permission = "calls.codes.read"
+
+[[objects.fields]]
 name = "site_phone"
 label = "Site phone"
 field_type = "phone"
@@ -126,14 +135,72 @@ offered_when = { field = "status", values = ["planned"] }
 to = ["client.mobile", "client.landline", "site_phone"]
 
 [objects.quick_actions.message.template]
-en = "Hi {{record.client.name|first_word}} of {{record.client.town}}, {{member.first_name}} from {{workspace.name}} is coming for {{record.name}}. Code {{record.client.door_code}}."
-pt-PT = "Olá {{record.client.name|first_word}}, daqui {{member.first_name}} ({{workspace.name}}). Estou a caminho."
+en = "Hi[[ {{record.client.name|first_word}}]][[ of {{record.client.town}}]]. Coming for {{record.name}}[[, {{member.first_name}}]][[ from {{workspace.name}}]].[[ Code {{record.client.door_code}}.]]"
+pt-PT = "Olá[[ {{record.client.name|first_word}}]][[, daqui fala {{member.first_name}}]][[, da {{workspace.name}}]]. Estou a caminho."
 "#
     .to_owned()
 }
 
 fn manifest() -> Manifest {
-    Manifest::parse_toml(&manifest_text()).expect("the manifest parses")
+    let mut manifest = Manifest::parse_toml(&manifest_text()).expect("the manifest parses");
+    // Clients are a resource other plugins may add fields to.
+    for object in &mut manifest.objects {
+        if object.name == "client" {
+            object.resource = Some("example.calls.client".into());
+        }
+    }
+    manifest
+}
+
+/// Another plugin's field on clients: `example.loyalty:nickname`.
+fn extender() -> Manifest {
+    Manifest::parse_toml(
+        r#"
+manifest_version = 1
+id = "example.loyalty"
+name = "Loyalty"
+version = "0.1.0"
+description = "Loyalty"
+runtime = "native"
+
+[compatibility]
+platform = ">=0.1.0,<0.2.0"
+
+[dependencies."example.calls"]
+version = ">=0.1.0"
+reasons = ["extension"]
+
+[[permissions]]
+id = "loyalty.read"
+description = "Read loyalty details"
+[[permissions]]
+id = "loyalty.write"
+description = "Change loyalty details"
+
+[[extensions.fields]]
+host = "example.calls"
+target = "example.calls.client"
+key = "nickname"
+label = "Nickname"
+field_type = "text"
+max_length = 100
+read_permission = "loyalty.read"
+write_permission = "loyalty.write"
+
+[storage]
+backends = ["postgres", "sqlite"]
+
+[capabilities]
+database = false
+audit = false
+event_publish = []
+event_consume = []
+outbound_http = []
+secrets = []
+object_storage = false
+"#,
+    )
+    .expect("the extender parses")
 }
 
 fn sender() -> MessageSender {
@@ -153,7 +220,7 @@ async fn prepare(member: &ObjectService, call: &Record, locale: Option<&str>) ->
 fn ready(message: PreparedMessage) -> (String, String) {
     match message {
         PreparedMessage::Ready { to, body } => (to, body),
-        PreparedMessage::NoNumber => panic!("no number"),
+        other => panic!("no message: {other:?}"),
     }
 }
 
@@ -202,14 +269,20 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         // A field the client does not have.
         ("{{record.client.town}}", "{{record.client.salary}}"),
         // Not something a message may show.
-        ("{{member.first_name}} from", "{{member.email}} from"),
+        ("[[, {{member.first_name}}]]", "[[, {{member.email}}]]"),
         // A picklist is not short plain text.
         ("for {{record.name}}", "for {{record.status}}"),
+        // An optional part with nothing optional in it.
+        ("[[ from {{workspace.name}}]]", "[[ from us]]"),
     ] {
         let text = manifest_text().replace(broken, with);
         assert_ne!(text, manifest_text(), "{broken}");
+        // What the manifest's own reading does not refuse, the install does.
+        let Ok(parsed) = Manifest::parse_toml(&text) else {
+            continue;
+        };
         let refused = installer
-            .install_plugin_objects(&Manifest::parse_toml(&text).expect("parses"), context())
+            .install_plugin_objects(&parsed, context())
             .await
             .expect_err("refused");
         assert!(
@@ -295,18 +368,18 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         ready(prepare(&trusted, &call, Some("en")).await),
         (
             "+351912345678".to_owned(),
-            "Hi Maria of Lisboa, Ana from Lume & Filhos is coming for Boiler service. Code 4711."
+            "Hi Maria of Lisboa. Coming for Boiler service, Ana from Lume & Filhos. Code 4711."
                 .to_owned()
         )
     );
     // The member's language chooses among the plugin's templates.
     assert_eq!(
         ready(prepare(&trusted, &call, Some("pt-PT")).await).1,
-        "Olá Maria, daqui Ana (Lume & Filhos). Estou a caminho."
+        "Olá Maria, daqui fala Ana, da Lume & Filhos. Estou a caminho."
     );
     assert_eq!(
         ready(prepare(&trusted, &call, Some("pt")).await).1,
-        "Olá Maria, daqui Ana (Lume & Filhos). Estou a caminho."
+        "Olá Maria, daqui fala Ana, da Lume & Filhos. Estou a caminho."
     );
     assert!(ready(prepare(&trusted, &call, Some("fr")).await)
         .1
@@ -317,14 +390,16 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(to, "+351213456789");
     assert_eq!(
         text,
-        "Hi Maria of Lisboa, Ana from Lume & Filhos is coming for Boiler service. Code."
+        "Hi Maria of Lisboa. Coming for Boiler service, Ana from Lume & Filhos."
     );
     assert!(!text.contains("4711") && !to.contains("912345678"));
     // A member who cannot read clients at all gets nothing of the client:
     // no name, no town, and no number, since the call has none of its own.
+    // The answer says a record they cannot read stood in the way, which
+    // the call's own client field already told them.
     assert_eq!(
         prepare(&outsider, &call, Some("en")).await,
-        PreparedMessage::NoNumber
+        PreparedMessage::Unread
     );
     let with_site = office
         .update_record(
@@ -340,8 +415,52 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(to, "+351210001122", "a leading + and digits only");
     assert_eq!(
         text,
-        "Hi of, Ana from Lume & Filhos is coming for Boiler service. Code."
+        "Hi. Coming for Boiler service, Ana from Lume & Filhos."
     );
+
+    // --- Nothing to say about the sender: the text still reads well ---------
+    for (member_name, workspace_name, english, portuguese) in [
+        (
+            Some("Ana Maria Costa"),
+            None,
+            "Hi Maria of Lisboa. Coming for Boiler service, Ana. Code 4711.",
+            "Olá Maria, daqui fala Ana. Estou a caminho.",
+        ),
+        (
+            None,
+            Some("Lume & Filhos"),
+            "Hi Maria of Lisboa. Coming for Boiler service from Lume & Filhos. Code 4711.",
+            "Olá Maria, da Lume & Filhos. Estou a caminho.",
+        ),
+        (
+            None,
+            None,
+            "Hi Maria of Lisboa. Coming for Boiler service. Code 4711.",
+            "Olá Maria. Estou a caminho.",
+        ),
+        (
+            Some("  "),
+            Some(""),
+            "Hi Maria of Lisboa. Coming for Boiler service. Code 4711.",
+            "Olá Maria. Estou a caminho.",
+        ),
+    ] {
+        let from = MessageSender {
+            member_name: member_name.map(str::to_owned),
+            workspace_name: workspace_name.map(str::to_owned),
+        };
+        for (locale, expected) in [("en", english), ("pt-PT", portuguese)] {
+            let prepared = trusted
+                .prepare_action_message(CALL, &call.public_id, "leave", Some(locale), &from)
+                .await
+                .expect("prepared");
+            assert_eq!(
+                ready(prepared).1,
+                expected,
+                "{member_name:?} {workspace_name:?}"
+            );
+        }
+    }
     // Someone who cannot read the call is told nothing, not even that it
     // prepares a message.
     let stranger = member(&[NUMBERS, CODES], &[]);
@@ -430,7 +549,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(to, "+351912000111");
     // The braces a record holds are text, not a second merge.
     assert!(
-        text.starts_with("Hi {{workspace.name}} of Porto?body=other&to=+351999, Ana"),
+        text.starts_with("Hi {{workspace.name}} of Porto?body=other&to=+351999. Coming"),
         "{text}"
     );
     assert_eq!(text.matches("Lume & Filhos").count(), 1);
@@ -499,6 +618,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         ("Hi\u{202e} there", MESSAGE_TEMPLATE_INVALID),
         ("Hi\u{200b} there", MESSAGE_TEMPLATE_INVALID),
         ("Line one\nLine two", MESSAGE_TEMPLATE_INVALID),
+        ("Hi [[there]]", MESSAGE_TEMPLATE_INVALID),
+        ("Hi [[{{member.name}}", MESSAGE_TEMPLATE_INVALID),
         (long.as_str(), MESSAGE_TEMPLATE_INVALID),
         ("Hi {{member.email}}", MESSAGE_FIELD_UNKNOWN),
         ("Hi {{record.owner}}", MESSAGE_FIELD_UNKNOWN),
@@ -614,8 +735,229 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .1
         .starts_with("Hi Maria of Lisboa"));
 
+    // --- A field another plugin adds to the record a lookup points at -------
+    let loyalty = service(
+        &store,
+        ObjectCaller::plugin_installer(tenant, office_id, "example.loyalty"),
+    );
+    loyalty
+        .install_plugin_objects(&extender(), context())
+        .await
+        .expect("install the extender");
+    loyalty
+        .resume_plugin_objects("example.loyalty", context())
+        .await
+        .expect("resume the extender");
+    let offered = office
+        .action_message_template(CALL, "leave")
+        .await
+        .expect("the template");
+    let nickname = "{{record.client.example.loyalty:nickname}}";
+    assert!(
+        offered
+            .merge_fields
+            .iter()
+            .any(|field| field.token == nickname),
+        "{:?}",
+        offered.merge_fields
+    );
+    // Every merge field the editor offers saves, that one among them.
+    for field in &offered.merge_fields {
+        set_template(&office, Some(&format!("Now {}", field.token)))
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error:?}", field.token));
+    }
+    set_template(&office, None).await.expect("reset");
+
+    // --- A name that is an address or an id is no name -----------------------
+    for name in [
+        "ana.costa@example.com",
+        "018f3a52-7c1e-7b61-9d55-2f0c8a6b1e11",
+    ] {
+        let addressed = MessageSender {
+            member_name: Some(name.into()),
+            workspace_name: Some("Lume & Filhos".into()),
+        };
+        let (_, text) = ready(
+            trusted
+                .prepare_action_message(CALL, &call.public_id, "leave", Some("en"), &addressed)
+                .await
+                .expect("prepared"),
+        );
+        assert!(!text.contains(name) && !text.contains('@'), "{text}");
+    }
+
+    // --- A hidden lookup: what it points at is not followed -----------------
+    let agented = office
+        .create_record(
+            CALL,
+            &body(json!({
+                "name": "With an agent",
+                field("client"): client.public_id,
+                field("agent"): client.public_id,
+            })),
+            context(),
+        )
+        .await
+        .expect("a call with an agent");
+    set_template(
+        &office,
+        Some("Agent {{record.agent.name}} town {{record.agent.town}} end"),
+    )
+    .await
+    .expect("saved");
+    assert_eq!(
+        ready(prepare(&trusted, &agented, None).await).1,
+        "Agent Maria Silva town Lisboa end"
+    );
+    // The same client is readable through `client`, but `agent` is hidden.
+    assert_eq!(
+        ready(prepare(&plain, &agented, None).await).1,
+        "Agent town end"
+    );
+    set_template(&office, None).await.expect("reset");
+
+    // --- Only who manages objects changes the text sent to clients -----------
+    let customiser_role = Uuid::now_v7();
+    office
+        .set_object_permission(
+            CALL,
+            customiser_role,
+            AccessFlags {
+                customise: true,
+                ..access
+            },
+            context(),
+        )
+        .await
+        .expect("customise");
+    let customiser = member(&[NUMBERS, CODES], &[customiser_role]);
+    // They read the templates, as they customise the object.
+    let seen = customiser
+        .action_message_template(CALL, "leave")
+        .await
+        .expect("a customiser reads the template");
+    for text in [Some("Mine"), None] {
+        let refused = customiser
+            .update_action_message(
+                CALL,
+                "leave",
+                UpdateActionMessage {
+                    expected_version: seen.action.version,
+                    body: text.map(str::to_owned),
+                },
+                context(),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(ObjectError::PermissionDenied)),
+            "{text:?}: {refused:?}"
+        );
+    }
+    set_template(&office, Some("Managed"))
+        .await
+        .expect("a manager saves");
+    set_template(&office, None).await.expect("a manager resets");
+
+    // --- Record-level sharing on the referenced record -----------------------
+    // Clients become private: the member still reads the object, but not
+    // this client, which the office owns.
+    let (client_object, _) = office.describe(CLIENT).await.expect("clients");
+    office
+        .update_object(
+            CLIENT,
+            serde_json::from_value(json!({
+                "expected_version": client_object.version,
+                "sharing_model": "private",
+            }))
+            .expect("an update"),
+            context(),
+        )
+        .await
+        .expect("private clients");
+    let (to, text) = ready(prepare(&trusted, &with_site, Some("en")).await);
+    assert_eq!(to, "+351210001122", "the call's own number only");
+    assert!(
+        !text.contains("Maria") && !text.contains("Lisboa"),
+        "{text}"
+    );
+
+    // --- A stored template that is no template prepares nothing -------------
+    let mut tx = store.begin(tenant).await.expect("tx");
+    let call_object = tx
+        .object_by_api_name(CALL)
+        .await
+        .expect("read")
+        .expect("calls");
+    let mut broken = tx
+        .quick_actions(call_object.id)
+        .await
+        .expect("actions")
+        .into_iter()
+        .find(|action| action.name == "leave")
+        .expect("leave");
+    let version = broken.version;
+    if let Some(message) = broken.message.as_mut() {
+        message.body = Some("Hi {{member.first_name".into());
+    }
+    broken.version += 1;
+    assert!(tx
+        .update_quick_action(&broken, version)
+        .await
+        .expect("stored"));
+    tx.commit().await.expect("commit");
+    assert_eq!(
+        prepare(&office, &with_site, Some("en")).await,
+        PreparedMessage::Unprepared
+    );
+    set_template(&office, None).await.expect("reset");
+
+    // --- An upgrade that makes the workspace's text unusable -----------------
+    // The text names another plugin's field; that plugin goes out of
+    // service, and the next upgrade puts the plugin's own text back, with
+    // an audit entry that says why.
+    set_template(&office, Some(&format!("{UPGRADE_MARK} {nickname}")))
+        .await
+        .expect("saved");
+    loyalty
+        .suspend_plugin_objects("example.loyalty", context())
+        .await
+        .expect("suspend the extender");
+    // Until then the editor flags the merge field that is gone.
+    let flagged = office
+        .action_message_template(CALL, "leave")
+        .await
+        .expect("the template");
+    assert_eq!(flagged.stale, [nickname]);
+    assert!(flagged.can_edit);
+    assert!(!seen.can_edit, "a customiser reads but does not edit");
+    // It reads as empty meanwhile.
+    assert_eq!(
+        ready(prepare(&office, &with_site, None).await).1,
+        UPGRADE_MARK
+    );
+    let mut upgraded = manifest();
+    upgraded.version.patch += 1;
+    for object in &mut upgraded.objects {
+        for action in &mut object.quick_actions {
+            action.label = "Leave now".into();
+        }
+    }
+    installer
+        .install_plugin_objects(&upgraded, context())
+        .await
+        .expect("upgrade");
+    let after = office.quick_actions(CALL).await.expect("actions");
+    assert_eq!(
+        after[0]
+            .message
+            .as_ref()
+            .and_then(|message| message.body.as_deref()),
+        None
+    );
+
     // The Next card says which of its actions prepare a message; the
     // card itself carries no number and no text.
-    let described = serde_json::to_value(&kept[0]).expect("json");
+    let described = serde_json::to_value(&after[0]).expect("json");
     assert_eq!(described["message"]["to"][2], "site_phone");
 }

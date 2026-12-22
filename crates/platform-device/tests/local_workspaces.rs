@@ -2903,11 +2903,14 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
         json!({
             "status": "ready",
             "to": "+351912345678",
-            "body": "Olá Maria, daqui Ada (Tuga). Estou a caminho.",
+            "body": "Olá Maria, daqui fala Ada, da Tuga. Estou a caminho.",
         })
     );
     let (_, english) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
-    assert_eq!(english["body"], "Hi Maria, Ada from Tuga is on the way.");
+    assert_eq!(
+        english["body"],
+        "Hi Maria, this is Ada from Tuga. I am on my way."
+    );
     // A language that is no language tag chooses nothing.
     let (status, odd) = call(
         &controller,
@@ -2934,6 +2937,9 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     let template = &listed["data"][0];
     assert_eq!(template["action"]["name"], "on_my_way", "{listed}");
     assert_eq!(template["action"]["message"]["body"], Value::Null);
+    // The workspace's one member manages it, so they may change the text.
+    assert_eq!(template["can_edit"], true, "{listed}");
+    assert_eq!(template["stale"], json!([]), "{listed}");
     assert_eq!(template["max_length"], 300);
     assert!(
         template["merge_fields"]
@@ -2995,6 +3001,9 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     assert_eq!(status, 200, "{reset}");
     assert_eq!(reset["action"]["message"]["body"], Value::Null);
     let (_, again) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
-    assert_eq!(again["body"], "Hi Maria, Ada from Tuga is on the way.");
+    assert_eq!(
+        again["body"],
+        "Hi Maria, this is Ada from Tuga. I am on my way."
+    );
     phone.shut_down().await;
 }

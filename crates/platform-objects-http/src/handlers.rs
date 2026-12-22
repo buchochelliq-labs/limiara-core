@@ -1532,10 +1532,18 @@ pub async fn run_quick_action<H: ObjectsHost>(
 
 // --- Messages a quick action prepares (ADR 0041 §9) --------------------------
 
-fn action_message_json(template: &platform_objects::ActionMessageTemplate) -> Value {
+fn action_message_json(
+    template: &platform_objects::ActionMessageTemplate,
+    served_here: bool,
+) -> Value {
     json!({
         "action": quick_action_json(&template.action),
+        // Only who manages objects changes the text, and only where the
+        // workspace's definitions are kept.
+        "can_edit": template.can_edit && served_here,
+        "stale": template.stale,
         "merge_fields": template.merge_fields,
+        "merge_fields_truncated": template.merge_fields_truncated,
         "max_template_length": plugin_contract::messages::MAX_MESSAGE_TEMPLATE_CHARS,
         "max_length": plugin_contract::messages::MAX_MESSAGE_CHARS,
     })
@@ -1556,7 +1564,10 @@ pub async fn list_action_messages<H: ObjectsHost>(
     match service.action_message_templates(&object).await {
         Ok(templates) => {
             let mut body = json!({
-                "data": templates.iter().map(action_message_json).collect::<Vec<_>>()
+                "data": templates
+                    .iter()
+                    .map(|template| action_message_json(template, !state.holds_part_of_the_workspace()))
+                    .collect::<Vec<_>>()
             });
             state.name_users(caller.tenant_id, &mut body).await;
             Json(body).into_response()
@@ -1591,7 +1602,11 @@ pub async fn update_action_message<H: ObjectsHost>(
         return error_response(error);
     }
     match service.action_message_template(&object, &action).await {
-        Ok(template) => Json(action_message_json(&template)).into_response(),
+        Ok(template) => Json(action_message_json(
+            &template,
+            !state.holds_part_of_the_workspace(),
+        ))
+        .into_response(),
         Err(error) => error_response(error),
     }
 }
@@ -1626,22 +1641,38 @@ pub async fn prepare_action_message<H: ObjectsHost>(
     };
     let sender = platform_objects::MessageSender {
         member_name: state
-            .member_names(caller.tenant_id, &[caller.user_id])
-            .await
-            .remove(&caller.user_id),
+            .message_sender_name(caller.tenant_id, caller.user_id)
+            .await,
         workspace_name: state.workspace_name(caller.tenant_id).await,
     };
-    match service
+    let prepared = match service
         .prepare_action_message(&object, &record, &action, locale.as_deref(), &sender)
         .await
     {
-        Ok(platform_objects::PreparedMessage::Ready { to, body }) => {
-            Json(json!({"status": "ready", "to": to, "body": body})).into_response()
-        }
-        Ok(platform_objects::PreparedMessage::NoNumber) => {
-            Json(json!({"status": "no_number"})).into_response()
-        }
-        Err(error) => error_response(error),
+        Ok(prepared) => prepared,
+        Err(error) => return error_response(error),
+    };
+    // A client's number and a text written for them: never cached.
+    (
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(prepared_message_json(
+            prepared,
+            state.holds_part_of_the_workspace(),
+        )),
+    )
+        .into_response()
+}
+
+/// What the compose route answers. A record the member cannot read is
+/// `no_number` where the whole workspace is held, as a hidden number is;
+/// where only part of it is, the record may simply not be here.
+fn prepared_message_json(prepared: platform_objects::PreparedMessage, partial: bool) -> Value {
+    use platform_objects::PreparedMessage;
+    match prepared {
+        PreparedMessage::Ready { to, body } => json!({"status": "ready", "to": to, "body": body}),
+        PreparedMessage::Unread if partial => json!({"status": "not_here"}),
+        PreparedMessage::NoNumber | PreparedMessage::Unread => json!({"status": "no_number"}),
+        PreparedMessage::Unprepared => json!({"status": "unprepared"}),
     }
 }
 
