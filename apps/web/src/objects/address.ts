@@ -396,7 +396,8 @@ const CARRIED_MAX = 1_000;
 
 /** The text parts of `source` this client does not know, by key. */
 function carried(source: unknown): Record<string, string> {
-  const kept: Record<string, string> = {};
+  // No prototype: a key is only ever a key.
+  const kept = Object.create(null) as Record<string, string>;
   if (typeof source !== 'object' || source === null || Array.isArray(source)) return kept;
   for (const [key, text] of Object.entries(source)) {
     if (typeof text !== 'string' || text.length > CARRIED_MAX || !CARRIED_KEY_SHAPE.test(key) || KNOWN_KEYS.includes(key)) continue;
@@ -462,9 +463,21 @@ const NAMES_THE_PROPERTY: readonly AddressDraftKey[] = ['line1', 'line2', 'build
  * reference no longer names what the address says.
  */
 export function withTypedPart(draft: unknown, key: AddressDraftKey, text: string): string[] {
-  const next = withDraftPart(draft, key, text);
+  let next = withDraftPart(draft, key, text);
+  // An emptied address carries nothing on: what is typed next is another address.
+  if (isBlankDraft(next)) next = withoutCarried(next);
   if (!NAMES_THE_PROPERTY.includes(key) || text === draftPart(draft, key)) return next;
   return withoutReference(next);
+}
+
+/** Whether no part the form shows holds text: the carried parts do not count. */
+export function isBlankDraft(draft: unknown): boolean {
+  return ADDRESS_DRAFT_KEYS.every(key => key === 'extra' || draftPart(draft, key).trim() === '');
+}
+
+/** A draft without the parts it carries for the save: for another address, or when the engine refuses one. */
+export function withoutCarried(draft: unknown): string[] {
+  return withDraftPart(draft, 'extra', '');
 }
 
 /** A draft without its property reference. */

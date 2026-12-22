@@ -348,7 +348,7 @@ describe('finding the address wherever an address is typed', () => {
 
   it('drops the old map position when a found address replaces the text, so directions go to the new one', async () => {
     const maps = lookup(on);
-    let value: unknown = ['Old Road 1', 'Flat 3', 'Porto', '', '4000-001', 'PT', '41.15', '-8.61', 'Old House', 'Esq', '3.º', 'uprn', '100023336956'];
+    let value: unknown = ['Old Road 1', 'Flat 3', 'Porto', '', '4000-001', 'PT', '41.15', '-8.61', 'Old House', 'Esq', '3.º', 'uprn', '100023336956', '{"annex":"B"}'];
     const render = () => root.render(<AddressLookupContext.Provider value={{client: maps.client}}><AddressInput label="Site address" value={value} onChange={next => { value = next; render(); }} /></AddressLookupContext.Provider>);
     await act(async () => render());
     await flush();
@@ -356,7 +356,7 @@ describe('finding the address wherever an address is typed', () => {
     await wait(400);
     await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
     await flush();
-    // The old address's building, unit, floor and property reference go with its position (ADR 0053 §4); the second line stays.
+    // The old address's building, unit, floor and property reference go with its position (ADR 0053 §4), and so does a part carried for it; the second line stays.
     expect(value).toEqual(['Rua das Flores 12', 'Flat 3', 'Lisboa', 'Lisboa', '1200-195', 'PT', '', '', '', '', '', '', '', '']);
   });
 

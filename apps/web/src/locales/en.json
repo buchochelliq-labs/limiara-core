@@ -1069,5 +1069,6 @@
   "address.reference.help": "Filled in by address lookup. It is cleared when you change the address.",
   "address.reference.cleared": "Property reference cleared.",
   "address.reference_type.uprn": "UPRN",
-  "issue.records.address_reference_invalid": "The property reference is not valid. Clear it and save again."
+  "issue.records.address_reference_invalid": "The property reference is not valid. Clear it and save again.",
+  "issue.records.address_part_unknown": "Part of this address cannot be kept by this version of the app and was left out. Save again."
 }

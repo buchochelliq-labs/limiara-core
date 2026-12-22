@@ -222,7 +222,7 @@ impl AddressError {
                 "country is a two-letter ISO 3166-1 code, such as FR or GB".to_owned()
             }
             Self::Coordinates => "give both latitude (-90 to 90) and longitude (-180 to 180), or neither".to_owned(),
-            Self::Reference => "give both reference_type and reference, or neither, beside the address they name; a uprn reference is 1 to 12 digits, for an address in GB".to_owned(),
+            Self::Reference => "give both reference_type and reference, or neither, beside at least one text part; a uprn reference is 1 to 12 digits, and the country, when the address gives one, is GB".to_owned(),
         }
     }
 }
@@ -888,6 +888,10 @@ mod tests {
                 "{refused}"
             );
         }
+        // The detail does not read as though a country must be given.
+        assert!(AddressError::Reference
+            .detail()
+            .contains("when the address gives one"));
         // The refusal never echoes what was sent.
         let detail = normalise(&beside(json!({"reference_type": "<b>", "reference": "1"})))
             .expect_err("refused")

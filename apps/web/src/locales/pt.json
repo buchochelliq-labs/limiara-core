@@ -1069,5 +1069,6 @@
   "address.reference.help": "Preenchida pela pesquisa de moradas. É limpa quando altera a morada.",
   "address.reference.cleared": "Referência do imóvel limpa.",
   "address.reference_type.uprn": "UPRN",
-  "issue.records.address_reference_invalid": "A referência do imóvel não é válida. Limpe-a e guarde novamente."
+  "issue.records.address_reference_invalid": "A referência do imóvel não é válida. Limpe-a e guarde novamente.",
+  "issue.records.address_part_unknown": "Uma parte desta morada não pode ser mantida por esta versão da aplicação e foi deixada de fora. Guarde novamente."
 }

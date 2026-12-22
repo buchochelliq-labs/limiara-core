@@ -9,7 +9,8 @@ import {
 } from './address';
 import {LanguageProvider, loadMessages} from '../i18n';
 import {RecordForm} from './ObjectPages';
-import {toApiValue, toDraftValue} from './formValues';
+import {toApiValue, toDraftValue, withoutUnkeptAddressParts} from './formValues';
+import {issueMessage} from './issues';
 
 const home: ObjectField = {apiName: 'custom:home', label: 'Site address', description: null, type: 'address', origin: 'workspace', required: false, unique: false, indexed: true, options: [], referenceObject: null, deleteBehaviour: null, trackHistory: false, version: 1};
 
@@ -321,6 +322,16 @@ describe('the door of an address (ADR 0053)', () => {
     for (const damaged of ['not json', '[1,2]', '"text"', 'null', '{"annex":']) {
       expect(toApiValue(home, withDraftPart(addressDraft(flores), 'extra', damaged))).toEqual(flores);
     }
+    // At most 20 parts of 1,000 characters each are carried: more than any part the engine keeps.
+    const many = Object.fromEntries(Array.from({length: 21}, (_, index) => [`part_${String(index).padStart(2, '0')}`, 'x']));
+    const sentMany = toApiValue(home, toDraftValue(home, {line1: 'x', ...many})) as Record<string, unknown>;
+    expect(Object.keys(sentMany).filter(key => key.startsWith('part_'))).toHaveLength(20);
+    expect(sentMany).not.toHaveProperty('part_20');
+    expect(toApiValue(home, toDraftValue(home, {line1: 'x', annex: 'y'.repeat(1_000)}))).toEqual({line1: 'x', annex: 'y'.repeat(1_000)});
+    expect(toApiValue(home, toDraftValue(home, {line1: 'x', annex: 'y'.repeat(1_001)}))).toEqual({line1: 'x'});
+    // A key named like something every object has is only a key.
+    expect(toApiValue(home, toDraftValue(home, {line1: 'x', constructor: 'v'}))).toEqual({line1: 'x', constructor: 'v'});
+    expect(toApiValue(home, toDraftValue(home, JSON.parse('{"line1": "x", "__proto__": "v", "toString": "v"}')))).toEqual({line1: 'x'});
     // A draft kept before the slot existed.
     expect(toApiValue(home, (toDraftValue(home, flores) as string[]).slice(0, 13))).toEqual(flores);
   });
@@ -383,5 +394,22 @@ describe('the door of an address (ADR 0053)', () => {
     const hostile = new URL(mapsWebUrl({unit: 'B&ll=0,0#x', line1: 'x', reference_type: 'uprn', reference: '1'}) ?? '');
     expect([...hostile.searchParams.keys()]).toEqual(['q']);
     expect(hostile.hash).toBe('');
+  });
+
+  it('leaves out what this version cannot keep when the engine refuses it, so the next save goes through', () => {
+    const other: ObjectField = {...home, apiName: 'custom:billing'};
+    const stored = {line1: 'Rua das Flores 12', country: 'PT', annex: 'B'};
+    const draft = {name: 'Site', 'custom:home': toDraftValue(home, stored), 'custom:billing': toDraftValue(other, stored)};
+    const refused = [{field: 'custom:home', code: 'records.address_part_unknown', detail: 'annex is not part of an address'}];
+    const next = withoutUnkeptAddressParts([home, other], draft, refused);
+    expect(toApiValue(home, next['custom:home'])).toEqual({line1: 'Rua das Flores 12', country: 'PT'});
+    // Only the field the engine named, and only for that refusal.
+    expect(toApiValue(other, next['custom:billing'])).toEqual(stored);
+    expect(next.name).toBe('Site');
+    expect(withoutUnkeptAddressParts([home, other], draft, [{field: 'custom:home', code: 'records.address_part_invalid', detail: 'd'}])).toBe(draft);
+    expect(withoutUnkeptAddressParts([home, other], draft, [{field: 'name', code: 'records.address_part_unknown', detail: 'd'}])).toBe(draft);
+    // The member reads it in their language, not the engine's detail.
+    const message = issueMessage(refused[0] as (typeof refused)[number], id => `t:${id}`);
+    expect(message).toBe('t:issue.records.address_part_unknown');
   });
 });

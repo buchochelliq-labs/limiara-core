@@ -2,7 +2,7 @@ import {useId, useRef, useState, type ReactNode} from 'react';
 import {MapPin, WarningCircle} from '@phosphor-icons/react';
 import {
   ADDRESS_DRAFT_KEYS, ADDRESS_MAX_CHARS, addressFormat, COUNTRY_CODES, addressLines, addressMessages, countryOptions, draftPart, draftReference,
-  isMaskedValue, mapsWebUrl, readAddress, withDraftPart, withoutReference, withTypedPart, type AddressPart, type DoorPart,
+  isBlankDraft, isMaskedValue, withoutCarried, mapsWebUrl, readAddress, withDraftPart, withoutReference, withTypedPart, type AddressPart, type DoorPart,
 } from './address';
 import {Button} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
@@ -45,14 +45,12 @@ export function AddressInput({label, value, required = false, error, locale, def
   const fields = useRef<HTMLFieldSetElement>(null);
   const countryChosen = chosenByOwner ?? chosenHere;
   const errorId = error ? `${id}-error` : undefined;
-  const blank = ADDRESS_DRAFT_KEYS.every(key => draftPart(value, key).trim() === '');
+  const blank = isBlankDraft(value);
   const fallback = !countryChosen && blank && defaultCountry && COUNTRY_CODES.includes(defaultCountry) ? defaultCountry : '';
   const country = draftPart(value, 'country') || fallback;
   // Every change goes through here, so losing the reference is always said.
   const emit = (next: string[]) => {
-    const has = draftReference(next) !== null;
-    if (draftReference(value) !== null && !has) setReferenceCleared(true);
-    else if (has) setReferenceCleared(false);
+    setReferenceCleared(draftReference(value) !== null && draftReference(next) === null);
     onChange(next);
   };
   const write = (name: Exclude<typeof ADDRESS_DRAFT_KEYS[number], 'country' | 'extra'>, text: string) =>
@@ -63,9 +61,9 @@ export function AddressInput({label, value, required = false, error, locale, def
     for (const name of ['line1', 'postcode', 'locality', 'region'] as const) next = withDraftPart(next, name, found[name] ?? '');
     // A map position kept for the old address is not the new one's: directions would go there.
     for (const name of ['latitude', 'longitude'] as const) next = withDraftPart(next, name, '');
-    // Nor are its building, unit, floor and property reference.
+    // Nor are its building, unit, floor and property reference, or a part carried for it.
     for (const name of ['building', 'unit', 'floor'] as const) next = withDraftPart(next, name, '');
-    next = withoutReference(next);
+    next = withoutCarried(withoutReference(next));
     if (found.country && COUNTRY_CODES.includes(found.country)) {
       next = withDraftPart(next, 'country', found.country);
       setChosenHere(true);
@@ -117,7 +115,7 @@ export function AddressInput({label, value, required = false, error, locale, def
       <Button type="button" variant="secondary" onClick={clearReference}>{t('address.reference.clear')}</Button>
       <span className="ui-field__description" id={`${id}-reference-help`}>{t('address.reference.help')}</span>
     </div>}
-    <span className="sr-only" role="status" aria-live="polite">{referenceCleared ? t('address.reference.cleared') : ''}</span>
+    <span className="sr-only" role="status" aria-live="polite">{referenceCleared && !reference ? t('address.reference.cleared') : ''}</span>
     {position && <fieldset className="object-address-input__position" aria-describedby={`${id}-position-help`}>
       <legend>{addressMessages.coordinates}</legend>
       <span className="ui-field__description" id={`${id}-position-help`}>{addressMessages.coordinatesHelp}</span>

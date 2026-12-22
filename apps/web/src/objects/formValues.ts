@@ -1,5 +1,5 @@
-import {addressApiValue, addressDraft} from './address';
-import {canReadField, type ObjectDescription, type ObjectField} from './api';
+import {addressApiValue, addressDraft, withoutCarried} from './address';
+import {canReadField, type ObjectDescription, type ObjectField, type ValidationIssue} from './api';
 
 /** The most values a text list holds, and the longest value (ADR 0035 G7; the engine's limits). */
 export const TEXT_LIST_MAX_VALUES = 50;
@@ -15,6 +15,22 @@ export type DraftValue = string | boolean | string[];
  */
 export function editableFields(object: ObjectDescription) {
   return object.fields.filter(field => field.type !== 'formula' && field.type !== 'rollup' && canReadField(field));
+}
+
+/**
+ * `draft` after a refused save, without the address parts this version
+ * carried and the engine does not know (`records.address_part_unknown`): an
+ * engine older than the server that stored them, as on a device. The form
+ * shows no input for them, so they are left out for the next save to go
+ * through. The same draft when no address field was refused for that.
+ */
+export function withoutUnkeptAddressParts<T extends Record<string, DraftValue>>(fields: readonly ObjectField[], draft: T, issues: readonly ValidationIssue[]): T {
+  const refused = fields.filter(field => field.type === 'address' && Object.hasOwn(draft, field.apiName)
+    && issues.some(issue => issue.field === field.apiName && issue.code === 'records.address_part_unknown'));
+  if (refused.length === 0) return draft;
+  const next: Record<string, DraftValue> = {...draft};
+  for (const field of refused) next[field.apiName] = withoutCarried(draft[field.apiName]);
+  return next as T;
 }
 
 /** An API value as what a form input holds; the reverse of `toApiValue`. */

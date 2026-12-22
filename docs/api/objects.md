@@ -164,7 +164,8 @@ or the country leaves the reference out, and a client sends back every key
 it read. Known limit: a client older than these parts rebuilds the value
 from the keys it knows, so saving an address from it drops `building`,
 `unit`, `floor` and the reference. The web form now carries text keys it
-does not know through a save.
+does not know through a save: up to 20 of them, of at most 1,000
+characters each, and it leaves them out when the engine refuses one.
 
 ```json
 {"custom:site": {"line1": "1 Rue de Rivoli", "locality": "Paris",

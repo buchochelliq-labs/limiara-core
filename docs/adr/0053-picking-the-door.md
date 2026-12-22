@@ -163,6 +163,16 @@ Two optional parts are added, set together or not at all:
   events, audit values or history beyond what the address already allows
   (ADR 0041 §2, ADR 0038).
 
+**As built in slice 1 (2026-12-22).** The decision above stands; the build
+is stricter in four places:
+
+- changing any text part or the country clears the reference in the form,
+  not only the street, the number or the unit parts;
+- a `uprn` beside a country other than `GB` is refused;
+- a reference beside no text part is refused;
+- the form carries text keys and reference types it does not know through
+  a save, so a later part or type is not dropped by an older form.
+
 ### 5. A fuller pick list from an address data provider (follow-up)
 
 Listing every house number, name and unit on a street needs an address
