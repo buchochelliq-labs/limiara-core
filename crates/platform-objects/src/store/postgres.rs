@@ -178,6 +178,20 @@ fn name_auto(value: Option<Value>) -> Result<Option<crate::NameAuto>, ObjectErro
         .transpose()
 }
 
+/// An object's device pin (ADR 0041 §8), stored as JSON.
+fn device_pin(value: Option<Value>) -> Result<Option<crate::DevicePin>, ObjectError> {
+    value
+        .map(|value| serde_json::from_value(value).map_err(|_| ObjectError::Invariant))
+        .transpose()
+}
+
+fn device_pin_json(object: &ObjectDefinition) -> Option<Value> {
+    object
+        .device_pin
+        .as_ref()
+        .and_then(|pin| serde_json::to_value(pin).ok())
+}
+
 fn name_auto_json(object: &ObjectDefinition) -> Option<Value> {
     object
         .name_auto
@@ -189,7 +203,7 @@ const OBJECT_COLUMNS: &str =
     "id, api_name, label, plural_label, description, origin, owner_plugin, \
      key_prefix, name_label, sharing_model, searchable, in_navigation, status, version, \
      created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, suspended, \
-     path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled";
+     path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled, device_pin";
 const FIELD_COLUMNS: &str = "f.id, f.object_id, f.api_name, f.label, f.description, f.field_type, \
      f.origin, f.required, f.unique_value, f.indexed, f.searchable, f.max_length, f.scale, \
      f.options, f.default_value, f.reference_object_id, r.api_name AS reference_api, \
@@ -237,6 +251,7 @@ fn object_from_row(row: &PgRow) -> Result<ObjectDefinition, ObjectError> {
         notes_enabled: row.try_get("notes_enabled")?,
         name_from: name_from(row.try_get("name_from")?)?,
         name_auto: name_auto(row.try_get("name_auto")?)?,
+        device_pin: device_pin(row.try_get("device_pin")?)?,
         dormant: row.try_get("dormant")?,
         resource: row.try_get("resource")?,
         suspended_fields: Default::default(),
@@ -357,7 +372,7 @@ fn field_from_row(row: &PgRow) -> Result<FieldDefinition, ObjectError> {
 }
 
 const RULE_COLUMNS: &str = "id, object_id, name, description, condition, message, error_field, \
-     active, version, created_at, created_by, updated_at, updated_by";
+     active, owner_plugin, version, created_at, created_by, updated_at, updated_by";
 
 fn rule_from_row(row: &PgRow) -> Result<ValidationRule, ObjectError> {
     Ok(ValidationRule {
@@ -369,6 +384,7 @@ fn rule_from_row(row: &PgRow) -> Result<ValidationRule, ObjectError> {
         message: row.try_get("message")?,
         error_field: row.try_get("error_field")?,
         active: row.try_get("active")?,
+        owner_plugin: row.try_get("owner_plugin")?,
         version: row.try_get("version")?,
         created_at: row.try_get("created_at")?,
         created_by: row.try_get("created_by")?,
@@ -379,13 +395,14 @@ fn rule_from_row(row: &PgRow) -> Result<ValidationRule, ObjectError> {
 
 const QUICK_ACTION_COLUMNS: &str = "q.id, q.object_id, q.name, q.label, q.kind, q.position, \
      q.target_object_id, t.api_name AS target_object, q.target_field, q.fields, q.presets, \
-     q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
+     q.offered_when, q.owner_plugin, q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
 const QUICK_ACTION_FROM: &str = "FROM quick_actions q LEFT JOIN object_definitions t \
      ON t.tenant_id = q.tenant_id AND t.id = q.target_object_id";
 
 fn quick_action_from_row(row: &PgRow) -> Result<crate::QuickAction, ObjectError> {
     let fields: Value = row.try_get("fields")?;
     let presets: Value = row.try_get("presets")?;
+    let offered_when: Option<Value> = row.try_get("offered_when")?;
     Ok(crate::QuickAction {
         id: row.try_get("id")?,
         object_id: row.try_get("object_id")?,
@@ -399,6 +416,11 @@ fn quick_action_from_row(row: &PgRow) -> Result<crate::QuickAction, ObjectError>
         target_field: row.try_get("target_field")?,
         fields: serde_json::from_value(fields).map_err(|_| ObjectError::Invariant)?,
         presets: serde_json::from_value(presets).map_err(|_| ObjectError::Invariant)?,
+        offered_when: offered_when
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| ObjectError::Invariant)?,
+        owner_plugin: row.try_get("owner_plugin")?,
         version: row.try_get("version")?,
         created_at: row.try_get("created_at")?,
         created_by: row.try_get("created_by")?,
@@ -407,10 +429,18 @@ fn quick_action_from_row(row: &PgRow) -> Result<crate::QuickAction, ObjectError>
     })
 }
 
-fn quick_action_json(action: &crate::QuickAction) -> Result<(Value, Value), ObjectError> {
+type QuickActionJson = (Value, Value, Option<Value>);
+
+fn quick_action_json(action: &crate::QuickAction) -> Result<QuickActionJson, ObjectError> {
     Ok((
         serde_json::to_value(&action.fields).map_err(|_| ObjectError::Invariant)?,
         serde_json::to_value(&action.presets).map_err(|_| ObjectError::Invariant)?,
+        action
+            .offered_when
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| ObjectError::Invariant)?,
     ))
 }
 
@@ -866,8 +896,8 @@ impl ObjectTx for PostgresObjectTx {
             "INSERT INTO object_definitions (tenant_id, id, api_name, label, plural_label, description, \
                origin, owner_plugin, key_prefix, name_label, sharing_model, searchable, in_navigation, \
                status, version, created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, \
-               suspended, path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)",
+               suspended, path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled, device_pin) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)",
         )
         .bind(self.tenant_id)
         .bind(object.id)
@@ -899,6 +929,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(&object.calendar_start)
         .bind(&object.calendar_end)
         .bind(object.notes_enabled)
+        .bind(device_pin_json(object))
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "objects.duplicate_api_name"))?;
@@ -914,7 +945,7 @@ impl ObjectTx for PostgresObjectTx {
             "UPDATE object_definitions SET label = $4, plural_label = $5, description = $6, \
                name_label = $7, sharing_model = $8, searchable = $9, in_navigation = $10, \
                status = $11, version = $12, updated_at = $13, updated_by = $14, \
-               grant_hierarchy = $15, track_history = $16, suspended = $17, path_field = $18, dormant = $19, name_from = $20, resource = $21, name_auto = $22, calendar_start = $23, calendar_end = $24, notes_enabled = $25, \
+               grant_hierarchy = $15, track_history = $16, suspended = $17, path_field = $18, dormant = $19, name_from = $20, resource = $21, name_auto = $22, calendar_start = $23, calendar_end = $24, notes_enabled = $25, device_pin = $26, \
                deleted_at = CASE WHEN $11 = 'deleted' THEN coalesce(deleted_at, $13) END \
              WHERE tenant_id = $1 AND id = $2 AND version = $3",
         )
@@ -943,6 +974,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(&object.calendar_start)
         .bind(&object.calendar_end)
         .bind(object.notes_enabled)
+        .bind(device_pin_json(object))
         .execute(&mut *self.tx)
         .await?
         .rows_affected();
@@ -1984,8 +2016,8 @@ impl ObjectTx for PostgresObjectTx {
     async fn insert_validation_rule(&mut self, rule: &ValidationRule) -> Result<(), ObjectError> {
         sqlx::query(
             "INSERT INTO validation_rules (tenant_id, id, object_id, name, description, condition, message, \
-             error_field, active, version, created_at, created_by, updated_at, updated_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+             error_field, active, version, created_at, created_by, updated_at, updated_by, owner_plugin) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(self.tenant_id)
         .bind(rule.id)
@@ -2001,6 +2033,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(rule.created_by)
         .bind(rule.updated_at)
         .bind(rule.updated_by)
+        .bind(&rule.owner_plugin)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| {
@@ -2090,12 +2123,12 @@ impl ObjectTx for PostgresObjectTx {
         &mut self,
         action: &crate::QuickAction,
     ) -> Result<(), ObjectError> {
-        let (fields, presets) = quick_action_json(action)?;
+        let (fields, presets, offered_when) = quick_action_json(action)?;
         sqlx::query(
             "INSERT INTO quick_actions (tenant_id, id, object_id, name, label, kind, position, \
              target_object_id, target_field, fields, presets, version, created_at, created_by, \
-             updated_at, updated_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+             updated_at, updated_by, offered_when, owner_plugin) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
         )
         .bind(self.tenant_id)
         .bind(action.id)
@@ -2113,6 +2146,8 @@ impl ObjectTx for PostgresObjectTx {
         .bind(action.created_by)
         .bind(action.updated_at)
         .bind(action.updated_by)
+        .bind(offered_when)
+        .bind(&action.owner_plugin)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| {
@@ -2130,10 +2165,10 @@ impl ObjectTx for PostgresObjectTx {
         action: &crate::QuickAction,
         expected_version: i64,
     ) -> Result<bool, ObjectError> {
-        let (fields, presets) = quick_action_json(action)?;
+        let (fields, presets, offered_when) = quick_action_json(action)?;
         let result = sqlx::query(
             "UPDATE quick_actions SET label = $1, position = $2, fields = $3, presets = $4, \
-             version = $5, updated_at = $6, updated_by = $7 \
+             version = $5, updated_at = $6, updated_by = $7, offered_when = $11 \
              WHERE tenant_id = $8 AND id = $9 AND version = $10",
         )
         .bind(&action.label)
@@ -2146,6 +2181,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(self.tenant_id)
         .bind(action.id)
         .bind(expected_version)
+        .bind(offered_when)
         .execute(&mut *self.tx)
         .await?;
         Ok(result.rows_affected() == 1)

@@ -136,6 +136,7 @@ impl PersonalWidget {
                 query: compare.query.clone(),
                 label: compare.label.clone(),
             }),
+            checklist: None,
         }
     }
 }

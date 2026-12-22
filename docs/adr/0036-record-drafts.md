@@ -28,7 +28,7 @@ waits for it (`platform_db::delete_user_draft_keys` is ready; deleting a
 user deletes their keys). Slices 2 to 4 remain.
 
 **Slice 3 delivered (2026-12-22):** drafts on the device, in the replica's
-`replica_drafts` table (SQLite migration 0067) with `replica_draft_notices`,
+`replica_drafts` table (SQLite migration 0068) with `replica_draft_notices`,
 both keyed by `tenant_id` and member; the bridge's draft routes as §10
 lists them, plus `POST .../drafts/sweep` and `POST .../drafts/notices`, and
 its `drafts` contribution (`store: "host"`); the web shell's host store; the

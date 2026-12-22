@@ -1323,6 +1323,30 @@ ALTER TABLE workspace_settings ADD COLUMN contacts_export_ios INTEGER NOT NULL D
   CHECK (contacts_export_ios IN (0, 1));
 "#,
     },
+    // Device pins (ADR 0041 §8): the records of a plugin object a synced
+    // device always keeps in full, as JSON. A replica takes it with the
+    // server's definitions.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0066_object_device_pins",
+        sql: r#"
+ALTER TABLE object_definitions ADD COLUMN device_pin TEXT
+  CHECK (device_pin IS NULL OR (json_valid(device_pin) AND length(device_pin) <= 4096));
+"#,
+    },
+    // Quick actions offered only while a picklist holds some values, and
+    // the quick actions and validation rules a plugin's manifest declares,
+    // which the plugin keeps (ADR 0032, ADR 0041 §7).
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0067_plugin_actions_and_rules",
+        sql: r#"
+ALTER TABLE quick_actions ADD COLUMN offered_when TEXT
+  CHECK (offered_when IS NULL OR (json_valid(offered_when) AND json_type(offered_when) = 'object'));
+ALTER TABLE quick_actions ADD COLUMN owner_plugin TEXT;
+ALTER TABLE validation_rules ADD COLUMN owner_plugin TEXT;
+"#,
+    },
     // Record drafts on the device (ADR 0036 §10): each member's unfinished
     // input to record forms, and the unsent edits kept when a record left
     // the replica (`kept`), inside the workspace's encrypted file so the
@@ -1331,7 +1355,7 @@ ALTER TABLE workspace_settings ADD COLUMN contacts_export_ios INTEGER NOT NULL D
     // device's, in milliseconds since the epoch.
     TenantMigration {
         owner: ENGINE_CONTEXT,
-        id: "0067_replica_drafts",
+        id: "0068_replica_drafts",
         sql: r#"
 CREATE TABLE replica_drafts (
   tenant_id TEXT NOT NULL,
@@ -1512,6 +1536,20 @@ fn name_auto(value: Option<String>) -> Result<Option<crate::NameAuto>, ObjectErr
         .transpose()
 }
 
+/// An object's device pin (ADR 0041 §8), stored as JSON text.
+fn device_pin(value: Option<String>) -> Result<Option<crate::DevicePin>, ObjectError> {
+    value
+        .map(|value| serde_json::from_str(&value).map_err(|_| ObjectError::Invariant))
+        .transpose()
+}
+
+fn device_pin_json(object: &ObjectDefinition) -> Option<String> {
+    object
+        .device_pin
+        .as_ref()
+        .and_then(|pin| serde_json::to_string(pin).ok())
+}
+
 fn name_auto_json(object: &ObjectDefinition) -> Option<String> {
     object
         .name_auto
@@ -1523,7 +1561,7 @@ const OBJECT_COLUMNS: &str =
     "id, api_name, label, plural_label, description, origin, owner_plugin, \
      key_prefix, name_label, sharing_model, searchable, in_navigation, status, version, \
      created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, suspended, \
-     path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled";
+     path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled, device_pin";
 const FIELD_COLUMNS: &str = "f.id, f.object_id, f.api_name, f.label, f.description, f.field_type, \
      f.origin, f.required, f.unique_value, f.indexed, f.searchable, f.max_length, f.scale, \
      f.options, f.default_value, f.reference_object_id, r.api_name AS reference_api, \
@@ -1614,6 +1652,7 @@ fn object_from_row(row: &SqliteRow) -> Result<ObjectDefinition, ObjectError> {
         notes_enabled: flag(row, "notes_enabled")?,
         name_from: name_from(row.try_get("name_from")?)?,
         name_auto: name_auto(row.try_get("name_auto")?)?,
+        device_pin: device_pin(row.try_get("device_pin")?)?,
         dormant: flag(row, "dormant")?,
         resource: row.try_get("resource")?,
         suspended_fields: Default::default(),
@@ -1750,7 +1789,7 @@ fn field_from_row(row: &SqliteRow) -> Result<FieldDefinition, ObjectError> {
 }
 
 const RULE_COLUMNS: &str = "id, object_id, name, description, condition, message, error_field, \
-     active, version, created_at, created_by, updated_at, updated_by";
+     active, owner_plugin, version, created_at, created_by, updated_at, updated_by";
 
 const AUTOMATION_COLUMNS: &str = "id, object_id, name, description, trigger, timing, condition, \
      actions, schedule, active, version, created_at, created_by, updated_at, updated_by";
@@ -1911,13 +1950,14 @@ fn actions_text(automation: &crate::Automation) -> Result<String, ObjectError> {
 
 const QUICK_ACTION_COLUMNS: &str = "q.id, q.object_id, q.name, q.label, q.kind, q.position, \
      q.target_object_id, t.api_name AS target_object, q.target_field, q.fields, q.presets, \
-     q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
+     q.offered_when, q.owner_plugin, q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
 const QUICK_ACTION_FROM: &str = "FROM quick_actions q LEFT JOIN object_definitions t \
      ON t.tenant_id = q.tenant_id AND t.id = q.target_object_id";
 
 fn quick_action_from_row(row: &SqliteRow) -> Result<crate::QuickAction, ObjectError> {
     let fields: String = row.try_get("fields")?;
     let presets: String = row.try_get("presets")?;
+    let offered_when: Option<String> = row.try_get("offered_when")?;
     Ok(crate::QuickAction {
         id: uuid(row, "id")?,
         object_id: uuid(row, "object_id")?,
@@ -1931,12 +1971,21 @@ fn quick_action_from_row(row: &SqliteRow) -> Result<crate::QuickAction, ObjectEr
         target_field: row.try_get("target_field")?,
         fields: serde_json::from_str(&fields).map_err(|_| ObjectError::Invariant)?,
         presets: serde_json::from_str(&presets).map_err(|_| ObjectError::Invariant)?,
+        offered_when: offered_when
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|_| ObjectError::Invariant)?,
+        owner_plugin: row.try_get("owner_plugin")?,
         version: row.try_get("version")?,
         created_at: time(row, "created_at")?,
         created_by: optional_uuid(row, "created_by")?,
         updated_at: time(row, "updated_at")?,
         updated_by: optional_uuid(row, "updated_by")?,
     })
+}
+
+fn offered_when_text(action: &crate::QuickAction) -> Result<Option<String>, ObjectError> {
+    action.offered_when.as_ref().map(encode).transpose()
 }
 
 const RELATED_ACTION_COLUMNS: &str = "id, object_id, field_id, owner_plugin, name, label, \
@@ -2006,6 +2055,7 @@ fn rule_from_row(row: &SqliteRow) -> Result<ValidationRule, ObjectError> {
         message: row.try_get("message")?,
         error_field: row.try_get("error_field")?,
         active: row.try_get("active")?,
+        owner_plugin: row.try_get("owner_plugin")?,
         version: row.try_get("version")?,
         created_at: time("created_at")?,
         created_by: optional_uuid(row, "created_by")?,
@@ -2257,8 +2307,8 @@ impl ObjectTx for SqliteObjectTx {
             "INSERT INTO object_definitions (tenant_id, id, api_name, label, plural_label, description, \
                origin, owner_plugin, key_prefix, name_label, sharing_model, searchable, in_navigation, \
                status, version, created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, \
-               suspended, path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
+               suspended, path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled, device_pin) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
         )
         .bind(&self.tenant)
         .bind(object.id.to_string())
@@ -2290,6 +2340,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&object.calendar_start)
         .bind(&object.calendar_end)
         .bind(object.notes_enabled)
+        .bind(device_pin_json(object))
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "objects.duplicate_api_name"))?;
@@ -2305,7 +2356,7 @@ impl ObjectTx for SqliteObjectTx {
             "UPDATE object_definitions SET label = ?4, plural_label = ?5, description = ?6, \
                name_label = ?7, sharing_model = ?8, searchable = ?9, in_navigation = ?10, \
                status = ?11, version = ?12, updated_at = ?13, updated_by = ?14, \
-               grant_hierarchy = ?15, track_history = ?16, suspended = ?17, path_field = ?18, dormant = ?19, name_from = ?20, resource = ?21, name_auto = ?22, calendar_start = ?23, calendar_end = ?24, notes_enabled = ?25, \
+               grant_hierarchy = ?15, track_history = ?16, suspended = ?17, path_field = ?18, dormant = ?19, name_from = ?20, resource = ?21, name_auto = ?22, calendar_start = ?23, calendar_end = ?24, notes_enabled = ?25, device_pin = ?26, \
                deleted_at = CASE WHEN ?11 = 'deleted' THEN coalesce(deleted_at, ?13) END \
              WHERE tenant_id = ?1 AND id = ?2 AND version = ?3",
         )
@@ -2334,6 +2385,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&object.calendar_start)
         .bind(&object.calendar_end)
         .bind(object.notes_enabled)
+        .bind(device_pin_json(object))
         .execute(&mut *self.tx)
         .await?
         .rows_affected();
@@ -3449,8 +3501,8 @@ impl ObjectTx for SqliteObjectTx {
     async fn insert_validation_rule(&mut self, rule: &ValidationRule) -> Result<(), ObjectError> {
         sqlx::query(
             "INSERT INTO validation_rules (tenant_id, id, object_id, name, description, condition, message, \
-             error_field, active, version, created_at, created_by, updated_at, updated_by) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             error_field, active, version, created_at, created_by, updated_at, updated_by, owner_plugin) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )
         .bind(&self.tenant)
         .bind(rule.id.to_string())
@@ -3466,6 +3518,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(rule.created_by.map(|id| id.to_string()))
         .bind(timestamp(rule.updated_at))
         .bind(rule.updated_by.map(|id| id.to_string()))
+        .bind(&rule.owner_plugin)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| {
@@ -3558,8 +3611,8 @@ impl ObjectTx for SqliteObjectTx {
         sqlx::query(
             "INSERT INTO quick_actions (tenant_id, id, object_id, name, label, kind, position, \
              target_object_id, target_field, fields, presets, version, created_at, created_by, \
-             updated_at, updated_by) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             updated_at, updated_by, offered_when, owner_plugin) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         )
         .bind(&self.tenant)
         .bind(action.id.to_string())
@@ -3577,6 +3630,8 @@ impl ObjectTx for SqliteObjectTx {
         .bind(text(action.created_by))
         .bind(timestamp(action.updated_at))
         .bind(text(action.updated_by))
+        .bind(offered_when_text(action)?)
+        .bind(&action.owner_plugin)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "quick_actions.duplicate_name"))?;
@@ -3590,7 +3645,7 @@ impl ObjectTx for SqliteObjectTx {
     ) -> Result<bool, ObjectError> {
         let result = sqlx::query(
             "UPDATE quick_actions SET label = ?1, position = ?2, fields = ?3, presets = ?4, \
-             version = ?5, updated_at = ?6, updated_by = ?7 \
+             version = ?5, updated_at = ?6, updated_by = ?7, offered_when = ?11 \
              WHERE tenant_id = ?8 AND id = ?9 AND version = ?10",
         )
         .bind(&action.label)
@@ -3603,6 +3658,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&self.tenant)
         .bind(action.id.to_string())
         .bind(expected_version)
+        .bind(offered_when_text(action)?)
         .execute(&mut *self.tx)
         .await?;
         Ok(result.rows_affected() == 1)

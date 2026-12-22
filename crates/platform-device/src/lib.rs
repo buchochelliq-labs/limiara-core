@@ -456,6 +456,9 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
         | (&Method::POST, ["objects", _, "records"])
         | (&Method::PATCH | &Method::DELETE, ["objects", _, "records", _])
         | (&Method::POST, ["objects", _, "records", _, "undelete" | "owner"]) => true,
+        // A quick action run on a record: an update, run here as the
+        // member and pushed by the sync loop like any other.
+        (&Method::POST, ["objects", _, "records", _, "quick-actions", _]) => true,
         // A read with a body: which held records the member may no longer see.
         (&Method::POST, ["sync", "revocations"]) => true,
         // A read with a body: a typed value checked as a save would check
@@ -547,6 +550,7 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "records"] if object(name) => get || post,
         ["objects", name, "records", _] if object(name) => get || patch || delete,
         ["objects", name, "records", _, "undelete"] if object(name) => post,
+        ["objects", name, "records", _, "quick-actions", _] if object(name) => post,
         ["objects", name, "records", _, "related"]
         | ["objects", name, "records", _, "related", _, _]
         | ["objects", name, "records", _, "timeline" | "history" | "activity"]

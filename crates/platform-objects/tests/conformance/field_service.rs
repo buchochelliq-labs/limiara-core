@@ -103,6 +103,481 @@ fn for_both(items: &[&str]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The quick actions a member is offered on the Next visit card, by name,
+/// with the card's checklist as (name, done, required, editable).
+async fn next_card(
+    member: &ObjectService,
+    plugins: &[&Manifest],
+) -> (
+    Option<(String, Option<i64>)>,
+    Vec<String>,
+    Option<Vec<(String, bool, bool, bool)>>,
+) {
+    let answer = member
+        .answer_dashboard_card(plugins, "platform.fieldservice:next_visit", true)
+        .await
+        .expect("the next visit card");
+    let CardBody::Next {
+        record,
+        actions,
+        checklist,
+    } = answer.body
+    else {
+        panic!("a next card: {answer:?}")
+    };
+    (
+        record.map(|record| (record.id, record.version)),
+        actions.into_iter().map(|action| action.name).collect(),
+        checklist.map(|checklist| {
+            checklist
+                .items
+                .into_iter()
+                .map(|item| {
+                    (
+                        item.name.as_str().unwrap_or_default().to_owned(),
+                        item.done,
+                        item.required,
+                        item.editable,
+                    )
+                })
+                .collect()
+        }),
+    )
+}
+
+/// The codes a refused save answers.
+fn refusals(result: Result<Record, ObjectError>) -> Vec<&'static str> {
+    result.err().map(|error| codes(&error)).unwrap_or_default()
+}
+
+async fn run_action(
+    member: &ObjectService,
+    visit: &Record,
+    action: &str,
+    values: Value,
+) -> Result<Record, ObjectError> {
+    member
+        .run_quick_action(
+            VISIT,
+            &visit.public_id,
+            action,
+            RunQuickAction {
+                expected_version: visit.version,
+                values: values.as_object().cloned().unwrap_or_default(),
+            },
+            context(),
+        )
+        .await
+}
+
+/// My day (ADR 0041 §8, slice 7): a visit's quick actions, offered from
+/// the statuses before them and run as the member through the engine; the
+/// rules that keep a visit's times and checklist right; and the Next visit
+/// card that offers them, with its checklist once the visit has started.
+async fn my_day(
+    store: &Arc<dyn ObjectStore>,
+    tenant: Uuid,
+    office: &ObjectService,
+    ana: &ObjectService,
+    plugins: &[&Manifest],
+    job: &Record,
+) {
+    // --- The plugin's own actions and rules ---------------------------------
+    let actions = office.quick_actions(VISIT).await.expect("actions");
+    let shapes: Vec<_> = actions
+        .iter()
+        .map(|action| {
+            (
+                action.name.as_str(),
+                action.kind,
+                action.owner_plugin.as_deref(),
+                action
+                    .offered_when
+                    .as_ref()
+                    .map(|condition| (condition.field.clone(), condition.values.clone())),
+            )
+        })
+        .collect();
+    let when = |values: &[&str]| {
+        Some((
+            STATUS.to_owned(),
+            values.iter().map(|value| (*value).to_owned()).collect(),
+        ))
+    };
+    assert_eq!(
+        shapes,
+        [
+            (
+                "on_my_way",
+                QuickActionKind::Update,
+                Some(PLUGIN),
+                when(&["scheduled"])
+            ),
+            (
+                "start",
+                QuickActionKind::Update,
+                Some(PLUGIN),
+                when(&["scheduled", "on_the_way"])
+            ),
+            (
+                "done",
+                QuickActionKind::Update,
+                Some(PLUGIN),
+                when(&["in_progress"])
+            ),
+        ]
+    );
+    assert_eq!(actions[2].fields, [field("completion_notes")]);
+    assert_eq!(actions[2].presets.get(STATUS), Some(&json!("done")));
+    // They follow the manifest: the workspace changes and deletes neither.
+    assert!(matches!(
+        office
+            .update_quick_action(
+                VISIT,
+                "start",
+                serde_json::from_value(
+                    json!({"expected_version": actions[1].version, "label": "Go"})
+                )
+                .expect("update"),
+                context(),
+            )
+            .await,
+        Err(ObjectError::Conflict("objects.plugin_owned"))
+    ));
+    assert!(matches!(
+        office
+            .delete_quick_action(VISIT, "start", actions[1].version, context())
+            .await,
+        Err(ObjectError::Conflict("objects.plugin_owned"))
+    ));
+    let rules = office.validation_rules(VISIT).await.expect("rules");
+    let names: Vec<_> = rules
+        .iter()
+        .map(|rule| (rule.name.as_str(), rule.owner_plugin.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("finished_after_started", Some(PLUGIN)),
+            ("required_checklist_done", Some(PLUGIN)),
+            ("scheduled_end_after_start", Some(PLUGIN)),
+        ]
+    );
+    let rule = &rules[2];
+    assert!(matches!(
+        office
+            .update_validation_rule(
+                VISIT,
+                &rule.name,
+                serde_json::from_value(
+                    json!({"expected_version": rule.version, "message": "Mine now"})
+                )
+                .expect("update"),
+                context(),
+            )
+            .await,
+        Err(ObjectError::Conflict("objects.plugin_owned"))
+    ));
+    assert!(matches!(
+        office
+            .delete_validation_rule(VISIT, &rule.name, rule.version, context())
+            .await,
+        Err(ObjectError::Conflict("objects.plugin_owned"))
+    ));
+    // The workspace's own actions may be offered by a picklist's values
+    // too: an update action's, naming one of the object's picklists and its
+    // values.
+    let offered = |field: &str, values: Value| {
+        serde_json::from_value::<CreateQuickAction>(json!({
+            "name": "cancel", "label": "Cancel", "kind": "update",
+            "fields": [STATUS], "presets": {STATUS: "cancelled"},
+            "offered_when": {"field": field, "values": values},
+        }))
+        .expect("input")
+    };
+    for (field_name, values) in [
+        (STATUS.to_owned(), json!(["gone"])),
+        (STATUS.to_owned(), json!([])),
+        (field("address"), json!(["scheduled"])),
+    ] {
+        let refused = office
+            .create_quick_action(VISIT, offered(&field_name, values), context())
+            .await
+            .expect_err("refused");
+        assert!(
+            codes(&refused).contains(&"quick_actions.offered_when_invalid"),
+            "{refused:?}"
+        );
+    }
+    // RELATEDCOUNT counts records that point at the record, in a rule only.
+    for condition in [
+        "RELATEDCOUNT('platform.fieldservice:job', 'platform.fieldservice:visit') > 0",
+        "RELATEDCOUNT('platform.fieldservice:checklist_item', 'platform.fieldservice:position') > 0",
+        "RELATEDCOUNT('platform.fieldservice:checklist_item', 'platform.fieldservice:visit', 'ISBLANK(platform.fieldservice:visit.name)') > 0",
+        "RELATEDCOUNT(platform.fieldservice:status, 'platform.fieldservice:visit') > 0",
+    ] {
+        let refused = office
+            .create_validation_rule(
+                VISIT,
+                CreateValidationRule {
+                    name: "counted".into(),
+                    description: None,
+                    condition: condition.into(),
+                    message: "No".into(),
+                    error_field: None,
+                    active: None,
+                },
+                context(),
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(codes(&refused), ["rules.condition_invalid"], "{condition}");
+    }
+    let refused = office
+        .create_field(
+            VISIT,
+            serde_json::from_value(json!({
+                "name": "items", "label": "Items", "field_type": "formula",
+                "formula": "RELATEDCOUNT('platform.fieldservice:checklist_item', 'platform.fieldservice:visit')",
+                "formula_type": "number",
+            }))
+            .expect("field"),
+            context(),
+        )
+        .await
+        .expect_err("not in a formula field");
+    assert!(
+        format!("{refused:?}").contains("only be used in validation rules"),
+        "{refused:?}"
+    );
+
+    // An upgrade changes nothing that is already as declared.
+    let installer = service(
+        store,
+        ObjectCaller::plugin_installer(tenant, Uuid::now_v7(), PLUGIN),
+    );
+    installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("reinstall");
+    let again = office.quick_actions(VISIT).await.expect("actions");
+    assert_eq!(
+        again
+            .iter()
+            .map(|action| action.version)
+            .collect::<Vec<_>>(),
+        actions
+            .iter()
+            .map(|action| action.version)
+            .collect::<Vec<_>>()
+    );
+
+    // --- A visit today, scheduled to end after it starts --------------------
+    let now = chrono::Utc::now();
+    let start = now.to_rfc3339();
+    let backwards = ana
+        .create_record(
+            VISIT,
+            &body(json!({
+                "name": "Today's visit",
+                field("job"): job.public_id,
+                SCHEDULED_START: start,
+                SCHEDULED_END: (now - chrono::Duration::hours(1)).to_rfc3339(),
+            })),
+            context(),
+        )
+        .await;
+    assert_eq!(refusals(backwards), ["records.validation_rule"]);
+    let visit = ana
+        .create_record(
+            VISIT,
+            &body(json!({
+                "name": "Today's visit",
+                field("job"): job.public_id,
+                SCHEDULED_START: start,
+                SCHEDULED_END: (now + chrono::Duration::hours(1)).to_rfc3339(),
+            })),
+            context(),
+        )
+        .await
+        .expect("today's visit");
+    let mut items = Vec::new();
+    for (position, label, required) in [(1, "Check the boiler", true), (2, "Tidy up", false)] {
+        items.push(
+            ana.create_record(
+                CHECKLIST_ITEM,
+                &body(json!({
+                    "name": label,
+                    field("visit"): visit.public_id,
+                    field("position"): position,
+                    field("required"): required,
+                })),
+                context(),
+            )
+            .await
+            .expect("an item"),
+        );
+    }
+
+    // --- Before it starts: Navigate, On my way and Start --------------------
+    let (record, offered, checklist) = next_card(ana, plugins).await;
+    assert_eq!(record, Some((visit.public_id.clone(), Some(visit.version))));
+    assert_eq!(offered, ["on_my_way", "start"]);
+    assert_eq!(checklist, None, "no checklist before the visit starts");
+    // Each action only from the statuses before it.
+    assert!(matches!(
+        run_action(ana, &visit, "done", json!({})).await,
+        Err(ObjectError::Conflict("quick_actions.not_offered"))
+    ));
+    // Against the version the member read.
+    let mut stale = visit.clone();
+    stale.version -= 1;
+    assert!(matches!(
+        run_action(ana, &stale, "on_my_way", json!({})).await,
+        Err(ObjectError::VersionConflict)
+    ));
+    // Setting only what the action asks for.
+    assert_eq!(
+        refusals(
+            run_action(
+                ana,
+                &visit,
+                "on_my_way",
+                json!({field("completion_notes"): "x"})
+            )
+            .await
+        ),
+        ["quick_actions.field_not_in_action"]
+    );
+    // A member who may read every visit but edit none runs none of them,
+    // and an action that does not exist is not found.
+    let readers = Uuid::now_v7();
+    office
+        .set_object_permission(
+            VISIT,
+            readers,
+            AccessFlags {
+                read: true,
+                view_all: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("readers");
+    let reader = service(store, caller(tenant, Uuid::now_v7(), &[], &[readers]));
+    assert!(matches!(
+        run_action(&reader, &visit, "on_my_way", json!({})).await,
+        Err(ObjectError::PermissionDenied)
+    ));
+    assert!(matches!(
+        run_action(ana, &visit, "teleport", json!({})).await,
+        Err(ObjectError::NotFound)
+    ));
+
+    let on_the_way = run_action(ana, &visit, "on_my_way", json!({}))
+        .await
+        .expect("on my way");
+    assert_eq!(value(&on_the_way, "status"), Some(&json!("on_the_way")));
+    let (_, offered, _) = next_card(ana, plugins).await;
+    assert_eq!(offered, ["start"]);
+    assert!(matches!(
+        run_action(ana, &on_the_way, "on_my_way", json!({})).await,
+        Err(ObjectError::Conflict("quick_actions.not_offered"))
+    ));
+
+    // --- Started: the checklist and Done ------------------------------------
+    let started = run_action(ana, &on_the_way, "start", json!({}))
+        .await
+        .expect("started");
+    assert_eq!(value(&started, "status"), Some(&json!("in_progress")));
+    assert!(
+        value(&started, "started_at").is_some(),
+        "started at is noted"
+    );
+    let (record, offered, checklist) = next_card(ana, plugins).await;
+    assert_eq!(
+        record.and_then(|(_, version)| version),
+        Some(started.version)
+    );
+    assert_eq!(offered, ["done"]);
+    assert_eq!(
+        checklist,
+        Some(vec![
+            ("Check the boiler".to_owned(), false, true, true),
+            ("Tidy up".to_owned(), false, false, true),
+        ])
+    );
+    // Not done while a required item is not.
+    let refused = run_action(
+        ana,
+        &started,
+        "done",
+        json!({field("completion_notes"): "All good"}),
+    )
+    .await;
+    let Err(ObjectError::Validation(issues)) = refused else {
+        panic!("refused: {refused:?}")
+    };
+    assert_eq!(issues[0].field, STATUS);
+    assert_eq!(issues[0].code, "records.validation_rule");
+    assert_eq!(
+        issues[0].detail,
+        "Tick every required checklist item before marking the visit done."
+    );
+    // Ticked as the member, it is.
+    ana.update_record(
+        CHECKLIST_ITEM,
+        &items[0].public_id,
+        items[0].version,
+        &body(json!({field("done"): true})),
+        context(),
+    )
+    .await
+    .expect("ticked");
+    let (_, _, checklist) = next_card(ana, plugins).await;
+    assert_eq!(
+        checklist.map(|items| items[0].1),
+        Some(true),
+        "the card shows the tick"
+    );
+    let done = run_action(
+        ana,
+        &started,
+        "done",
+        json!({field("completion_notes"): "All good"}),
+    )
+    .await
+    .expect("done");
+    assert_eq!(value(&done, "status"), Some(&json!("done")));
+    assert_eq!(value(&done, "completion_notes"), Some(&json!("All good")));
+    assert!(
+        value(&done, "finished_at").is_some(),
+        "finished at is noted"
+    );
+    // The card moves on: no visit left today.
+    let (record, offered, _) = next_card(ana, plugins).await;
+    assert_eq!(record, None);
+    assert!(offered.is_empty());
+
+    // Each step is in the visit's history, as Ana's, made by its action.
+    let history = ana
+        .record_history(VISIT, &done.public_id, None, None)
+        .await
+        .expect("history")
+        .0
+        .entries;
+    for action in ["on_my_way", "start", "done"] {
+        assert!(
+            history.iter().any(|entry| {
+                entry.field.as_deref() == Some(STATUS)
+                    && entry.source == Some(MutationSource::quick_action(action))
+            }),
+            "{action} in {history:?}"
+        );
+    }
+}
+
 async fn move_to(
     engine: &ObjectService,
     object: &str,
@@ -665,13 +1140,31 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         value(&job, "completed_at").is_some(),
         "completed at is noted"
     );
-    // A time the member gives stands.
-    let given = ana
+    // A time the member gives stands, as long as the visit finishes after
+    // it starts.
+    let refused = ana
         .update_record(
             VISIT,
             &finished.public_id,
             finished.version,
             &body(json!({field("finished_at"): "2026-12-09T10:45:00Z"})),
+            context(),
+        )
+        .await;
+    assert_eq!(
+        refusals(refused),
+        ["records.validation_rule"],
+        "finished before it started"
+    );
+    let given = ana
+        .update_record(
+            VISIT,
+            &finished.public_id,
+            finished.version,
+            &body(json!({
+                field("started_at"): "2026-12-09T09:30:00Z",
+                field("finished_at"): "2026-12-09T10:45:00Z",
+            })),
             context(),
         )
         .await
@@ -680,6 +1173,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .and_then(Value::as_str)
         .expect("finished at");
     assert!(given_at.starts_with("2026-12-09T10:45:00"), "{given_at}");
+
+    my_day(&store, tenant, &office, &ana, &plugins, &job).await;
 
     // --- Reports, as their viewer ------------------------------------------
     let added = installer

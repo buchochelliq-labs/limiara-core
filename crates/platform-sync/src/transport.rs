@@ -157,4 +157,22 @@ pub trait SyncTransport: Send + Sync {
         &self,
         records: &BTreeMap<String, Vec<String>>,
     ) -> Result<BTreeMap<String, Vec<String>>, SyncError>;
+
+    /// `GET /objects/{api_name}/before-save-automations`: the object's
+    /// active before-save automations that set its own fields, which the
+    /// device runs too (ADR 0024 §3), or `None` when the server does not
+    /// show them, which leaves the replica's as they are.
+    async fn before_save_automations(
+        &self,
+        _api_name: &str,
+    ) -> Result<Option<Vec<Value>>, SyncError> {
+        Ok(None)
+    }
+
+    /// `GET /sync/pins`: the records the member's device pins keep (ADR
+    /// 0041 §8), by object, read as the member. `None` from a server that
+    /// has no pins to tell, which leaves the replica as it is.
+    async fn pinned(&self) -> Result<Option<BTreeMap<String, Vec<String>>>, SyncError> {
+        Ok(None)
+    }
 }

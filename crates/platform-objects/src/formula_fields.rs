@@ -329,6 +329,7 @@ fn reads_only_the_record(node: &formula::Node) -> bool {
         Node::Call(Function::Today | Function::Now, _) => false,
         Node::Call(_, arguments) => arguments.iter().all(reads_only_the_record),
         Node::Matches(subject, _) => reads_only_the_record(subject),
+        Node::Related(_) => false,
     }
 }
 
