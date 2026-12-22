@@ -5,7 +5,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {LanguageProvider} from '../i18n';
 import {ContactAddError, createContactAddClient, type ContactAddClient, type ContactAddState, type NewContactRequest} from '../device/contactAdd';
 import type {ObjectDescription, ObjectField, ObjectRecord} from './api';
-import {AddToContactsButton, CONTACT_EXPORT_MOST, ContactAddContext, contactFromRecord} from './contactExport';
+import {AddToContactsButton, CONTACT_EXPORT_MOST, CONTACT_EXPORT_NAME_MAX, ContactAddContext, contactFromRecord} from './contactExport';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -78,6 +78,15 @@ describe('what the New Contact screen is filled with', () => {
     expect(contactFromRecord(person, record('••••', {'ex.people:first_name': '••••', 'ex.people:telephone': '+351912345678'}))).toBeNull();
     expect(contactFromRecord(person, record('Ana', {'ex.people:first_name': 'Ana', 'ex.people:home': {line1: 'Rua das Flores 12'}}))).toBeNull();
     expect(contactFromRecord(person, {...ana(), isDeleted: true})).toBeNull();
+  });
+
+  it('offers each name part up to the shell\'s limit of 255 characters, and no longer', () => {
+    const named = (first: string, last: string) => record('x', {'ex.people:first_name': first, 'ex.people:last_name': last, 'ex.people:telephone': '+351912345678'});
+    const longest = 'é'.repeat(CONTACT_EXPORT_NAME_MAX);
+    expect(CONTACT_EXPORT_NAME_MAX).toBe(255);
+    expect(contactFromRecord(person, named(longest, longest))).toMatchObject({givenName: longest, familyName: longest});
+    expect(contactFromRecord(person, named(`${longest}x`, 'Silva'))).toBeNull();
+    expect(contactFromRecord(person, named('Ana', `${longest}x`))).toBeNull();
   });
 
   it('keeps at most five phones and five emails', () => {
@@ -213,6 +222,7 @@ describe('the Add to Contacts button', () => {
       ['contacts_add.off', 'Add to Contacts was turned off for this workspace.', 'Adicionar aos Contactos foi desligado para este espaço de trabalho.'],
       ['contacts_add.value_not_on_record', 'This record changed since it was opened. Reload it and try again.', 'Este registo foi alterado desde que foi aberto. Recarregue-o e tente novamente.'],
       ['contacts_add.busy', 'A new contact is already open. Save or cancel it first.', 'Já está aberto um novo contacto. Guarde-o ou cancele-o primeiro.'],
+      ['contacts_add.not_recorded', 'The contact was saved to your Contacts, but Limiara could not record it. Tell your workspace administrator.', 'O contacto foi guardado nos seus Contactos, mas o Limiara não conseguiu registá-lo. Informe o administrador do espaço de trabalho.'],
       ['contacts_add.failed', 'Contacts could not be opened. Try again in a moment.', 'Não foi possível abrir os Contactos. Tente novamente dentro de momentos.'],
     ];
     for (const [code, english, portuguese] of cases) {

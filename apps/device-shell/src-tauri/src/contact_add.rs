@@ -16,26 +16,38 @@
 //!   `403 contacts_add.off` while the open workspace's setting is off, or
 //!   no workspace is open, read afresh for every request from the settings
 //!   the device already keeps.
-//! - **Only the record's own readable values**: the record is read again
-//!   through the bridge as the member, and every name, phone, email and
-//!   address part sent must be one of its values the member can read: a
-//!   value the member may not read, or a masked one, is never on it, and
-//!   anything else is refused with `422 contacts_add.value_not_on_record`.
-//! - **Inert, checked and limited**: plain text only, no control
-//!   characters, a name of at most 255 characters, at most five phones and
-//!   five emails within the platform's field limits, one address in the
-//!   platform's shape; anything else is `400 contacts_add.invalid`. The
-//!   organisation is never filled in.
+//! - **Only the record's own readable values, each in its own slot**: the
+//!   record and its object's description are read again through the
+//!   bridge as the member, and each value sent must be one the member can
+//!   read from a field of its kind: a phone from a phone field, an email
+//!   from an email field, the address from an address field, and the name
+//!   from the record's name or a text field named as a name
+//!   (`first_name`, `last_name`, `client_name` and the like). A value the
+//!   member may not read, or a masked one, is never on it, and anything
+//!   else is refused with `422 contacts_add.value_not_on_record`.
+//! - **Inert, checked and limited**: plain text only, with no control,
+//!   format (bidirectional overrides, zero-width), private-use or
+//!   unassigned characters, as the platform's addresses refuse them; a
+//!   given and a family name of at most 255 characters each, at most five
+//!   phones and five emails within the platform's field limits, one
+//!   address in the platform's shape; anything else is
+//!   `400 contacts_add.invalid`. The organisation is never filled in.
 //! - **One screen at a time**: a second while one is open is
 //!   `409 contacts_add.busy`.
 //! - **Audited on Done only**: a save is recorded through the bridge as the
 //!   member (`record.exported_to_device_contacts`, ADR 0052 §4), naming the
-//!   record and never a value; a synced device keeps it for the next sync.
-//!   A Cancel records nothing. Nothing is logged but a failure's message.
+//!   record and never a value, with an id of its own; a synced device keeps
+//!   it for the next sync, and a local workspace records it at once. A
+//!   failed attempt is tried again with the same id, so it is recorded
+//!   once; if it still fails, the answer is
+//!   `500 contacts_add.not_recorded`, never `saved`. A Cancel records
+//!   nothing. Nothing is logged but a failure's message.
 
 use crate::problem;
 use http::{Method, Request, Response, StatusCode};
-use platform_objects::address::{is_country, LINE_MAX, LOCALITY_MAX, POSTCODE_MAX};
+use platform_objects::address::{
+    is_country, is_refused_char, LINE_MAX, LOCALITY_MAX, POSTCODE_MAX,
+};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,8 +56,8 @@ use std::sync::Arc;
 /// The shell route for Add to Contacts.
 pub const CONTACT_ADD_PATH: &str = "/api/device/contacts/add";
 
-/// The most characters of a name, given and family together: a record
-/// name's limit.
+/// The most characters of a given name, and of a family name: a record
+/// name's limit (ADR 0052 §3).
 pub const NAME_MAX: usize = platform_objects::values::NAME_MAX;
 /// The most phone numbers, and the most email addresses, sent.
 pub const MOST_EACH: usize = 5;
@@ -57,14 +69,43 @@ pub const EMAIL_MAX: usize = 320;
 const ID_MAX: usize = 255;
 /// The most bytes of a request.
 const BODY_MAX: usize = 16 * 1024;
+/// How many times a save is recorded before the shell gives up.
+const RECORD_ATTEMPTS: u32 = 3;
 
 pub use device_contacts::{Added, NewAddress, NewContact};
 
 /// The phone's New Contact screen. Showing it blocks until the member
 /// taps Done or Cancel.
+///
+/// The error is the platform's own message, as the native plugin gives it
+/// (`device_contacts::Error`, shared with Pick from Contacts): it is only
+/// logged, never shown or matched on, so it stays a message.
 pub trait ContactAdder: Send + Sync {
     fn add(&self, contact: &NewContact) -> Result<Added, String>;
 }
+
+/// Why a save could not be recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportError {
+    /// No workspace is open.
+    NoWorkspace,
+    /// The request to the bridge could not be made.
+    Request,
+    /// The workspace answered with this status.
+    Refused(StatusCode),
+}
+
+impl std::fmt::Display for ExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoWorkspace => f.write_str("no workspace is open"),
+            Self::Request => f.write_str("the request could not be made"),
+            Self::Refused(status) => write!(f, "the save was not recorded: {status}"),
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
 
 /// What Add to Contacts needs of the open workspace, as its member.
 #[async_trait::async_trait]
@@ -75,8 +116,13 @@ pub trait ExportWorkspace: Send + Sync {
     /// The record as the member reads it (`GET .../records/{id}`), or
     /// `None` when they cannot read it.
     async fn record(&self, object: &str, record: &str) -> Option<Value>;
-    /// Records one save, with no values.
-    async fn exported(&self, object: &str, record: &str) -> Result<(), String>;
+    /// The object's description as the member reads it
+    /// (`GET .../objects/{object}`), for its fields' types.
+    async fn object(&self, object: &str) -> Option<Value>;
+    /// Records save `id`, with no values. The same `id` sent again is
+    /// recorded once.
+    async fn exported(&self, object: &str, record: &str, id: uuid::Uuid)
+        -> Result<(), ExportError>;
 }
 
 /// The controller answers as the open workspace's member, through the
@@ -91,25 +137,23 @@ impl ExportWorkspace for platform_device::app::Controller {
 
     async fn record(&self, object: &str, record: &str) -> Option<Value> {
         let bridge = self.bridge()?;
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(record_path(bridge.workspace_id(), object, record))
-            .header(http::header::ACCEPT, "application/json")
-            .body(Vec::new())
-            .ok()?;
-        let response = bridge.handle(request).await;
-        if response.status() != StatusCode::OK {
-            return None;
-        }
-        serde_json::from_slice(response.body()).ok()
+        read(&bridge, record_path(bridge.workspace_id(), object, record)).await
     }
 
-    async fn exported(&self, object: &str, record: &str) -> Result<(), String> {
-        let bridge = self
-            .bridge()
-            .ok_or_else(|| "no workspace is open".to_owned())?;
-        let body = serde_json::to_vec(&json!({"exported_at": chrono::Utc::now()}))
-            .map_err(|error| error.to_string())?;
+    async fn object(&self, object: &str) -> Option<Value> {
+        let bridge = self.bridge()?;
+        read(&bridge, object_path(bridge.workspace_id(), object)).await
+    }
+
+    async fn exported(
+        &self,
+        object: &str,
+        record: &str,
+        id: uuid::Uuid,
+    ) -> Result<(), ExportError> {
+        let bridge = self.bridge().ok_or(ExportError::NoWorkspace)?;
+        let body = serde_json::to_vec(&json!({"id": id, "exported_at": chrono::Utc::now()}))
+            .map_err(|_| ExportError::Request)?;
         let request = Request::builder()
             .method(Method::POST)
             .uri(format!(
@@ -118,21 +162,41 @@ impl ExportWorkspace for platform_device::app::Controller {
             ))
             .header(http::header::CONTENT_TYPE, "application/json")
             .body(body)
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| ExportError::Request)?;
         let response = bridge.handle(request).await;
         if response.status().is_success() {
             Ok(())
         } else {
-            Err(format!("the save was not recorded: {}", response.status()))
+            Err(ExportError::Refused(response.status()))
         }
     }
+}
+
+/// A read through the bridge as the member: the JSON body of a `200`.
+async fn read(bridge: &platform_device::Bridge, path: String) -> Option<Value> {
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(http::header::ACCEPT, "application/json")
+        .body(Vec::new())
+        .ok()?;
+    let response = bridge.handle(request).await;
+    if response.status() != StatusCode::OK {
+        return None;
+    }
+    serde_json::from_slice(response.body()).ok()
 }
 
 /// The bridge path of one record. `object` and `record` are checked
 /// ([`identifier`]) before they get here, so they cannot name another
 /// route.
 fn record_path(workspace: uuid::Uuid, object: &str, record: &str) -> String {
-    format!("/api/v1/workspaces/{workspace}/objects/{object}/records/{record}")
+    format!("{}/records/{record}", object_path(workspace, object))
+}
+
+/// The bridge path of one object, checked as [`record_path`]'s.
+fn object_path(workspace: uuid::Uuid, object: &str) -> String {
+    format!("/api/v1/workspaces/{workspace}/objects/{object}")
 }
 
 /// The shell's Add to Contacts: the New Contact screen, when the device
@@ -163,8 +227,11 @@ impl ExportWorkspace for NoWorkspace {
     async fn record(&self, _: &str, _: &str) -> Option<Value> {
         None
     }
-    async fn exported(&self, _: &str, _: &str) -> Result<(), String> {
-        Err("no workspace is open".to_owned())
+    async fn object(&self, _: &str) -> Option<Value> {
+        None
+    }
+    async fn exported(&self, _: &str, _: &str, _: uuid::Uuid) -> Result<(), ExportError> {
+        Err(ExportError::NoWorkspace)
     }
 }
 
@@ -268,14 +335,19 @@ impl ContactAdds {
                 "send a name, up to five phone numbers and email addresses, and one address",
             );
         };
-        let Some(record) = self.workspace.record(&asked.object, &asked.record).await else {
+        let (Some(record), Some(description)) = (
+            self.workspace.record(&asked.object, &asked.record).await,
+            self.workspace.object(&asked.object).await,
+        ) else {
             return problem(
                 StatusCode::NOT_FOUND,
                 "contacts_add.record_unavailable",
                 "this record cannot be read; reload it and try again",
             );
         };
-        if record.get("is_deleted") == Some(&Value::Bool(true)) || !on_record(&asked, &record) {
+        if record.get("is_deleted") == Some(&Value::Bool(true))
+            || !on_record(&asked, &record, &description)
+        {
             return problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "contacts_add.value_not_on_record",
@@ -295,10 +367,14 @@ impl ContactAdds {
         drop(open);
         match added {
             Ok(Ok(Added::Saved)) => {
-                // Recorded on Done only. The contact is already saved, so a
-                // failure here is logged and the member still told so.
-                if let Err(error) = self.workspace.exported(&asked.object, &asked.record).await {
+                // Recorded on Done only, and `saved` only once recorded.
+                if let Err(error) = self.record_save(&asked).await {
                     eprintln!("add to contacts: {error}");
+                    return problem(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "contacts_add.not_recorded",
+                        "the contact was saved, but the save could not be recorded",
+                    );
                 }
                 crate::json_response(StatusCode::OK, &json!({"result": "saved"}))
             }
@@ -313,6 +389,32 @@ impl ContactAdds {
             Err(error) => {
                 eprintln!("add to contacts failed: {error}");
                 failed()
+            }
+        }
+    }
+}
+
+impl ContactAdds {
+    /// Records one save, trying again with the same id when an attempt
+    /// fails, so it is recorded once.
+    async fn record_save(&self, asked: &AddRequest) -> Result<(), ExportError> {
+        let id = uuid::Uuid::now_v7();
+        let mut attempt = 0;
+        loop {
+            match self
+                .workspace
+                .exported(&asked.object, &asked.record, id)
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    attempt += 1;
+                    if attempt >= RECORD_ATTEMPTS {
+                        return Err(error);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100 * u64::from(attempt)))
+                        .await;
+                }
             }
         }
     }
@@ -338,9 +440,12 @@ fn identifier(value: &str) -> bool {
         && value != ".."
 }
 
-/// Plain text within `most` characters, with no control characters.
+/// Plain text within `most` characters, with none of the characters the
+/// platform's addresses refuse: control, format (bidirectional overrides,
+/// zero-width), private-use or unassigned ones, which would let a contact
+/// show differently from what it holds.
 fn text(value: &str, most: usize) -> bool {
-    value.chars().count() <= most && !value.chars().any(char::is_control)
+    value.chars().count() <= most && !value.chars().any(is_refused_char)
 }
 
 /// The request, when it is in shape and within every limit.
@@ -349,13 +454,11 @@ fn parse(body: &[u8]) -> Option<AddRequest> {
         return None;
     }
     let asked: AddRequest = serde_json::from_slice(body).ok()?;
-    let name_length = asked.given_name.chars().count() + asked.family_name.chars().count();
     let named = !asked.given_name.trim().is_empty() || !asked.family_name.trim().is_empty();
     let reachable = !asked.phones.is_empty() || !asked.emails.is_empty();
     let fine = identifier(&asked.object)
         && identifier(&asked.record)
         && named
-        && name_length <= NAME_MAX
         && text(&asked.given_name, NAME_MAX)
         && text(&asked.family_name, NAME_MAX)
         && reachable
@@ -381,67 +484,102 @@ fn parse(body: &[u8]) -> Option<AddRequest> {
     fine.then_some(asked)
 }
 
-/// The record's keys that hold no value of its own.
-const STANDARD_KEYS: [&str; 18] = [
-    "id",
-    "object",
-    "owner",
-    "created_at",
-    "created_by",
-    "updated_at",
-    "updated_by",
-    "touched_at",
-    "version",
-    "archived_at",
-    "is_deleted",
-    "deleted_at",
-    "related",
-    "related_objects",
-    "access",
-    "lookups_restored",
-    "notes",
-    "lookup_filter",
-];
-
 /// A masked text, as a member who may not read a name receives it.
 fn masked(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|c| c == '•' || c.is_whitespace())
 }
 
+/// Whether a text field holds a name, by its local name, as the web reads
+/// it (`contactKind`): `first_name`, `last_name`, `surname`, `client_name`
+/// and the like; never an organisation's (`company`, `business_name`).
+fn name_field(api_name: &str) -> bool {
+    let local = api_name
+        .rsplit_once(':')
+        .map_or(api_name, |(_, local)| local)
+        .to_ascii_lowercase();
+    let stem = local
+        .strip_suffix("name")
+        .map(|stem| stem.strip_suffix('_').unwrap_or(stem));
+    let organisation = |part: &str| {
+        matches!(
+            part,
+            "organisation" | "organization" | "company" | "business"
+        )
+    };
+    if organisation(&local) || stem.is_some_and(organisation) {
+        return false;
+    }
+    local == "name"
+        || local.ends_with("_name")
+        || stem.is_some_and(|stem| {
+            matches!(stem, "first" | "given" | "fore" | "last" | "family" | "sur")
+        })
+}
+
+/// The record's readable values, by the slot they may fill.
+#[derive(Default)]
+struct Held<'a> {
+    names: Vec<&'a str>,
+    phones: Vec<&'a str>,
+    emails: Vec<&'a str>,
+    addresses: Vec<&'a Map<String, Value>>,
+}
+
 /// Whether every value asked for is one of the record's own values the
-/// member can read: unreadable fields are not in the record, and masked
-/// values are objects or masks, never the text asked for.
-fn on_record(asked: &AddRequest, record: &Value) -> bool {
+/// member can read, from a field of its kind: unreadable fields are not in
+/// the record, and masked values are objects or masks, never the text
+/// asked for.
+fn on_record(asked: &AddRequest, record: &Value, description: &Value) -> bool {
     let Some(map) = record.as_object() else {
         return false;
     };
-    let values: Vec<(&String, &Value)> = map
-        .iter()
-        .filter(|(key, _)| !STANDARD_KEYS.contains(&key.as_str()))
+    let types: Map<String, Value> = description
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|field| {
+            Some((
+                field.get("api_name")?.as_str()?.to_owned(),
+                field.get("field_type")?.clone(),
+            ))
+        })
         .collect();
-    let texts: Vec<&str> = values
-        .iter()
-        .filter_map(|(_, value)| value.as_str())
-        .filter(|value| !masked(value))
-        .collect();
-    let has = |wanted: &str| wanted.is_empty() || texts.contains(&wanted);
-    let addresses: Vec<&Map<String, Value>> = values
-        .iter()
-        .filter_map(|(_, value)| value.as_object())
-        .filter(|value| !value.contains_key("masked"))
-        .collect();
+    let mut held = Held::default();
+    if let Some(name) = map.get("name").and_then(Value::as_str) {
+        if !masked(name) {
+            held.names.push(name);
+        }
+    }
+    for (key, value) in map {
+        let Some(kind) = types.get(key).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(text) = value.as_str().filter(|text| !masked(text)) {
+            match kind {
+                "phone" => held.phones.push(text),
+                "email" => held.emails.push(text),
+                "text" if name_field(key) => held.names.push(text),
+                _ => {}
+            }
+        } else if let Some(address) = value.as_object() {
+            if kind == "address" && !address.contains_key("masked") {
+                held.addresses.push(address);
+            }
+        }
+    }
+    let among = |wanted: &str, values: &[&str]| wanted.is_empty() || values.contains(&wanted);
     let address_on = |address: &AddressRequest| {
-        addresses.iter().any(|held| {
+        held.addresses.iter().any(|kept| {
             address.parts().iter().all(|(part, wanted)| {
-                let kept = held.get(*part).and_then(Value::as_str).unwrap_or_default();
-                kept == *wanted
+                kept.get(*part).and_then(Value::as_str).unwrap_or_default() == *wanted
             })
         })
     };
-    has(&asked.given_name)
-        && has(&asked.family_name)
-        && asked.phones.iter().all(|phone| has(phone))
-        && asked.emails.iter().all(|email| has(email))
+    among(&asked.given_name, &held.names)
+        && among(&asked.family_name, &held.names)
+        && asked.phones.iter().all(|phone| among(phone, &held.phones))
+        && asked.emails.iter().all(|email| among(email, &held.emails))
         && asked.address.as_ref().is_none_or(address_on)
 }
 
@@ -491,6 +629,10 @@ mod tests {
         allowed: Option<bool>,
         record: Option<Value>,
         exported: Mutex<Vec<(String, String)>>,
+        /// Every attempt to record a save, by its id.
+        attempts: Mutex<Vec<uuid::Uuid>>,
+        /// Attempts to record fail with this status.
+        failing: Option<StatusCode>,
     }
 
     #[async_trait::async_trait]
@@ -501,13 +643,41 @@ mod tests {
         async fn record(&self, _: &str, _: &str) -> Option<Value> {
             self.record.clone()
         }
-        async fn exported(&self, object: &str, record: &str) -> Result<(), String> {
+        async fn object(&self, _: &str) -> Option<Value> {
+            Some(person())
+        }
+        async fn exported(
+            &self,
+            object: &str,
+            record: &str,
+            id: uuid::Uuid,
+        ) -> Result<(), ExportError> {
+            self.attempts.lock().expect("attempts").push(id);
+            if let Some(status) = self.failing {
+                return Err(ExportError::Refused(status));
+            }
             self.exported
                 .lock()
                 .expect("exported")
                 .push((object.to_owned(), record.to_owned()));
             Ok(())
         }
+    }
+
+    /// The person object's description: its fields' types.
+    fn person() -> Value {
+        let field = |name: &str, kind: &str| json!({"api_name": name, "field_type": kind});
+        json!({"api_name": "plugin:person", "fields": [
+            field("plugin:first_name", "text"),
+            field("plugin:last_name", "text"),
+            field("plugin:company_name", "text"),
+            field("plugin:tax_id", "text"),
+            field("plugin:telephone", "phone"),
+            field("plugin:mobile", "phone"),
+            field("plugin:email", "email"),
+            field("plugin:private_email", "email"),
+            field("plugin:home", "address"),
+        ]})
     }
 
     /// Ana's record as a member reads it: her email is masked for them,
@@ -520,6 +690,8 @@ mod tests {
             "plugin:mobile": "+351934567890",
             "plugin:email": "ana@example.com",
             "plugin:private_email": {"masked": "a•••@e•••.com", "revealable": false},
+            "plugin:tax_id": "PT123456789",
+            "plugin:company_name": "Silva Lda",
             "plugin:home": {"line1": "Rua das Flores 12", "postcode": "1200-195",
                             "locality": "Lisboa", "country": "PT"},
             "owner": {"id": "u-1", "name": "Rui"}, "is_deleted": false, "version": 3,
@@ -533,6 +705,15 @@ mod tests {
     }
 
     fn setup(answer: Result<Added, String>, allowed: Option<bool>, record: Option<Value>) -> Setup {
+        setup_failing(answer, allowed, record, None)
+    }
+
+    fn setup_failing(
+        answer: Result<Added, String>,
+        allowed: Option<bool>,
+        record: Option<Value>,
+        failing: Option<StatusCode>,
+    ) -> Setup {
         let screen = Arc::new(Screen {
             answer,
             shown: Mutex::new(Vec::new()),
@@ -541,6 +722,8 @@ mod tests {
             allowed,
             record,
             exported: Mutex::new(Vec::new()),
+            attempts: Mutex::new(Vec::new()),
+            failing,
         });
         Setup {
             adds: ContactAdds::new(
@@ -622,6 +805,8 @@ mod tests {
                 allowed: Some(true),
                 record: Some(ana()),
                 exported: Mutex::new(Vec::new()),
+                attempts: Mutex::new(Vec::new()),
+                failing: None,
             }),
         );
         assert_eq!(
@@ -681,6 +866,12 @@ mod tests {
             // A phone that is not the record's.
             ("phones", json!(["+351900000000"])),
             ("givenName", json!("Someone else")),
+            // Values of the record, in the wrong slot: a tax id as a phone,
+            // a phone as a name, a company's name as a person's.
+            ("phones", json!(["PT123456789"])),
+            ("givenName", json!("+351912345678")),
+            ("givenName", json!("Silva Lda")),
+            ("phones", json!(["ana@example.com"])),
             (
                 "address",
                 json!({"line1": "Rua Augusta 1", "locality": "Lisboa"}),
@@ -767,6 +958,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_save_that_cannot_be_recorded_is_not_answered_saved() {
+        let setup = setup_failing(
+            Ok(Added::Saved),
+            Some(true),
+            Some(ana()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR),
+        );
+        let (status, body) = answer(&setup.adds, post(asked())).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["code"], json!("contacts_add.not_recorded"));
+        // Tried again, always as the same save.
+        let attempts = setup.workspace.attempts.lock().expect("attempts").clone();
+        assert_eq!(attempts.len(), RECORD_ATTEMPTS as usize);
+        assert!(attempts.iter().all(|id| *id == attempts[0]));
+        assert!(!setup.adds.open.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
     async fn cancel_records_nothing() {
         let setup = on(Ok(Added::Cancelled));
         let (status, body) = answer(&setup.adds, post(asked())).await;
@@ -807,5 +1016,72 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["code"], json!("contacts_add.busy"));
         assert!(setup.screen.shown.lock().expect("shown").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn bidirectional_and_invisible_characters_are_refused() {
+        for name in [
+            "Ana\u{202E}avliS",
+            "An\u{200B}a",
+            "Ana\u{2066}",
+            "Ana\u{E000}",
+        ] {
+            let body = json!({"object": "plugin:person", "record": "rec-1",
+                              "givenName": name, "phones": ["1"]});
+            assert!(
+                parse(&serde_json::to_vec(&body).expect("body")).is_none(),
+                "{name:?}"
+            );
+        }
+        for phone in ["+351\u{202E}912", "+351\u{200B}912"] {
+            let body = json!({"object": "plugin:person", "record": "rec-1",
+                              "givenName": "Ana", "phones": [phone]});
+            assert!(parse(&serde_json::to_vec(&body).expect("body")).is_none());
+        }
+    }
+
+    #[test]
+    fn each_name_part_may_be_as_long_as_a_record_name() {
+        let full = |given: usize, family: usize| {
+            json!({"object": "plugin:person", "record": "rec-1",
+                   "givenName": "g".repeat(given), "familyName": "f".repeat(family),
+                   "phones": ["1"]})
+        };
+        let fits = full(NAME_MAX, NAME_MAX);
+        assert!(parse(&serde_json::to_vec(&fits).expect("body")).is_some());
+        for (given, family) in [(NAME_MAX + 1, 1), (1, NAME_MAX + 1)] {
+            let long = full(given, family);
+            assert!(parse(&serde_json::to_vec(&long).expect("body")).is_none());
+        }
+    }
+
+    #[test]
+    fn name_fields_are_found_by_name() {
+        for name in [
+            "plugin:first_name",
+            "custom:firstname",
+            "custom:last_name",
+            "custom:surname",
+            "custom:forename",
+            "custom:client_name",
+            "name",
+        ] {
+            assert!(name_field(name), "{name}");
+        }
+        for name in [
+            "custom:company",
+            "custom:company_name",
+            "custom:business_name",
+            "custom:organisation",
+            "custom:tax_id",
+            "custom:nickname_note",
+        ] {
+            assert!(!name_field(name), "{name}");
+        }
     }
 }

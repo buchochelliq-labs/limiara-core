@@ -29,6 +29,9 @@ import {contactKind} from './contactFill';
 /** The most phones, and the most emails, the screen is filled with. */
 export const CONTACT_EXPORT_MOST = 5;
 
+/** The most characters of a given name, and of a family name: the shell's limit, a record name's (ADR 0052 §3). */
+export const CONTACT_EXPORT_NAME_MAX = 255;
+
 /** The phone's New Contact screen: the native shell's, and none in a browser. Tests give their own. */
 export const ContactAddContext = createContext<ContactAddClient | null>(inDeviceShell() ? createContactAddClient() : null);
 
@@ -71,6 +74,8 @@ export function contactFromRecord(object: ObjectDescription, record: ObjectRecor
     if (Object.values(parts).some(Boolean)) { address = parts; break; }
   }
   if (!givenName && !familyName) return null;
+  // The shell refuses a longer part, so the button is not offered for it.
+  if ([givenName, familyName].some(part => [...part].length > CONTACT_EXPORT_NAME_MAX)) return null;
   if (phones.length === 0 && emails.length === 0) return null;
   return {object: object.apiName, record: record.id, givenName, familyName, phones, emails, address};
 }
@@ -97,6 +102,7 @@ function problemKey(error: unknown): MessageId {
   if (code === 'contacts_add.off') return 'add_to_contacts.record.off';
   if (code === 'contacts_add.value_not_on_record' || code === 'contacts_add.record_unavailable') return 'add_to_contacts.record.not_on_record';
   if (code === 'contacts_add.busy') return 'add_to_contacts.record.busy';
+  if (code === 'contacts_add.not_recorded') return 'add_to_contacts.record.not_recorded';
   return 'add_to_contacts.record.failed';
 }
 

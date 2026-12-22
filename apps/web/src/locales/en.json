@@ -731,6 +731,7 @@
   "add_to_contacts.record.off": "Add to Contacts was turned off for this workspace.",
   "add_to_contacts.record.not_on_record": "This record changed since it was opened. Reload it and try again.",
   "add_to_contacts.record.busy": "A new contact is already open. Save or cancel it first.",
+  "add_to_contacts.record.not_recorded": "The contact was saved to your Contacts, but Limiara could not record it. Tell your workspace administrator.",
   "add_to_contacts.record.failed": "Contacts could not be opened. Try again in a moment.",
   "address_lookup.find.label": "Find the address",
   "address_lookup.find.placeholder": "Street, postcode or place",
