@@ -19,6 +19,13 @@
 	     time. Touch ID and the passcode need no usage description. -->
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID confirms it is you before a local workspace and everything in it is deleted from this iPhone.</string>
+	<!-- Voice answers and voice notes (ADR 0051 §2): asked the first time
+	     the member taps the microphone. Recognition is on the iPhone only,
+	     and no recording is kept. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Limiara listens when you tap the microphone, to turn what you say into text you can check before anything is saved. Nothing is recorded or kept.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>What you say is turned into text on this iPhone only. It is never sent anywhere to be recognised.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

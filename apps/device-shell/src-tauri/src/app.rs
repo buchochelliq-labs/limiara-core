@@ -516,6 +516,35 @@ fn phone_contact_pick(app: &tauri::App<tauri::Wry>) -> crate::contact_pick::Cont
     crate::contact_pick::ContactPicks::new(picker)
 }
 
+/// The phone's recogniser, through the speech plugin.
+#[cfg(target_os = "ios")]
+struct PhoneSpeech(device_speech::Speech<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::speech::Recognizer for PhoneSpeech {
+    fn available(&self, language: &str) -> Result<bool, String> {
+        self.0.available(language).map_err(|error| error.0)
+    }
+    fn listen(&self, language: &str) -> Result<device_speech::Heard, String> {
+        self.0.listen(language).map_err(|error| error.0)
+    }
+    fn stop(&self) -> Result<(), String> {
+        self.0.stop().map_err(|error| error.0)
+    }
+}
+
+/// Speech on the phone: the system's recogniser, on the device only.
+#[cfg(target_os = "ios")]
+fn phone_speech(app: &tauri::App<tauri::Wry>) -> crate::speech::Listening {
+    use tauri::Manager as _;
+    let recognizer = app
+        .try_state::<device_speech::Speech<tauri::Wry>>()
+        .map(|speech| {
+            Arc::new(PhoneSpeech(speech.inner().clone())) as Arc<dyn crate::speech::Recognizer>
+        });
+    crate::speech::Listening::new(recognizer)
+}
+
 /// Writes the diagnostics the Settings app shows: how many local
 /// workspaces there are, when a synced one last synced, and how much the
 /// workspaces under `workspaces` take on the phone.
@@ -816,7 +845,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
         .plugin(device_push::init())
         .plugin(device_system::init())
         .plugin(device_places::init())
-        .plugin(device_contacts::init());
+        .plugin(device_contacts::init())
+        .plugin(device_speech::init());
     // The route probe is a test plugin (ADR 0034 §9): debug builds only.
     if cfg!(debug_assertions) {
         builder = builder.plugin(device_route_probe::init());
@@ -972,7 +1002,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 let controller = opened.controller().clone();
                 let opened = opened
                     .with_address(phone_address(app, &directory, controller))
-                    .with_contact_pick(phone_contact_pick(app));
+                    .with_contact_pick(phone_contact_pick(app))
+                    .with_speech(phone_speech(app));
                 let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {

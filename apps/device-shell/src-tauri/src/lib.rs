@@ -46,6 +46,7 @@ pub mod local;
 #[cfg(any(mobile, test))]
 pub mod phone;
 pub mod probe;
+pub mod speech;
 
 /// The app's own sign-in route, answered by the shell rather than the
 /// bridge, so it works while no workspace is open.
@@ -99,6 +100,8 @@ pub struct Shell {
     address: Arc<address::Lookups>,
     /// Pick from Contacts, through the platform's contact picker.
     contact_pick: Arc<contact_pick::ContactPicks>,
+    /// Speech recognised on the phone only (ADR 0051 §2).
+    speech: Arc<speech::Listening>,
     /// The platform's file sheets, for manual exports and restore.
     files: backup::FileState,
     /// An automatic backup after a change is on its way: later changes
@@ -206,6 +209,7 @@ impl Shell {
             energy: None,
             address: Arc::new(address::Lookups::none()),
             contact_pick: Arc::new(contact_pick::ContactPicks::none()),
+            speech: Arc::new(speech::Listening::none()),
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             appearance: appearance::AppearanceState::default(),
@@ -295,6 +299,12 @@ impl Shell {
     /// Where `/api/device/address-lookup` looks addresses up.
     pub fn with_address(mut self, lookups: address::Lookups) -> Self {
         self.address = Arc::new(lookups);
+        self
+    }
+
+    /// Where `/api/device/speech` listens.
+    pub fn with_speech(mut self, listening: speech::Listening) -> Self {
+        self.speech = Arc::new(listening);
         self
     }
 
@@ -393,6 +403,10 @@ impl Shell {
             address::LOOKUP_PATH | address::SUGGESTIONS_PATH | address::PLACE_PATH
         ) {
             let response = self.address.respond(&request).await;
+            return secure(no_store(response));
+        }
+        if path == speech::SPEECH_PATH || path == speech::SPEECH_STOP_PATH {
+            let response = self.speech.respond(&request).await;
             return secure(no_store(response));
         }
         if path == contact_pick::CONTACT_PICK_PATH {

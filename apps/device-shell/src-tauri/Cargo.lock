@@ -925,6 +925,7 @@ dependencies = [
  "device-places",
  "device-push",
  "device-route-probe",
+ "device-speech",
  "device-system",
  "http",
  "keyring",
@@ -941,6 +942,16 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "device-speech"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]
