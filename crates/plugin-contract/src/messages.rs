@@ -16,6 +16,12 @@
 //! A merge field may end in `|first_word`, which keeps the value's first
 //! word: `{{record.job.client_name|first_word}}`.
 //!
+//! A part in double square brackets is *optional*: it is left out when a
+//! merge field in it has nothing to show, so a text reads well without it:
+//! `Hi[[ {{record.job.client_name|first_word}}]].` gives `Hi Maria.` or
+//! `Hi.`. An optional part holds at least one merge field and no other
+//! optional part.
+//!
 //! This module reads the syntax only. Which fields a template may name is
 //! the engine's to check against the installed objects, and what a merge
 //! field shows is always read as the member who runs the action.
@@ -61,6 +67,9 @@ pub enum TemplatePart {
         path: String,
         first_word: bool,
     },
+    /// An optional part (`[[ … ]]`): text and merge fields left out
+    /// together when one of the merge fields has nothing to show.
+    Optional(Vec<TemplatePart>),
 }
 
 /// Why a template cannot be read.
@@ -77,6 +86,8 @@ pub enum TemplateSyntax {
     Field,
     /// More than [`MAX_MESSAGE_MERGE_FIELDS`] merge fields.
     TooManyFields,
+    /// `[[` without `]]`, one inside another, or one with no merge field.
+    Optional,
 }
 
 impl TemplateSyntax {
@@ -90,6 +101,9 @@ impl TemplateSyntax {
                 "a merge field is a dotted path such as {{member.first_name}}, optionally ending in |first_word"
             }
             Self::TooManyFields => "a message template has at most 12 merge fields",
+            Self::Optional => {
+                "an optional part is [[ ]] around text with at least one merge field, and holds no other [[ ]]"
+            }
         }
     }
 }
@@ -98,7 +112,7 @@ fn path_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | ':')
 }
 
-/// Reads a template into its text and merge fields.
+/// Reads a template into its text, merge fields and optional parts.
 pub fn parse_message_template(text: &str) -> Result<Vec<TemplatePart>, TemplateSyntax> {
     if text.trim().is_empty() || text.chars().count() > MAX_MESSAGE_TEMPLATE_CHARS {
         return Err(TemplateSyntax::Length);
@@ -108,6 +122,39 @@ pub fn parse_message_template(text: &str) -> Result<Vec<TemplatePart>, TemplateS
     }
     let mut parts = Vec::new();
     let mut fields = 0;
+    let mut rest = text;
+    while let Some(open) = rest.find("[[") {
+        let before = &rest[..open];
+        if before.contains("]]") {
+            return Err(TemplateSyntax::Optional);
+        }
+        parts.extend(run(before, &mut fields)?);
+        let inside = &rest[open + 2..];
+        let close = inside.find("]]").ok_or(TemplateSyntax::Optional)?;
+        let part = &inside[..close];
+        if part.contains("[[") {
+            return Err(TemplateSyntax::Optional);
+        }
+        let held = run(part, &mut fields)?;
+        if !held
+            .iter()
+            .any(|part| matches!(part, TemplatePart::Field { .. }))
+        {
+            return Err(TemplateSyntax::Optional);
+        }
+        parts.push(TemplatePart::Optional(held));
+        rest = &inside[close + 2..];
+    }
+    if rest.contains("]]") {
+        return Err(TemplateSyntax::Optional);
+    }
+    parts.extend(run(rest, &mut fields)?);
+    Ok(parts)
+}
+
+/// Text and merge fields, outside or inside an optional part.
+fn run(text: &str, fields: &mut usize) -> Result<Vec<TemplatePart>, TemplateSyntax> {
+    let mut parts = Vec::new();
     let mut rest = text;
     while let Some(open) = rest.find("{{") {
         let before = &rest[..open];
@@ -135,8 +182,8 @@ pub fn parse_message_template(text: &str) -> Result<Vec<TemplatePart>, TemplateS
         if !well_formed {
             return Err(TemplateSyntax::Field);
         }
-        fields += 1;
-        if fields > MAX_MESSAGE_MERGE_FIELDS {
+        *fields += 1;
+        if *fields > MAX_MESSAGE_MERGE_FIELDS {
             return Err(TemplateSyntax::TooManyFields);
         }
         parts.push(TemplatePart::Field {
@@ -154,6 +201,19 @@ pub fn parse_message_template(text: &str) -> Result<Vec<TemplatePart>, TemplateS
     Ok(parts)
 }
 
+/// Every merge field of a template, inside optional parts too.
+pub fn template_fields(parts: &[TemplatePart]) -> Vec<&str> {
+    let mut found = Vec::new();
+    for part in parts {
+        match part {
+            TemplatePart::Text(_) => {}
+            TemplatePart::Field { path, .. } => found.push(path.as_str()),
+            TemplatePart::Optional(held) => found.extend(template_fields(held)),
+        }
+    }
+    found
+}
+
 /// Writes parts back as a template, as [`parse_message_template`] reads it.
 pub fn write_message_template(parts: &[TemplatePart]) -> String {
     let mut text = String::new();
@@ -167,6 +227,11 @@ pub fn write_message_template(parts: &[TemplatePart]) -> String {
                     text.push_str("|first_word");
                 }
                 text.push_str("}}");
+            }
+            TemplatePart::Optional(held) => {
+                text.push_str("[[");
+                text.push_str(&write_message_template(held));
+                text.push_str("]]");
             }
         }
     }
@@ -310,5 +375,52 @@ mod tests {
             validate_action_message(&message(&["phone"], &[("en", "x"), ("PT", "x")])).is_err()
         );
         assert!(validate_action_message(&message(&["phone"], &[("en", "{{x")])).is_err());
+    }
+
+    #[test]
+    fn an_optional_part_holds_a_merge_field_and_no_other_optional_part() {
+        let parts = parse_message_template(
+            "Hi[[ {{record.name|first_word}}]][[, from {{workspace.name}}]].",
+        )
+        .expect("parses");
+        assert_eq!(
+            parts,
+            [
+                TemplatePart::Text("Hi".into()),
+                TemplatePart::Optional(vec![
+                    TemplatePart::Text(" ".into()),
+                    field("record.name", true)
+                ]),
+                TemplatePart::Optional(vec![
+                    TemplatePart::Text(", from ".into()),
+                    field("workspace.name", false)
+                ]),
+                TemplatePart::Text(".".into()),
+            ]
+        );
+        assert_eq!(template_fields(&parts), ["record.name", "workspace.name"]);
+        assert_eq!(
+            write_message_template(&parts),
+            "Hi[[ {{record.name|first_word}}]][[, from {{workspace.name}}]]."
+        );
+        for broken in [
+            "Hi [[there]]",
+            "Hi [[ {{member.name}}",
+            "Hi ]] {{member.name}}",
+            "Hi [[ [[{{member.name}}]] ]]",
+            "Hi [[{{member.name}} ]] ]]",
+        ] {
+            assert_eq!(
+                parse_message_template(broken),
+                Err(TemplateSyntax::Optional),
+                "{broken}"
+            );
+        }
+        // The merge field limit counts those inside optional parts.
+        let many = "[[{{member.name}}]]".repeat(MAX_MESSAGE_MERGE_FIELDS + 1);
+        assert_eq!(
+            parse_message_template(&many),
+            Err(TemplateSyntax::TooManyFields)
+        );
     }
 }

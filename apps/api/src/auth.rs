@@ -210,7 +210,24 @@ pub(crate) async fn callback(
         }
     }
     let email = claims.email().map(|email| email.as_str());
-    let display_name = email.unwrap_or_else(|| claims.subject().as_str());
+    // The name the identity provider gives, when it gives one; otherwise
+    // the address or the subject stands in, and is never used as a name
+    // in what goes to a workspace's clients.
+    let claimed = claims
+        .name()
+        .and_then(|name| name.get(None))
+        .map(|name| name.as_str())
+        .or_else(|| {
+            claims
+                .given_name()
+                .and_then(|name| name.get(None))
+                .map(|name| name.as_str())
+        })
+        .and_then(claimed_name);
+    let display_name = claimed
+        .as_deref()
+        .or(email)
+        .unwrap_or_else(|| claims.subject().as_str());
     let user = match platform_db::find_or_create_external_user(
         pool,
         claims.issuer().as_str(),
@@ -875,8 +892,35 @@ fn unavailable() -> Response {
     .into_response()
 }
 
+/// A name claim as a display name: trimmed, one line, without control
+/// characters and at most 120 characters; `None` when nothing is left or
+/// it is an address.
+fn claimed_name(name: &str) -> Option<String> {
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let name: String = name.chars().take(120).collect();
+    (!name.is_empty() && !name.contains('@')).then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_claimed_name_is_a_name_and_never_an_address() {
+        use super::claimed_name;
+        assert_eq!(claimed_name("  Ana   Costa\n"), Some("Ana Costa".into()));
+        assert_eq!(claimed_name("ana@example.test"), None);
+        assert_eq!(claimed_name(" \u{7} "), None);
+        assert_eq!(
+            claimed_name(&"a".repeat(300)).map(|name| name.len()),
+            Some(120)
+        );
+    }
+
     use super::*;
     use std::sync::Arc;
 

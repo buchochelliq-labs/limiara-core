@@ -571,6 +571,38 @@ async fn sqlite_store_prepares_action_messages() {
     .await
     .expect("events");
     assert_eq!(events.len(), audited.len());
+    // Each entry says why, and proves which text went and came by digest
+    // and length; an upgrade that dropped the workspace's text left one.
+    use sha2::Digest as _;
+    let digest = |text: &str| -> String {
+        sha2::Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let dropped = format!(
+        "{} {{{{record.client.example.loyalty:nickname}}}}",
+        conformance::action_messages::UPGRADE_MARK
+    );
+    let upgrade: Vec<serde_json::Value> = audited
+        .iter()
+        .map(|(metadata,)| serde_json::from_str(metadata).expect("json"))
+        .filter(|entry: &serde_json::Value| entry["reason"] == "upgrade")
+        .collect();
+    assert_eq!(upgrade.len(), 1, "{audited:?}");
+    assert_eq!(upgrade[0]["before"]["sha256"], digest(&dropped));
+    assert_eq!(upgrade[0]["before"]["length"], dropped.chars().count());
+    assert_eq!(upgrade[0]["after"], serde_json::Value::Null);
+    assert_eq!(upgrade[0]["custom"], false);
+    for reason in ["edited", "reset"] {
+        assert!(audited
+            .iter()
+            .any(|(metadata,)| metadata.contains(&format!("\"reason\":\"{reason}\""))));
+    }
+    // The event says why, and carries no digest.
+    assert!(events
+        .iter()
+        .all(|(envelope,)| envelope.contains("\"reason\"") && !envelope.contains("sha256")));
     // Neither holds the template, and nothing anywhere says a message was
     // prepared or sent.
     let mark = conformance::action_messages::TEMPLATE_MARK;
@@ -579,7 +611,8 @@ async fn sqlite_store_prepares_action_messages() {
             .fetch_all(&pool)
             .await
             .expect("evidence");
-    assert!(everything.iter().all(|(text,)| !text.contains(mark)));
+    assert!(everything.iter().all(|(text,)| !text.contains(mark)
+        && !text.contains(conformance::action_messages::UPGRADE_MARK)));
     assert!(everything
         .iter()
         .all(|(text,)| !text.contains("message.sent") && !text.contains("message.prepared")));
