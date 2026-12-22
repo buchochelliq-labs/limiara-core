@@ -1165,6 +1165,7 @@ mod tests {
             "composite",
             "bulk/018f0000-0000-7000-8000-000000000002/results",
             "sync/revocations",
+            "sync/pins",
         ] {
             assert!(client_route(&format!("{workspace}/{allowed}")), "{allowed}");
         }

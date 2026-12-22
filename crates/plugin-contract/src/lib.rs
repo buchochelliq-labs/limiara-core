@@ -16,9 +16,10 @@ pub use guided::{
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
-    ObjectDecl, ObjectDeleteBehaviour, ObjectFieldDecl, ObjectFieldOption, ObjectFieldType,
-    ObjectSharingDecl, ObjectShownForDecl, OfferedWhenDecl, QuickActionDecl, RelatedActionDecl,
-    TimelineDecl, TimelineOpenDecl, TimelineOpenKeyword, ValidationRuleDecl,
+    DevicePinChildDecl, DevicePinDecl, ObjectDecl, ObjectDeleteBehaviour, ObjectFieldDecl,
+    ObjectFieldOption, ObjectFieldType, ObjectSharingDecl, ObjectShownForDecl, OfferedWhenDecl,
+    QuickActionDecl, RelatedActionDecl, TimelineDecl, TimelineOpenDecl, TimelineOpenKeyword,
+    ValidationRuleDecl,
 };
 
 use regex::Regex;

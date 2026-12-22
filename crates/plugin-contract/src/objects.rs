@@ -87,6 +87,9 @@ pub const MAX_RELATED_ACTION_PRESETS: usize = 20;
 pub const MAX_PLUGIN_TEXT_LENGTH: i32 = 255;
 pub const MAX_PLUGIN_LONG_TEXT_LENGTH: i32 = 131_072;
 pub const MAX_PLUGIN_FIELD_SCALE: i32 = 8;
+/// Characters in a device pin's filter, and related sets it keeps.
+pub const MAX_DEVICE_PIN_FILTER: usize = 2_000;
+pub const MAX_DEVICE_PIN_RELATED: usize = 5;
 const MAX_LABEL_CHARS: usize = 80;
 const MAX_DESCRIPTION_CHARS: usize = 1000;
 const MAX_NAME_BYTES: usize = 63;
@@ -169,6 +172,11 @@ pub struct ObjectDecl {
     /// Validation rules the plugin keeps on the object.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub validation_rules: Vec<ValidationRuleDecl>,
+    /// The records a synced device always keeps in full (ADR 0041 §8,
+    /// "Always on the device"). The engine checks it when the plugin is
+    /// installed: its cap, and that its filter bounds the records it keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_pin: Option<DevicePinDecl>,
 }
 
 /// An update quick action (ADR 0032) on the declaring object: a short form
@@ -217,6 +225,42 @@ pub struct ValidationRuleDecl {
     /// without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_field: Option<String>,
+}
+
+/// A device pin (ADR 0041 §8): the records matching `filter`, read as the
+/// member, that a synced device always keeps in full, with the records
+/// their `lookups` point at and the `children` that point at them. A pin
+/// decides only where a record is kept, never whether the member may have
+/// it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DevicePinDecl {
+    /// A condition in the query language (ADR 0019), as a `WHERE` clause
+    /// on the object, naming fields by API name. It must bound one of the
+    /// object's indexed date or date-time fields from below and above.
+    pub filter: String,
+    /// The most records the pin keeps, and the most each related set
+    /// keeps; 500 when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<u32>,
+    /// Short names of the object's lookup fields whose records are kept
+    /// with each pinned record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lookups: Vec<String>,
+    /// Records of other objects of the plugin that point at a pinned
+    /// record through a lookup, kept with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<DevicePinChildDecl>,
+}
+
+/// Records of `object` whose lookup `field` points at a pinned record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DevicePinChildDecl {
+    /// Short name of one of the plugin's objects.
+    pub object: String,
+    /// Short name of its lookup field to the pinned object.
+    pub field: String,
 }
 
 /// A starting automation (ADR 0037 §6): before a record is saved, and when
@@ -1049,6 +1093,68 @@ pub fn validate_objects_with<'a>(
                     reason: "calendar_end needs calendar_start and must name another of the object's fields of the start's type",
                 });
             }
+        }
+        if let Some(pin) = &object.device_pin {
+            validate_device_pin(objects, object, pin)?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks a device pin's related records against the plugin's objects. The
+/// engine checks its filter and cap when it installs the plugin.
+fn validate_device_pin(
+    objects: &[ObjectDecl],
+    object: &ObjectDecl,
+    pin: &DevicePinDecl,
+) -> Result<(), ObjectDeclIssue> {
+    let issue = |reason| ObjectDeclIssue {
+        object: object.name.clone(),
+        field: Some("device_pin".to_owned()),
+        reason,
+    };
+    if pin.filter.trim().is_empty() || pin.filter.len() > MAX_DEVICE_PIN_FILTER {
+        return Err(issue(
+            "device_pin's filter is a condition of at most 2,000 characters",
+        ));
+    }
+    if pin.lookups.len() + pin.children.len() > MAX_DEVICE_PIN_RELATED {
+        return Err(issue("device_pin keeps at most 5 related sets"));
+    }
+    for lookup in &pin.lookups {
+        let is_lookup = object
+            .fields
+            .iter()
+            .any(|field| field.name == *lookup && field.field_type == ObjectFieldType::Lookup);
+        if !is_lookup {
+            return Err(issue(
+                "device_pin's lookups must name the object's lookup fields",
+            ));
+        }
+    }
+    let pinned = |reference: &Option<String>| {
+        reference
+            .as_deref()
+            .and_then(|reference| reference.rsplit_once(':'))
+            .is_some_and(|(_, name)| name == object.name)
+    };
+    for child in &pin.children {
+        let points_here = objects
+            .iter()
+            .find(|candidate| candidate.name == child.object)
+            .and_then(|candidate| {
+                candidate
+                    .fields
+                    .iter()
+                    .find(|field| field.name == child.field)
+            })
+            .is_some_and(|field| {
+                field.field_type == ObjectFieldType::Lookup && pinned(&field.reference_object)
+            });
+        if !points_here {
+            return Err(issue(
+                "device_pin's children must name one of the plugin's objects and its lookup field to this object",
+            ));
         }
     }
     Ok(())

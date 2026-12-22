@@ -555,6 +555,46 @@ in order of start, with a `next` card on top.
 - **Notifications** stay content-free (ADR 0030). A new or moved visit
   wakes the device to sync; the member sees it on Today, never in a push
   text.
+- **Part C, as built** (2026-12-22, #360). *Device pins.* An object
+  declares `[objects.device_pin]` with a `filter`, a `cap`, `lookups` and
+  `children` ([objects](../plugins/objects.md)). Installing refuses a cap
+  outside 1 to 2,000 (`plugin.device_pin_cap_invalid`), a filter that
+  does not bound an indexed date or date-and-time field from below and
+  above with top-level `AND` conditions (`plugin.device_pin_unbounded`),
+  and one that follows a lookup, uses a subquery or names another
+  object's fields (`plugin.device_pin_invalid`). Visit pins
+  `owner = $me AND scheduled_start >= YESTERDAY AND scheduled_start <=
+  NEXT_N_DAYS:7`, which the planner reads as before `TODAY() + 8`, with
+  its job and checklist items. `GET /sync/pins` answers the ids the pins
+  keep, queried as the member and capped per object; anything the member
+  cannot read is never in it. Tiered storage (ADR 0024) is not built, so
+  today a pin means *the sync fetches every pinned record the replica
+  lacks, in full, and keeps it*: it protects against a pinned record the
+  change log would not bring back (shared to the member before the device
+  first synced, or dropped from the replica), not yet against eviction to
+  cold storage, which does not exist. The lease, wipe and revocations are
+  untouched: a reassigned visit is revoked and forgotten despite its pin.
+  *Offline changes.* A synced device now takes each object's active
+  before-save automations that set only the record's own fields
+  (`GET /objects/{object}/before-save-automations`, readable by every
+  member who reads the object, as validation rules are) and runs them
+  offline, so Start and Done set Started at and Finished at with the
+  device's clock rather than the server's at push time. A push marks the
+  date-and-time values that a before-save `NOW()` set on the device
+  (`device_clock`: the fields, the device's wall clock as it sent and its
+  trusted elapsed time when the app gives one). The server accepts the
+  marker only from a synced device's push
+  (`sync.device_clock_not_accepted` otherwise), keeps the values as sent
+  and records `device_clock` in that record's audit entry, with
+  `asserted_by: "device"` and its own receive time. Status changes,
+  ticks and notes push in the order made. *Conflicts.* A visit the office
+  cancelled while the member started it offline waits for the member with
+  the status field by field (base, theirs, the office's), and their note
+  kept on the device. Still to build: showing these conflicts to the
+  member, and keeping the unsent changes of a visit reassigned away as a
+  draft (see the roadmap). *Notifications.* Tests check every value the
+  APNs and FCM requests carry: the device token, the workspace and fixed
+  constants only.
 
 ### 9. "On my way" texts
 

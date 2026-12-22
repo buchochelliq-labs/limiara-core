@@ -1974,6 +1974,37 @@ impl ObjectService {
 
     // --- Administration -------------------------------------------------
 
+    /// An object's active before-save automations that set only the
+    /// record's own fields, for a synced device (ADR 0024 §3): the device
+    /// runs them too, so what they set offline comes from its own clock and
+    /// data, and the server runs them again on push and decides. Every
+    /// member who can read the object may read them, as they may its
+    /// validation rules (ADR 0021, "Reading rules").
+    pub async fn replica_automations(
+        &self,
+        api_name: &str,
+    ) -> Result<Vec<Automation>, ObjectError> {
+        let mut tx = self.begin().await?;
+        let object = self.active_object(tx.as_mut(), api_name).await?;
+        if !self.caller().can_manage() {
+            let access = self.access(tx.as_mut()).await?;
+            if !access.for_object(object.id).read {
+                return Err(ObjectError::NotFound);
+            }
+        }
+        let mut automations = tx.automations(object.id).await?;
+        tx.commit().await?;
+        automations.retain(|automation| {
+            automation.active
+                && automation.timing == AutomationTiming::BeforeSave
+                && automation
+                    .actions
+                    .iter()
+                    .all(|action| matches!(action, AutomationAction::UpdateRecord { .. }))
+        });
+        Ok(automations)
+    }
+
     pub async fn automations(&self, api_name: &str) -> Result<Vec<Automation>, ObjectError> {
         let mut tx = self.begin().await?;
         let object = self.customisable_object(tx.as_mut(), api_name).await?;

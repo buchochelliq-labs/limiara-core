@@ -98,6 +98,37 @@ and 100 fields per object. The manifest is refused when it is read if any
 rule is broken (`ManifestError::InvalidObject` or `InvalidObjectField`),
 and unknown keys are refused rather than ignored.
 
+## Device pins
+
+An object may declare a device pin: the records a synced device always
+keeps, so a member's day works with no network ([ADR 0041
+§8](../adr/0041-field-service.md#8-my-day-on-the-phone)). Field Service's
+Visit pins the member's visits from yesterday to a week ahead, with their
+jobs and checklist items:
+
+```toml
+[objects.device_pin]
+filter = "owner = $me AND platform.fieldservice:scheduled_start >= YESTERDAY AND platform.fieldservice:scheduled_start <= NEXT_N_DAYS:7"
+cap = 500
+lookups = ["job"]
+children = [{ object = "checklist_item", field = "visit" }]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `filter` | A query condition (ADR 0019) on the object's own and standard fields, run as the member. Its top-level `AND` conditions must bound an indexed date or date-and-time field from below and above. |
+| `cap` | The most records the pin keeps per member, 1 to 2,000; 500 when left out. Lookups and children are capped the same way. |
+| `lookups` | The object's lookup fields whose records the pin keeps too. |
+| `children` | Records of the plugin's objects that point at a pinned record through the named lookup field. |
+
+Installing refuses an unbounded filter (`plugin.device_pin_unbounded`), a
+cap out of range (`plugin.device_pin_cap_invalid`), and a filter that
+follows a lookup, uses a subquery or names another object's fields
+(`plugin.device_pin_invalid`). A pin decides only where a record is kept,
+never whether it is there: the member's access, the offline lease, a wipe
+and revocations apply as to any record. Until tiered storage exists, a pin
+makes each sync fetch, in full, any pinned record the device lacks.
+
 ## Related-to fields the workspace points
 
 A plugin rarely knows which objects a workspace has. Its related-to field
