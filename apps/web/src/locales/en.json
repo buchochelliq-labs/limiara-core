@@ -196,6 +196,7 @@
   "drafts.page.empty_title": "No drafts",
   "drafts.page.expires_tomorrow": "Expires tomorrow",
   "drafts.page.failed": "Your drafts could not be read. Try again in a moment.",
+  "drafts.page.focus_missing": "The draft you opened is no longer here: it was discarded or has expired.",
   "drafts.page.intro_browser": "Unsaved changes to records, kept in this browser until you save or discard them.",
   "drafts.page.intro_device": "Unsaved changes to records, kept on this device until you save or discard them.",
   "drafts.page.kind_action": "Action: {action}",

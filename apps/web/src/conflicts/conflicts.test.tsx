@@ -243,6 +243,7 @@ describe('the conflict review', () => {
     expect(links).toHaveLength(1);
     expect(links[0].getAttribute('href')).toBe(`/drafts?draft=${kept}`);
     expect(plain(links[0].textContent)).toBe('Open your kept changes');
+    expect(links[0].className).toBe('conflict-card__kept-link');
     await act(async () => links[0].click());
     expect(navigate).toHaveBeenCalledWith(`/drafts?draft=${kept}`);
     // Removing it says the kept changes stay.

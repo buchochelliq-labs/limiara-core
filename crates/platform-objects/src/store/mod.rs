@@ -831,6 +831,14 @@ pub trait ObjectTx: Send {
         id: Uuid,
     ) -> Result<Option<crate::LocalDraft>, ObjectError>;
 
+    /// The member's `kept` draft with `key`, if they hold one. Other
+    /// kinds with the same key are never returned.
+    async fn kept_local_draft(
+        &mut self,
+        member: Uuid,
+        key: &str,
+    ) -> Result<Option<crate::LocalDraft>, ObjectError>;
+
     /// How many form drafts (not `kept` ones) the member holds.
     async fn count_local_form_drafts(&mut self, member: Uuid) -> Result<i64, ObjectError>;
 

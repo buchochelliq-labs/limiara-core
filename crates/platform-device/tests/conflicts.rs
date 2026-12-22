@@ -1279,6 +1279,28 @@ async fn a_purged_record_is_no_longer_available() {
     )
     .await
     .expect("purged");
+    // Drafts that look like this record's kept one but are not: another
+    // member's, and the member's own of another kind.
+    let pool = world.files[1].pool(world.workspace).await.expect("pool");
+    let key = format!("[\"kept\",\"{VISIT}\",\"{}\"]", visit.public_id);
+    let document = json!({"format": 1, "kept": {"reason": "access_lost", "values": {}, "local_record": local.id.to_string()}}).to_string();
+    for (member, kind) in [(Uuid::now_v7(), "kept"), (world.member_id, "edit")] {
+        sqlx::query(
+            "INSERT INTO replica_drafts (tenant_id, member_id, draft_id, draft_key, kind, object, \
+             changed_at_ms, revision, writer, size, document) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 1, 'replica', 1, ?7)",
+        )
+        .bind(world.workspace.to_string())
+        .bind(member.to_string())
+        .bind(Uuid::now_v7().to_string())
+        .bind(&key)
+        .bind(kind)
+        .bind(VISIT)
+        .bind(&document)
+        .execute(&pool)
+        .await
+        .expect("draft");
+    }
     let body = world.conflicts().await;
     assert_eq!(body["data"][0]["available"], false, "{body}");
     // Nothing was kept for a record purged on the device, so the entry
@@ -1287,6 +1309,79 @@ async fn a_purged_record_is_no_longer_available() {
     assert!(!body.to_string().contains("Customer cancelled"), "{body}");
     let (status, _) = world.dismiss(&visit.public_id).await;
     assert_eq!(status, 204);
+    world.finish().await;
+}
+
+/// A kept draft is named only for the departure that kept it: a record
+/// that left (kept draft), came back, was held again and then left keeping
+/// nothing says its changes were not sent, never that an earlier draft
+/// kept them.
+#[tokio::test]
+async fn an_earlier_kept_draft_is_not_named_for_a_later_departure() {
+    let world = World::new().await;
+    let visit = world.cancelled_visit().await;
+    let current = world.on_server(&visit.public_id).await;
+    world
+        .admin
+        .change_owner(
+            VISIT,
+            &visit.public_id,
+            Uuid::now_v7(),
+            current.version,
+            context(),
+        )
+        .await
+        .expect("reassigned");
+    world.client.reconnected();
+    world.sync().await;
+    let body = world.conflicts().await;
+    assert!(body["data"][0]["kept_draft"].is_string(), "{body}");
+    let (status, _) = world.dismiss(&visit.public_id).await;
+    assert_eq!(status, 204);
+    // The office gives it back; the member and the office change it again.
+    let current = world.on_server(&visit.public_id).await;
+    world
+        .admin
+        .change_owner(
+            VISIT,
+            &visit.public_id,
+            world.member_id,
+            current.version,
+            context(),
+        )
+        .await
+        .expect("given back");
+    world.client.reconnected();
+    world.sync().await;
+    world
+        .edit_on_device(&visit.public_id, json!({STATUS: "in_progress"}))
+        .await;
+    world
+        .edit_at_office(&visit.public_id, json!({STATUS: "scheduled"}))
+        .await;
+    world.sync().await;
+    assert_eq!(world.conflicts().await["data"][0]["available"], true);
+    // It leaves again, keeping nothing: purged from the device's bin.
+    let local = world.local(&visit.public_id).await;
+    world
+        .engine
+        .delete_record(VISIT, &visit.public_id, local.version, context())
+        .await
+        .expect("deleted on the device");
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(world.files[1].clone()));
+    purge_recycle_bin(
+        store,
+        world.workspace,
+        chrono::Utc::now() + chrono::Duration::days(400),
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    .expect("purged");
+    let body = world.conflicts().await;
+    assert_eq!(body["data"][0]["available"], false, "{body}");
+    assert!(body["data"][0].get("kept_draft").is_none(), "{body}");
+    // The earlier kept draft stays the member's, on the Drafts page.
+    assert_eq!(world.engine.local_drafts().await.expect("drafts").len(), 1);
     world.finish().await;
 }
 

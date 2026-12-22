@@ -125,6 +125,10 @@ pub struct HeldConflict {
     /// What the member reviews, or `None` when the record is no longer
     /// available to them: then nothing of it is shown.
     pub review: Option<ConflictReview>,
+    /// For a record no longer available: the member's `kept` draft holding
+    /// their unsent changes, when the record's own departure kept one
+    /// (ADR 0036 §10), and only then.
+    pub kept_draft: Option<Uuid>,
 }
 
 /// A settled conflict, with the member's changes that were not kept.
@@ -233,14 +237,40 @@ impl ObjectService {
         let mut found = Vec::new();
         for row in self.held_rows().await? {
             let review = self.review(&row).await?.map(|reviewed| reviewed.review);
+            let kept_draft = match review {
+                Some(_) => None,
+                None => self.kept_draft_for(&row).await?,
+            };
             found.push(HeldConflict {
                 object: row.object,
                 public_id: row.public_id,
                 held_at: row.held_at,
                 review,
+                kept_draft,
             });
         }
         Ok(found)
+    }
+
+    /// The member's kept draft made when this conflict's record left the
+    /// replica. A kept draft from an earlier departure of the same record
+    /// (it left, came back as a new local record and was held again) is not
+    /// this one's, and neither is another member's.
+    async fn kept_draft_for(&self, row: &HeldConflictRow) -> Result<Option<Uuid>, ObjectError> {
+        let mut tx = self.begin().await?;
+        let draft = tx
+            .kept_local_draft(
+                self.caller().user_id(),
+                &crate::kept_draft_key(&row.object, &row.public_id),
+            )
+            .await?;
+        tx.commit().await?;
+        let record = row.record_id.to_string();
+        Ok(draft
+            .filter(|draft| {
+                draft.document["kept"]["local_record"].as_str() == Some(record.as_str())
+            })
+            .map(|draft| draft.id))
     }
 
     /// Settles a held conflict with the member's choice, against the

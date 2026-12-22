@@ -220,12 +220,17 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
     return () => { cancelled = true; };
   }, [client, runtime, refresh]);
 
-  const focused = useRef(false);
+  // Each draft a link names is focused once, after the list loads, so it
+  // follows the shell's focus on the page heading; a later link focuses its
+  // own while the page stays open.
+  const focusedFor = useRef<string | undefined>(undefined);
+  const [focusMissing, setFocusMissing] = useState(false);
   useEffect(() => {
-    if (!rows || !focusDraft || focused.current) return;
+    if (!rows || !focusDraft || focusedFor.current === focusDraft) return;
+    focusedFor.current = focusDraft;
     const heading = document.getElementById(`kept-draft-${focusDraft}`);
+    setFocusMissing(!heading);
     if (!heading) return;
-    focused.current = true;
     heading.scrollIntoView?.({block: 'center'});
     heading.focus();
   }, [rows, focusDraft]);
@@ -281,6 +286,7 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
     {header}
     <div className="sr-only" aria-live="polite">{announcement}</div>
     {noticeText.map(line => <Alert key={line} variant="info" title={line} />)}
+    {focusMissing && <Alert variant="info" title={t('drafts.page.focus_missing')} />}
     {discardFailed !== null && forms.some(row => row.draft.meta.id === discardFailed) && <Alert variant="danger" title={t('drafts.page.discard_failed')} />}
     {rows.length === 0
       ? <EmptyState title={t('drafts.page.empty_title')} description={t('drafts.page.empty')} />

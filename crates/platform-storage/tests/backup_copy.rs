@@ -471,3 +471,109 @@ async fn a_copy_keeps_no_pages_of_the_tables_it_clears() {
     assert_eq!(left, 0);
     sqlx::Connection::close(copy).await.expect("close");
 }
+
+/// Table names that are not plain lowercase names are refused before
+/// anything is written.
+#[tokio::test]
+async fn every_kind_of_table_name_that_is_not_plain_is_refused() {
+    const NAMES: [&[&str]; 6] = [
+        &["Notes"],
+        &["copy.notes"],
+        &["\"notes\""],
+        &[""],
+        &["notes1"],
+        &["no tes"],
+    ];
+    for tables in NAMES {
+        let name = tables[0];
+        let key = DatabaseKey::generate();
+        let directory = tempfile::tempdir().expect("dir");
+        let source = SqliteTenantDatabases::new(directory.path().join("live"), &[NOTES])
+            .with_keys(Arc::new(MemoryKeys::new()))
+            .clearing_in_copies(tables);
+        let tenant = Uuid::now_v7();
+        write_note(&source, tenant).await;
+        let backup = directory.path().join("backup.sqlite");
+        let refused = source.export_copy(tenant, &backup, &key, MANIFEST).await;
+        assert!(
+            matches!(&refused, Err(SqliteStoreError::NotATableName(refused)) if refused == name),
+            "{name:?}: {refused:?}"
+        );
+        assert!(!backup.exists());
+        source.close_all().await;
+    }
+}
+
+/// The copy is written under a hidden temporary name beside the
+/// destination and appears at its own name only once complete. A
+/// temporary file a crash left behind is removed by the next export.
+#[tokio::test]
+async fn a_copy_appears_at_its_name_only_once_complete() {
+    let key = DatabaseKey::generate();
+    let directory = tempfile::tempdir().expect("dir");
+    let (source, _) = databases(&directory.path().join("live"), &[NOTES]);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    let backup = directory.path().join("backup.sqlite");
+    let partial = directory.path().join(".backup.sqlite.partial");
+    std::fs::write(&partial, b"half a copy from a crash").expect("leftover");
+    source
+        .export_copy(tenant, &backup, &key, MANIFEST)
+        .await
+        .expect("export");
+    assert!(backup.exists());
+    assert!(!partial.exists(), "the leftover is gone");
+    source.close_all().await;
+}
+
+/// A copy that fails once its data is written (here, the workspace already
+/// holds a table named like the manifest) leaves nothing at its name, nor
+/// under the temporary one.
+#[tokio::test]
+async fn a_copy_that_fails_late_leaves_no_file() {
+    const CLASH: TenantMigration = TenantMigration {
+        owner: "test.notes",
+        id: "0003_clash",
+        sql: "CREATE TABLE backup_manifest (format INTEGER)",
+    };
+    let key = DatabaseKey::generate();
+    let directory = tempfile::tempdir().expect("dir");
+    let (source, _) = databases(&directory.path().join("live"), &[NOTES, CLASH]);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    let backup = directory.path().join("backup.sqlite");
+    assert!(source
+        .export_copy(tenant, &backup, &key, MANIFEST)
+        .await
+        .is_err());
+    let left: Vec<_> = std::fs::read_dir(directory.path())
+        .expect("dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+        .filter(|name| name != "live")
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    source.close_all().await;
+}
+
+/// A destination that is not valid Unicode is refused as such.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_destination_that_is_not_unicode_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let key = DatabaseKey::generate();
+    let directory = tempfile::tempdir().expect("dir");
+    let (source, _) = databases(&directory.path().join("live"), &[NOTES]);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    let backup = directory
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"backup-\xff.sqlite"));
+    let refused = source.export_copy(tenant, &backup, &key, MANIFEST).await;
+    assert!(
+        matches!(refused, Err(SqliteStoreError::NotUnicodePath)),
+        "{refused:?}"
+    );
+    assert!(!backup.exists());
+    source.close_all().await;
+}

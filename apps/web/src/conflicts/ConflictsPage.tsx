@@ -175,7 +175,7 @@ function UnavailableCard({conflict, onDone, onNavigate}: {conflict: UnavailableC
   return <section className="conflict-card conflict-card--unavailable" aria-labelledby={id}>
     <h2 id={id}>{t('conflicts.unavailable.title')}</h2>
     <p>{conflict.keptDraft ? t('conflicts.unavailable.body_kept') : t('conflicts.unavailable.body')}</p>
-    {conflict.keptDraft && <p><a href={`${draftsRoute}?draft=${conflict.keptDraft}`} onClick={event => { event.preventDefault(); onNavigate(`${draftsRoute}?draft=${conflict.keptDraft}`); }}>{t('conflicts.unavailable.open_kept')}</a></p>}
+    {conflict.keptDraft && <p><a className="conflict-card__kept-link" href={`${draftsRoute}?draft=${conflict.keptDraft}`} onClick={event => { event.preventDefault(); onNavigate(`${draftsRoute}?draft=${conflict.keptDraft}`); }}>{t('conflicts.unavailable.open_kept')}</a></p>}
     {failed && <Alert variant="danger" title={t('conflicts.settle_failed')} />}
     {confirming
       ? <div className="conflict-card__confirm">

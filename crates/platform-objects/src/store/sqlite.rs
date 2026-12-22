@@ -1576,7 +1576,8 @@ fn storage(error: SqliteStoreError) -> ObjectError {
         SqliteStoreError::NotACopy
         | SqliteStoreError::NewerCopy
         | SqliteStoreError::Exists
-        | SqliteStoreError::NotATableName(_) => ObjectError::Invariant,
+        | SqliteStoreError::NotATableName(_)
+        | SqliteStoreError::NotUnicodePath => ObjectError::Invariant,
     }
 }
 
@@ -5829,6 +5830,24 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&self.tenant)
         .bind(member.to_string())
         .bind(id.to_string())
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.as_ref().map(local_draft_row).transpose()
+    }
+
+    async fn kept_local_draft(
+        &mut self,
+        member: Uuid,
+        key: &str,
+    ) -> Result<Option<crate::LocalDraft>, ObjectError> {
+        let row = sqlx::query(
+            "SELECT draft_id, draft_key, kind, object, changed_at_ms, revision, writer, size, \
+             document FROM replica_drafts WHERE tenant_id = ?1 AND member_id = ?2 \
+             AND draft_key = ?3 AND kind = 'kept' ORDER BY changed_at_ms DESC LIMIT 1",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .bind(key)
         .fetch_optional(&mut *self.tx)
         .await?;
         row.as_ref().map(local_draft_row).transpose()

@@ -43,3 +43,10 @@
   margin: 0.5rem 0 0;
   padding-inline-start: 1.25rem;
 }
+
+/* The link to the kept draft is a full touch target (44 points). */
+.conflict-card__kept-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
