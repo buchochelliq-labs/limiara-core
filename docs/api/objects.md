@@ -1478,7 +1478,8 @@ theme `workspace.settings.manage`, address lookup
   `"contacts_export_ios": null` returns it to the default, off. Any other
   value returns `400 validation.failed` with
   `settings.contacts_export_ios_invalid` on `contacts_export_ios`.
-  Add to Contacts itself, on the record page on iPhone, is not built yet.
+  Add to Contacts itself is on the record page on iPhone; see
+  [Add to Contacts on a device](#add-to-contacts-on-a-device).
 - A change names only the settings it changes: one left out keeps its
   value, and one given as null goes back to its default. The caller needs
   the permission of each setting given, or gets `403`. A change that gives
@@ -2020,6 +2021,7 @@ succeed.
 | `PUT /objects/{api_name}/records/{id}/sharing/{user\|role}/{grantee_id}` | Grant or change `{"access": "read" \| "edit"}` |
 | `DELETE /objects/{api_name}/records/{id}/sharing/{user\|role}/{grantee_id}` | Revoke a share |
 | `POST /objects/{api_name}/records/{id}/owner` | Transfer with `{"owner_id", "expected_version"}`; removes manual shares |
+| `POST /objects/{api_name}/records/{id}/device-contacts-exports` | Add to Contacts (ADR 0052 §4): the member saved this record's person to the phone's Contacts, as `{"id", "exported_at"}` (both optional: the save's own id, new when left out, and the device's time, now when left out). Audited as `records.record.exported_to_device_contacts` on `record:<id>`, naming the object, the record, `export_id`, `exported_at`, the device's time as `exported_at_claimed` and the server's as `received_at`, and never a value; no event. The same `id` from the same member is recorded once, so a device that lost the answer can send it again. `403 device_exports.off` while the workspace does not allow Add to Contacts, except a save the device says it made before the settings last changed, which is recorded and flagged `setting_off`. A time older than 90 days (the longest offline lease) is `400 device_exports.time_invalid`; one more than a day ahead is recorded at the server's time and flagged `clock_ahead`. A member is limited to 300 saves an hour: past it, `429 device_exports.rate_limited`. Recorded for a record the member has lost access to since, as the save already happened. A record or object that does not exist is answered alike, `204`, with nothing recorded, so the answer never tells a member which records they cannot read exist. `204` once kept. A synced device's bridge keeps it, whatever the record's state now, and sends it after the records are pushed, once the server has the record it names; it forgets one the server answers `400`, `404` or `422`, and keeps the rest for the next sync on any other refusal, without holding back the sync. A local workspace records it at once, under the same rules |
 | `GET /users` | Workspace members with `manager_id`, plus `can_manage` |
 | `PUT /users/{id}/manager` | Set or clear `{"manager_id"}`; needs `members.manage`; cycles return `409 members.reporting_cycle` |
 | `GET /roles` | Workspace role names, for role shares |
@@ -2440,6 +2442,77 @@ own web view only; plugins cannot reach it.
 - **Error codes:** `contact_pick.unavailable` (`503`, the device has no
   picker), `contact_pick.busy` (`409`) and `contact_pick.failed` (`502`,
   the picker could not be shown).
+
+## Add to Contacts on a device
+
+A record's page on iPhone offers **Add to Contacts** (ADR 0052), which
+opens the system's own New Contact screen filled with the record's
+person, so the phone shows who is calling. The member saves it with
+**Done** or leaves with **Cancel**. The system's screen saves the contact
+itself: Limiara never writes to the address book, never reads it, and asks
+for no Contacts permission (the app has no Contacts usage string). Like
+Pick from Contacts, this is the app shell's, served to its own web view
+only; plugins cannot reach it.
+
+- `GET /api/device/contacts/add` answers `{"available": bool, "on":
+  bool}`: `available` only where the device has the New Contact screen
+  (iPhone), `on` only while the open workspace's `contacts_export_ios`
+  ([workspace settings](#workspace-settings)) is `true`.
+- `POST /api/device/contacts/add` with `{"object", "record", "givenName",
+  "familyName", "phones", "emails", "address"}` shows the screen and
+  answers `{"result": "saved"}` once the member taps Done, or
+  `{"result": "cancelled"}`. Nothing from the address book is returned.
+- **What is filled in.** The web app chooses the values from the record
+  as the member reads it, by field type and name only: the first text
+  fields named like `first_name` and `last_name`, else one named like
+  `client_name`, else the record's name; the record's own phone and email
+  fields in field order, at most five of each; and its first address
+  (`address` is `{"line1", "line2", "postcode", "locality", "region",
+  "country"}` or `null`). A field the member may not read is passed over,
+  and a masked value is no value. Nothing else is copied: no notes, no
+  other fields, no link to the record, and the organisation is left
+  empty. The button shows only when the device has the screen, the
+  workspace allows it, and the record has a readable name and a phone
+  number or email address.
+- **Off unless the workspace allows it.** The shell reads the setting
+  from the settings the device already keeps, afresh for each request,
+  and answers `403 contacts_add.off` while it is off or no workspace is
+  open.
+- **Only the record's own readable values, each in its slot.** The shell
+  reads the record and its object's description again through the bridge
+  as the member, and refuses with `422 contacts_add.value_not_on_record`
+  any value that is not one the member can read, unmasked, from a field
+  of its kind: phones from phone fields, emails from email fields, the
+  address from an address field, and the name from the record's name or
+  a text field named as a name (`first_name`, `last_name`,
+  `client_name`, never a company's). A record the member cannot read is
+  `404 contacts_add.record_unavailable`.
+- **Checked and limited.** Plain text without control, format
+  (bidirectional overrides, zero-width), private-use or unassigned
+  characters, as addresses refuse them; a given and a family name of at
+  most 255 characters each; at most five phones of at most 40
+  characters and five email addresses of at most 320; an address in the
+  address field's shape and limits with an ISO 3166-1 country. Anything
+  else, an unknown key included, is `400 contacts_add.invalid`.
+- **One screen at a time:** `409 contacts_add.busy`.
+- **Audited on Done.** A save is recorded with
+  `POST /objects/{api_name}/records/{id}/device-contacts-exports` as the
+  member, audited as `records.record.exported_to_device_contacts`; a Cancel
+  records nothing. On a synced device the save is kept, with no values,
+  and sent with the next push, so it is recorded when the phone is next
+  online; a local workspace records it in its own audit trail at once. A
+  failed attempt is tried again with the same id; when it still fails,
+  the answer is `500 contacts_add.not_recorded`, never `saved`.
+- **Error codes:** `contacts_add.unavailable` (`503`, the device has no New
+  Contact screen), `contacts_add.off` (`403`), `contacts_add.invalid`
+  (`400`), `contacts_add.record_unavailable` (`404`),
+  `contacts_add.value_not_on_record` (`422`), `contacts_add.busy` (`409`),
+  `contacts_add.not_recorded` (`500`, the contact was saved but the save
+  could not be recorded) and `contacts_add.failed` (`502`, the screen
+  could not be shown).
+- **iOS versions.** `CNContactViewController(forNewContact:)`,
+  `CNMutableContact` and `CNMutablePostalAddress` need iOS 9, older than
+  the app's deployment target (iOS 14), so nothing is guarded.
 
 ## Speech on a device
 

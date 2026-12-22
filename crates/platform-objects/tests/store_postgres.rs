@@ -2471,3 +2471,46 @@ async fn postgres_store_passes_the_notes_conformance_suite() {
     let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
     conformance::notes::run(store, tenant).await;
 }
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_audits_saves_to_device_contacts_without_values() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, $2)")
+        .bind(tenant)
+        .bind("Add to Contacts")
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let (record, actor) = conformance::device_exports::run(store, tenant).await;
+    let rows: Vec<(String, Option<Uuid>, serde_json::Value)> = sqlx::query_as(
+        "SELECT target, actor_id, metadata FROM audit_log \
+         WHERE tenant_id = $1 AND action = 'records.record.exported_to_device_contacts'",
+    )
+    .bind(tenant)
+    .fetch_all(&migrator)
+    .await
+    .expect("audit");
+    let rows: Vec<(String, String, serde_json::Value)> = rows
+        .into_iter()
+        .map(|(target, actor_id, metadata)| {
+            (
+                target,
+                actor_id.map(|id| id.to_string()).unwrap_or_default(),
+                metadata,
+            )
+        })
+        .collect();
+    conformance::device_exports::check_audit(&rows, &record, actor);
+    let (rls, forced): (bool, bool) = sqlx::query_as(
+        "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
+         WHERE relname = 'device_contacts_exports'",
+    )
+    .fetch_one(&migrator)
+    .await
+    .expect("rls");
+    assert!(rls && forced);
+}

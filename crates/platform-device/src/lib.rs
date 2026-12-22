@@ -459,6 +459,9 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
         | (&Method::POST, ["objects", _, "records"])
         | (&Method::PATCH | &Method::DELETE, ["objects", _, "records", _])
         | (&Method::POST, ["objects", _, "records", _, "undelete" | "owner"]) => true,
+        // A save to the phone's Contacts (ADR 0052 §4), kept here and sent
+        // by the sync loop to be audited on the server.
+        (&Method::POST, ["objects", _, "records", _, "device-contacts-exports"]) => true,
         // A quick action run on a record: an update, run here as the
         // member and pushed by the sync loop like any other.
         (&Method::POST, ["objects", _, "records", _, "quick-actions", _]) => true,
@@ -544,6 +547,9 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "records"] if object(name) => get || post,
         ["objects", name, "records", _] if object(name) => get || patch || delete,
         ["objects", name, "records", _, "undelete"] if object(name) => post,
+        // A save to the phone's Contacts (ADR 0052 §4), audited in the
+        // workspace's own trail under the same rules as on a server.
+        ["objects", name, "records", _, "device-contacts-exports"] if object(name) => post,
         ["objects", name, "records", _, "quick-actions", _] if object(name) => post,
         // The message an action prepares for the member to send from
         // their own phone (ADR 0041 §9), written here as the member, and
@@ -1191,6 +1197,13 @@ impl Bridge {
             .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
             .with_state(host.clone());
         Self { router, host }
+    }
+
+    /// The open workspace's id, for the shell's own requests through the
+    /// bridge as its member (Add to Contacts reads a record and records a
+    /// save, ADR 0052 §3).
+    pub fn workspace_id(&self) -> Uuid {
+        self.host.caller().tenant_id
     }
 
     /// The host the bridge answers over.

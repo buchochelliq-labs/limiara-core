@@ -1446,3 +1446,35 @@ async fn sqlite_store_passes_the_notes_conformance_suite() {
     conformance::notes::run(store.clone(), uuid::Uuid::now_v7()).await;
     conformance::notes::replica(store).await;
 }
+
+#[tokio::test]
+async fn sqlite_store_audits_saves_to_device_contacts_without_values() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+    let tenant = uuid::Uuid::now_v7();
+    let (record, actor) = conformance::device_exports::run(store, tenant).await;
+
+    let pool = databases.pool(tenant).await.expect("pool");
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT target, actor_id, metadata FROM audit_log \
+         WHERE action = 'records.record.exported_to_device_contacts'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    let rows: Vec<(String, String, serde_json::Value)> = rows
+        .into_iter()
+        .map(|(target, actor_id, metadata)| {
+            (
+                target,
+                actor_id,
+                serde_json::from_str(&metadata).expect("metadata"),
+            )
+        })
+        .collect();
+    conformance::device_exports::check_audit(&rows, &record, actor);
+}

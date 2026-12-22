@@ -34,6 +34,7 @@ pub mod composite;
 pub mod dashboard_cards;
 pub mod dashboard_layouts;
 pub mod device_clock;
+pub mod device_exports;
 pub mod device_pins;
 pub mod drafts;
 pub mod events;

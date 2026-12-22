@@ -516,6 +516,30 @@ fn phone_contact_pick(app: &tauri::App<tauri::Wry>) -> crate::contact_pick::Cont
     crate::contact_pick::ContactPicks::new(picker)
 }
 
+#[cfg(target_os = "ios")]
+impl crate::contact_add::ContactAdder for PhoneContacts {
+    fn add(&self, contact: &device_contacts::NewContact) -> Result<device_contacts::Added, String> {
+        self.0.add(contact).map_err(|error| error.0)
+    }
+}
+
+/// Add to Contacts on the phone: the system's New Contact screen, for the
+/// open workspace's member.
+#[cfg(target_os = "ios")]
+fn phone_contact_add(
+    app: &tauri::App<tauri::Wry>,
+    controller: Arc<platform_device::app::Controller>,
+) -> crate::contact_add::ContactAdds {
+    use tauri::Manager as _;
+    let adder = app
+        .try_state::<device_contacts::Contacts<tauri::Wry>>()
+        .map(|contacts| {
+            Arc::new(PhoneContacts(contacts.inner().clone()))
+                as Arc<dyn crate::contact_add::ContactAdder>
+        });
+    crate::contact_add::ContactAdds::new(adder, controller)
+}
+
 /// The phone's recogniser, through the speech plugin.
 #[cfg(target_os = "ios")]
 struct PhoneSpeech(device_speech::Speech<tauri::Wry>);
@@ -1001,7 +1025,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 apply_shell_preferences(&opened, &preferences);
                 let controller = opened.controller().clone();
                 let opened = opened
-                    .with_address(phone_address(app, &directory, controller))
+                    .with_address(phone_address(app, &directory, controller.clone()))
+                    .with_contact_add(phone_contact_add(app, controller))
                     .with_contact_pick(phone_contact_pick(app))
                     .with_speech(phone_speech(app));
                 let workspaces = directory.join("workspaces");
