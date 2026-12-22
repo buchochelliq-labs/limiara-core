@@ -1945,7 +1945,7 @@ succeed.
 | `PUT /objects/{api_name}/records/{id}/sharing/{user\|role}/{grantee_id}` | Grant or change `{"access": "read" \| "edit"}` |
 | `DELETE /objects/{api_name}/records/{id}/sharing/{user\|role}/{grantee_id}` | Revoke a share |
 | `POST /objects/{api_name}/records/{id}/owner` | Transfer with `{"owner_id", "expected_version"}`; removes manual shares |
-| `POST /objects/{api_name}/records/{id}/device-contacts-exports` | Add to Contacts (ADR 0052 §4): the member saved this record's person to the phone's Contacts at `{"exported_at"}` (optional, now when left out; more than a day ahead is `400 device_exports.time_invalid`). Audited as `record.exported_to_device_contacts` on `record:<id>`, naming the object, the record and the time and never a value; no event. Recorded for a record the member has lost access to since, as the save already happened. A record or object that does not exist is answered alike, `204`, with nothing recorded, so the answer never tells a member which records they cannot read exist. `204` once kept: a synced device's bridge keeps it for the next push (there, the member must be able to read the record, else `404`), and a device forgets one the server answers `400`, `404` or `422` |
+| `POST /objects/{api_name}/records/{id}/device-contacts-exports` | Add to Contacts (ADR 0052 §4): the member saved this record's person to the phone's Contacts, as `{"id", "exported_at"}` (both optional: the save's own id, new when left out, and the device's time, now when left out). Audited as `record.exported_to_device_contacts` on `record:<id>`, naming the object, the record, `export_id`, `exported_at`, the device's time as `exported_at_claimed` and the server's as `received_at`, and never a value; no event. The same `id` from the same member is recorded once, so a device that lost the answer can send it again. `403 device_exports.off` while the workspace does not allow Add to Contacts, except a save the device says it made before the settings last changed, which is recorded and flagged `setting_off`. A time older than 90 days (the longest offline lease) is `400 device_exports.time_invalid`; one more than a day ahead is recorded at the server's time and flagged `clock_ahead`. A member is limited to 300 saves an hour: past it, `429 device_exports.rate_limited`. Recorded for a record the member has lost access to since, as the save already happened. A record or object that does not exist is answered alike, `204`, with nothing recorded, so the answer never tells a member which records they cannot read exist. `204` once kept. A synced device's bridge keeps it, whatever the record's state now, and sends it after the records are pushed, once the server has the record it names; it forgets one the server answers `400`, `404` or `422`, and keeps the rest for the next sync on any other refusal, without holding back the sync. A local workspace records it at once, under the same rules |
 | `GET /users` | Workspace members with `manager_id`, plus `can_manage` |
 | `PUT /users/{id}/manager` | Set or clear `{"manager_id"}`; needs `members.manage`; cycles return `409 members.reporting_cycle` |
 | `GET /roles` | Workspace role names, for role shares |
@@ -2402,13 +2402,19 @@ only; plugins cannot reach it.
   from the settings the device already keeps, afresh for each request,
   and answers `403 contacts_add.off` while it is off or no workspace is
   open.
-- **Only the record's own readable values.** The shell reads the record
-  again through the bridge as the member and refuses any name, phone,
-  email or address part that is not one of its values the member can
-  read, unmasked, with `422 contacts_add.value_not_on_record`; a record
-  the member cannot read is `404 contacts_add.record_unavailable`.
-- **Checked and limited.** Plain text without control characters; a name
-  of at most 255 characters; at most five phones of at most 40
+- **Only the record's own readable values, each in its slot.** The shell
+  reads the record and its object's description again through the bridge
+  as the member, and refuses with `422 contacts_add.value_not_on_record`
+  any value that is not one the member can read, unmasked, from a field
+  of its kind: phones from phone fields, emails from email fields, the
+  address from an address field, and the name from the record's name or
+  a text field named as a name (`first_name`, `last_name`,
+  `client_name`, never a company's). A record the member cannot read is
+  `404 contacts_add.record_unavailable`.
+- **Checked and limited.** Plain text without control, format
+  (bidirectional overrides, zero-width), private-use or unassigned
+  characters, as addresses refuse them; a given and a family name of at
+  most 255 characters each; at most five phones of at most 40
   characters and five email addresses of at most 320; an address in the
   address field's shape and limits with an ISO 3166-1 country. Anything
   else, an unknown key included, is `400 contacts_add.invalid`.
@@ -2418,12 +2424,16 @@ only; plugins cannot reach it.
   member, audited as `record.exported_to_device_contacts`; a Cancel
   records nothing. On a synced device the save is kept, with no values,
   and sent with the next push, so it is recorded when the phone is next
-  online.
+  online; a local workspace records it in its own audit trail at once. A
+  failed attempt is tried again with the same id; when it still fails,
+  the answer is `500 contacts_add.not_recorded`, never `saved`.
 - **Error codes:** `contacts_add.unavailable` (`503`, the device has no New
   Contact screen), `contacts_add.off` (`403`), `contacts_add.invalid`
   (`400`), `contacts_add.record_unavailable` (`404`),
-  `contacts_add.value_not_on_record` (`422`), `contacts_add.busy` (`409`)
-  and `contacts_add.failed` (`502`, the screen could not be shown).
+  `contacts_add.value_not_on_record` (`422`), `contacts_add.busy` (`409`),
+  `contacts_add.not_recorded` (`500`, the contact was saved but the save
+  could not be recorded) and `contacts_add.failed` (`502`, the screen
+  could not be shown).
 - **iOS versions.** `CNContactViewController(forNewContact:)`,
   `CNMutableContact` and `CNMutablePostalAddress` need iOS 9, older than
   the app's deployment target (iOS 14), so nothing is guarded.

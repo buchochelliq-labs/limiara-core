@@ -129,9 +129,16 @@ administrator turns it on.
   Contacts reads), never a plugin's objects. The name is the first and
   last name fields, else a field named like `client_name`, else the
   record's name.
-- The shell re-reads the record through the bridge as the member and
-  refuses any value that is not one of its readable, unmasked values, so a
-  page cannot fill the screen with anything else.
+- The shell re-reads the record and its object's description through the
+  bridge as the member and refuses any value that is not one of its
+  readable, unmasked values from a field of its kind (a phone from a phone
+  field, an email from an email field, the address from an address field,
+  the name from the record's name or a text field named as a name), so a
+  page cannot fill the screen with anything else. Text with control,
+  format (bidirectional, zero-width), private-use or unassigned
+  characters is refused, as addresses refuse it; a given and a family
+  name are each at most 255 characters, and the web offers the button
+  only within that.
 - The save is recorded through a record route,
   `POST .../records/{id}/device-contacts-exports`, which the engine audits
   at once on the server and in a local workspace, and which a synced
@@ -140,6 +147,43 @@ administrator turns it on.
   has lost access to since; one that does not exist gets the same answer
   with nothing recorded, as record ids follow a sequence and a different
   answer would say which records exist.
+- **A local workspace** (the phone-only workspace, with no server) does
+  the same: its owner turns the setting on in its own settings, the bridge
+  serves the route, and Done is audited in the workspace's own trail
+  under the rules below.
+
+### Adversarial review (2026-12-22)
+
+- **Each save has an id.** The device sends the id it queued the save
+  under; the server keeps the ids it took, per member
+  (`device_contacts_exports`, with RLS on Postgres), and records an id it
+  already has once, in the same transaction as the audit entry. The shell
+  tries a failed attempt again with the same id and answers
+  `contacts_add.not_recorded`, not `saved`, if it still fails.
+- **Saves go after the records.** The sync sends saves after pushing
+  records, and a save waits on the device while its record is one the
+  device made and the server does not have yet, so a save for a record
+  made offline is recorded once the record arrives. A failing send keeps
+  the saves for the next sync and does not hold back the records or the
+  pull.
+- **The replica keeps every save.** It no longer checks the record again
+  when Done is tapped (the shell did before showing the screen), so a
+  record deleted or revoked while the screen was open is still recorded.
+  Past 10,000 waiting saves it warns but never drops one: each stands for
+  a contact that has already left Limiara.
+- **The server checks what it is told.** It refuses a save while the
+  setting is off (`403 device_exports.off`). A save a device kept from
+  while the setting was on is recorded, flagged `setting_off`, when the
+  device says it made it before the settings last changed: the record of
+  a copy that already left Limiara matters more than the setting's
+  current value (§4), and the server cannot tell such a save from a new
+  one otherwise. A device keeps a refused save for a later sync. The
+  device's time is kept as `exported_at_claimed` beside the server's
+  `received_at`; a time older than 90 days (the longest offline lease) is
+  refused, and one more than a day ahead is recorded at the server's
+  time and flagged `clock_ahead`. A member may send 300 saves an hour;
+  past it they are refused with `429 device_exports.rate_limited` and the
+  device sends the rest later.
 - iOS: `CNContactViewController(forNewContact:)`, `CNMutableContact` and
   `CNMutablePostalAddress` need iOS 9, below the app's deployment target
   (iOS 14). The app has no Contacts usage string, as none is needed.
