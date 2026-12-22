@@ -172,6 +172,9 @@ struct LocalTransport {
     no_settings: AtomicBool,
     /// Workspace settings sent in full, rather than answered unchanged.
     settings_sent: std::sync::atomic::AtomicUsize,
+    /// After the next settings request is answered, an administrator makes
+    /// this change to the settings, while the sync runs.
+    settings_during_sync: std::sync::Mutex<Option<(ObjectService, Value)>>,
 }
 
 impl LocalTransport {
@@ -261,6 +264,18 @@ impl SyncTransport for LocalTransport {
             .workspace_settings()
             .await
             .map_err(server_error)?;
+        let during = self.settings_during_sync.lock().expect("hook").take();
+        if let Some((admin, mut change)) = during {
+            let version = admin.workspace_settings().await.expect("read").version;
+            change["expected_version"] = json!(version);
+            admin
+                .update_workspace_settings(
+                    serde_json::from_value(change).expect("change"),
+                    context(),
+                )
+                .await
+                .expect("changed during the sync");
+        }
         if settings.version == known_version {
             return Ok(None);
         }
@@ -670,6 +685,7 @@ impl World {
                 no_appearance: AtomicBool::new(false),
                 no_settings: AtomicBool::new(false),
                 settings_sent: std::sync::atomic::AtomicUsize::new(0),
+                settings_during_sync: std::sync::Mutex::new(None),
             },
         ));
         Self {
@@ -2127,10 +2143,9 @@ async fn a_choice_made_while_following_goes_with_the_next_push() {
     assert_eq!(world.client.transport().streams.load(Ordering::Relaxed), 1);
 }
 
-/// The workspace's settings, changed on the server by an administrator who
-/// may change each of them.
-async fn change_settings(world: &World, change: Value) -> WorkspaceSettings {
-    let settings_admin = ObjectService::new(
+/// An administrator who may change each workspace setting.
+fn settings_admin(world: &World) -> ObjectService {
+    ObjectService::new(
         world.store.clone(),
         caller(
             world.tenant,
@@ -2142,7 +2157,13 @@ async fn change_settings(world: &World, change: Value) -> WorkspaceSettings {
             ],
             &[],
         ),
-    );
+    )
+}
+
+/// The workspace's settings, changed on the server by an administrator who
+/// may change each of them.
+async fn change_settings(world: &World, change: Value) -> WorkspaceSettings {
+    let settings_admin = settings_admin(world);
     let version = settings_admin
         .workspace_settings()
         .await
@@ -2387,4 +2408,61 @@ async fn settings_the_server_would_refuse_are_taken_as_their_defaults() {
         .apply_remote_workspace_settings(&odd)
         .await
         .expect("unchanged"));
+}
+
+/// Settings changed after the sync took them, but before its pull records
+/// the metadata version they moved, still reach the device in that sync:
+/// the stream that follows opens past that version and would never
+/// announce it again.
+#[tokio::test]
+async fn settings_changed_during_a_sync_are_taken_before_its_version_is_recorded() {
+    let world = World::new().await;
+    world.sync().await;
+    *world
+        .client
+        .transport()
+        .settings_during_sync
+        .lock()
+        .expect("hook") = Some((settings_admin(&world), json!({"time_zone": "Asia/Tokyo"})));
+    world.sync().await;
+    let server = world.admin.workspace_settings().await.expect("server");
+    assert_eq!(server.time_zone.as_deref(), Some("Asia/Tokyo"));
+    // The sync recorded the version the change moved as taken.
+    let probe = world
+        .client
+        .transport()
+        .changes(None, 1)
+        .await
+        .expect("probe");
+    let positions = world.device().sync_positions().await.expect("positions");
+    assert_eq!(positions.metadata_version, Some(probe.metadata_version));
+    let read = world.device().workspace_settings().await.expect("read");
+    assert_eq!(read.time_zone.as_deref(), Some("Asia/Tokyo"));
+    assert_eq!(read.version, server.version);
+}
+
+/// A server restored to an older copy of the settings: the device takes
+/// whichever version the server holds, older ones included.
+#[tokio::test]
+async fn the_device_takes_an_older_version_of_the_settings_too() {
+    let world = World::new().await;
+    let at = |version: i64, zone: &str| WorkspaceSettings {
+        time_zone: Some(zone.to_owned()),
+        version,
+        ..WorkspaceSettings::default()
+    };
+    let device = world.device();
+    assert!(device
+        .apply_remote_workspace_settings(&at(5, "Asia/Tokyo"))
+        .await
+        .expect("newer"));
+    assert!(device
+        .apply_remote_workspace_settings(&at(3, "Europe/Lisbon"))
+        .await
+        .expect("older"));
+    let read = device.workspace_settings().await.expect("read");
+    assert_eq!(
+        (read.time_zone.as_deref(), read.version),
+        (Some("Europe/Lisbon"), 3)
+    );
 }

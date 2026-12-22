@@ -727,6 +727,9 @@ impl<T: SyncTransport> SyncClient<T> {
                     // the pull.
                     if metadata_version.is_none_or(|known| known < probe.metadata_version) {
                         self.refresh_definitions(false, report, context).await?;
+                        // Before the version is recorded as taken: a
+                        // settings change moves it too.
+                        self.take_workspace_settings(report).await?;
                     }
                     self.resync(report, context).await?;
                     self.engine
@@ -740,6 +743,9 @@ impl<T: SyncTransport> SyncClient<T> {
             };
             if metadata_version.is_none_or(|known| known < page.metadata_version) {
                 self.refresh_definitions(true, report, context).await?;
+                // The settings may have moved it since this sync took them,
+                // and the version is about to be recorded as taken.
+                self.take_workspace_settings(report).await?;
                 metadata_version = Some(page.metadata_version);
             }
             // Each record once a page, as the server has it now.
