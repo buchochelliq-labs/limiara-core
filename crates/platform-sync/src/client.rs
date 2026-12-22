@@ -191,8 +191,9 @@ impl<T: SyncTransport> SyncClient<T> {
                 .await?;
             metadata_version = Some(probe.metadata_version);
         } else if positions.pulled.is_some() {
-            // A reading for notes that an earlier sync did not finish.
-            self.reload_notes(&mut report, context).await?;
+            // A full reading of an object that an earlier sync did not
+            // finish.
+            self.load_pending_records(&mut report, context).await?;
         }
         self.note_purges(probe.purges);
         // Members and roles change without the metadata version moving, so
@@ -480,38 +481,28 @@ impl<T: SyncTransport> SyncClient<T> {
         report: &mut SyncReport,
         context: MutationContext,
     ) -> Result<(), SyncError> {
-        let before = self.held_objects().await?;
         let applied = self.take_definitions().await?;
         if backfill {
-            let again: BTreeSet<String> = self
-                .held_objects()
-                .await?
-                .difference(&before)
-                .cloned()
-                .collect();
-            for object in &again {
-                self.resync_object(object, report, context).await?;
-            }
-            self.reload_notes(report, context).await?;
+            self.load_pending_records(report, context).await?;
         }
         report.definitions = Some(applied);
         self.revoke.store(true, Ordering::Relaxed);
         Ok(())
     }
 
-    /// Turning notes on leaves no log entry and changes no record's
-    /// version, so the records of such an object are read again for the
-    /// notes they hold (ADR 0051 §4). The replica marks the object when it
-    /// takes the setting and forgets the mark only once every page is
-    /// stored, so a sync cut off on the way carries on at the next one,
-    /// before its pull moves the position on. Turned off, the replica has
-    /// already let the notes go.
-    async fn reload_notes(
+    /// Reads in full the records of every object the replica marked when it
+    /// took the definitions: one it newly holds, whose records the change
+    /// log has already passed, or one whose notes were turned back on,
+    /// which leaves no log entry and changes no record's version (ADR 0051
+    /// §4). The mark goes only once every page is stored, so a sync cut off
+    /// on the way carries on at the next one, before its pull moves the
+    /// position on.
+    async fn load_pending_records(
         &self,
         report: &mut SyncReport,
         context: MutationContext,
     ) -> Result<(), SyncError> {
-        for object in self.engine.pending_notes_reloads().await? {
+        for object in self.engine.pending_record_loads().await? {
             match self.resync_object(&object, report, context).await {
                 Ok(()) => {}
                 // The member lost the object, or the server no longer has
@@ -520,10 +511,9 @@ impl<T: SyncTransport> SyncClient<T> {
                 // stops the sync and the mark stays for the next one.
                 Err(SyncError::Server {
                     status: 403 | 404, ..
-                }) => {}
+                }) => self.engine.finish_record_load(&object).await?,
                 Err(error) => return Err(error),
             }
-            self.engine.finish_notes_reload(&object).await?;
         }
         Ok(())
     }
@@ -783,7 +773,8 @@ impl<T: SyncTransport> SyncClient<T> {
         Ok(())
     }
 
-    /// Reads every record of one object, tombstones included.
+    /// Reads every record of one object, tombstones included, then forgets
+    /// any mark asking for that.
     async fn resync_object(
         &self,
         object: &str,
@@ -802,9 +793,12 @@ impl<T: SyncTransport> SyncClient<T> {
             }
             match page.next_cursor {
                 Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
-                _ => return Ok(()),
+                _ => break,
             }
         }
+        // Every page is stored: a mark asking for this reading is done.
+        self.engine.finish_record_load(object).await?;
+        Ok(())
     }
 }
 

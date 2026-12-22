@@ -1303,6 +1303,16 @@ CREATE TABLE replica_notes_reloads (
 );
 "#,
     },
+    // The same marks now cover every object whose records the device has
+    // still to read in full: one it newly holds, or one whose notes were
+    // turned back on. Marks already kept stay.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0064_replica_record_loads",
+        sql: r#"
+ALTER TABLE replica_notes_reloads RENAME TO replica_record_loads;
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -5509,16 +5519,12 @@ impl ObjectTx for SqliteObjectTx {
         Ok(())
     }
 
-    async fn set_notes_reload(
-        &mut self,
-        object_id: Uuid,
-        pending: bool,
-    ) -> Result<(), ObjectError> {
+    async fn set_record_load(&mut self, object_id: Uuid, pending: bool) -> Result<(), ObjectError> {
         let statement = if pending {
-            "INSERT INTO replica_notes_reloads (tenant_id, object_id) VALUES (?1, ?2) \
+            "INSERT INTO replica_record_loads (tenant_id, object_id) VALUES (?1, ?2) \
              ON CONFLICT (tenant_id, object_id) DO NOTHING"
         } else {
-            "DELETE FROM replica_notes_reloads WHERE tenant_id = ?1 AND object_id = ?2"
+            "DELETE FROM replica_record_loads WHERE tenant_id = ?1 AND object_id = ?2"
         };
         sqlx::query(statement)
             .bind(&self.tenant)
@@ -5528,9 +5534,9 @@ impl ObjectTx for SqliteObjectTx {
         Ok(())
     }
 
-    async fn notes_reloads(&mut self) -> Result<Vec<Uuid>, ObjectError> {
+    async fn record_loads(&mut self) -> Result<Vec<Uuid>, ObjectError> {
         let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT object_id FROM replica_notes_reloads WHERE tenant_id = ?1 ORDER BY object_id",
+            "SELECT object_id FROM replica_record_loads WHERE tenant_id = ?1 ORDER BY object_id",
         )
         .bind(&self.tenant)
         .fetch_all(&mut *self.tx)

@@ -369,6 +369,12 @@ pub async fn replica(store: Arc<dyn ObjectStore>) {
             .expect("definitions");
     };
     definitions(server.clone(), device.clone()).await;
+    // A new object is marked for its records to be read in full.
+    assert_eq!(
+        device.pending_record_loads().await.expect("loads"),
+        vec![JOB.to_owned()]
+    );
+    device.finish_record_load(JOB).await.expect("finished");
     let made = server
         .create_record(
             JOB,
@@ -448,7 +454,7 @@ pub async fn replica(store: Arc<dyn ObjectStore>) {
     let local = device.get_record(JOB, &id, false).await.expect("local");
     assert_eq!(local.notes, None);
     assert!(device
-        .pending_notes_reloads()
+        .pending_record_loads()
         .await
         .expect("reloads")
         .is_empty());
@@ -466,18 +472,17 @@ pub async fn replica(store: Arc<dyn ObjectStore>) {
     turn(&server, true).await;
     definitions(server.clone(), device.clone()).await;
     // The object is marked for its records to be read again, until the
-    // reading says it is done; turning notes off again drops the mark.
+    // reading says it is done, whatever the setting does in between.
     assert_eq!(
-        device.pending_notes_reloads().await.expect("reloads"),
+        device.pending_record_loads().await.expect("reloads"),
         vec![JOB.to_owned()]
     );
     turn(&server, false).await;
     definitions(server.clone(), device.clone()).await;
-    assert!(device
-        .pending_notes_reloads()
-        .await
-        .expect("reloads")
-        .is_empty());
+    assert_eq!(
+        device.pending_record_loads().await.expect("reloads"),
+        vec![JOB.to_owned()]
+    );
     turn(&server, true).await;
     definitions(server.clone(), device.clone()).await;
     let server_copy = remote(&server.get_record(JOB, &id, false).await.expect("server"));
@@ -495,9 +500,21 @@ pub async fn replica(store: Arc<dyn ObjectStore>) {
     );
     assert_eq!(found(&device, "dog").await, vec![id.clone()]);
     assert!(device.push_queue().await.expect("queue").is_empty());
-    device.finish_notes_reload(JOB).await.expect("finished");
+    device.finish_record_load(JOB).await.expect("finished");
     assert!(device
-        .pending_notes_reloads()
+        .pending_record_loads()
+        .await
+        .expect("reloads")
+        .is_empty());
+
+    // An object the device no longer holds keeps no mark.
+    turn(&server, false).await;
+    definitions(server.clone(), device.clone()).await;
+    turn(&server, true).await;
+    definitions(server.clone(), device.clone()).await;
+    device.apply_remote_definitions(&[]).await.expect("retired");
+    assert!(device
+        .pending_record_loads()
         .await
         .expect("reloads")
         .is_empty());

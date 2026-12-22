@@ -161,6 +161,8 @@ struct LocalTransport {
     down: AtomicBool,
     /// Record pages fail, like a connection lost while reading them.
     no_records: AtomicBool,
+    /// How many more record pages answer before the connection drops.
+    records_left: std::sync::Mutex<Option<usize>>,
     /// The workspace's members and roles, as `GET /users` and `/roles` list them.
     directory: std::sync::Mutex<ReplicaDirectory>,
     /// The member's appearance as `/me/appearance` keeps it: `None` until
@@ -454,6 +456,12 @@ impl SyncTransport for LocalTransport {
         if self.no_records.load(Ordering::Relaxed) {
             return Err(SyncError::Transport("connection lost".into()));
         }
+        if let Some(left) = self.records_left.lock().expect("pages").as_mut() {
+            if *left == 0 {
+                return Err(SyncError::Transport("connection lost".into()));
+            }
+            *left -= 1;
+        }
         let page = self
             .server
             .list_records(
@@ -631,6 +639,7 @@ impl World {
                 slow: std::sync::Mutex::new(std::time::Duration::ZERO),
                 down: AtomicBool::new(false),
                 no_records: AtomicBool::new(false),
+                records_left: std::sync::Mutex::new(None),
                 directory: std::sync::Mutex::new(ReplicaDirectory {
                     members: BTreeMap::from([(member_id, "Ada Lovelace".to_owned())]),
                     roles: BTreeMap::from([(role, "Sales".to_owned())]),
@@ -1226,10 +1235,79 @@ async fn a_cut_off_notes_reading_for_an_object_since_lost_stops_no_sync() {
     assert!(world.on_device(CONTACT, &bob.public_id).await.is_some());
     assert!(world
         .device()
-        .pending_notes_reloads()
+        .pending_record_loads()
         .await
         .expect("reloads")
         .is_empty());
+}
+
+#[tokio::test]
+async fn an_object_made_readable_brings_every_record_though_its_reading_is_cut_off() {
+    let world = World::new().await;
+    world
+        .admin
+        .create_object(
+            CreateObject {
+                name: "region".into(),
+                label: "Region".into(),
+                plural_label: "Regions".into(),
+                description: None,
+                name_label: None,
+                sharing_model: Some(SharingModel::ReadWrite),
+                grant_hierarchy: None,
+                track_history: None,
+                searchable: None,
+                in_navigation: None,
+                notes_enabled: None,
+            },
+            context(),
+        )
+        .await
+        .expect("region");
+    let mut regions = Vec::new();
+    for name in ["North", "South", "East", "West", "Centre"] {
+        regions.push(
+            world
+                .create(&world.admin, "custom:region", json!({"name": name}))
+                .await,
+        );
+    }
+    world.sync().await;
+
+    // The grant arrives, and the connection drops after the first page of
+    // the object's records (two of five).
+    world
+        .admin
+        .set_object_permission(
+            "custom:region",
+            world.role,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("grant");
+    *world.client.transport().records_left.lock().expect("pages") = Some(1);
+    world
+        .client
+        .sync_once(context())
+        .await
+        .expect_err("the reading is cut off");
+    *world.client.transport().records_left.lock().expect("pages") = None;
+
+    world.sync().await;
+    for region in &regions {
+        assert!(
+            world
+                .on_device("custom:region", &region.public_id)
+                .await
+                .is_some(),
+            "{} is missing",
+            region.name
+        );
+    }
 }
 
 #[tokio::test]
