@@ -223,6 +223,7 @@ impl RemoteObject {
                     fields: action.fields.clone(),
                     presets: action.presets.clone(),
                     offered_when: action.offered_when.clone(),
+                    message: action.message.clone(),
                     version: action.version,
                 })
                 .collect(),
@@ -307,6 +308,8 @@ pub struct RemoteQuickAction {
     pub presets: BTreeMap<String, Value>,
     /// When an update action is offered on a record.
     pub offered_when: Option<crate::OfferedWhen>,
+    /// The message an update action prepares once it has run.
+    pub message: Option<crate::ActionMessage>,
     pub version: i64,
 }
 
@@ -1180,6 +1183,7 @@ async fn put_quick_actions(
             fields: action.fields.clone(),
             presets: action.presets.clone(),
             offered_when: action.offered_when.clone(),
+            message: action.message.clone(),
             owner_plugin: None,
             version: action.version.max(1),
             created_at: existing.map_or(now, |existing| existing.created_at),
@@ -1227,6 +1231,7 @@ async fn put_quick_actions(
                     && existing.fields == action.fields
                     && existing.presets == action.presets
                     && existing.offered_when == action.offered_when
+                    && existing.message == action.message
                     && existing.version == action.version;
                 if unchanged {
                     continue;

@@ -486,6 +486,7 @@ impl ObjectService {
             fields: input.fields,
             presets: input.presets,
             offered_when: input.offered_when,
+            message: None,
             owner_plugin: None,
             version: 1,
             created_at: now,
@@ -849,6 +850,13 @@ impl ObjectService {
                     field: declared_field(plugin_id, &condition.field),
                     values: condition.values.clone(),
                 }),
+                // The workspace's own text is kept across upgrades.
+                message: decl.message.as_ref().map(|message| {
+                    crate::action_messages::declared_message(
+                        message,
+                        current.and_then(|action| action.message.as_ref()),
+                    )
+                }),
                 owner_plugin: Some(plugin_id.to_owned()),
                 version: current.map_or(1, |action| action.version),
                 created_at: current.map_or(now, |action| action.created_at),
@@ -861,7 +869,20 @@ impl ObjectService {
             if action.fields.is_empty() {
                 action.fields = action.presets.keys().take(1).cloned().collect();
             }
-            let issues = check_action(&mut action, object, None, country);
+            let mut issues = check_action(&mut action, object, None, country);
+            if let Some(message) = &action.message {
+                // A workspace's own text that the upgraded plugin's fields
+                // no longer allow goes back to the plugin's.
+                let mut found =
+                    crate::action_messages::message_issues(tx, object, &action, message).await?;
+                if found.iter().all(|issue| issue.field == "body") && !found.is_empty() {
+                    if let Some(message) = action.message.as_mut() {
+                        message.body = None;
+                    }
+                    found.clear();
+                }
+                issues.extend(found);
+            }
             if !issues.is_empty() {
                 return Err(ObjectError::Validation(
                     issues
@@ -888,7 +909,8 @@ impl ObjectService {
                         && current.position == action.position
                         && current.fields == action.fields
                         && current.presets == action.presets
-                        && current.offered_when == action.offered_when;
+                        && current.offered_when == action.offered_when
+                        && current.message == action.message;
                     if unchanged {
                         continue;
                     }

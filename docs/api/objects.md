@@ -1342,6 +1342,34 @@ nothing: running it uses the normal record create and update APIs.
   `409 quick_actions.not_offered`; a stale version
   `409 records.version_conflict`; an unknown or create action
   `404 resource.unavailable`.
+- `GET /objects/{object}/records/{id}/quick-actions/{name}/message?locale=pt-PT`
+  writes the message an action prepares (ADR 0041 §9), as the caller, and
+  answers `{"status": "ready", "to": "+351912345678", "body": "…"}` or
+  `{"status": "no_number"}`. `to` is a leading `+` and 3 to 20 digits;
+  `body` is plain text of at most 300 characters. A field or referenced
+  record the caller cannot read is left out of both. It changes and
+  records nothing. An unknown action, one with no message, or a record the
+  caller cannot read is `404 resource.unavailable`. An action's
+  `message` (`{"to": […], "defaults": {"en": "…"}, "body": null}`, or
+  `null`) is part of `GET .../quick-actions`; on a `next` card an action
+  that prepares one carries `"message": true`.
+- `GET /objects/{object}/action-messages` lists those actions for a caller
+  who may customise the object (`403 permission.denied` otherwise), each as
+  `{"action": {…}, "merge_fields": […], "max_template_length": 500,
+  "max_length": 300}`. Each merge field is `{"token": "…", "kind":
+  "member_first_name", "label": null, "via": null}`, its `token` the text
+  to write in a template.
+  `PUT /objects/{object}/action-messages/{name}` with
+  `{"expected_version": 4, "body": "…"}` saves the workspace's own text, and
+  `"body": null` goes back to the plugin's. A text that is not one
+  paragraph of plain text within the limits is
+  `400 quick_actions.message_template_invalid`; a merge field that is not
+  offered, `400 quick_actions.message_field_unknown`; a stale version,
+  `409 records.version_conflict`. The change is audited as
+  `objects.quick_action.message_changed` and published as
+  `platform.objects.quick-action-message-changed.v1`, with the object, the
+  action and whether the text is the workspace's own, never the text. The
+  device bridge serves all three routes on a standalone workspace.
 - Deleting a field removes it from the `fields` and `presets` of the
   actions that use it; an action left with no fields is deleted. Deleting
   a create action's `target_field` or target object deletes the action,

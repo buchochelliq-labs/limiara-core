@@ -23,6 +23,7 @@
 //!   a plugin declares (ADR 0033 §2).
 
 pub mod access;
+pub mod action_messages;
 pub mod address;
 pub mod app_cards;
 pub mod apps;
@@ -73,6 +74,10 @@ pub mod values;
 pub mod workspace_settings;
 
 pub use access::{ObjectAccess, ObjectCaller};
+pub use action_messages::{
+    ActionMessage, ActionMessageTemplate, MergeField, MessageSender, PreparedMessage,
+    UpdateActionMessage,
+};
 pub use app_cards::{AppReportCard, MAX_APP_REPORT_CARDS};
 pub use apps::{AppItemKind, PluginAppIssue, ResolvedApp, ResolvedAppItem};
 pub use assistant_policy::{

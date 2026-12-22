@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.6"
+version = "0.1.8"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:41b4cfbaffe1d001194b1f456590b59b771819e91bd8a8142bbc14a9324c5588"
+artifact_digest = "sha256:f2c7208b9c20ff92be5327c89378d56fd98c330ff22be3c9ee02e6b697f851b9"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.6/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.6/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.8/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.8/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -400,6 +400,18 @@ name = "on_my_way"
 label = "On my way"
 presets = { status = "on_the_way" }
 offered_when = { field = "status", values = ["scheduled"] }
+
+# Once On my way has set the status, the member's phone opens its own
+# Messages app with this text to the client's number, for them to read,
+# change and send; the platform sends nothing (ADR 0041 §9). It is written
+# as the member: a field they cannot read is left out. Each workspace may
+# replace the text with its own.
+[objects.quick_actions.message]
+to = ["job.client_phone"]
+
+[objects.quick_actions.message.template]
+en = "Hi {{record.job.client_name|first_word}}, {{member.first_name}} from {{workspace.name}} is on the way."
+pt-PT = "Olá {{record.job.client_name|first_word}}, daqui {{member.first_name}} ({{workspace.name}}). Estou a caminho."
 
 [[objects.quick_actions]]
 name = "start"

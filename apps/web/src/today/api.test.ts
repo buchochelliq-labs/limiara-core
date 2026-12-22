@@ -290,4 +290,29 @@ describe('a next card\'s quick actions and checklist (ADR 0041 §8)', () => {
     const offline = vi.fn<typeof fetch>(async () => { throw new TypeError('offline'); });
     await expect(createDashboardCardsApiClient('ws', offline).tick?.('a:b', 'r', 'a:done', true, 1)).rejects.toMatchObject({reason: 'unavailable'});
   });
+
+describe('the message an action prepares (ADR 0041 §9)', () => {
+  const answer = (status: number, body: unknown) => vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}}));
+
+  it('is read from the record\'s action, in the member\'s language', async () => {
+    const fetcher = answer(200, {status: 'ready', to: '+351912345678', body: 'Olá Maria'});
+    const prepared = await createDashboardCardsApiClient('ws 1', fetcher).prepareMessage?.('platform.fieldservice:visit', 'vis/1', 'on_my_way', 'pt-PT');
+    expect(prepared).toEqual({status: 'ready', to: '+351912345678', body: 'Olá Maria'});
+    const [url, init] = fetcher.mock.calls[0] ?? [];
+    expect(url).toBe('/api/v1/workspaces/ws%201/objects/platform.fieldservice%3Avisit/records/vis%2F1/quick-actions/on_my_way/message?locale=pt-PT');
+    expect(init?.method).toBeUndefined();
+    expect(init?.body).toBeUndefined();
+  });
+
+  it('is no message when there is no number, or the answer is not a number and a text', async () => {
+    expect(await createDashboardCardsApiClient('ws', answer(200, {status: 'no_number'})).prepareMessage?.('o', 'r', 'a', 'en')).toEqual({status: 'no_number'});
+    expect(await createDashboardCardsApiClient('ws', answer(200, {status: 'ready', to: '+351 912;x', body: 'Hi'})).prepareMessage?.('o', 'r', 'a', 'en')).toEqual({status: 'no_number'});
+    await expect(createDashboardCardsApiClient('ws', answer(404, {code: 'resource.not_found'})).prepareMessage?.('o', 'r', 'a', 'en')).rejects.toBeInstanceOf(Error);
+  });
+
+  it('marks the card actions that prepare one', () => {
+    const body = cardBodyFromApi({presentation: 'next', record: {id: 'vis1', name: 'Visit', version: 1}, actions: [{name: 'on_my_way', label: 'On my way', fields: [], message: true}, {name: 'start', label: 'Start', fields: [], message: 'yes'}]}, 'next');
+    expect(body.presentation === 'next' && body.actions).toEqual([{name: 'on_my_way', label: 'On my way', fields: [], message: true}, {name: 'start', label: 'Start', fields: []}]);
+  });
+});
 });

@@ -537,6 +537,54 @@ async fn sqlite_store_passes_the_workspace_settings_conformance_suite() {
     );
 }
 
+/// The template's changes are audited and published without its text.
+#[tokio::test]
+async fn sqlite_store_prepares_action_messages() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+    let tenant = uuid::Uuid::now_v7();
+    conformance::action_messages::run(store, tenant).await;
+
+    let pool = databases.pool(tenant).await.expect("pool");
+    let audited: Vec<(String,)> = sqlx::query_as(
+        "SELECT metadata FROM audit_log WHERE action = 'objects.quick_action.message_changed'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    assert!(audited.len() >= 4, "{}", audited.len());
+    assert!(audited
+        .iter()
+        .any(|(metadata,)| metadata.contains("\"custom\":true")));
+    assert!(audited
+        .iter()
+        .any(|(metadata,)| metadata.contains("\"custom\":false")));
+    let events: Vec<(String,)> = sqlx::query_as(
+        "SELECT envelope FROM outbox \
+         WHERE event_type = 'platform.objects.quick-action-message-changed.v1'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("events");
+    assert_eq!(events.len(), audited.len());
+    // Neither holds the template, and nothing anywhere says a message was
+    // prepared or sent.
+    let mark = conformance::action_messages::TEMPLATE_MARK;
+    let everything: Vec<(String,)> =
+        sqlx::query_as("SELECT metadata FROM audit_log UNION ALL SELECT envelope FROM outbox")
+            .fetch_all(&pool)
+            .await
+            .expect("evidence");
+    assert!(everything.iter().all(|(text,)| !text.contains(mark)));
+    assert!(everything
+        .iter()
+        .all(|(text,)| !text.contains("message.sent") && !text.contains("message.prepared")));
+}
+
 #[tokio::test]
 async fn sqlite_store_passes_the_quick_action_conformance_suite() {
     let directory = tempfile::tempdir().expect("temp dir");

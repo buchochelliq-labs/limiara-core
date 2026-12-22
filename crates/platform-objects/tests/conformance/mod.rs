@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod action_messages;
 pub mod activity;
 pub mod addresses;
 pub mod app_cards;
