@@ -847,7 +847,8 @@ pub trait ObjectTx: Send {
 
     /// Holds the server's copy of a record whose changes conflict with the
     /// member's unpushed ones, for the member's review (ADR 0036 slice 2,
-    /// ADR 0041 §8), replacing a copy held before. Replica only.
+    /// ADR 0041 §8), replacing a copy held before. A conflict held again
+    /// keeps its first `held_at`. Replica only.
     async fn hold_replica_conflict(&mut self, held: &HeldConflictRow) -> Result<(), ObjectError>;
 
     /// The conflicts held for review, oldest first. Replica only.

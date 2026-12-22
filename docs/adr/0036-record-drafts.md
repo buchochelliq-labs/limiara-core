@@ -30,15 +30,21 @@ user deletes their keys). Slices 2 to 4 remain.
 **Slice 2, first part (2026-12-22):** the three-value review of §6 and §8
 for sync conflicts on a device (ADR 0041 §8, "as for any record"): the
 replica holds the server's copy of a record whose push or pull needs the
-member's choice (`replica_conflicts`), the bridge lists the member's held
-conflicts with only the fields they may read and settles them (keep mine,
-take the office's, or per field) through the replica's settle and the
-normal push, and the web shell's Changes to review page, reached from Today
-and the record page, shows each field's start, office and member values
-with a choice per field. A record no longer available shows nothing of
-itself and can only be removed from the list; its unsent changes are
-handed over as a draft by slice 3. The same review for an edit draft whose
-record changed (§6) remains.
+member's choice (`replica_conflicts`), keeping when it was first held,
+and the bridge lists the member's held conflicts with only the fields they
+may read and settles them (keep mine, take the office's, or per field)
+through the replica's settle and the normal push. What the member may keep
+is judged against the record as it is once the office's copy is taken; a
+change they may no longer make is dropped and named by its label, and
+changes to fields they may no longer read are counted and reported with
+§5.5's sentence. Taking the office's copy keeps none of the member's
+changes, so it always settles. The web shell's Changes to review page,
+reached from Today and the record page, shows each field's start, office
+and member values with a choice per field. A record no longer available
+shows nothing of itself; the member's changes to it were not sent and are
+not kept by this part, and it can be removed from the list once the member
+confirms. Keeping those changes as a draft is slice 3's. The same review
+for an edit draft whose record changed (§6) remains.
 
 Decided by the product owner before design (2026-11-17):
 

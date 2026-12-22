@@ -1070,32 +1070,44 @@ device's bridge answers three routes for it; the server answers none, and
 only a replica's UI contributions carry `"sync_conflicts": true`, so the
 web shell offers the review only there.
 
-- `GET /sync/conflicts` lists the member's conflicts, oldest first: for each
-  record its object, id, name and object label, when and by whom the
-  server's copy was saved, a delete conflict if any (`deleted_here` or
-  `deleted_on_server`), and per field the `start` value both sides began
-  from, the `office` (server) value and the member's (`mine`), with whether
-  the member may still change it. Only fields the member may read now are
-  listed. A `names` map names the members and records the values point at.
-  A record the member can no longer read (reassigned, unshared, its object
-  gone) is listed as `{"object", "record_id", "held_at", "available":
-  false}` with nothing else: the replica empties the held copy when the
-  record leaves it.
+- `GET /sync/conflicts` lists the member's conflicts in the order they
+  were first held (held again, a conflict keeps its place and takes the
+  newer server copy): for each record its object, id, name and object
+  label, when and by whom the server's copy was saved, a delete conflict
+  if any (`deleted_here` or `deleted_on_server`), and per field the `start`
+  value both sides began from, the `office` (server) value and the
+  member's (`mine`), with whether the member may still change it once the
+  office's copy is taken (its owner and sharing, and their field access
+  now). Only fields the member may read now are listed; `hidden` counts
+  the member's changes to fields they may no longer read, which are
+  dropped and never named. A `names` map names the members and records the
+  values point at. A record the member can no longer read (reassigned,
+  unshared, its object gone) is listed as `{"object", "record_id",
+  "held_at", "available": false}` with nothing else: the replica empties
+  the held copy when the record leaves it.
 - `POST /sync/conflicts/{object}/{record_id}/settle` takes `{"choice":
   "mine"}`, `{"choice": "office"}` or `{"choice": "fields", "fields":
-  {"<field>": "mine" | "office", …}, "keep_deletion": bool}`, naming every
-  listed field and no other (`400 sync.choice_invalid`). It is the replica's
-  ordinary settle: the device takes the server's copy and makes the kept
-  changes again as the member's own edits, which the next sync pushes, so
-  the server checks permissions, sharing, field permissions and validation
-  again and audits them. A field the member may not read or change keeps
-  the server's value. `404 sync.conflict_not_held` when none waits for that
-  record; `409 sync.conflict_unavailable` when the record is no longer
-  available.
+  {"<field>": "mine" | "office", …}}`, naming every listed field and no
+  other (`400 sync.choice_invalid`). A delete conflict also takes
+  `"keep_deletion": bool`, which `fields` requires (`400
+  sync.choice_invalid`); `mine` and `office` default to keeping the
+  member's or the office's side. It is the replica's ordinary settle: the
+  device takes the server's copy and makes the kept changes again as the
+  member's own edits, which the next sync pushes, so the server checks
+  permissions, sharing, field permissions and validation again and audits
+  them. A change the member may no longer make, conflicting or not, is
+  dropped rather than refused, and the answer names it in `dropped`
+  (`{"field", "label"}`, `deleted` for a deletion) and counts changes to
+  unreadable fields in `hidden`. `office` keeps none of the member's
+  changes, so it always settles. Values the record's rules refuse answer
+  `400 validation.failed` with the issues by field. `404
+  sync.conflict_not_held` when none waits for that record; `409
+  sync.conflict_unavailable` when the record is no longer available.
 - `DELETE /sync/conflicts/{object}/{record_id}` removes a conflict on a
   record that is no longer available (`409 sync.conflict_available`
-  otherwise). The member's unsent changes to it are handed over as a draft
-  by the device drafts of ADR 0036 slice 3, not here.
+  otherwise). The member's changes to such a record were not sent, and
+  this change does not keep them; the device drafts of ADR 0036 slice 3
+  keep them as a draft.
 
 A locked replica answers `409 sync.lease_expired` on all three.
 

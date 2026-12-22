@@ -36,9 +36,11 @@ export type AvailableConflict = {
   officeUpdatedBy: string | null;
   deletion: DeletionConflict | null;
   fields: ConflictField[];
+  /** The member's changes to fields they may no longer read: dropped, counted, never named. */
+  hidden: number;
 };
 
-/** A record no longer available to the member: nothing of it is shown. */
+/** A record no longer available to the member: nothing of it is shown, and the member's changes to it were not sent. */
 export type UnavailableConflict = {available: false; object: string; recordId: string; heldAt: string};
 
 export type HeldConflict = AvailableConflict | UnavailableConflict;
@@ -46,20 +48,26 @@ export type HeldConflict = AvailableConflict | UnavailableConflict;
 export type ConflictList = {conflicts: HeldConflict[]; names: Record<string, string>};
 
 export type SettleChoice =
-  | {choice: 'mine' | 'office'}
+  | {choice: 'mine' | 'office'; keepDeletion?: boolean}
   | {choice: 'fields'; fields: Record<string, ConflictSide>; keepDeletion?: boolean};
 
-export type ConflictsErrorKind = 'denied' | 'locked' | 'unavailable' | 'invalid' | 'gone' | 'failed';
+/** What a settle did not keep: changes the member may no longer make, by field, and how many to fields they may no longer read. */
+export type SettleResult = {dropped: Array<{field: string; label: string | null}>; hidden: number};
+
+/** Why the record's rules refused the member's values: by field API name, with the rule's message. */
+export type ConflictIssue = {field: string; detail: string};
+
+export type ConflictsErrorKind = 'denied' | 'locked' | 'unavailable' | 'invalid' | 'rejected' | 'gone' | 'failed';
 
 export class ConflictsError extends Error {
-  constructor(readonly kind: ConflictsErrorKind, readonly code?: string) {
+  constructor(readonly kind: ConflictsErrorKind, readonly code?: string, readonly issues: ConflictIssue[] = []) {
     super(code ?? kind);
   }
 }
 
 export interface ConflictsClient {
   list(signal?: AbortSignal): Promise<ConflictList>;
-  settle(object: string, recordId: string, choice: SettleChoice): Promise<void>;
+  settle(object: string, recordId: string, choice: SettleChoice): Promise<SettleResult>;
   dismiss(object: string, recordId: string): Promise<void>;
 }
 
@@ -115,17 +123,41 @@ export function conflictsFromApi(value: unknown): ConflictList {
       officeUpdatedBy: isText(office.updated_by, 64) ? office.updated_by : null,
       deletion: deletions.find(known => known === item.deletion) ?? null,
       fields,
+      hidden: typeof item.hidden === 'number' && Number.isInteger(item.hidden) && item.hidden > 0 ? Math.min(item.hidden, 1000) : 0,
     });
   }
   return {conflicts, names};
 }
 
+function issuesFrom(value: unknown): ConflictIssue[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(item => {
+    if (typeof item !== 'object' || item === null) return [];
+    const issue = item as Record<string, unknown>;
+    return isText(issue.field, 300) ? [{field: issue.field, detail: isText(issue.detail, 500) ? issue.detail : ''}] : [];
+  }).slice(0, 50);
+}
+
+/** The settle's answer as inert data. */
+export function settleResultFromApi(value: unknown): SettleResult {
+  const body = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
+  const dropped = Array.isArray(body.dropped) ? body.dropped.flatMap(item => {
+    if (typeof item !== 'object' || item === null) return [];
+    const change = item as Record<string, unknown>;
+    return isText(change.field, 300) ? [{field: change.field, label: isText(change.label, 300) ? change.label : null}] : [];
+  }).slice(0, 200) : [];
+  const hidden = typeof body.hidden === 'number' && Number.isInteger(body.hidden) && body.hidden > 0 ? Math.min(body.hidden, 1000) : 0;
+  return {dropped, hidden};
+}
+
 async function failure(response: Response): Promise<ConflictsError> {
-  const problem = await response.json().catch(() => ({})) as {code?: unknown};
+  const problem = await response.json().catch(() => ({})) as {code?: unknown; errors?: unknown};
   const code = typeof problem.code === 'string' ? problem.code : undefined;
-  if (response.status === 403) return new ConflictsError('denied', code);
   if (code === 'sync.lease_expired') return new ConflictsError('locked', code);
   if (code === 'sync.conflict_unavailable') return new ConflictsError('unavailable', code);
+  // The record's rules, or the member's field access, refused their values.
+  if (code === 'validation.failed' || (response.status === 403 && issuesFrom(problem.errors).length > 0)) return new ConflictsError('rejected', code, issuesFrom(problem.errors));
+  if (response.status === 403) return new ConflictsError('denied', code);
   if (response.status === 400) return new ConflictsError('invalid', code);
   if (response.status === 404) return new ConflictsError('gone', code);
   return new ConflictsError('failed', code);
@@ -141,11 +173,11 @@ export function createConflictsApiClient(workspaceId: string, fetcher: typeof fe
       return conflictsFromApi(await response.json());
     },
     async settle(object, id, choice) {
-      const body = choice.choice === 'fields'
-        ? {choice: 'fields', fields: choice.fields, ...(choice.keepDeletion === undefined ? {} : {keep_deletion: choice.keepDeletion})}
-        : {choice: choice.choice};
+      const deletion = choice.keepDeletion === undefined ? {} : {keep_deletion: choice.keepDeletion};
+      const body = choice.choice === 'fields' ? {choice: 'fields', fields: choice.fields, ...deletion} : {choice: choice.choice, ...deletion};
       const response = await fetcher(`${one(object, id)}/settle`, {method: 'POST', headers: {'content-type': 'application/json', accept: 'application/json'}, body: JSON.stringify(body)});
       if (!response.ok) throw await failure(response);
+      return settleResultFromApi(await response.json().catch(() => ({})));
     },
     async dismiss(object, id) {
       const response = await fetcher(one(object, id), {method: 'DELETE', headers: {accept: 'application/json'}});

@@ -5,7 +5,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {LanguageProvider} from '../i18n/LanguageProvider';
 import {loadWorkspaceNavigation} from '../shell/data';
 import type {ObjectDescription, ObjectsClient} from '../objects/api';
-import {conflictsFromApi, ConflictsError, type ConflictList, type ConflictsClient} from './api';
+import {conflictsFromApi, ConflictsError, createConflictsApiClient, type ConflictList, type ConflictsClient, type SettleResult} from './api';
 import {ConflictsProvider} from './context';
 import {ConflictsNotice, ConflictsPage, RecordConflictNotice} from './ConflictsPage';
 
@@ -73,7 +73,7 @@ function host(lists: Array<unknown | Error | 'pending'>): ConflictsClient & {set
       if (next instanceof Error) throw next;
       return conflictsFromApi(next);
     }),
-    settle: vi.fn(async () => undefined),
+    settle: vi.fn(async (): Promise<SettleResult> => ({dropped: [], hidden: 0})),
     dismiss: vi.fn(async () => undefined),
   };
 }
@@ -128,7 +128,7 @@ describe('the conflict review', () => {
     await open(host([cancelledVisit()]));
     await waitFor(() => plain(container.textContent).includes('Cancelled'));
     expect(plain(container.querySelector('h2')?.textContent)).toBe('Boiler service, Rua das Flores 12');
-    expect(plain(container.textContent)).toContain('Marta Lopes at the office saved a change at');
+    expect(plain(container.textContent)).toContain('Marta Lopes at the office saved a change on');
     const status = [...container.querySelectorAll('fieldset')].find(item => plain(item.querySelector('legend')?.textContent) === 'Status');
     const values = [...(status?.querySelectorAll('.conflict-value') ?? [])].map(item => [plain(item.querySelector('dt')?.textContent), plain(item.querySelector('dd')?.textContent)]);
     expect(values).toEqual([['Before', 'Scheduled'], ['Office', 'Cancelled'], ['Yours', 'In progress']]);
@@ -203,22 +203,130 @@ describe('the conflict review', () => {
     expect((window as {pwned?: number}).pwned).toBeUndefined();
   });
 
-  it('shows nothing of a record that is no longer available, and lets it be removed', async () => {
+  it('shows nothing of a record that is no longer available, says its changes were not sent, and removes it only once confirmed', async () => {
     const client = host([{data: [{object: 'field_service:visit', record_id: 'a0V000000000000002', held_at: '2026-12-22T09:00:00Z', available: false, name: 'Leaked name', fields: [{field: 'x', office: 'leaked'}]}], names: {}}, {data: [], names: {}}]);
     await open(client);
     await waitFor(() => plain(container.textContent).includes('Record no longer available'));
+    expect(plain(container.textContent)).toContain('Your changes to it were not sent.');
     expect(plain(container.textContent)).not.toContain('Leaked');
     expect(plain(container.textContent)).not.toContain('leaked');
     expect(container.querySelectorAll('input')).toHaveLength(0);
     await act(async () => button('Remove from the list')?.click());
+    expect(client.dismiss).not.toHaveBeenCalled();
+    expect(plain(container.textContent)).toContain('this can’t be undone');
+    await act(async () => button('Cancel')?.click());
+    expect(button('Remove from the list')).toBeDefined();
+    await act(async () => button('Remove from the list')?.click());
+    await act(async () => button('Remove')?.click());
     expect(client.dismiss).toHaveBeenCalledWith('field_service:visit', 'a0V000000000000002');
     await waitFor(() => plain(container.textContent).includes('Nothing to review'));
   });
 
-  it('treats a record whose object the member can no longer describe as unavailable', async () => {
-    await open(host([cancelledVisit()]), 'en-GB', objects(null));
-    await waitFor(() => plain(container.textContent).includes('Record no longer available'));
-    expect(plain(container.textContent)).not.toContain('Boiler');
+  it('offers to try again when the record’s object could not be described, without calling it gone', async () => {
+    const objectsClient = objects();
+    (objectsClient.describe as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('offline'));
+    await open(host([cancelledVisit()]), 'en-GB', objectsClient);
+    await waitFor(() => plain(container.textContent).includes('This record’s details could not be loaded'));
+    expect(plain(container.textContent)).not.toContain('Record no longer available');
+    await act(async () => button('Try again')?.click());
+    await waitFor(() => plain(container.textContent).includes('Cancelled'));
+    expect(objectsClient.describe).toHaveBeenCalledTimes(2);
+  });
+
+  it('describes each object once, however often the list is looked at again', async () => {
+    const objectsClient = objects();
+    const client = host([cancelledVisit()]);
+    await open(client, 'en-GB', objectsClient);
+    await waitFor(() => plain(container.textContent).includes('Cancelled'));
+    for (let index = 0; index < 3; index += 1) {
+      await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    }
+    expect((client.list as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(1);
+    expect(objectsClient.describe).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets the member’s choices when the record is held again with other values', async () => {
+    const changed = cancelledVisit();
+    changed.data[0].fields[0] = {...changed.data[0].fields[0], office: 'scheduled'};
+    const client = host([cancelledVisit(), changed]);
+    await open(client);
+    await waitFor(() => radio('Status', 'Keep mine') !== undefined);
+    await act(async () => radio('Status', 'Keep mine')?.click());
+    expect(radio('Status', 'Keep mine')?.checked).toBe(true);
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    await waitFor(() => plain([...container.querySelectorAll('.conflict-value--office dd')][0]?.textContent) === 'Scheduled');
+    expect(radio('Status', 'Keep mine')?.checked).toBe(false);
+    expect(button('Apply my choices')?.disabled).toBe(true);
+  });
+
+  it('asks about a deletion before any choice, and sends the answer with it', async () => {
+    const client = host([cancelledVisit({deletion: 'deleted_on_server', fields: []})]);
+    await open(client);
+    await waitFor(() => plain(container.textContent).includes('The office deleted this record'));
+    for (const name of ['Apply my choices', 'Keep all mine', 'Use all the office’s']) expect(button(name)?.disabled).toBe(true);
+    expect(plain(container.textContent)).toContain('Choose what happens to the deletion first.');
+    await act(async () => radio('The office deleted this record', 'Restore it with my changes')?.click());
+    expect(button('Keep all mine')?.disabled).toBe(false);
+    await act(async () => button('Keep all mine')?.click());
+    expect(client.settle).toHaveBeenLastCalledWith('field_service:visit', 'a0V000000000000001', {choice: 'mine', keepDeletion: false});
+  });
+
+  it('keeps the office’s value for a field the member can no longer change', async () => {
+    const list = cancelledVisit();
+    list.data[0].fields[0] = {...list.data[0].fields[0], editable: false};
+    const client = host([list]);
+    await open(client);
+    await waitFor(() => plain(container.textContent).includes('You can no longer change this field'));
+    expect(radio('Status', 'Keep mine')).toBeUndefined();
+    await act(async () => radio('Note', 'Keep mine')?.click());
+    await act(async () => button('Apply my choices')?.click());
+    expect(client.settle).toHaveBeenCalledWith('field_service:visit', 'a0V000000000000001', {choice: 'fields', fields: {'field_service:status': 'office', 'field_service:note': 'mine'}});
+  });
+
+  it('says some changes are dropped when only fields the member may not read conflict', async () => {
+    const client = host([cancelledVisit({fields: [], hidden: 1})]);
+    await open(client);
+    await waitFor(() => plain(container.textContent).includes('Some changes were dropped because those fields no longer exist or are not available to you.'));
+    expect(container.querySelectorAll('fieldset')).toHaveLength(0);
+    expect(button('Apply my choices')?.disabled).toBe(false);
+    await act(async () => button('Apply my choices')?.click());
+    expect(client.settle).toHaveBeenCalledWith('field_service:visit', 'a0V000000000000001', {choice: 'fields', fields: {}});
+  });
+
+  it('names what the rules refused by field, with no try again', async () => {
+    const client = host([cancelledVisit()]);
+    client.settle.mockRejectedValueOnce(new ConflictsError('rejected', 'validation.failed', [{field: 'field_service:status', detail: 'A cancelled visit can’t be started'}]));
+    await open(client);
+    await waitFor(() => button('Keep all mine') !== undefined);
+    await act(async () => button('Keep all mine')?.click());
+    await waitFor(() => plain(container.textContent).includes('Your values weren’t accepted'));
+    expect(plain(container.querySelector('.conflict-card__issues')?.textContent)).toBe('Status: A cancelled visit can’t be started');
+    expect(button('Try again')).toBeUndefined();
+    expect(plain(container.textContent)).not.toContain('Try again in a moment');
+  });
+
+  it('says when the member may no longer change the record', async () => {
+    const client = host([cancelledVisit()]);
+    client.settle.mockRejectedValueOnce(new ConflictsError('denied', 'auth.permission_denied'));
+    await open(client);
+    await waitFor(() => button('Keep all mine') !== undefined);
+    await act(async () => button('Keep all mine')?.click());
+    await waitFor(() => plain(container.textContent).includes('You can no longer change this record.'));
+  });
+
+  it('names the changes that were not kept, and moves to the page heading', async () => {
+    const client = host([cancelledVisit(), {data: [], names: {}}]);
+    client.settle.mockResolvedValueOnce({dropped: [{field: 'field_service:note', label: 'Note'}], hidden: 1});
+    await open(client);
+    await waitFor(() => button('Keep all mine') !== undefined);
+    await act(async () => button('Keep all mine')?.click());
+    await waitFor(() => plain(container.textContent).includes('Nothing to review'));
+    const said = plain(container.querySelector('[aria-live="polite"]')?.textContent);
+    expect(said).toContain('These changes weren’t kept because you can no longer make them: Note.');
+    expect(said).toContain('Some changes were dropped');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(document.activeElement).toBe(container.querySelector('h1'));
   });
 
   it('reads in European Portuguese', async () => {
@@ -231,7 +339,8 @@ describe('the conflict review', () => {
     expect(text).toContain('Antes');
     expect(text).toContain('Escritório');
     expect(text).toContain('Escolha mais 2 itens para aplicar as suas escolhas.');
-    expect(text).toContain('Marta Lopes, no escritório, guardou uma alteração');
+    expect(text).toContain('Marta Lopes, no escritório, guardou uma alteração em ');
+    expect(text).not.toContain(' às ');
   });
 });
 
@@ -295,5 +404,26 @@ describe('the host’s list', () => {
     expect(list.conflicts).toEqual([{available: false, object: 'field_service:visit', recordId: 'a0V2', heldAt: ''}]);
     expect(list.names).toEqual({a: 'Ana'});
     expect(conflictsFromApi(null)).toEqual({conflicts: [], names: {}});
+  });
+});
+
+describe('the host’s settle', () => {
+  const answer = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}}));
+
+  it('sends the deletion answer with every choice, and reads what was not kept', async () => {
+    const fetcher = answer(200, {dropped: [{field: 'custom:note', label: 'Note'}, {field: 3}], hidden: 2});
+    const client = createConflictsApiClient('ws', fetcher as unknown as typeof fetch);
+    expect(await client.settle('custom:visit', 'a0V1', {choice: 'office', keepDeletion: true})).toEqual({dropped: [{field: 'custom:note', label: 'Note'}], hidden: 2});
+    const [, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({choice: 'office', keep_deletion: true});
+  });
+
+  it('tells a refusal by the rules from a record the member may no longer change', async () => {
+    const rejected = createConflictsApiClient('ws', answer(400, {code: 'validation.failed', errors: [{field: 'custom:status', code: 'rule', detail: 'No'}]}) as unknown as typeof fetch);
+    await expect(rejected.settle('custom:visit', 'a0V1', {choice: 'mine'})).rejects.toMatchObject({kind: 'rejected', issues: [{field: 'custom:status', detail: 'No'}]});
+    const denied = createConflictsApiClient('ws', answer(403, {code: 'auth.permission_denied'}) as unknown as typeof fetch);
+    await expect(denied.settle('custom:visit', 'a0V1', {choice: 'mine'})).rejects.toMatchObject({kind: 'denied'});
+    const invalid = createConflictsApiClient('ws', answer(400, {code: 'sync.choice_invalid'}) as unknown as typeof fetch);
+    await expect(invalid.settle('custom:visit', 'a0V1', {choice: 'mine'})).rejects.toMatchObject({kind: 'invalid'});
   });
 });

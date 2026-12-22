@@ -275,7 +275,8 @@ impl ObjectService {
     /// replica, with their index rows, history and sync state, and returns
     /// how many it held. Nothing is logged, so nothing pushes; edits the
     /// member had not pushed to them go too, since the server would refuse
-    /// them. Ids the replica does not hold are passed over.
+    /// them. A conflict held for such a record keeps no copy of it. Ids the
+    /// replica does not hold are passed over.
     pub async fn forget_remote(
         &self,
         api_name: &str,
@@ -737,6 +738,26 @@ pub struct Choices {
     pub keep_deletion: Option<bool>,
 }
 
+/// How a settle treats the member's changes beyond their choices.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SettleOptions {
+    /// Keep none of the member's changes: the record becomes the server's
+    /// copy as it is.
+    pub(crate) discard_local: bool,
+    /// Keep only the changes the member may still make to the record as it
+    /// is once the server's copy is taken (its owner, sharing and field
+    /// access now); the others are dropped and reported.
+    pub(crate) writable_only: bool,
+}
+
+/// A settled record, with the member's changes that were not kept because
+/// they may no longer make them: field API names, `name`, `notes`,
+/// `owner`, and `deleted` for a deletion.
+pub(crate) struct Settled {
+    pub(crate) record: Record,
+    pub(crate) dropped: Vec<String>,
+}
+
 /// What [`ObjectService::merge_remote`] works out, with what `settle`
 /// needs to apply it.
 pub(crate) struct Plan {
@@ -852,17 +873,33 @@ impl ObjectService {
         if !self.is_replica() {
             return Err(ObjectError::PermissionDenied);
         }
+        Ok(self
+            .settle_with(api_name, remote, choices, SettleOptions::default(), context)
+            .await?
+            .record)
+    }
+
+    /// [`settle`](ObjectService::settle), with what the member's review asks
+    /// of their other changes.
+    pub(crate) async fn settle_with(
+        &self,
+        api_name: &str,
+        remote: &RemoteRecord,
+        choices: &Choices,
+        options: SettleOptions,
+        context: MutationContext,
+    ) -> Result<Settled, ObjectError> {
         let mut run = Run::default();
         let result = self
-            .settle_in(api_name, remote, choices, context, &mut run)
+            .settle_in(api_name, remote, choices, options, context, &mut run)
             .await;
         let settled = self.keep_failed_runs(run, result).await?;
         // The server's copy is stored; edits the member keeps are in the
         // change log too.
         self.observe(crate::ReplicaEvent::RecordStored {
             object: api_name.to_owned(),
-            record: settled.public_id.clone(),
-            deleted: settled.deleted_at.is_some(),
+            record: settled.record.public_id.clone(),
+            deleted: settled.record.deleted_at.is_some(),
         });
         Ok(settled)
     }
@@ -872,9 +909,10 @@ impl ObjectService {
         api_name: &str,
         remote: &RemoteRecord,
         choices: &Choices,
+        options: SettleOptions,
         context: MutationContext,
         run: &mut Run,
-    ) -> Result<Record, ObjectError> {
+    ) -> Result<Settled, ObjectError> {
         let mut tx = self.begin().await?;
         let plan = self.plan_merge(tx.as_mut(), api_name, remote).await?;
         for conflict in &plan.merge.conflicts {
@@ -914,7 +952,10 @@ impl ObjectService {
             // A numbered name is the server's (ADR 0045 E4).
             .filter(|(field, _)| !(field == "name" && plan.object.name_auto.is_some()))
             .collect();
-        let deleted = match (plan.merge.deletion, keep_deletion) {
+        if options.discard_local {
+            kept.clear();
+        }
+        let mut deleted = match (plan.merge.deletion, keep_deletion) {
             (Some(DeleteConflict::DeletedHere), Some(keep)) => keep,
             (Some(DeleteConflict::DeletedOnServer), Some(keep)) => {
                 if keep {
@@ -929,6 +970,48 @@ impl ObjectService {
         let mut record = self
             .take_remote(tx.as_mut(), &plan.object, Some(&plan.local), remote)
             .await?;
+        let mut dropped = Vec::new();
+        if options.writable_only {
+            // What the member may do to the record as it now is: the
+            // server's owner and sharing, and their field access now.
+            let rights = self
+                .rights_on(tx.as_mut(), &access, &plan.object, &record)
+                .await?;
+            let hidden = self
+                .hidden_fields(tx.as_mut(), &access, &plan.object)
+                .await?;
+            let writable = |field: &str| match field {
+                "owner" => rights.transfer,
+                "name" | crate::values::NOTES => rights.edit,
+                field => {
+                    rights.edit
+                        && !hidden.contains(field)
+                        && plan.object.fields.iter().any(|definition| {
+                            definition.api_name == field
+                                && definition.is_active()
+                                && access.field(definition).edit
+                        })
+                }
+            };
+            let refused: Vec<String> = kept
+                .keys()
+                .filter(|field| !writable(field))
+                .cloned()
+                .collect();
+            for field in refused {
+                kept.remove(&field);
+                dropped.push(field);
+            }
+            if server_deleted && !deleted && !rights.edit {
+                // Restoring the record is an edit they may no longer make.
+                deleted = true;
+                dropped.extend(std::mem::take(&mut kept).into_keys());
+                dropped.push("deleted".to_owned());
+            } else if deleted && !server_deleted && !rights.delete {
+                deleted = false;
+                dropped.push("deleted".to_owned());
+            }
+        }
         if server_deleted && !deleted {
             record = self
                 .undelete_record_tx(
@@ -994,8 +1077,10 @@ impl ObjectService {
         // Settled: any conflict held for the member's review is answered.
         tx.release_replica_conflict(plan.local.id).await?;
         tx.commit().await?;
-        self.with_formula(&plan.object, Self::project(&plan.object, record))
-            .await
+        let record = self
+            .with_formula(&plan.object, Self::project(&plan.object, record))
+            .await?;
+        Ok(Settled { record, dropped })
     }
 
     pub(crate) async fn plan_merge(

@@ -116,6 +116,8 @@ struct World {
     member_id: Uuid,
     office_id: Uuid,
     admin: ObjectService,
+    /// The device's replica engine, as the member.
+    engine: ObjectService,
     client: SyncClient<HttpTransport>,
     bridge: Bridge,
 }
@@ -127,6 +129,12 @@ fn text_field(name: &str) -> CreateField {
 
 impl World {
     async fn new() -> Self {
+        Self::build(SharingModel::Private, &[]).await
+    }
+
+    /// A world whose visits are shared as `sharing`, with the member holding
+    /// `permissions` on the device.
+    async fn build(sharing: SharingModel, permissions: &[&str]) -> Self {
         let server_directory = tempfile::tempdir().expect("server dir");
         let server_files = Arc::new(SqliteTenantDatabases::new(
             server_directory.path(),
@@ -159,7 +167,7 @@ impl World {
                     plural_label: "Visits".into(),
                     description: None,
                     name_label: None,
-                    sharing_model: Some(SharingModel::Private),
+                    sharing_model: Some(sharing),
                     grant_hierarchy: None,
                     track_history: None,
                     searchable: None,
@@ -242,7 +250,12 @@ impl World {
         );
         let engine = ObjectService::new(
             Arc::new(SqliteObjectStore::new(device_files.clone())),
-            ObjectCaller::new(workspace, member_id, BTreeSet::new(), vec![role]),
+            ObjectCaller::new(
+                workspace,
+                member_id,
+                permissions.iter().map(|name| (*name).to_owned()).collect(),
+                vec![role],
+            ),
         )
         .with_replica()
         .with_client_ids();
@@ -253,6 +266,7 @@ impl World {
         )
         .expect("transport");
         let client = SyncClient::new(engine.clone(), transport);
+        let device = engine.clone();
         engine
             .set_offline_limit(3_600)
             .await
@@ -277,6 +291,7 @@ impl World {
             member_id,
             office_id,
             admin,
+            engine: device,
             client,
             bridge,
         }
@@ -393,6 +408,47 @@ impl World {
             .update_record(VISIT, id, current.version, &values(change), context())
             .await
             .expect("office edit")
+    }
+
+    /// The office restricts a field: `key` is `read_permission` or
+    /// `write_permission`, and the member holds neither.
+    async fn restrict(&self, name: &str, key: &str) {
+        let definition = self
+            .admin
+            .describe(VISIT)
+            .await
+            .expect("describe")
+            .0
+            .fields
+            .into_iter()
+            .find(|field| field.api_name == name)
+            .expect("field");
+        let change: UpdateField = serde_json::from_value(json!({
+            "expected_version": definition.version,
+            key: CODE_READ,
+        }))
+        .expect("update");
+        self.admin
+            .update_field(VISIT, name, change, context())
+            .await
+            .expect("restricted");
+    }
+
+    /// The device's copy of a record.
+    async fn local(&self, id: &str) -> Record {
+        self.engine
+            .get_record(VISIT, id, true)
+            .await
+            .expect("device copy")
+    }
+
+    async fn dismiss(&self, id: &str) -> (u16, Value) {
+        self.call(
+            "DELETE",
+            &self.path(&format!("/sync/conflicts/custom:visit/{id}")),
+            None,
+        )
+        .await
     }
 
     async fn on_server(&self, id: &str) -> Record {
@@ -617,6 +673,7 @@ async fn unreadable_fields_are_never_returned_and_keep_the_offices_value() {
     assert!(!text.contains(CODE), "{text}");
     let entry = &body["data"][0];
     assert_eq!(entry["fields"].as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(entry["hidden"], 1, "{body}");
     assert_eq!(field(entry, STATUS)["mine"], "in_progress");
     // Naming the hidden field is refused like any field not in conflict.
     let (status, refused) = world
@@ -674,9 +731,18 @@ async fn a_record_no_longer_available_shows_nothing_of_it() {
         "{body}"
     );
     let text = body.to_string();
-    for hidden in ["Boiler", "Customer cancelled", "Gate code", "cancelled"] {
+    for hidden in [
+        "Boiler",
+        "Customer cancelled",
+        "Cancelled",
+        "cancelled",
+        "Ring twice",
+    ] {
         assert!(!text.contains(hidden), "{hidden} in {text}");
     }
+    // Syncing again brings nothing of it back.
+    world.sync().await;
+    assert_eq!(world.conflicts().await, body);
     // It cannot be settled, only dismissed.
     let (status, refused) = world
         .settle(&visit.public_id, json!({"choice": "mine"}))
@@ -737,5 +803,503 @@ async fn conflicts_are_the_members_own_in_this_workspace() {
         world.conflicts().await["data"].as_array().map(Vec::len),
         Some(1)
     );
+    world.finish().await;
+}
+
+/// Visits the member owns, all taken by the device before any is edited.
+async fn visits(world: &World, count: usize) -> Vec<String> {
+    let mut ids = Vec::new();
+    for _ in 0..count {
+        let made = world
+            .admin
+            .create_record(
+                VISIT,
+                &values(json!({
+                    "name": "Boiler service, Rua das Flores 12",
+                    STATUS: "scheduled",
+                    NOTE: "Ring twice",
+                    CODE: "1234",
+                })),
+                context(),
+            )
+            .await
+            .expect("visit");
+        world
+            .admin
+            .change_owner(
+                VISIT,
+                &made.public_id,
+                world.member_id,
+                made.version,
+                context(),
+            )
+            .await
+            .expect("owned by the member");
+        ids.push(made.public_id);
+    }
+    world.sync().await;
+    ids
+}
+
+fn entry_for<'a>(body: &'a Value, id: &str) -> &'a Value {
+    body["data"]
+        .as_array()
+        .and_then(|data| data.iter().find(|entry| entry["record_id"] == id))
+        .unwrap_or(&Value::Null)
+}
+
+/// Review finding 1: the office reassigned a visit the member can still
+/// read, so they may no longer change it. Every way of settling it works;
+/// what they may no longer change is dropped and named.
+#[tokio::test]
+async fn a_reassigned_record_the_member_still_reads_settles_either_way() {
+    let world = World::build(SharingModel::Read, &[]).await;
+    let ids = visits(&world, 2).await;
+    for id in &ids {
+        world
+            .edit_on_device(
+                id,
+                json!({STATUS: "in_progress", NOTE: "Gate code changed"}),
+            )
+            .await;
+    }
+    for id in &ids {
+        world.edit_at_office(id, json!({STATUS: "cancelled"})).await;
+        let current = world.on_server(id).await;
+        world
+            .admin
+            .change_owner(VISIT, id, Uuid::now_v7(), current.version, context())
+            .await
+            .expect("reassigned");
+    }
+    world.sync().await;
+    let body = world.conflicts().await;
+    assert_eq!(body["data"].as_array().map(Vec::len), Some(2), "{body}");
+    for id in &ids {
+        let entry = entry_for(&body, id);
+        assert_eq!(entry["available"], true, "{entry}");
+        assert_eq!(field(entry, STATUS)["editable"], false, "{entry}");
+    }
+    let (status, settled) = world.settle(&ids[0], json!({"choice": "office"})).await;
+    assert_eq!(status, 200, "{settled}");
+    let (status, settled) = world.settle(&ids[1], json!({"choice": "mine"})).await;
+    assert_eq!(status, 200, "{settled}");
+    assert_eq!(
+        settled["dropped"],
+        json!([{"field": NOTE, "label": "note"}]),
+        "{settled}"
+    );
+    assert_eq!(world.conflicts().await["data"], json!([]));
+    world.sync().await;
+    for id in &ids {
+        let server = world.on_server(id).await;
+        assert_eq!(server.values[STATUS], json!("cancelled"));
+        assert_eq!(server.values[NOTE], json!("Ring twice"));
+        assert_eq!(world.member_updates_audited(id).await, 0);
+    }
+    world.finish().await;
+}
+
+/// Codex thread 5015628582: a change only the member made, to a field they
+/// may no longer write, is dropped and named instead of failing the settle.
+#[tokio::test]
+async fn a_change_the_member_may_no_longer_make_is_dropped_not_refused() {
+    let world = World::new().await;
+    let visit = world.visit().await;
+    world
+        .edit_on_device(
+            &visit.public_id,
+            json!({STATUS: "in_progress", CODE: "4471"}),
+        )
+        .await;
+    world
+        .edit_at_office(&visit.public_id, json!({STATUS: "cancelled"}))
+        .await;
+    world.restrict(CODE, "write_permission").await;
+    world.sync().await;
+    let (status, settled) = world
+        .settle(&visit.public_id, json!({"choice": "mine"}))
+        .await;
+    assert_eq!(status, 200, "{settled}");
+    assert_eq!(
+        settled["dropped"],
+        json!([{"field": CODE, "label": "code"}])
+    );
+    assert_eq!(settled["hidden"], 0);
+    world.sync().await;
+    let server = world.on_server(&visit.public_id).await;
+    assert_eq!(server.values[STATUS], json!("in_progress"));
+    assert_eq!(server.values[CODE], json!("1234"));
+    assert_eq!(world.member_updates_audited(&visit.public_id).await, 1);
+    world.finish().await;
+}
+
+/// Review finding 3: a settle the object's rules refuse answers with the
+/// issues, for the member to read; taking the office's copy still settles.
+#[tokio::test]
+async fn a_settle_the_rules_refuse_answers_with_its_issues() {
+    let world = World::new().await;
+    let visit = world.cancelled_visit().await;
+    world
+        .admin
+        .create_validation_rule(
+            VISIT,
+            CreateValidationRule {
+                name: "no_late_starts".into(),
+                description: None,
+                condition: "custom:status = \"in_progress\"".into(),
+                message: "A cancelled visit can't be started".into(),
+                error_field: Some(STATUS.into()),
+                active: Some(true),
+            },
+            context(),
+        )
+        .await
+        .expect("rule");
+    world.sync().await;
+    let (status, refused) = world
+        .settle(&visit.public_id, json!({"choice": "mine"}))
+        .await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["code"], "validation.failed", "{refused}");
+    assert_eq!(refused["errors"][0]["field"], STATUS, "{refused}");
+    assert_eq!(
+        world.conflicts().await["data"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let (status, settled) = world
+        .settle(&visit.public_id, json!({"choice": "office"}))
+        .await;
+    assert_eq!(status, 200, "{settled}");
+    assert_eq!(world.conflicts().await["data"], json!([]));
+    world.finish().await;
+}
+
+/// Review finding 5: a delete against an edit, both ways, and every way of
+/// answering it.
+#[tokio::test]
+async fn a_deletion_against_an_edit_is_confirmed_or_undone() {
+    let world = World::new().await;
+    let ids = visits(&world, 6).await;
+    // Deleted here while the office edited: 0 to 3.
+    for id in &ids[..4] {
+        let local = world.local(id).await;
+        world
+            .engine
+            .delete_record(VISIT, id, local.version, context())
+            .await
+            .expect("deleted on the device");
+    }
+    // Edited here while the office deleted: 4 and 5.
+    for id in &ids[4..] {
+        world
+            .edit_on_device(id, json!({NOTE: "Gate code changed"}))
+            .await;
+    }
+    for id in &ids[..4] {
+        world.edit_at_office(id, json!({STATUS: "cancelled"})).await;
+    }
+    for id in &ids[4..] {
+        let current = world.on_server(id).await;
+        world
+            .admin
+            .delete_record(VISIT, id, current.version, context())
+            .await
+            .expect("deleted at the office");
+    }
+    world.sync().await;
+    let body = world.conflicts().await;
+    for id in &ids[..4] {
+        assert_eq!(entry_for(&body, id)["deletion"], "deleted_here", "{body}");
+    }
+    for id in &ids[4..] {
+        assert_eq!(
+            entry_for(&body, id)["deletion"],
+            "deleted_on_server",
+            "{body}"
+        );
+    }
+    // Per field, the deletion needs an answer.
+    let (status, refused) = world
+        .settle(&ids[3], json!({"choice": "fields", "fields": {}}))
+        .await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["code"], "sync.choice_invalid");
+    let answers = [
+        (json!({"choice": "mine"}), true),
+        (json!({"choice": "office"}), false),
+        (
+            json!({"choice": "fields", "fields": {}, "keep_deletion": true}),
+            true,
+        ),
+        (
+            json!({"choice": "fields", "fields": {}, "keep_deletion": false}),
+            false,
+        ),
+        (json!({"choice": "mine"}), false),
+        (json!({"choice": "office"}), true),
+    ];
+    for (id, (choice, deleted)) in ids.iter().zip(answers) {
+        let (status, settled) = world.settle(id, choice.clone()).await;
+        assert_eq!(status, 200, "{choice}: {settled}");
+        assert_eq!(settled["deleted"], deleted, "{choice}: {settled}");
+    }
+    assert_eq!(world.conflicts().await["data"], json!([]));
+    world.sync().await;
+    for (index, id) in ids.iter().enumerate() {
+        let server = world.on_server(id).await;
+        let deleted = matches!(index, 0 | 2 | 5);
+        assert_eq!(server.deleted_at.is_some(), deleted, "visit {index}");
+    }
+    // Restored with the member's note, which pushed as theirs.
+    assert_eq!(
+        world.on_server(&ids[4]).await.values[NOTE],
+        json!("Gate code changed")
+    );
+    world.finish().await;
+}
+
+/// Review finding 5: a locked replica answers none of the routes.
+#[tokio::test]
+async fn a_locked_replica_answers_no_conflict_route() {
+    let world = World::new().await;
+    let visit = world.cancelled_visit().await;
+    world
+        .engine
+        .record_contact_at(chrono::Utc::now() - chrono::Duration::hours(2))
+        .await
+        .expect("contact two hours ago");
+    for (method, path, body) in [
+        ("GET", world.path("/sync/conflicts"), None),
+        (
+            "POST",
+            world.path(&format!(
+                "/sync/conflicts/custom:visit/{}/settle",
+                visit.public_id
+            )),
+            Some(json!({"choice": "mine"})),
+        ),
+        (
+            "DELETE",
+            world.path(&format!("/sync/conflicts/custom:visit/{}", visit.public_id)),
+            None,
+        ),
+    ] {
+        let (status, answer) = world.call(method, &path, body).await;
+        assert_eq!(status, 409, "{method}: {answer}");
+        assert_eq!(answer["code"], "sync.lease_expired", "{method}");
+    }
+    world.finish().await;
+}
+
+/// Review findings 5 and 6: held again, a conflict keeps when it was first
+/// held and takes the office's newer copy; settled offline and refused
+/// again, it is held again.
+#[tokio::test]
+async fn a_conflict_held_again_keeps_its_place_and_takes_the_newer_copy() {
+    let world = World::new().await;
+    let first = world.cancelled_visit().await;
+    let second = world.cancelled_visit().await;
+    let before = world.conflicts().await;
+    let order = |body: &Value| -> Vec<(Value, Value)> {
+        body["data"]
+            .as_array()
+            .map(|data| {
+                data.iter()
+                    .map(|entry| (entry["record_id"].clone(), entry["held_at"].clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(order(&before).len(), 2);
+    // The office changes the first again: held again, in the same place.
+    world
+        .edit_at_office(&first.public_id, json!({NOTE: "Rebooked for January"}))
+        .await;
+    world.sync().await;
+    world.sync().await;
+    let after = world.conflicts().await;
+    assert_eq!(order(&after), order(&before), "{after}");
+    assert_eq!(
+        field(entry_for(&after, &first.public_id), NOTE)["office"],
+        "Rebooked for January"
+    );
+    // Settled offline, then the office changes it once more before the
+    // push: the push is refused and the conflict is held again.
+    let (status, settled) = world
+        .settle(&second.public_id, json!({"choice": "mine"}))
+        .await;
+    assert_eq!(status, 200, "{settled}");
+    world
+        .edit_at_office(&second.public_id, json!({STATUS: "scheduled"}))
+        .await;
+    world.sync().await;
+    let again = world.conflicts().await;
+    let entry = entry_for(&again, &second.public_id);
+    assert_eq!(field(entry, STATUS)["office"], "scheduled", "{again}");
+    assert_eq!(field(entry, STATUS)["mine"], "in_progress", "{again}");
+    assert_eq!(world.member_updates_audited(&second.public_id).await, 0);
+    world.finish().await;
+}
+
+/// Review finding 5: the owner, both ways changed, is the member's to keep
+/// only while they may transfer the record.
+#[tokio::test]
+async fn an_owner_conflict_is_choosable_only_with_transfer_rights() {
+    for (permissions, editable) in [
+        (&[][..], false),
+        (&[RECORDS_MODIFY_ALL_PERMISSION][..], true),
+    ] {
+        let world = World::build(SharingModel::Read, permissions).await;
+        let visit = world.visit().await;
+        let local = world.local(&visit.public_id).await;
+        world
+            .engine
+            .change_owner(
+                VISIT,
+                &visit.public_id,
+                world.office_id,
+                local.version,
+                context(),
+            )
+            .await
+            .expect("handed to the office on the device");
+        let current = world.on_server(&visit.public_id).await;
+        let colleague = Uuid::now_v7();
+        world
+            .admin
+            .change_owner(
+                VISIT,
+                &visit.public_id,
+                colleague,
+                current.version,
+                context(),
+            )
+            .await
+            .expect("reassigned at the office");
+        world.sync().await;
+        let body = world.conflicts().await;
+        let owner = field(&body["data"][0], "owner");
+        assert_eq!(owner["editable"], editable, "{body}");
+        assert_eq!(owner["office"], json!(colleague));
+        if !editable {
+            let (status, settled) = world
+                .settle(&visit.public_id, json!({"choice": "mine"}))
+                .await;
+            assert_eq!(status, 200, "{settled}");
+            world.sync().await;
+            assert_eq!(
+                world.on_server(&visit.public_id).await.owner_id,
+                Some(colleague)
+            );
+        }
+        world.finish().await;
+    }
+}
+
+/// Review findings 5 and 8: the member's change to a field they may no
+/// longer read is never shown, and the review says some changes are
+/// dropped; a conflict on such fields alone is never held, since the device
+/// no longer has the field, and the office's value stands.
+#[tokio::test]
+async fn changes_to_unreadable_fields_are_counted_not_shown() {
+    let world = World::new().await;
+    let ids = visits(&world, 2).await;
+    world
+        .edit_on_device(
+            &ids[0],
+            json!({STATUS: "in_progress", CODE: "my-secret-9911"}),
+        )
+        .await;
+    world
+        .edit_on_device(&ids[1], json!({CODE: "my-secret-7733"}))
+        .await;
+    world
+        .edit_at_office(&ids[0], json!({STATUS: "cancelled"}))
+        .await;
+    world
+        .edit_at_office(&ids[1], json!({CODE: "office-secret-5522"}))
+        .await;
+    world.restrict(CODE, "read_permission").await;
+    world.sync().await;
+    let body = world.conflicts().await;
+    assert_eq!(body["data"].as_array().map(Vec::len), Some(1), "{body}");
+    let entry = entry_for(&body, &ids[0]);
+    assert_eq!(entry["fields"].as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(entry["hidden"], 1, "{body}");
+    assert!(!body.to_string().contains("secret"));
+    assert!(!body.to_string().contains(CODE));
+    let (status, settled) = world
+        .settle(
+            &ids[0],
+            json!({"choice": "fields", "fields": {STATUS: "mine"}}),
+        )
+        .await;
+    assert_eq!(status, 200, "{settled}");
+    assert_eq!(settled["hidden"], 1, "{settled}");
+    assert_eq!(settled["dropped"], json!([]));
+    world.sync().await;
+    assert_eq!(world.on_server(&ids[0]).await.values[CODE], json!("1234"));
+    assert_eq!(
+        world.on_server(&ids[1]).await.values[CODE],
+        json!("office-secret-5522")
+    );
+    world.finish().await;
+}
+
+/// Review finding 5: a held record purged from the device's recycle bin is
+/// no longer available.
+#[tokio::test]
+async fn a_purged_record_is_no_longer_available() {
+    let world = World::new().await;
+    let visit = world.cancelled_visit().await;
+    let local = world.local(&visit.public_id).await;
+    world
+        .engine
+        .delete_record(VISIT, &visit.public_id, local.version, context())
+        .await
+        .expect("deleted on the device");
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(world.files[1].clone()));
+    purge_recycle_bin(
+        store,
+        world.workspace,
+        chrono::Utc::now() + chrono::Duration::days(400),
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    .expect("purged");
+    let body = world.conflicts().await;
+    assert_eq!(body["data"][0]["available"], false, "{body}");
+    assert!(!body.to_string().contains("Customer cancelled"), "{body}");
+    let (status, _) = world.dismiss(&visit.public_id).await;
+    assert_eq!(status, 204);
+    world.finish().await;
+}
+
+/// Review finding 5: a conflict on an object the office deleted is no
+/// longer available.
+#[tokio::test]
+async fn a_conflict_on_a_deleted_object_is_no_longer_available() {
+    let world = World::new().await;
+    let visit = world.cancelled_visit().await;
+    let (object, _) = world.admin.describe(VISIT).await.expect("describe");
+    world
+        .admin
+        .delete_object(VISIT, object.version, context())
+        .await
+        .expect("object deleted");
+    world.client.reconnected();
+    world.sync().await;
+    let body = world.conflicts().await;
+    let entry = &body["data"][0];
+    assert_eq!(entry["available"], false, "{body}");
+    let text = body.to_string();
+    for hidden in ["Boiler", "Customer cancelled"] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    let (status, refused) = world
+        .settle(&visit.public_id, json!({"choice": "office"}))
+        .await;
+    assert_eq!(status, 409, "{refused}");
     world.finish().await;
 }

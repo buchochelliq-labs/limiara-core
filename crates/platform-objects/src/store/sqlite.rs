@@ -1351,7 +1351,8 @@ ALTER TABLE validation_rules ADD COLUMN owner_plugin TEXT;
     // §8): the server's copy of a record whose changes conflict with the
     // member's unpushed ones. Replica only. `remote` is emptied when the
     // record leaves the replica, so nothing of a record the member may no
-    // longer read stays behind.
+    // longer read stays behind. `held_at` is when the conflict was first
+    // held.
     TenantMigration {
         owner: ENGINE_CONTEXT,
         id: "0069_replica_conflicts",
@@ -5777,23 +5778,27 @@ impl ObjectTx for SqliteObjectTx {
         &mut self,
         held: &crate::HeldConflictRow,
     ) -> Result<(), ObjectError> {
-        let remote = held
-            .remote
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|_| ObjectError::Invariant)?;
+        let json = |value: &Option<Value>| {
+            value
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| ObjectError::Invariant)
+        };
+        // Held again, the conflict keeps its place: `held_at` stays the
+        // first.
         sqlx::query(
-            "INSERT INTO replica_conflicts (tenant_id, record_id, object, public_id, remote, held_at) \
+            "INSERT INTO replica_conflicts \
+             (tenant_id, record_id, object, public_id, remote, held_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
              ON CONFLICT (tenant_id, record_id) DO UPDATE SET object = excluded.object, \
-             public_id = excluded.public_id, remote = excluded.remote, held_at = excluded.held_at",
+             public_id = excluded.public_id, remote = excluded.remote",
         )
         .bind(&self.tenant)
         .bind(held.record_id.to_string())
         .bind(&held.object)
         .bind(&held.public_id)
-        .bind(remote)
+        .bind(json(&held.remote)?)
         .bind(timestamp(held.held_at))
         .execute(&mut *self.tx)
         .await?;
@@ -5801,7 +5806,8 @@ impl ObjectTx for SqliteObjectTx {
     }
 
     async fn held_replica_conflicts(&mut self) -> Result<Vec<crate::HeldConflictRow>, ObjectError> {
-        let rows: Vec<(String, String, String, Option<String>, String)> = sqlx::query_as(
+        type Row = (String, String, String, Option<String>, String);
+        let rows: Vec<Row> = sqlx::query_as(
             "SELECT record_id, object, public_id, remote, held_at FROM replica_conflicts \
              WHERE tenant_id = ?1 ORDER BY held_at, record_id",
         )
@@ -5810,14 +5816,17 @@ impl ObjectTx for SqliteObjectTx {
         .await?;
         rows.into_iter()
             .map(|(record_id, object, public_id, remote, held_at)| {
+                let json = |value: Option<String>| {
+                    value
+                        .map(|value| serde_json::from_str(&value))
+                        .transpose()
+                        .map_err(|_| ObjectError::Invariant)
+                };
                 Ok(crate::HeldConflictRow {
                     record_id: Uuid::parse_str(&record_id).map_err(|_| ObjectError::Invariant)?,
                     object,
                     public_id,
-                    remote: remote
-                        .map(|remote| serde_json::from_str(&remote))
-                        .transpose()
-                        .map_err(|_| ObjectError::Invariant)?,
+                    remote: json(remote)?,
                     held_at: parse(parse_timestamp(&held_at))?,
                 })
             })

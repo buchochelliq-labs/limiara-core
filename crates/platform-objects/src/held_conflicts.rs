@@ -11,12 +11,21 @@
 //!
 //! Only what the member may read now is reviewed: a field they cannot read,
 //! or that the object hides from them, is never returned, and its conflict
-//! settles to the office's value. A record the member can no longer read
-//! (reassigned, unshared, its object gone) is reviewed only as "no longer
-//! available", without any of its values; the replica empties the held copy
-//! when the record leaves it.
+//! settles to the office's value; the review counts such conflicts so the
+//! member is told some changes are dropped (ADR 0036 §5.5). What the member
+//! may keep is worked out against the record as it is once the office's
+//! copy is taken (its owner, sharing and field access now): a change they
+//! may no longer make, conflicting or not, is dropped and reported, so a
+//! settle never fails on it, and taking the office's copy always settles.
+//!
+//! A record the member can no longer read (reassigned, unshared, its object
+//! gone) is reviewed only as "no longer available", without any of its
+//! values: the replica empties the held copy when the record leaves it. The
+//! member's unsent changes to such a record are not kept here, and were not
+//! sent; keeping them for the member is the device drafts' (ADR 0036 slice
+//! 3).
 
-use crate::replica::{Choices, DeleteConflict, FieldConflict, RemoteRecord, Side};
+use crate::replica::{Choices, DeleteConflict, FieldConflict, RemoteRecord, SettleOptions, Side};
 use crate::service::{MutationContext, ObjectService};
 use crate::{FieldType, ObjectDefinition, ObjectError, Record};
 use chrono::{DateTime, Utc};
@@ -45,6 +54,7 @@ pub struct HeldConflictRow {
     pub public_id: String,
     /// The server's copy, or `None` once the record left the replica.
     pub remote: Option<Value>,
+    /// When the conflict was first held.
     pub held_at: DateTime<Utc>,
 }
 
@@ -117,6 +127,26 @@ pub struct HeldConflict {
     pub review: Option<ConflictReview>,
 }
 
+/// A settled conflict, with the member's changes that were not kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettledConflict {
+    pub record: Record,
+    /// Changes dropped because the member may no longer make them, by the
+    /// field's label (`None` for `name`, `notes` and `owner`, named by the
+    /// field) or `deleted` for a deletion.
+    pub dropped: Vec<DroppedChange>,
+    /// Changes dropped to fields the member may no longer read: counted,
+    /// never named.
+    pub hidden: usize,
+}
+
+/// A change of the member's that a settle did not keep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DroppedChange {
+    pub field: String,
+    pub label: Option<String>,
+}
+
 /// One conflicted record, with only what the member may read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConflictReview {
@@ -130,6 +160,9 @@ pub struct ConflictReview {
     pub office_updated_by: Option<Uuid>,
     /// The fields both sides changed, that the member may read.
     pub fields: Vec<ReviewedField>,
+    /// Conflicts on fields the member may no longer read: they settle to
+    /// the office's value, and are counted, never named (ADR 0036 §5.5).
+    pub hidden: usize,
     pub deletion: Option<DeleteConflict>,
 }
 
@@ -144,8 +177,9 @@ pub struct ReviewedField {
     pub field_type: Option<FieldType>,
     /// For a lookup: the object it points at.
     pub reference_object: Option<String>,
-    /// Whether the member may still change it. A field they may not keeps
-    /// the office's value whatever they choose.
+    /// Whether the member may still change it, once the office's copy is
+    /// taken. A field they may not keeps the office's value whatever they
+    /// choose.
     pub editable: bool,
 }
 
@@ -198,7 +232,7 @@ impl ObjectService {
         }
         let mut found = Vec::new();
         for row in self.held_rows().await? {
-            let review = self.review(&row).await?.map(|(review, _)| review);
+            let review = self.review(&row).await?.map(|reviewed| reviewed.review);
             found.push(HeldConflict {
                 object: row.object,
                 public_id: row.public_id,
@@ -212,6 +246,8 @@ impl ObjectService {
     /// Settles a held conflict with the member's choice, against the
     /// server's copy held for it: see [`ObjectService::settle`]. The
     /// changes the member keeps push with the next sync, as their own.
+    /// Changes they may no longer make are dropped and reported; taking the
+    /// office's copy keeps none of theirs.
     pub async fn settle_held(
         &self,
         api_name: &str,
@@ -219,16 +255,17 @@ impl ObjectService {
         choice: &ConflictChoice,
         keep_deletion: Option<bool>,
         context: MutationContext,
-    ) -> Result<Record, ObjectError> {
+    ) -> Result<SettledConflict, ObjectError> {
         if !self.is_replica() {
             return Err(ObjectError::PermissionDenied);
         }
         let row = self.held_row(api_name, public_id).await?;
-        let Some((review, remote)) = self.review(&row).await? else {
+        let Some(reviewed) = self.review(&row).await? else {
             return Err(ObjectError::Conflict(CONFLICT_UNAVAILABLE));
         };
+        let (review, remote) = (&reviewed.review, &reviewed.remote);
         let mut tx = self.begin().await?;
-        let plan = self.plan_merge(tx.as_mut(), api_name, &remote).await?;
+        let plan = self.plan_merge(tx.as_mut(), api_name, remote).await?;
         tx.commit().await?;
         let shown: BTreeMap<&str, &ReviewedField> = review
             .fields
@@ -279,13 +316,41 @@ impl ObjectService {
                 ))
             }
         };
-        self.settle(api_name, &remote, &choices, context).await
+        let options = SettleOptions {
+            discard_local: *choice == ConflictChoice::Office,
+            writable_only: true,
+        };
+        let settled = self
+            .settle_with(api_name, remote, &choices, options, context)
+            .await?;
+        // Named by the label the member reads; changes to fields they may
+        // not read are counted by the review, never named.
+        let hidden = reviewed.review.hidden;
+        let mut dropped = Vec::new();
+        for field in settled.dropped {
+            if matches!(
+                field.as_str(),
+                "name" | "owner" | "deleted" | crate::values::NOTES
+            ) {
+                dropped.push(DroppedChange { field, label: None });
+            } else if let Some(label) = reviewed.readable.get(&field) {
+                dropped.push(DroppedChange {
+                    label: Some(label.clone()),
+                    field,
+                });
+            }
+        }
+        Ok(SettledConflict {
+            record: settled.record,
+            dropped,
+            hidden,
+        })
     }
 
     /// Dismisses a conflict on a record that is no longer available to the
     /// member. One still available is settled instead
-    /// (`sync.conflict_available`). The member's unsent changes to it stay
-    /// where they are; handing them over is the record drafts' (ADR 0036).
+    /// (`sync.conflict_available`). The member's changes to the record were
+    /// not sent, and are not kept here.
     pub async fn dismiss_held(&self, api_name: &str, public_id: &str) -> Result<(), ObjectError> {
         if !self.is_replica() {
             return Err(ObjectError::PermissionDenied);
@@ -320,10 +385,7 @@ impl ObjectService {
 
     /// What the member may see of a held conflict, with the server's copy,
     /// or `None` when the record is no longer available to them.
-    async fn review(
-        &self,
-        row: &HeldConflictRow,
-    ) -> Result<Option<(ConflictReview, RemoteRecord)>, ObjectError> {
+    async fn review(&self, row: &HeldConflictRow) -> Result<Option<Reviewed>, ObjectError> {
         let Some(remote) = row
             .remote
             .clone()
@@ -358,55 +420,91 @@ impl ObjectService {
             tx.commit().await?;
             return Ok(None);
         }
+        // What the member may change once the office's copy is taken: its
+        // owner decides their rights on the record from then on.
+        let mut taken = local.clone();
+        taken.owner_id = remote.owner_id;
+        let after = self
+            .rights_on(tx.as_mut(), &access, &object, &taken)
+            .await?;
         let plan = self.plan_merge(tx.as_mut(), &row.object, &remote).await?;
         let hidden: BTreeSet<String> = self.hidden_fields(tx.as_mut(), &access, &object).await?;
+        let changed = tx.replica_bases(local.id).await?;
         tx.commit().await?;
-        let fields =
-            plan.merge
-                .conflicts
+        let readable: BTreeMap<String, String> = object
+            .fields
+            .iter()
+            .filter(|definition| {
+                definition.is_active()
+                    && access.field(definition).read
+                    && !hidden.contains(&definition.api_name)
+            })
+            .map(|definition| (definition.api_name.clone(), definition.label.clone()))
+            .collect();
+        // The member's changes to fields they may no longer read, conflicting
+        // or not: they are dropped, and counted, never named.
+        let mut unshown: BTreeSet<&str> = changed
+            .keys()
+            .map(String::as_str)
+            .filter(|field| {
+                !matches!(*field, "name" | "owner" | crate::values::NOTES)
+                    && !readable.contains_key(*field)
+            })
+            .collect();
+        let mut fields = Vec::new();
+        for conflict in &plan.merge.conflicts {
+            let field = conflict.field.as_str();
+            if matches!(field, "name" | "owner" | crate::values::NOTES) {
+                fields.push(ReviewedField {
+                    conflict: conflict.clone(),
+                    label: None,
+                    field_type: None,
+                    reference_object: None,
+                    editable: if field == "owner" {
+                        after.transfer
+                    } else {
+                        after.edit
+                    },
+                });
+                continue;
+            }
+            let Some(definition) = object
+                .fields
                 .iter()
-                .filter_map(|conflict| {
-                    let field = conflict.field.as_str();
-                    if matches!(field, "name" | "owner" | crate::values::NOTES) {
-                        return Some(ReviewedField {
-                            conflict: conflict.clone(),
-                            label: None,
-                            field_type: None,
-                            reference_object: None,
-                            editable: if field == "owner" {
-                                rights.transfer
-                            } else {
-                                rights.edit
-                            },
-                        });
-                    }
-                    let definition = object.fields.iter().find(|definition| {
-                        definition.api_name == field && definition.is_active()
-                    })?;
-                    let field_access = access.field(definition);
-                    if !field_access.read || hidden.contains(field) {
-                        return None;
-                    }
-                    Some(ReviewedField {
-                        conflict: conflict.clone(),
-                        label: Some(definition.label.clone()),
-                        field_type: Some(definition.field_type),
-                        reference_object: definition.reference_object.clone(),
-                        editable: rights.edit && field_access.edit,
-                    })
-                })
-                .collect();
-        Ok(Some((
-            ConflictReview {
+                .find(|definition| definition.api_name == field && readable.contains_key(field))
+            else {
+                unshown.insert(field);
+                continue;
+            };
+            fields.push(ReviewedField {
+                conflict: conflict.clone(),
+                label: Some(definition.label.clone()),
+                field_type: Some(definition.field_type),
+                reference_object: definition.reference_object.clone(),
+                editable: after.edit && access.field(definition).edit,
+            });
+        }
+        Ok(Some(Reviewed {
+            review: ConflictReview {
                 object_label: object.label.clone(),
                 name_label: object.name_label.clone(),
                 name: local.name.clone(),
                 office_updated_at: remote.updated_at,
                 office_updated_by: remote.updated_by,
                 fields,
+                hidden: unshown.len(),
                 deletion: plan.merge.deletion,
             },
             remote,
-        )))
+            readable,
+        }))
     }
+}
+
+/// What [`ObjectService::review`] finds: the review, the server's copy it
+/// settles against, and the labels of the fields the member may read.
+struct Reviewed {
+    review: ConflictReview,
+    remote: RemoteRecord,
+    readable: BTreeMap<String, String>,
 }

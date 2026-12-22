@@ -2,7 +2,7 @@ import {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Button, EmptyState, Skeleton} from '../components/ui';
 import {quote, useT} from '../i18n';
 import {formatValue, type ObjectDescription, type ObjectField, type ObjectsClient} from '../objects/api';
-import type {AvailableConflict, ConflictField, ConflictSide, HeldConflict, SettleChoice} from './api';
+import type {AvailableConflict, ConflictField, ConflictIssue, ConflictSide, HeldConflict, SettleChoice, SettleResult} from './api';
 import {conflictsRoute, useConflicts} from './context';
 import './conflicts.css';
 
@@ -43,7 +43,13 @@ function formatTime(t: T, value: string): string {
   return Number.isNaN(date.getTime()) ? '' : t.intl.formatDate(date, {dateStyle: 'medium', timeStyle: 'short'});
 }
 
-type Descriptions = Record<string, ObjectDescription | 'missing'>;
+type Descriptions = Record<string, ObjectDescription | 'failed'>;
+
+/** What identifies a held conflict as the member reviews it: held again with other values, it is a new review and earlier choices go. */
+export function conflictRevision(conflict: HeldConflict): string {
+  if (!conflict.available) return `${conflict.object}/${conflict.recordId}/unavailable`;
+  return `${conflict.object}/${conflict.recordId}/${conflict.officeUpdatedAt}/${conflict.deletion ?? ''}/${JSON.stringify(conflict.fields.map(field => [field.field, field.editable, field.start, field.office, field.mine]))}`;
+}
 
 /** The review of sync conflicts (ADR 0036 slice 2, ADR 0041 §8): each record field by field, with where it started, the office's value and the member's. */
 export function ConflictsPage({client, onNavigate, headingRef}: {client: ObjectsClient; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>}) {
@@ -51,26 +57,42 @@ export function ConflictsPage({client, onNavigate, headingRef}: {client: Objects
   const runtime = useConflicts();
   const [descriptions, setDescriptions] = useState<Descriptions>({});
   const [announcement, setAnnouncement] = useState('');
-  const objects = useMemo(() => runtime?.state.status === 'ready' ? [...new Set(runtime.state.list.conflicts.filter(item => item.available).map(item => item.object))] : [], [runtime?.state]);
+  const ownHeading = useRef<HTMLHeadingElement>(null);
+  const heading = headingRef ?? ownHeading;
+  // The objects to describe, as a stable key: a poll that finds the same objects describes nothing again.
+  const objectsKey = runtime?.state.status === 'ready' ? [...new Set(runtime.state.list.conflicts.filter(item => item.available).map(item => item.object))].sort().join('\n') : '';
+  const [attempt, setAttempt] = useState(0);
 
   // Each object is described once, as the member may see it: fields they may not read are not in it.
   const requested = useRef(new Set<string>());
+  useEffect(() => { requested.current.clear(); setDescriptions({}); }, [client]);
   useEffect(() => {
     let live = true;
-    for (const object of objects) {
+    for (const object of objectsKey ? objectsKey.split('\n') : []) {
       if (requested.current.has(object)) continue;
       requested.current.add(object);
       client.describe(object)
         .then(description => { if (live) setDescriptions(known => ({...known, [object]: description})); })
-        .catch(() => { if (live) setDescriptions(known => ({...known, [object]: 'missing'})); });
+        .catch(() => { requested.current.delete(object); if (live) setDescriptions(known => ({...known, [object]: 'failed'})); });
     }
-    return () => { live = false; requested.current.clear(); };
-  }, [client, objects]);
+    return () => { live = false; };
+  }, [client, objectsKey, attempt]);
+  const retryDescribe = (object: string) => {
+    setDescriptions(known => Object.fromEntries(Object.entries(known).filter(([name]) => name !== object)));
+    setAttempt(value => value + 1);
+  };
+
+  const done = (message: string) => {
+    setAnnouncement(message);
+    runtime?.refresh();
+    // The settled card goes: the page's heading takes the focus, so the member carries on from the top of what is left.
+    requestAnimationFrame(() => heading.current?.focus());
+  };
 
   const header = <header className="page-header">
     <div>
       <p className="page-header__breadcrumb">{t('conflicts.breadcrumb')}</p>
-      <h1 ref={headingRef} tabIndex={-1}>{t('conflicts.title')}</h1>
+      <h1 ref={heading} tabIndex={-1}>{t('conflicts.title')}</h1>
       <p>{t('conflicts.intro')}</p>
     </div>
   </header>;
@@ -89,17 +111,31 @@ export function ConflictsPage({client, onNavigate, headingRef}: {client: Objects
     </Alert>}
     {state.status === 'ready' && state.list.conflicts.length === 0 && <EmptyState title={t('conflicts.empty.title')} description={t('conflicts.empty.body')} action={<Button variant="secondary" onClick={() => onNavigate('/')}>{t('conflicts.empty.home')}</Button>} />}
     {state.status === 'ready' && state.list.conflicts.length > 0 && <ol className="conflicts-list">
-      {state.list.conflicts.map(conflict => <li key={`${conflict.object}/${conflict.recordId}`}>
-        <ConflictCard conflict={conflict} description={descriptions[conflict.object]} names={state.list.names} onDone={message => { setAnnouncement(message); runtime.refresh(); }} />
+      {state.list.conflicts.map(conflict => <li key={conflictRevision(conflict)}>
+        <ConflictCard conflict={conflict} description={descriptions[conflict.object]} names={state.list.names} onDone={done} onRetryDescribe={() => retryDescribe(conflict.object)} />
       </li>)}
     </ol>}
   </div>;
 }
 
-function ConflictCard({conflict, description, names, onDone}: {conflict: HeldConflict; description: ObjectDescription | 'missing' | undefined; names: Record<string, string>; onDone: (message: string) => void}) {
-  if (!conflict.available || description === 'missing') return <UnavailableCard conflict={conflict} onDone={onDone} />;
+function ConflictCard({conflict, description, names, onDone, onRetryDescribe}: {conflict: HeldConflict; description: ObjectDescription | 'failed' | undefined; names: Record<string, string>; onDone: (message: string) => void; onRetryDescribe: () => void}) {
+  if (!conflict.available) return <UnavailableCard conflict={conflict} onDone={onDone} />;
+  if (description === 'failed') return <DescribeFailedCard conflict={conflict} onRetry={onRetryDescribe} />;
   if (!description) return <ReviewSkeleton />;
   return <ReviewCard conflict={conflict} description={description} names={names} onDone={onDone} />;
+}
+
+/** The record's definitions could not be read just now: the record may well still be there, so nothing is said of it being gone. */
+function DescribeFailedCard({conflict, onRetry}: {conflict: AvailableConflict; onRetry: () => void}) {
+  const t = useT();
+  const id = `conflict-${conflict.recordId}`;
+  return <section className="conflict-card" aria-labelledby={id}>
+    <p className="conflict-card__object">{conflict.objectLabel}</p>
+    <h2 id={id} dir="auto">{conflict.name || t('conflicts.untitled')}</h2>
+    <Alert variant="danger" title={t('conflicts.describe_failed.title')}>
+      <Button variant="secondary" onClick={onRetry}>{t('common.try_again')}</Button>
+    </Alert>
+  </section>;
 }
 
 function ReviewSkeleton() {
@@ -107,12 +143,14 @@ function ReviewSkeleton() {
   return <section className="conflict-card"><Skeleton label={t('conflicts.loading')} lines={4} /></section>;
 }
 
-/** A record the member may no longer see: nothing of it, not even its name. */
+/** A record the member may no longer see: nothing of it, not even its name. Their changes to it were not sent, so removing it asks first. */
 function UnavailableCard({conflict, onDone}: {conflict: HeldConflict; onDone: (message: string) => void}) {
   const t = useT();
   const runtime = useConflicts();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const confirmRef = useRef<HTMLParagraphElement>(null);
   const id = `conflict-${conflict.recordId}`;
   const dismiss = async () => {
     if (!runtime) return;
@@ -126,12 +164,46 @@ function UnavailableCard({conflict, onDone}: {conflict: HeldConflict; onDone: (m
       setBusy(false);
     }
   };
+  const ask = () => {
+    setConfirming(true);
+    requestAnimationFrame(() => confirmRef.current?.focus());
+  };
   return <section className="conflict-card conflict-card--unavailable" aria-labelledby={id}>
     <h2 id={id}>{t('conflicts.unavailable.title')}</h2>
     <p>{t('conflicts.unavailable.body')}</p>
     {failed && <Alert variant="danger" title={t('conflicts.settle_failed')} />}
-    <div className="conflict-card__actions"><Button variant="secondary" disabled={busy} aria-busy={busy || undefined} onClick={() => void dismiss()}>{t('conflicts.unavailable.dismiss')}</Button></div>
+    {confirming
+      ? <div className="conflict-card__confirm">
+        <p ref={confirmRef} tabIndex={-1} id={`${id}-confirm`}>{t('conflicts.unavailable.confirm')}</p>
+        <div className="conflict-card__actions">
+          <Button variant="danger" disabled={busy} aria-busy={busy || undefined} aria-describedby={`${id}-confirm`} onClick={() => void dismiss()}>{t('conflicts.unavailable.confirm_remove')}</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => setConfirming(false)}>{t('conflicts.cancel')}</Button>
+        </div>
+      </div>
+      : <div className="conflict-card__actions"><Button variant="secondary" onClick={ask}>{t('conflicts.unavailable.dismiss')}</Button></div>}
   </section>;
+}
+
+/** A label for a field the host named: the member's own label for it, never the API name of a field they may not see. */
+function namedField(t: T, field: string, conflict: AvailableConflict, description: ObjectDescription, label?: string | null): string {
+  if (field === 'deleted') return t('conflicts.dropped.deleted');
+  if (field === 'name') return conflict.nameLabel || t('conflicts.field.name');
+  if (field === 'owner') return t('conflicts.field.owner');
+  if (field === 'notes') return t('conflicts.field.notes');
+  const definition = description.fields.find(candidate => candidate.apiName === field && candidate.access?.read !== false);
+  return definition?.label ?? label ?? t('conflicts.field.other');
+}
+
+function issueText(t: T, issue: ConflictIssue, conflict: AvailableConflict, description: ObjectDescription): string {
+  const label = namedField(t, issue.field, conflict, description);
+  return issue.detail ? t('conflicts.rejected.issue', {field: label, detail: issue.detail}) : label;
+}
+
+function settledMessage(t: T, conflict: AvailableConflict, description: ObjectDescription, result: SettleResult): string {
+  const parts = [t('conflicts.settled', {name: conflict.name || t('conflicts.untitled')})];
+  if (result.dropped.length > 0) parts.push(t('conflicts.dropped', {fields: t.intl.formatList(result.dropped.map(change => namedField(t, change.field, conflict, description, change.label)), {type: 'conjunction'})}));
+  if (result.hidden > 0) parts.push(t('conflicts.hidden'));
+  return parts.join(' ');
 }
 
 function ReviewCard({conflict, description, names, onDone}: {conflict: AvailableConflict; description: ObjectDescription; names: Record<string, string>; onDone: (message: string) => void}) {
@@ -141,13 +213,16 @@ function ReviewCard({conflict, description, names, onDone}: {conflict: Available
   const [keepDeletion, setKeepDeletion] = useState<boolean | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [issues, setIssues] = useState<ConflictIssue[]>([]);
   const errorRef = useRef<HTMLDivElement>(null);
   const shown = conflict.fields.flatMap(field => {
     const found = visible(field, description);
     return found ? [{field, definition: found === 'system' ? undefined : found}] : [];
   });
   const choosable = shown.filter(({field}) => field.editable);
-  const missing = choosable.filter(({field}) => !chosen[field.field]).length + (conflict.deletion && keepDeletion === undefined ? 1 : 0);
+  const deletionOpen = conflict.deletion !== null && keepDeletion === undefined;
+  const missing = choosable.filter(({field}) => !chosen[field.field]).length + (deletionOpen ? 1 : 0);
+  const deletionReasonId = `conflict-${conflict.recordId}-deletion-reason`;
   const id = `conflict-${conflict.recordId}`;
   const reasonId = `${id}-reason`;
   const savedBy = conflict.officeUpdatedBy ? names[conflict.officeUpdatedBy] : undefined;
@@ -157,13 +232,20 @@ function ReviewCard({conflict, description, names, onDone}: {conflict: Available
     if (!runtime) return;
     setBusy(true);
     setError('');
+    setIssues([]);
     try {
-      await runtime.client.settle(conflict.object, conflict.recordId, choice);
+      const result = await runtime.client.settle(conflict.object, conflict.recordId, choice);
       setBusy(false);
-      onDone(t('conflicts.settled', {name: conflict.name}));
+      onDone(settledMessage(t, conflict, description, result));
     } catch (reason) {
       const kind = typeof reason === 'object' && reason !== null && 'kind' in reason ? (reason as {kind: unknown}).kind : undefined;
-      setError(kind === 'denied' ? t('conflicts.denied.body') : kind === 'locked' ? t('conflicts.locked.body') : kind === 'unavailable' || kind === 'gone' ? t('conflicts.settle_stale') : t('conflicts.settle_failed'));
+      if (kind === 'rejected') {
+        // The record's rules refused these values: what to fix, by field, and no "try again", since trying again changes nothing.
+        setError(t('conflicts.rejected.title'));
+        setIssues((reason as {issues?: ConflictIssue[]}).issues ?? []);
+      } else {
+        setError(kind === 'denied' ? t('conflicts.record_denied') : kind === 'locked' ? t('conflicts.locked.body') : kind === 'unavailable' || kind === 'gone' ? t('conflicts.settle_stale') : t('conflicts.settle_failed'));
+      }
       setBusy(false);
       requestAnimationFrame(() => errorRef.current?.focus());
     }
@@ -178,7 +260,13 @@ function ReviewCard({conflict, description, names, onDone}: {conflict: Available
     <p className="conflict-card__object">{conflict.objectLabel}</p>
     <h2 id={id} dir="auto">{conflict.name || t('conflicts.untitled')}</h2>
     <p className="conflict-card__meta">{savedBy ? t.rich('conflicts.office_saved_by', {name: quote(savedBy), time}) : t('conflicts.office_saved', {time})}</p>
-    {error && <div ref={errorRef} tabIndex={-1}><Alert variant="danger" title={error} /></div>}
+    {error && <div ref={errorRef} tabIndex={-1}><Alert variant="danger" title={error}>
+      {issues.length > 0 && <>
+        <p>{t('conflicts.rejected.body')}</p>
+        <ul className="conflict-card__issues">{issues.map((issue, index) => <li key={`${issue.field}-${index}`} dir="auto">{issueText(t, issue, conflict, description)}</li>)}</ul>
+      </>}
+    </Alert></div>}
+    {conflict.hidden > 0 && <p className="conflict-card__hidden">{t('conflicts.hidden')}</p>}
     {conflict.deletion && <fieldset className="conflict-field">
       <legend>{conflict.deletion === 'deleted_on_server' ? t('conflicts.deletion.office') : t('conflicts.deletion.mine')}</legend>
       <div className="conflict-choice">
@@ -205,10 +293,12 @@ function ReviewCard({conflict, description, names, onDone}: {conflict: Available
       </fieldset>;
     })}
     {missing > 0 && <p id={reasonId} className="conflict-card__reason">{t('conflicts.choose_remaining', {count: missing})}</p>}
+    {deletionOpen && <p id={deletionReasonId} className="conflict-card__reason">{t('conflicts.deletion_first')}</p>}
     <div className="conflict-card__actions">
       <Button variant="primary" disabled={busy || missing > 0} aria-describedby={missing > 0 ? reasonId : undefined} aria-busy={busy || undefined} onClick={perField}>{t('conflicts.apply')}</Button>
-      <Button variant="secondary" disabled={busy} onClick={() => void settle({choice: 'mine'})}>{t('conflicts.keep_all_mine')}</Button>
-      <Button variant="secondary" disabled={busy} onClick={() => void settle({choice: 'office'})}>{t('conflicts.use_all_office')}</Button>
+      {/* With a deletion to answer, the bulk choices carry that answer, so they wait for it. */}
+      <Button variant="secondary" disabled={busy || deletionOpen} aria-describedby={deletionOpen ? deletionReasonId : undefined} onClick={() => void settle({choice: 'mine', ...(conflict.deletion ? {keepDeletion} : {})})}>{t('conflicts.keep_all_mine')}</Button>
+      <Button variant="secondary" disabled={busy || deletionOpen} aria-describedby={deletionOpen ? deletionReasonId : undefined} onClick={() => void settle({choice: 'office', ...(conflict.deletion ? {keepDeletion} : {})})}>{t('conflicts.use_all_office')}</Button>
     </div>
   </section>;
 }

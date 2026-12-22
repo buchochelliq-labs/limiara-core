@@ -11,8 +11,12 @@
 //!   "keep_deletion": bool}`. Settling is the replica's ordinary settle: the
 //!   kept changes become the member's own edits and push with the next sync,
 //!   where the server checks and audits them as any change.
-//! - `DELETE .../sync/conflicts/{object}/{record}` dismisses a conflict on a
-//!   record that is no longer available.
+//!   The answer names the member's changes that were not kept because they
+//!   may no longer make them (`dropped`), and counts those to fields they
+//!   may no longer read (`hidden`).
+//! - `DELETE .../sync/conflicts/{object}/{record}` removes a conflict on a
+//!   record that is no longer available. The member's changes to such a
+//!   record were not sent and are not kept here.
 //!
 //! The server answers none of these routes; only a replica's contributions
 //! say `sync_conflicts`, so the web shell offers the review only there.
@@ -195,6 +199,7 @@ fn entry(conflict: &HeldConflict) -> Value {
             "updated_by": review.office_updated_by,
         },
         "deletion": deletion(review.deletion),
+        "hidden": review.hidden,
         "fields": review.fields.iter().map(|field| json!({
             "field": field.conflict.field,
             "label": field.label,
@@ -234,9 +239,14 @@ pub(crate) async fn settle(
     {
         Ok(settled) => Json(json!({
             "object": object,
-            "record_id": settled.public_id,
-            "version": settled.version,
-            "deleted": settled.deleted_at.is_some(),
+            "record_id": settled.record.public_id,
+            "version": settled.record.version,
+            "deleted": settled.record.deleted_at.is_some(),
+            "dropped": settled.dropped.iter().map(|change| json!({
+                "field": change.field,
+                "label": change.label,
+            })).collect::<Vec<_>>(),
+            "hidden": settled.hidden,
         }))
         .into_response(),
         Err(error) => engine_error(error),

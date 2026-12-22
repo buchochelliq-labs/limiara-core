@@ -97,8 +97,8 @@ pub use guided_creates::{
     ResolvedGuidedStep, ResolvedRelationship, ResolvedSet,
 };
 pub use held_conflicts::{
-    ConflictChoice, ConflictReview, HeldConflict, HeldConflictRow, ReviewedField, CHOICE_INVALID,
-    CONFLICT_AVAILABLE, CONFLICT_NOT_HELD, CONFLICT_UNAVAILABLE,
+    ConflictChoice, ConflictReview, DroppedChange, HeldConflict, HeldConflictRow, ReviewedField,
+    SettledConflict, CHOICE_INVALID, CONFLICT_AVAILABLE, CONFLICT_NOT_HELD, CONFLICT_UNAVAILABLE,
 };
 pub use model::*;
 pub use personal_widgets::{
