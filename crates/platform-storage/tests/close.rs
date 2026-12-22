@@ -139,3 +139,34 @@ async fn a_wipe_finishes_while_every_connection_is_in_use() {
     assert!(!databases.path_for(tenant).exists(), "the file survived");
     drop((open, held));
 }
+
+/// A phone that locks makes the file unreadable moments later, so a
+/// suspended workspace's file is closed before the call returns, even
+/// while its connections are busy. The write-ahead log may stay behind
+/// when a connection is closed in the middle of a query: it is a file on
+/// disk that nothing holds open, and the next open reads it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_suspended_workspace_has_no_file_open_when_the_call_returns() {
+    for round in 0..200 {
+        let directory = tempfile::tempdir().expect("dir");
+        let databases = SqliteTenantDatabases::new(directory.path(), NOTES);
+        let tenant = Uuid::now_v7();
+        write_note(&databases, tenant).await;
+        let busy = keep_busy(&databases, tenant).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+
+        databases.suspend().await;
+        assert_eq!(
+            open_files_in(directory.path()),
+            0,
+            "round {round}: a connection to the suspended file is still open"
+        );
+        for task in busy {
+            task.await.expect("busy task");
+        }
+        // What was written is there once the phone unlocks.
+        databases.resume().await;
+        assert_eq!(count_notes(&databases, tenant).await, 1, "round {round}");
+        databases.close_all().await;
+    }
+}
