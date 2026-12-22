@@ -11,8 +11,9 @@ Agreed in discussion (2026-12-22):
 
 - Members can **speak instead of type**: they answer a guided create's
   steps by voice, and add **voice notes** to a record.
-- A voice note is **added to the job's notes field**, as text, not kept as
-  a separate record.
+- A voice note is **added to the record's Notes field**, as text, not kept
+  as a separate record. Every object has a Notes field by default, and an
+  administrator can turn it off for an object (amended 2026-12-22).
 - Speech is turned into text **on the phone only**. No audio and no
   transcript is sent to a speech service.
 - **English and European Portuguese** are built together. Where the phone
@@ -58,12 +59,18 @@ be checked on the phone at run time, never assumed.
 - The transcript is shown, and the member can change it, before it fills
   anything. **Nothing is saved by speaking alone**: saving still takes the
   form's own Save, Next or Create.
-- Listening stops when the member taps Done, after two seconds of silence,
-  or after one minute, whichever comes first.
-- Speech is a new local capability, `device.speech` (ADR 0040), granted
-  per workspace and allowed by default for the carried plugins. The OS asks
-  for the microphone and speech recognition permissions the first time the
-  member taps the microphone, with Limiara's own explanation of why.
+- Listening stops when the member taps Done, after two seconds of silence
+  once they have spoken, after eight seconds if they say nothing, or after
+  one minute, whichever comes first. The text is then the recogniser's
+  final text, so the last words are kept.
+- Speech is the app shell's own service (`/api/device/speech`), like Pick
+  from Contacts and address lookup: only the shell's web view reaches it,
+  and plugins cannot. *(Amended 2026-12-22: this replaces a per-workspace
+  `device.speech` grant for plugins. That grant is added if a plugin ever
+  needs speech itself, once plugin manifests list local capabilities.)*
+  The OS asks for the microphone and speech recognition permissions the
+  first time the member taps the microphone, with Limiara's own
+  explanation of why.
 - **The language** is the member's language in Limiara (ADR 0042), not
   the phone's. When the phone cannot recognise it on the device, the
   microphone is not offered.
@@ -95,19 +102,29 @@ leaves the rest for the member:
 
 ### 4. Voice notes
 
-- A record page offers **Voice note** on a long-text field that its
-  plugin marks `voice_notes = true` in the manifest. The first is Field
-  Service's new **Notes** field on a job.
-- A voice note is **added to the end** of the field, never in place of
-  what is there, on a new paragraph that starts with the date and time and
-  the member's first name: "22 Dec 10:32, Ana: the boiler pressure is
-  low…". The member sees and can change the text before it is added.
+- **Every object has a Notes field** (`notes`), a standard long-text field
+  like Name and Owner, on platform and plugin objects alike, and on objects
+  administrators make. *(Amended 2026-12-22: this replaces a `voice_notes`
+  attribute a plugin set on one field, with Field Service's job first.)*
+- **Notes are on by default.** An administrator can turn them off for an
+  object in Object Manager (`notes_enabled` on the object). Turned off, the
+  field is hidden everywhere and cannot be written; what it held is kept,
+  and comes back when Notes are turned on again. Turning Notes off or on is
+  audited like any object change.
+- Notes is an ordinary field otherwise: field-level security, history,
+  the query language, search and the record page treat it like any other
+  long-text field. It is not filterable, as long text is not.
+- A record page offers **Voice note** beside the Notes field. A voice note
+  is **added to the end** of the field, never in place of what is there,
+  on a new paragraph that starts with the date and time and the member's
+  first name: "22 Dec 10:32, Ana: the boiler pressure is low…". The member
+  sees and can change the text before it is added.
 - Adding is an ordinary record update by the member, with the record's
   version, so the member's permissions, field-level security, validation,
   history and audit all apply. If the record changed meanwhile, the note
   is added to the newer text, never over it.
 - Offline, the update is queued like any other change on the phone.
-- A notes field keeps the long-text limit of the platform. A note that
+- A Notes field keeps the long-text limit of the platform. A note that
   would pass it is refused with the field's own message.
 
 ### 5. Entitlements
@@ -121,9 +138,9 @@ named in their own ADRs.
 1. **The capability.** `device.speech` with on-device recognition only,
    the language check, the permission prompts and their explanations, and
    discarding the audio.
-2. **Voice notes.** The manifest attribute, Field Service's job Notes
-   field, Voice note on the record page, adding with the record's
-   version.
+2. **Voice notes.** The standard Notes field on every object, turning it
+   off per object in Object Manager, Voice note on the record page, and
+   adding with the record's version.
 3. **Voice answers.** The microphone on each step, and reading the
    transcript for each field type of §3.
 
@@ -146,13 +163,17 @@ named in their own ADRs.
 - Voice input works only where the phone recognises the language on the
   device. Members on older phones, or in a language their phone cannot
   recognise offline, keep typing and the keyboard's dictation.
-- Plugins gain one manifest attribute, `voice_notes`, on long-text fields.
-- Field Service's job gains a Notes field.
+- Every object gains a standard Notes field, on by default and turned off
+  per object by an administrator.
+- Speech stays inside the app shell; plugins gain no capability for it.
 
 ## Open questions
 
-- The names **Voice note**, **Notes** and `voice_notes`.
+- The names **Voice note**, **Notes**, `notes` and `notes_enabled`.
 - The note's heading: the date and time and the member's first name, or
   the time only.
-- Whether a visit, and a request, should also have a Notes field with
-  voice notes, or only a job for now.
+- A plugin object that already has its own notes-like field (for example
+  a description): whether its plugin may turn the standard Notes off by
+  default.
+- The permission reasons in Portuguese: the app has no localised
+  `InfoPlist.strings` yet.
