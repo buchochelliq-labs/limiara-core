@@ -873,7 +873,7 @@ async fn a_replica_made_before_step_pushes_takes_definitions_again_once() {
     // drops before-save automations the server no longer serves to devices.
     let index = SQLITE_MIGRATIONS
         .iter()
-        .position(|migration| migration.id == "0070_replica_change_values")
+        .position(|migration| migration.id == "0071_replica_change_values")
         .expect("migration");
     let directory = tempfile::tempdir().expect("temp dir");
     let tenant = uuid::Uuid::now_v7();

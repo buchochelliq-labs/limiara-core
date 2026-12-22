@@ -43,6 +43,7 @@ pub mod formula_fields;
 pub mod guided_creates;
 pub mod held_conflicts;
 pub mod import;
+pub mod local_drafts;
 pub mod model;
 pub mod naming;
 pub mod personal_widgets;
@@ -100,6 +101,10 @@ pub use guided_creates::{
 pub use held_conflicts::{
     ConflictChoice, ConflictReview, DroppedChange, HeldConflict, HeldConflictRow, ReviewedField,
     SettledConflict, CHOICE_INVALID, CONFLICT_AVAILABLE, CONFLICT_NOT_HELD, CONFLICT_UNAVAILABLE,
+};
+pub use local_drafts::{
+    LocalDraft, LocalDraftNotices, PutLocalDraft, KEPT_DRAFT_KIND, LOCAL_DRAFTS_MAX,
+    LOCAL_DRAFT_BYTES_MAX,
 };
 pub use model::*;
 pub use personal_widgets::{

@@ -30,16 +30,10 @@ export function changedFields(start: Record<string, DraftInput>, current: Record
   return changed;
 }
 
-/** The form a draft key belongs to, as the Drafts list names it. */
-export function kindLabel(key: DraftKey): string {
-  if (key.kind === 'edit') return 'Edit';
-  if (key.kind === 'action') return 'Action';
-  return 'New';
-}
-
 /** A draft's title: the record's name when it was drafted, or for a new record what the member typed. */
 export function draftTitle(document: DraftDocument): string {
-  if (document.record) return document.record.name;
+  // A record that left the device keeps no name: its draft is named by what was typed.
+  if (document.record?.name) return document.record.name;
   const typed = document.fields[NAME]?.value;
   if (typeof typed === 'string' && typed.trim()) return typed.trim();
   return `New ${document.objectLabel.toLowerCase()}`;

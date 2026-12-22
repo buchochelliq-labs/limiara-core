@@ -809,6 +809,62 @@ pub trait ObjectTx: Send {
     /// Forgets them, once the replica takes the server's copy.
     async fn clear_replica_bases(&mut self, record_id: Uuid) -> Result<(), ObjectError>;
 
+    /// The member's drafts on the device (ADR 0036 §10), newest first.
+    /// Device files only; every query names the member.
+    async fn local_drafts(&mut self, member: Uuid) -> Result<Vec<crate::LocalDraft>, ObjectError>;
+
+    /// One of the member's drafts; `None` for an id another member holds.
+    async fn local_draft(
+        &mut self,
+        member: Uuid,
+        id: Uuid,
+    ) -> Result<Option<crate::LocalDraft>, ObjectError>;
+
+    /// How many form drafts (not `kept` ones) the member holds.
+    async fn count_local_form_drafts(&mut self, member: Uuid) -> Result<i64, ObjectError>;
+
+    /// Writes a whole draft if it is still at `expected_revision`, where 0
+    /// means no draft with its id exists yet; `false` when it is not.
+    async fn put_local_draft(
+        &mut self,
+        member: Uuid,
+        draft: &crate::LocalDraft,
+        expected_revision: i64,
+    ) -> Result<bool, ObjectError>;
+
+    /// Deletes the member's drafts in `scope`, returning how many.
+    async fn delete_local_drafts(
+        &mut self,
+        member: Uuid,
+        scope: crate::local_drafts::DraftScope<'_>,
+    ) -> Result<u64, ObjectError>;
+
+    /// Adds to the member's notice counts.
+    async fn add_local_draft_notices(
+        &mut self,
+        member: Uuid,
+        notices: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError>;
+
+    /// The member's notice counts, unchanged.
+    async fn local_draft_notices(
+        &mut self,
+        member: Uuid,
+    ) -> Result<crate::LocalDraftNotices, ObjectError>;
+
+    /// Takes `seen` off the member's notice counts, never below zero, once
+    /// the shell has shown them; counts added since stay.
+    async fn acknowledge_local_draft_notices(
+        &mut self,
+        member: Uuid,
+        seen: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError>;
+
+    /// Moves the member's drafts last changed after `now_ms` back to it, so
+    /// a draft written while the clock ran ahead still expires; returns
+    /// how many moved.
+    async fn clamp_local_drafts(&mut self, member: Uuid, now_ms: i64) -> Result<u64, ObjectError>;
+
     /// Where the replica's sync stands; all zero and `None` before it has
     /// pushed or pulled.
     async fn sync_positions(&mut self) -> Result<SyncPositions, ObjectError>;

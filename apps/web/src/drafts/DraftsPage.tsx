@@ -1,15 +1,19 @@
 import {useEffect, useState, type RefObject} from 'react';
 import {Alert, Button, EmptyState, Skeleton} from '../components/ui';
 import type {ObjectsClient} from '../objects/api';
-import {formatDraftTime, noticeLines} from './components';
-import {draftTitle, kindLabel, planRestore} from './model';
+import {useT} from '../i18n';
+import {formatLocale} from '../i18n/format';
+import {addressLines, type AddressValue} from '../objects/address';
+import {formatDraftTime} from './components';
+import {draftTitle, planRestore} from './model';
 import {useDrafts} from './runtime';
-import {expiresAt, expiresSoon, type DraftNotices, type StoredDraft} from './types';
+import {expiresAt, expiresSoon, type DraftNotices, type KeptValue, type StoredDraft} from './types';
 import './drafts.css';
 
 export const draftsRoute = '/drafts';
 
-export type DraftAvailability = 'available' | 'conflicts' | 'unavailable' | 'checking';
+/** `kept`: a record's unsent edits the device kept when the member lost it (ADR 0041 §8). */
+export type DraftAvailability = 'available' | 'conflicts' | 'unavailable' | 'checking' | 'kept';
 
 type Row = {draft: StoredDraft; state: DraftAvailability; objectLabel: string};
 
@@ -24,7 +28,11 @@ const safeId = (id: string) => /^[A-Za-z0-9]+$/.test(id);
 export async function checkAvailability(client: ObjectsClient, drafts: readonly StoredDraft[]): Promise<Map<string, {state: DraftAvailability; objectLabel?: string}>> {
   const result = new Map<string, {state: DraftAvailability; objectLabel?: string}>();
   const byObject = new Map<string, StoredDraft[]>();
-  for (const draft of drafts) byObject.set(draft.document.object, [...(byObject.get(draft.document.object) ?? []), draft]);
+  for (const draft of drafts) {
+    // A kept draft's record left the device; it is never looked up or restored.
+    if (draft.document.key.kind === 'kept') continue;
+    byObject.set(draft.document.object, [...(byObject.get(draft.document.object) ?? []), draft]);
+  }
   for (const [object, group] of byObject) {
     let label: string | undefined;
     let canCreate = false;
@@ -38,7 +46,7 @@ export async function checkAvailability(client: ObjectsClient, drafts: readonly 
       for (const draft of group) result.set(draft.meta.id, {state: 'unavailable'});
       continue;
     }
-    const ids = [...new Set(group.flatMap(draft => draft.document.key.kind === 'create' ? [] : [draft.document.key.record]))].filter(safeId);
+    const ids = [...new Set(group.flatMap(draft => draft.document.key.kind === 'create' || draft.document.key.kind === 'kept' ? [] : [draft.document.key.record]))].filter(safeId);
     const versions = new Map<string, number>();
     let queried = ids.length === 0;
     if (ids.length) {
@@ -53,6 +61,7 @@ export async function checkAvailability(client: ObjectsClient, drafts: readonly 
     for (const draft of group) {
       const key = draft.document.key;
       if (key.kind === 'create') { result.set(draft.meta.id, {state: canCreate ? 'available' : 'unavailable', objectLabel: label}); continue; }
+      if (key.kind === 'kept') continue;
       if (!canEdit || (queried && !versions.has(key.record))) { result.set(draft.meta.id, {state: 'unavailable', objectLabel: label}); continue; }
       const version = versions.get(key.record);
       if (queried && version === draft.document.record?.version) { result.set(draft.meta.id, {state: 'available', objectLabel: label}); continue; }
@@ -67,18 +76,115 @@ export async function checkAvailability(client: ObjectsClient, drafts: readonly 
   return result;
 }
 
-const stateLabels: Record<DraftAvailability, string> = {available: 'Available', conflicts: 'Record changed: conflicts', unavailable: 'Not available right now', checking: 'Checking…'};
-
 /** Where Open takes a draft: its record's form, or a new-record form that continues it. */
 export function draftRoute(draft: StoredDraft): string {
   const key = draft.document.key;
   const object = `/o/${encodeURIComponent(draft.document.object)}`;
   const id = encodeURIComponent(draft.meta.id);
-  return key.kind === 'create' ? `${object}/new?draft=${id}` : `${object}/${encodeURIComponent(key.record)}?draft=${id}`;
+  if (key.kind === 'create') return `${object}/new?draft=${id}`;
+  // A kept draft has no form to open; the Drafts list shows it.
+  if (key.kind === 'kept') return draftsRoute;
+  return `${object}/${encodeURIComponent(key.record)}?draft=${id}`;
+}
+
+/** Words a kept value is shown with: Yes and No, and what a reference to another record reads as. */
+export type KeptWords = {yes: string; no: string; record: string};
+
+const referenceTypes = new Set(['lookup', 'master_detail', 'related_to']);
+
+/** A date the record API writes as `YYYY-MM-DD`, in the member's format, never shifted by the time zone. */
+function keptDate(value: string, locale: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return value;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(locale, {day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'});
+}
+
+/**
+ * A kept value as plain text, formatted by the type it was kept with (ADR
+ * 0036 §5): dates and times in the member's format, picklist values by
+ * their labels, an address by its lines. A reference shows as "A record":
+ * the device keeps no name for it, and reading the server's copy would show
+ * what the member may no longer see. Never markup.
+ */
+export function keptText(kept: Pick<KeptValue, 'type' | 'value' | 'options'>, words: KeptWords, locale = formatLocale()): string {
+  const {type, value, options} = kept;
+  if (value === null || value === undefined || value === '') return '';
+  if (referenceTypes.has(type)) return words.record;
+  if (typeof value === 'boolean') return value ? words.yes : words.no;
+  if (type === 'date' && typeof value === 'string') return keptDate(value, locale);
+  if (type === 'date_time' && typeof value === 'string') {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(locale, {dateStyle: 'medium', timeStyle: 'short'});
+  }
+  if ((type === 'picklist' || type === 'multi_picklist') && (typeof value === 'string' || Array.isArray(value))) {
+    const chosen = Array.isArray(value) ? value : [value];
+    return chosen.map(item => typeof item === 'string' ? options?.[item] ?? item : '').filter(Boolean).join(', ');
+  }
+  if (type === 'address' && typeof value === 'object' && !Array.isArray(value)) {
+    const parts = Object.fromEntries(Object.entries(value as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    return addressLines(parts as AddressValue, locale).join(', ');
+  }
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return value.toLocaleString(locale);
+  if (Array.isArray(value)) return value.map(item => keptText({type: 'text', value: item}, words, locale)).filter(Boolean).join(', ');
+  return '';
+}
+
+/** Unsent edits kept when a record left the device (ADR 0041 §8): only what the member typed, to copy and discard. */
+function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied}: {draft: StoredDraft; objectLabel: string; expiryDays: number; failed: boolean; onDiscard: () => Promise<boolean>; onCopied: (copied: boolean) => void}) {
+  const t = useT();
+  const [confirming, setConfirming] = useState(false);
+  const headingId = `kept-draft-${draft.meta.id}`;
+  const confirmId = `kept-draft-confirm-${draft.meta.id}`;
+  const values = Object.entries(draft.document.kept?.values ?? {});
+  const words: KeptWords = {yes: t('drafts.kept.yes'), no: t('drafts.kept.no'), record: t('drafts.kept.a_record')};
+  const label = (field: string, kept: {label: string | null}) => kept.label ?? (field === 'name' ? t('drafts.kept.name') : t('drafts.kept.notes'));
+  const shown = (kept: KeptValue) => keptText(kept, words) || t('drafts.kept.empty');
+  const copy = async () => {
+    const text = values.map(([field, kept]) => `${label(field, kept)}: ${shown(kept)}`).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      onCopied(true);
+    } catch {
+      onCopied(false);
+    }
+  };
+  const changedAt = draft.meta.changedAt;
+  const today = new Date(changedAt).toDateString() === new Date().toDateString();
+  const time = new Date(changedAt).toLocaleTimeString(formatLocale(), {hour: '2-digit', minute: '2-digit'});
+  const day = (at: number) => new Date(at).toLocaleDateString(formatLocale(), {day: 'numeric', month: 'short'});
+  const kept = today ? t('drafts.kept.when', {time}) : t('drafts.kept.when_date', {date: `${day(changedAt)}, ${time}`});
+  const expires = expiresSoon(changedAt, expiryDays) ? t('drafts.page.expires_tomorrow') : t('drafts.kept.expires', {date: day(expiresAt(changedAt, expiryDays))});
+  return <section className="kept-draft" aria-labelledby={headingId}>
+    <h2 id={headingId}>{t('drafts.kept.title', {object: objectLabel})}</h2>
+    <p className="kept-draft__meta">{kept} · {expires}</p>
+    <p>{t('drafts.kept.help')}</p>
+    <dl className="kept-draft__values">
+      {values.map(([field, kept]) => <div key={field}>
+        <dt>{label(field, kept)}</dt>
+        <dd>{shown(kept)}</dd>
+      </div>)}
+    </dl>
+    {failed && <Alert variant="danger" title={t('drafts.page.discard_failed')} />}
+    {confirming
+      ? <div className="object-confirm" role="alertdialog" aria-labelledby={confirmId}>
+        <p id={confirmId}><strong>{t('drafts.kept.discard_confirm', {object: objectLabel})}</strong> {t('drafts.page.cannot_undo')}</p>
+        <div className="draft-actions draft-actions--roomy">
+          <Button type="button" variant="danger" autoFocus onClick={() => void onDiscard().then(done => { if (!done) setConfirming(false); })}>{t('drafts.kept.discard')}</Button>
+          <Button type="button" variant="secondary" onClick={() => setConfirming(false)}>{t('common.cancel')}</Button>
+        </div>
+      </div>
+      : <div className="draft-actions draft-actions--roomy">
+        <Button type="button" variant="secondary" onClick={() => void copy()}>{t('drafts.kept.copy')}</Button>
+        <Button type="button" variant="danger" aria-label={t.accessibleName('drafts.kept.discard_named', {object: objectLabel})} onClick={() => setConfirming(true)}>{t('drafts.kept.discard')}</Button>
+      </div>}
+  </section>;
 }
 
 /** The member's drafts in this workspace, from the user menu (ADR 0036 §8). */
 export function DraftsPage({client, onNavigate, headingRef}: {client: ObjectsClient; onNavigate: (route: string) => void; headingRef?: RefObject<HTMLHeadingElement | null>}) {
+  const t = useT();
   const runtime = useDrafts();
   const [rows, setRows] = useState<Row[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -86,7 +192,8 @@ export function DraftsPage({client, onNavigate, headingRef}: {client: ObjectsCli
   const [confirmAll, setConfirmAll] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const [refresh, setRefresh] = useState(0);
-  useEffect(() => { document.title = 'Drafts - Limiara'; }, []);
+  const [discardFailed, setDiscardFailed] = useState<string | null>(null);
+  useEffect(() => { document.title = `${t('drafts.page.title')} - Limiara`; }, [t]);
   useEffect(() => {
     if (runtime?.status !== 'ready') return;
     let cancelled = false;
@@ -97,10 +204,11 @@ export function DraftsPage({client, onNavigate, headingRef}: {client: ObjectsCli
         const seen = await runtime.store.takeNotices();
         if (cancelled) return;
         if (refresh === 0) setNotices(seen);
-        setRows(drafts.map(draft => ({draft, state: 'checking', objectLabel: draft.document.objectLabel})));
+        setRows(drafts.map(draft => ({draft, state: draft.document.key.kind === 'kept' ? 'kept' : 'checking', objectLabel: draft.document.objectLabel})));
         const states = await checkAvailability(client, drafts);
         if (cancelled) return;
         setRows(drafts.map(draft => {
+          if (draft.document.key.kind === 'kept') return {draft, state: 'kept', objectLabel: draft.document.objectLabel};
           const found = states.get(draft.meta.id);
           return {draft, state: found?.state ?? 'available', objectLabel: found?.objectLabel ?? draft.document.objectLabel};
         }));
@@ -111,56 +219,87 @@ export function DraftsPage({client, onNavigate, headingRef}: {client: ObjectsCli
     return () => { cancelled = true; };
   }, [client, runtime, refresh]);
 
-  const header = <header className="page-header"><div><p className="page-header__breadcrumb">Account</p><h1 ref={headingRef} tabIndex={-1}>Drafts</h1><p>Unsaved changes to records, kept in this browser until you save or discard them.</p></div></header>;
-  if (!runtime) return <div className="content-canvas">{header}<Alert variant="info" title="Drafts are not kept here">This workspace does not keep drafts on this device.</Alert></div>;
-  if (runtime.status === 'unavailable') return <div className="content-canvas">{header}<Alert variant="warning" title="Drafts are unavailable">Drafts could not be unlocked for this page. Reload the page to try again.</Alert></div>;
-  if (failed) return <div className="content-canvas">{header}<Alert variant="danger" title="Your drafts could not be read. Try again in a moment." /><Button type="button" variant="secondary" onClick={() => { setFailed(false); setRefresh(value => value + 1); }}>Try again</Button></div>;
-  if (!rows) return <div className="content-canvas">{header}<Skeleton label="Loading drafts" lines={3} /></div>;
+  const intro = runtime?.contribution.store === 'host' ? t('drafts.page.intro_device') : t('drafts.page.intro_browser');
+  const header = <header className="page-header"><div><p className="page-header__breadcrumb">{t('drafts.page.breadcrumb')}</p><h1 ref={headingRef} tabIndex={-1}>{t('drafts.page.title')}</h1><p>{intro}</p></div></header>;
+  if (!runtime) return <div className="content-canvas">{header}<Alert variant="info" title={t('drafts.page.not_kept_title')}>{t('drafts.page.not_kept')}</Alert></div>;
+  if (runtime.status === 'unavailable') return <div className="content-canvas">{header}<Alert variant="warning" title={t('drafts.page.unavailable_title')}>{t('drafts.page.unavailable')}</Alert></div>;
+  if (failed) return <div className="content-canvas">{header}<Alert variant="danger" title={t('drafts.page.failed')} /><Button type="button" variant="secondary" onClick={() => { setFailed(false); setRefresh(value => value + 1); }}>{t('common.try_again')}</Button></div>;
+  if (!rows) return <div className="content-canvas">{header}<Skeleton label={t('drafts.page.loading')} lines={3} /></div>;
 
-  const discard = async (draft: StoredDraft) => {
-    await runtime.store.delete(draft.meta.id).catch(() => undefined);
-    setAnnouncement('Draft discarded.');
+  /** Discards one draft; one the device refuses, such as while its lease is locked, stays with an error. */
+  const discard = async (draft: StoredDraft): Promise<boolean> => {
+    try {
+      await runtime.store.delete(draft.meta.id);
+    } catch {
+      setDiscardFailed(draft.meta.id);
+      setAnnouncement(t('drafts.page.discard_failed'));
+      return false;
+    }
+    setDiscardFailed(null);
+    setAnnouncement(t('drafts.page.discarded'));
     setRows(current => current?.filter(row => row.draft.meta.id !== draft.meta.id) ?? null);
+    return true;
   };
   const discardAll = async () => {
     await runtime.store.clear().catch(() => undefined);
     setConfirmAll(false);
-    setAnnouncement('All drafts discarded.');
+    setAnnouncement(t('drafts.page.all_discarded'));
     setRows([]);
   };
   const expiryDays = runtime.contribution.expiryDays;
+  const stateLabel = (state: DraftAvailability) => ({
+    available: t('drafts.page.state_available'),
+    conflicts: t('drafts.page.state_conflicts'),
+    unavailable: t('drafts.page.state_unavailable'),
+    checking: t('drafts.page.state_checking'),
+    kept: t('drafts.page.state_kept'),
+  })[state];
+  const kindText = (draft: StoredDraft) => {
+    if (draft.document.action) return t('drafts.page.kind_action', {action: draft.document.action.label});
+    const kind = draft.document.key.kind;
+    return kind === 'edit' ? t('drafts.page.kind_edit') : kind === 'action' ? t('drafts.page.kind_action_plain') : t('drafts.page.kind_new');
+  };
+  const kept = rows.filter(row => row.state === 'kept');
+  const forms = rows.filter(row => row.state !== 'kept');
+  const noticeText = [
+    notices.expired > 0 ? t('drafts.page.notice_expired', {count: notices.expired}) : null,
+    notices.dropped > 0 ? t('drafts.page.notice_dropped', {count: notices.dropped}) : null,
+    (notices.kept ?? 0) > 0 ? t('drafts.page.notice_kept', {count: notices.kept ?? 0}) : null,
+  ].filter((line): line is string => line !== null);
   return <div className="content-canvas">
     {header}
     <div className="sr-only" aria-live="polite">{announcement}</div>
-    {noticeLines(notices).map(line => <Alert key={line} variant="info" title={line} />)}
+    {noticeText.map(line => <Alert key={line} variant="info" title={line} />)}
+    {discardFailed !== null && forms.some(row => row.draft.meta.id === discardFailed) && <Alert variant="danger" title={t('drafts.page.discard_failed')} />}
     {rows.length === 0
-      ? <EmptyState title="No drafts" description="When you edit or create a record, what you type is kept here until you save it." />
+      ? <EmptyState title={t('drafts.page.empty_title')} description={t('drafts.page.empty')} />
       : <>
-        <div className="drafts-table-wrap">
+        {kept.map(({draft, objectLabel}) => <KeptDraft key={draft.meta.id} draft={draft} objectLabel={objectLabel} expiryDays={expiryDays} failed={discardFailed === draft.meta.id} onDiscard={() => discard(draft)} onCopied={copied => setAnnouncement(copied ? t('drafts.kept.copied') : t('drafts.kept.copy_failed'))} />)}
+        {forms.length > 0 && <div className="drafts-table-wrap">
           <table className="drafts-table">
-            <caption className="sr-only">Your drafts</caption>
-            <thead><tr><th scope="col">Draft</th><th scope="col">Object</th><th scope="col">Kind</th><th scope="col">Last change</th><th scope="col">Expires</th><th scope="col">State</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
-            <tbody>{rows.map(({draft, state, objectLabel}) => {
+            <caption className="sr-only">{t('drafts.page.caption')}</caption>
+            <thead><tr><th scope="col">{t('drafts.page.col_draft')}</th><th scope="col">{t('drafts.page.col_object')}</th><th scope="col">{t('drafts.page.col_kind')}</th><th scope="col">{t('drafts.page.col_changed')}</th><th scope="col">{t('drafts.page.col_expires')}</th><th scope="col">{t('drafts.page.col_state')}</th><th scope="col"><span className="sr-only">{t('common.actions')}</span></th></tr></thead>
+            <tbody>{forms.map(({draft, state, objectLabel}) => {
               // A draft whose object or record is not available shows no title.
-              const title = state === 'unavailable' ? 'Not available right now' : draftTitle(draft.document);
+              const title = state === 'unavailable' ? t('drafts.page.state_unavailable') : draftTitle(draft.document);
               return <tr key={draft.meta.id}>
                 <th scope="row">{title}</th>
                 <td>{objectLabel}</td>
-                <td>{draft.document.action ? `Action: ${draft.document.action.label}` : kindLabel(draft.document.key)}</td>
+                <td>{kindText(draft)}</td>
                 <td>{formatDraftTime(draft.meta.changedAt)}</td>
-                <td>{expiresSoon(draft.meta.changedAt, expiryDays) ? 'Expires tomorrow' : formatDraftTime(expiresAt(draft.meta.changedAt, expiryDays))}</td>
-                <td>{stateLabels[state]}</td>
+                <td>{expiresSoon(draft.meta.changedAt, expiryDays) ? t('drafts.page.expires_tomorrow') : formatDraftTime(expiresAt(draft.meta.changedAt, expiryDays))}</td>
+                <td>{stateLabel(state)}</td>
                 <td><div className="draft-actions">
-                  {state !== 'unavailable' && <Button type="button" size="small" variant="secondary" aria-label={`Open ${title}`} onClick={() => onNavigate(draftRoute(draft))}>Open</Button>}
-                  <Button type="button" size="small" variant="quiet" aria-label={`Discard ${title}`} onClick={() => void discard(draft)}>Discard</Button>
+                  {state !== 'unavailable' && <Button type="button" size="small" variant="secondary" aria-label={t.accessibleName('drafts.page.open_named', {title})} onClick={() => onNavigate(draftRoute(draft))}>{t('common.open')}</Button>}
+                  <Button type="button" size="small" variant="quiet" aria-label={t.accessibleName('drafts.page.discard_named', {title})} onClick={() => void discard(draft)}>{t('drafts.page.discard')}</Button>
                 </div></td>
               </tr>;
             })}</tbody>
           </table>
-        </div>
+        </div>}
         {confirmAll
-          ? <div className="object-confirm" role="alertdialog" aria-labelledby="drafts-discard-all"><p id="drafts-discard-all"><strong>Discard all {rows.length} drafts?</strong> This cannot be undone.</p><div className="draft-actions"><Button type="button" variant="danger" autoFocus onClick={() => void discardAll()}>Discard all</Button><Button type="button" variant="secondary" onClick={() => setConfirmAll(false)}>Cancel</Button></div></div>
-          : <Button type="button" variant="secondary" onClick={() => setConfirmAll(true)}>Discard all</Button>}
+          ? <div className="object-confirm" role="alertdialog" aria-labelledby="drafts-discard-all"><p id="drafts-discard-all"><strong>{t('drafts.page.discard_all_confirm', {count: rows.length})}</strong> {t('drafts.page.cannot_undo')}</p><div className="draft-actions"><Button type="button" variant="danger" autoFocus onClick={() => void discardAll()}>{t('drafts.page.discard_all')}</Button><Button type="button" variant="secondary" onClick={() => setConfirmAll(false)}>{t('common.cancel')}</Button></div></div>
+          : <Button type="button" variant="secondary" onClick={() => setConfirmAll(true)}>{t('drafts.page.discard_all')}</Button>}
       </>}
   </div>;
 }

@@ -317,10 +317,15 @@ impl ObjectService {
 
     /// Removes records the member can no longer read on the server from the
     /// replica, with their index rows, history and sync state, and returns
-    /// how many it held. Nothing is logged, so nothing pushes; edits the
-    /// member had not pushed to them go too, since the server would refuse
-    /// them. A conflict held for such a record keeps no copy of it. Ids the
-    /// replica does not hold are passed over.
+    /// how many it held. Nothing is logged, so nothing pushes, since the
+    /// server would refuse it: edits the member had not pushed to them are
+    /// kept as a `kept` draft holding only the values they typed in fields
+    /// they may still read (ADR 0041 §8), which they may discard; their
+    /// open edit and action drafts of the records lose the record name and
+    /// start values the server sent (ADR 0036 §10). A conflict held for
+    /// such a record keeps no copy of it. This is the one place a record
+    /// hands the member's work over as it leaves. Ids the replica does not
+    /// hold are passed over.
     pub async fn forget_remote(
         &self,
         api_name: &str,
@@ -334,9 +339,21 @@ impl ObjectService {
             tx.commit().await?;
             return Ok(0);
         };
+        // Unpushed edits are kept as the member's draft first (ADR 0036
+        // §10, ADR 0041 §8), with only the fields they may still read.
+        let fields_only = crate::ObjectAccess::resolve(self.caller(), BTreeMap::new());
+        let hidden = self
+            .hidden_fields(tx.as_mut(), &fields_only, &object)
+            .await?;
         let mut forgotten = Vec::new();
         for public_id in public_ids {
             if let Some(record) = tx.record(object.id, public_id).await? {
+                self.keep_unsent_edits(tx.as_mut(), &object, &record, &hidden)
+                    .await?;
+                // The member's open form drafts of it keep only what they
+                // typed, never the name or start values the server sent.
+                self.strip_form_drafts(tx.as_mut(), &object, &record)
+                    .await?;
                 tx.forget_record(record.id).await?;
                 forgotten.push(record.public_id);
             }
