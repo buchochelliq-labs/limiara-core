@@ -32,8 +32,43 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Engine tables in every workspace file.
-pub const SQLITE_MIGRATIONS: &[TenantMigration] = &[
+// `FILE_SQLITE_MIGRATIONS`: one entry per file in `migrations/sqlite/`, in
+// file-name order, listed by the build script.
+include!(concat!(env!("OUT_DIR"), "/sqlite_migrations.rs"));
+
+const SQLITE_MIGRATION_COUNT: usize = FROZEN_SQLITE_MIGRATIONS.len() + FILE_SQLITE_MIGRATIONS.len();
+
+/// The frozen steps, then the steps from `migrations/sqlite/`.
+const ALL_SQLITE_MIGRATIONS: [TenantMigration; SQLITE_MIGRATION_COUNT] = {
+    // Every slot is overwritten below; the first frozen step only gives
+    // the array a value to start from.
+    let mut all = [FROZEN_SQLITE_MIGRATIONS[0]; SQLITE_MIGRATION_COUNT];
+    let mut index = 0;
+    while index < FROZEN_SQLITE_MIGRATIONS.len() {
+        all[index] = FROZEN_SQLITE_MIGRATIONS[index];
+        index += 1;
+    }
+    let mut file = 0;
+    while file < FILE_SQLITE_MIGRATIONS.len() {
+        all[index + file] = FILE_SQLITE_MIGRATIONS[file];
+        file += 1;
+    }
+    all
+};
+
+/// Engine tables in every workspace file: the steps written before
+/// migrations moved to files ([`FROZEN_SQLITE_MIGRATIONS`]), then one step
+/// per file in `migrations/sqlite/`, in file-name order. A new step is a new
+/// file there (`migrations/sqlite/README.md`); nothing in this file is
+/// edited to add one.
+pub const SQLITE_MIGRATIONS: &[TenantMigration] = &ALL_SQLITE_MIGRATIONS;
+
+/// The steps written before migrations moved to one file each. This list
+/// is closed: nothing is added to it, and no step in it is edited, because
+/// every workspace file records a checksum of each step's SQL and refuses
+/// to open when one differs. `the_frozen_sqlite_migrations_are_unchanged`
+/// fails on any change here.
+const FROZEN_SQLITE_MIGRATIONS: &[TenantMigration] = &[
     TenantMigration {
         owner: ENGINE_CONTEXT,
         id: "0001_object_engine",
@@ -6454,26 +6489,287 @@ fn sqlite_personal_widget(
 
 #[cfg(test)]
 mod tests {
-    use super::SQLITE_MIGRATIONS;
+    use super::{FILE_SQLITE_MIGRATIONS, FROZEN_SQLITE_MIGRATIONS, SQLITE_MIGRATIONS};
+    use platform_storage::sqlite::{SqliteTenantDatabases, TenantMigration};
+    use sha2::{Digest, Sha256};
+    use std::path::{Path, PathBuf};
+
+    // `FIXTURE_SQLITE_MIGRATIONS`: the files in
+    // `tests/fixtures/sqlite_migrations/`, listed by the same build script
+    // code that lists `migrations/sqlite/`.
+    include!(concat!(env!("OUT_DIR"), "/sqlite_migration_fixtures.rs"));
+
+    fn number(id: &str) -> u32 {
+        id.split_once('_')
+            .and_then(|(number, _)| number.parse().ok())
+            .unwrap_or_else(|| panic!("{id} starts with its number"))
+    }
 
     /// Each tenant step's id starts with its number, and the numbers are
-    /// unique and increase in the order the steps run: two branches that
-    /// took the same number fail here once both are merged.
+    /// unique and increase in the order the steps run, across the frozen
+    /// steps and the files after them: two branches that took the same
+    /// number fail here once both are merged.
     #[test]
     fn sqlite_migration_ids_are_unique_and_increasing() {
+        assert_eq!(
+            SQLITE_MIGRATIONS.len(),
+            FROZEN_SQLITE_MIGRATIONS.len() + FILE_SQLITE_MIGRATIONS.len()
+        );
+        let combined = FROZEN_SQLITE_MIGRATIONS
+            .iter()
+            .chain(FILE_SQLITE_MIGRATIONS);
         let mut last = 0_u32;
-        for migration in SQLITE_MIGRATIONS {
-            let number: u32 = migration
-                .id
-                .split_once('_')
-                .and_then(|(number, _)| number.parse().ok())
-                .unwrap_or_else(|| panic!("{} starts with its number", migration.id));
+        for (migration, expected) in SQLITE_MIGRATIONS.iter().zip(combined) {
+            assert_eq!(
+                migration, expected,
+                "the frozen steps run first, then the files"
+            );
+            assert_eq!(migration.owner, crate::ENGINE_CONTEXT);
+            let number = number(migration.id);
             assert!(
                 number > last,
                 "{} comes after {last:04} and must be numbered above it",
                 migration.id
             );
             last = number;
+        }
+    }
+
+    /// One digest over every frozen step's id and SQL checksum.
+    fn digest(migrations: &[TenantMigration]) -> String {
+        let mut all = Sha256::new();
+        for migration in migrations {
+            all.update(migration.id.as_bytes());
+            all.update([0]);
+            all.update(format!("{:x}", Sha256::digest(migration.sql.as_bytes())).as_bytes());
+            all.update([b'\n']);
+        }
+        format!("{:x}", all.finalize())
+    }
+
+    /// The steps written before migrations moved to files never change: a
+    /// workspace file that applied one refuses to open when its SQL
+    /// differs by a byte. A step added to the frozen list, or an edit to
+    /// one, fails here; a new step is a file in `migrations/sqlite/`.
+    #[test]
+    fn the_frozen_sqlite_migrations_are_unchanged() {
+        assert_eq!(FROZEN_SQLITE_MIGRATIONS.len(), 70);
+        assert_eq!(
+            FROZEN_SQLITE_MIGRATIONS
+                .last()
+                .map(|migration| migration.id),
+            Some("0070_replica_drafts")
+        );
+        assert_eq!(
+            digest(FROZEN_SQLITE_MIGRATIONS),
+            "047e7753b017e0ec4c6ccc93c873188edd8ef4f297ab927b5b26678484f1b22a",
+            "the frozen list is closed: add `migrations/sqlite/NNNN_name.sql` instead \
+             (crates/platform-objects/migrations/sqlite/README.md)"
+        );
+    }
+
+    fn sql_files(relative: &str) -> Vec<(String, PathBuf)> {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+        let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(&directory)
+            .expect("the migrations directory")
+            .map(|entry| entry.expect("entry"))
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+            .filter(|(name, _)| name.ends_with(".sql"))
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// What the runner cannot run exactly as written. It splits a step on
+    /// every semicolon and runs each piece, so a semicolon in a comment or
+    /// a literal cuts a statement in two, and a piece holding only a
+    /// comment is not a statement.
+    fn problems(sql: &str) -> Vec<String> {
+        let mut problems = Vec::new();
+        if sql.contains('\r') {
+            problems.push("has a carriage return; migrations use LF line endings".to_owned());
+        }
+        if sql.contains("/*") {
+            problems.push("has a block comment; use `--` comments".to_owned());
+        }
+        let mut code = String::new();
+        for (index, line) in sql.lines().enumerate() {
+            let (before, comment) = line.split_once("--").unwrap_or((line, ""));
+            if comment.contains(';') {
+                problems.push(format!("line {}: a semicolon in a comment", index + 1));
+            }
+            code.push_str(before);
+            code.push('\n');
+        }
+        let mut pieces: Vec<&str> = code.split(';').collect();
+        let after_last = pieces.pop().unwrap_or_default();
+        if !after_last.trim().is_empty() {
+            problems.push("the last statement does not end with a semicolon".to_owned());
+        }
+        if pieces.is_empty() {
+            problems.push("holds no statement".to_owned());
+        }
+        for (index, piece) in pieces.iter().enumerate() {
+            if piece.trim().is_empty() {
+                problems.push(format!("statement {} is empty", index + 1));
+            }
+            if piece.matches('\'').count() % 2 != 0 || piece.matches('"').count() % 2 != 0 {
+                problems.push(format!(
+                    "statement {}: a semicolon inside a literal or a quoted name",
+                    index + 1
+                ));
+            }
+        }
+        // After the last semicolon there is nothing, not even a comment: a
+        // comment explains the statement after it, so every piece the
+        // runner sends is a statement.
+        if sql
+            .rsplit_once(';')
+            .is_some_and(|(_, rest)| !rest.trim().is_empty())
+        {
+            problems.push("text after the last semicolon".to_owned());
+        }
+        problems
+    }
+
+    #[test]
+    fn the_migration_file_check_refuses_what_the_runner_cannot_split() {
+        assert!(
+            problems("-- why\nCREATE TABLE a (b TEXT);\n-- next\nCREATE INDEX c ON a (b);\n")
+                .is_empty()
+        );
+        assert!(problems("CREATE TABLE a (b TEXT DEFAULT 'it''s');\n").is_empty());
+        for refused in [
+            "-- first; then second\nCREATE TABLE a (b TEXT);\n",
+            "CREATE TABLE a (b TEXT); -- one; two\n",
+            "CREATE TABLE a (b TEXT DEFAULT 'x;y');\n",
+            "CREATE TABLE \"a;b\" (c TEXT);\n",
+            "CREATE TABLE a (b TEXT);\n-- trailing\n",
+            "CREATE TABLE a (b TEXT);;\n",
+            "CREATE TABLE a (b TEXT)\n",
+            "/* why */ CREATE TABLE a (b TEXT);\n",
+            "CREATE TABLE a (b TEXT);\r\n",
+            "-- only a comment\n",
+            "",
+        ] {
+            assert!(!problems(refused).is_empty(), "{refused:?} is refused");
+        }
+    }
+
+    /// Every file in `migrations/sqlite/` (and the test fixture beside it)
+    /// is named `NNNN_name.sql`, is numbered above the frozen steps, is
+    /// the step the build listed under that name, and holds only what the
+    /// runner splits exactly.
+    #[test]
+    fn sqlite_migration_files_are_named_and_written_for_the_runner() {
+        let name = regex::Regex::new(r"^\d{4}_[a-z0-9_]+\.sql$").expect("pattern");
+        let frozen = FROZEN_SQLITE_MIGRATIONS
+            .last()
+            .map_or(0, |last| number(last.id));
+        for (relative, listed) in [
+            ("migrations/sqlite", FILE_SQLITE_MIGRATIONS),
+            (
+                "tests/fixtures/sqlite_migrations",
+                FIXTURE_SQLITE_MIGRATIONS,
+            ),
+        ] {
+            let files = sql_files(relative);
+            assert_eq!(
+                files.len(),
+                listed.len(),
+                "the build lists every file in {relative}"
+            );
+            for ((file, path), migration) in files.iter().zip(listed) {
+                assert!(
+                    name.is_match(file),
+                    "{relative}/{file} is named NNNN_name.sql"
+                );
+                assert_eq!(file.strip_suffix(".sql"), Some(migration.id));
+                assert!(
+                    number(migration.id) > frozen,
+                    "{relative}/{file} is numbered above the frozen steps ({frozen:04})"
+                );
+                let sql = std::fs::read_to_string(path).expect("the migration file");
+                assert_eq!(
+                    sql, migration.sql,
+                    "{relative}/{file} is what was compiled in"
+                );
+                let problems = problems(&sql);
+                assert!(problems.is_empty(), "{relative}/{file}: {problems:?}");
+            }
+        }
+        assert!(
+            !FIXTURE_SQLITE_MIGRATIONS.is_empty(),
+            "the fixture directory holds a migration"
+        );
+    }
+
+    /// A step that lives in a file is applied by a real workspace file,
+    /// after the frozen steps, with its header comment, and is recorded
+    /// under the file's name with the checksum of the file's bytes.
+    #[tokio::test]
+    async fn a_migration_from_a_file_is_applied_and_recorded() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let tenant = uuid::Uuid::now_v7();
+        let mut migrations = SQLITE_MIGRATIONS.to_vec();
+        migrations.extend_from_slice(FIXTURE_SQLITE_MIGRATIONS);
+        let fixture = FIXTURE_SQLITE_MIGRATIONS[0];
+        assert!(
+            fixture.sql.starts_with("--"),
+            "the fixture starts with a comment"
+        );
+
+        // A file made before the step existed gets it on its next open.
+        let before = SqliteTenantDatabases::new(directory.path(), SQLITE_MIGRATIONS);
+        let pool = before.pool(tenant).await.expect("pool");
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'migration_fixture'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("tables");
+        assert_eq!(tables, 0);
+        before.close_all().await;
+
+        for _ in 0..2 {
+            // The second pass finds the step recorded and runs nothing.
+            let databases = SqliteTenantDatabases::new(directory.path(), &migrations);
+            let pool = databases.pool(tenant).await.expect("pool");
+            let objects: Vec<String> = sqlx::query_scalar(
+                "SELECT name FROM sqlite_master WHERE tbl_name = 'migration_fixture' \
+                 AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("objects");
+            assert_eq!(
+                objects,
+                ["migration_fixture", "migration_fixture_tenant_idx"]
+            );
+            let recorded: Vec<(String, String)> = sqlx::query_as(
+                "SELECT id, checksum FROM migration_ledger WHERE owner = ?1 ORDER BY id",
+            )
+            .bind(crate::ENGINE_CONTEXT)
+            .fetch_all(&pool)
+            .await
+            .expect("ledger");
+            let expected: Vec<(String, String)> = migrations
+                .iter()
+                .map(|migration| {
+                    (
+                        migration.id.to_owned(),
+                        format!("{:x}", Sha256::digest(migration.sql.as_bytes())),
+                    )
+                })
+                .collect();
+            assert_eq!(recorded, expected, "every step is recorded once, in order");
+            assert_eq!(recorded.last().map(|(id, _)| id.as_str()), Some(fixture.id));
+            databases.close_all().await;
         }
     }
 }

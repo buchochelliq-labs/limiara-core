@@ -22,7 +22,11 @@ pub use devices::*;
 pub use draft_keys::*;
 
 /// Latest core migration required before runtime services can report ready.
-pub const CORE_MIGRATION_SENTINEL: &str = "0078_device_contacts_exports.sql";
+///
+/// Derived by the build script from the newest file name in `migrations/`:
+/// adding a migration is adding its file, and nothing here is edited.
+pub const CORE_MIGRATION_SENTINEL: &str =
+    include!(concat!(env!("OUT_DIR"), "/core_migration_sentinel.rs"));
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error(transparent)]
@@ -2631,6 +2635,45 @@ mod tests {
             .max()
             .expect("a migration");
         assert_eq!(super::CORE_MIGRATION_SENTINEL, newest);
+    }
+
+    /// The sentinel is derived from the directory, so the directory is
+    /// what must be right: every file is `NNNN_name.sql`, the numbers run
+    /// from 1 without a gap or a repeat, and the sentinel is the last.
+    /// Two branches that took the same number fail here (and in the build
+    /// script) once both are merged.
+    #[test]
+    fn core_migration_numbers_have_no_gaps_and_the_sentinel_is_the_highest() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .expect("migrations")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.ends_with(".sql"))
+            .collect();
+        names.sort();
+        for (index, name) in names.iter().enumerate() {
+            let number = super::preflight::migration_number(name)
+                .unwrap_or_else(|| panic!("{name} is named NNNN_name.sql"));
+            assert_eq!(
+                usize::try_from(number).ok(),
+                Some(index + 1),
+                "{name} leaves a gap or repeats a number"
+            );
+        }
+        assert_eq!(
+            names.last().map(String::as_str),
+            Some(super::CORE_MIGRATION_SENTINEL)
+        );
+        assert_eq!(
+            super::preflight::migration_number(super::CORE_MIGRATION_SENTINEL),
+            u32::try_from(names.len()).ok()
+        );
     }
 
     #[test]
