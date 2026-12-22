@@ -141,6 +141,9 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .object-address-input > legend, .object-address-input__position > legend { padding-inline: var(--space-1); font-size: var(--text-sm); font-weight: 700; }
 .object-address-input__row { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .object-address-input__row > .object-address__part { flex: 1 1 10rem; min-inline-size: 0; }
+.object-address-input__reference { display: grid; gap: var(--space-2); justify-items: start; min-inline-size: 0; }
+.object-address-input__reference-value { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.object-address__reference { color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .object-address-input__position { display: grid; gap: var(--space-2); margin: 0; padding: 0; border: 0; min-inline-size: 0; }
 .object-address { display: grid; gap: var(--space-2); justify-items: start; }
 .object-address__lines { font-style: normal; display: grid; }

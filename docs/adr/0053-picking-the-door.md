@@ -4,8 +4,8 @@
 
 ## Status
 
-Proposed (2026-12-22), for confirmation. A design decision only: nothing in
-it is built yet. Builds on ADR 0041 (§2 the address field), ADR 0046 (§4
+Proposed (2026-12-22), for confirmation. Slice 1 is built (the parts and
+the reference on the address value); the other slices are not. Builds on ADR 0041 (§2 the address field), ADR 0046 (§4
 filling in from the address, and its notes on the **Find the address**
 box), ADR 0038 (personal data) and ADR 0040 (local capabilities).
 
@@ -162,6 +162,16 @@ Two optional parts are added, set together or not at all:
   classification; masked whole with the rest of the address; never in
   events, audit values or history beyond what the address already allows
   (ADR 0041 §2, ADR 0038).
+
+**As built in slice 1 (2026-12-22).** The decision above stands; the build
+is stricter in four places:
+
+- changing any text part or the country clears the reference in the form,
+  not only the street, the number or the unit parts;
+- a `uprn` beside a country other than `GB` is refused;
+- a reference beside no text part is refused;
+- the form carries text keys and reference types it does not know through
+  a save, so a later part or type is not dropped by an older form.
 
 ### 5. A fuller pick list from an address data provider (follow-up)
 

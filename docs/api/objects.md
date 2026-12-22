@@ -143,11 +143,39 @@ paragraph separator answers `records.address_part_invalid`, an unknown key
 `records.address_country_invalid`, coordinates out of range or without
 their pair `records.address_coordinates_invalid`, and anything but an
 object of text parts `records.value_type`. The parts are the same for
-every country; only clients order, label and write them out by country.
+every country; clients order and label them by country, and the door's
+parts are written by country everywhere (below).
+
+The door has three more optional text parts (ADR 0053), each kept as it is
+written and checked like the others: `building` (a house or building name,
+up to 100 characters), `unit` (a flat or other unit, up to 50) and `floor`
+(up to 20). `line2` stays free text, and the house number stays in `line1`.
+A property reference comes as `reference_type` and `reference`, together or
+not at all. The only type is `uprn` (the United Kingdom's Unique Property
+Reference Number: 1 to 12 ASCII digits, for an address whose `country` is
+`GB` or absent). The type is exact and not trimmed. An unknown type, a
+value that breaks its type's rule, one without the other, a reference
+beside no text part, or a `uprn` beside another country answers
+`records.address_reference_invalid`. The reference is read and hidden with
+the address, and is never searched.
+
+A write replaces the whole address. So a client that changes any text part
+or the country leaves the reference out, and a client sends back every key
+it read. Known limit: a client older than these parts rebuilds the value
+from the keys it knows, so saving an address from it drops `building`,
+`unit`, `floor` and the reference. The web form now carries text keys it
+does not know through a save: up to 20 of them, of at most 1,000
+characters each, and it leaves them out when the engine refuses one.
 
 ```json
 {"custom:site": {"line1": "1 Rue de Rivoli", "locality": "Paris",
   "postcode": "75001", "country": "FR", "latitude": 48.8606, "longitude": 2.3376}}
+```
+
+```json
+{"custom:site": {"unit": "Flat 2", "building": "Rose Cottage",
+  "line1": "12 High Street", "locality": "Ambleside", "postcode": "LA22 0AA",
+  "country": "GB", "reference_type": "uprn", "reference": "100023336956"}}
 ```
 
 An address is always indexed by its `locality`, `region`, `postcode` and
@@ -155,14 +183,20 @@ An address is always indexed by its `locality`, `region`, `postcode` and
 with a dot: `custom:site.locality = 'paris'`, `custom:site.postcode IN
 ('75001', '75002')`, `custom:site.country = 'FR'`, `custom:site.locality
 LIKE 'par%'` and `custom:site.postcode = null`; the whole field takes only
-`= null` and `!= null`. The street lines and coordinates are not filtered
+`= null` and `!= null`. The street lines, `building`, `unit`, `floor` and
+coordinates are not filtered
 (`query.address_part_not_filterable`), an unknown part answers
 `query.address_part_unknown`, and a part cannot be selected, sorted or
 grouped (`query.address_part_unsupported`, `query.sort_invalid`); select
 the whole address instead. A searchable address is searched by its text,
 never by its coordinates. Formulas read an address as one line of text
 (`1 Rue de Rivoli, Paris 75001, FR`), so `CONTAINS`, `BEGINS` and
-`ISBLANK` take it. History keeps old and new values like any field, while
+`ISBLANK` take it. In that line and in search, the door is written where
+the country writes it: the unit and floor, then the building, before the
+street where the number comes first (`Flat 2, Rose Cottage, 12 High
+Street, …` in `AU`, `CA`, `FR`, `GB`, `IE`, `IN`, `NZ`, `PH`, `SG`, `US`
+and `ZA`), and elsewhere the building, then the street with the floor and
+unit after it (`Rua das Flores 12, 3.º Esq, …`). History keeps old and new values like any field, while
 events, the outbox, audit and the change log name the field and never
 carry its parts. An address takes no options or `max_length` and is never
 unique. A field read permission hides the address and its parts in every

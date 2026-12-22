@@ -535,7 +535,7 @@ impl<'a> Catalog<'a> {
                         "query.address_part_unknown",
                         path.position,
                         format!(
-                            "{segment} is an address; name one of its parts: line1, line2, locality, region, postcode or country"
+                            "{segment} is an address; name one of its parts: building, unit, floor, line1, line2, locality, region, postcode or country"
                         ),
                     )
                 })?;
