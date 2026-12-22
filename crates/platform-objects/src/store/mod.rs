@@ -10,7 +10,10 @@ use crate::{
     RecordActivity, RecordChange, RecordIndex, RecordQuery, RecordShare, RolePermission,
     ShareAccess, ValidationRule,
 };
-use crate::{RemoteVersion, ReplicaAppearance, ReplicaDirectory, ReplicaLease, SyncPositions};
+use crate::{
+    HeldConflictRow, RemoteVersion, ReplicaAppearance, ReplicaDirectory, ReplicaLease,
+    SyncPositions,
+};
 use async_trait::async_trait;
 use platform_audit::AuditEvent;
 use platform_events::EventEnvelope;
@@ -844,6 +847,42 @@ pub trait ObjectTx: Send {
         directory: &ReplicaDirectory,
     ) -> Result<(), ObjectError>;
 
+    /// Saves to the phone's Contacts a replica keeps until a sync sends
+    /// them (ADR 0052 §4), oldest first, at most `limit`.
+    async fn device_contacts_exports(
+        &mut self,
+        limit: u16,
+    ) -> Result<Vec<crate::device_exports::DeviceContactsExport>, ObjectError>;
+
+    /// Keeps one save for the next sync.
+    async fn queue_device_contacts_export(
+        &mut self,
+        export: &crate::device_exports::DeviceContactsExport,
+    ) -> Result<(), ObjectError>;
+
+    /// Forgets a save the server has recorded.
+    async fn forget_device_contacts_export(&mut self, id: Uuid) -> Result<(), ObjectError>;
+
+    /// How many saves a replica keeps for the next sync.
+    async fn device_contacts_exports_queued(&mut self) -> Result<u64, ObjectError>;
+
+    /// Notes that the workspace took save `id` from `user_id` at
+    /// `received_at`; `false` when it already had it, so a save sent again
+    /// is recorded once. Not on a replica.
+    async fn note_device_contacts_export(
+        &mut self,
+        user_id: Uuid,
+        id: Uuid,
+        received_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, ObjectError>;
+
+    /// How many saves the workspace took from `user_id` since `since`.
+    async fn device_contacts_exports_since(
+        &mut self,
+        user_id: Uuid,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, ObjectError>;
+
     /// The member's appearance the replica keeps; `None` before any.
     async fn replica_appearance(&mut self) -> Result<Option<ReplicaAppearance>, ObjectError>;
 
@@ -852,6 +891,18 @@ pub trait ObjectTx: Send {
         &mut self,
         appearance: Option<&ReplicaAppearance>,
     ) -> Result<(), ObjectError>;
+
+    /// Holds the server's copy of a record whose changes conflict with the
+    /// member's unpushed ones, for the member's review (ADR 0036 slice 2,
+    /// ADR 0041 §8), replacing a copy held before. A conflict held again
+    /// keeps its first `held_at`. Replica only.
+    async fn hold_replica_conflict(&mut self, held: &HeldConflictRow) -> Result<(), ObjectError>;
+
+    /// The conflicts held for review, oldest first. Replica only.
+    async fn held_replica_conflicts(&mut self) -> Result<Vec<HeldConflictRow>, ObjectError>;
+
+    /// Forgets the conflict held for a record; whether one was held.
+    async fn release_replica_conflict(&mut self, record_id: Uuid) -> Result<bool, ObjectError>;
 
     /// The records a replica holds as the server sent them, recycle bin
     /// included, as `(object API name, public id)`, oldest first: what a

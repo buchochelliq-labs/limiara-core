@@ -61,9 +61,9 @@ export async function loadShellContext(signal?: AbortSignal): Promise<{workspace
  * when the host takes the shell's route messages (ADR 0034 §9); the
  * server's contributions never say so, so it is left out there.
  */
-export type WorkspaceActivation = {navigation: NavigationContribution[]; permissions: string[]; revision: string; routeContext?: true; drafts: DraftsContribution | null; apps: AppContribution[]; guidedCreates: GuidedCreate[]; themes: ThemesContribution};
+export type WorkspaceActivation = {navigation: NavigationContribution[]; permissions: string[]; revision: string; routeContext?: true; syncConflicts?: true; drafts: DraftsContribution | null; apps: AppContribution[]; guidedCreates: GuidedCreate[]; themes: ThemesContribution};
 
-type ContributionResponse = {navigation: NavigationContribution[]; permissions: string[]; revision: string; route_context?: unknown; drafts?: unknown; apps?: unknown; guided_creates?: unknown; themes?: unknown};
+type ContributionResponse = {navigation: NavigationContribution[]; permissions: string[]; revision: string; route_context?: unknown; sync_conflicts?: unknown; drafts?: unknown; apps?: unknown; guided_creates?: unknown; themes?: unknown};
 
 const itemKinds: readonly AppItemKind[] = ['object', 'report', 'reports'];
 const itemViews: readonly AppItemView[] = ['list', 'board', 'calendar'];
@@ -179,6 +179,8 @@ export async function loadWorkspaceNavigation(workspaceId: string, signal?: Abor
     guidedCreates: guidedCreatesFromApi(result.guided_creates),
     themes: themesFromApi(result.themes),
     ...(result.route_context === true ? {routeContext: true as const} : {}),
+    // Only a device replica holds sync conflicts for review (ADR 0036 slice 2).
+    ...(result.sync_conflicts === true ? {syncConflicts: true as const} : {}),
   };
 }
 

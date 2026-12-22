@@ -94,6 +94,18 @@ fn error_problem(
             "the change log no longer holds that position; resynchronise with touched_after",
             Vec::new(),
         ),
+        ObjectError::Conflict(code @ platform_objects::device_exports::EXPORTS_OFF) => (
+            StatusCode::FORBIDDEN,
+            code,
+            "this workspace does not allow Add to Contacts",
+            Vec::new(),
+        ),
+        ObjectError::Conflict(code @ platform_objects::device_exports::EXPORTS_RATE_LIMITED) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            code,
+            "too many saves to Contacts at once; the rest are sent later",
+            Vec::new(),
+        ),
         ObjectError::Conflict("query.timeout") => (
             StatusCode::SERVICE_UNAVAILABLE,
             "query.timeout",
@@ -144,7 +156,7 @@ fn error_problem(
     }
 }
 
-fn error_response(error: ObjectError) -> Response {
+pub fn error_response(error: ObjectError) -> Response {
     let (status, code, detail, errors) = error_problem(error);
     problem(status, code, detail, errors)
 }
@@ -3375,6 +3387,53 @@ pub async fn delete_share<H: ObjectsHost>(
             &record,
             kind,
             grantee,
+            context(&request_id, &caller),
+        )
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeviceContactsExportBody {
+    /// The save's own id, the same each time the device sends it, so a
+    /// save sent again after a lost answer is recorded once.
+    #[serde(default)]
+    id: Option<Uuid>,
+    #[serde(default)]
+    exported_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `POST .../records/{id}/device-contacts-exports` (ADR 0052 §4): the
+/// member saved this record's person to the phone's own Contacts, at
+/// `exported_at`, as save `id`. Audited as
+/// `records.record.exported_to_device_contacts`, with no values, once per `id`; a
+/// device's bridge keeps it for the next sync. `204` once kept; `403
+/// device_exports.off` while the workspace does not allow it; `429
+/// device_exports.rate_limited` past a member's limit.
+pub async fn record_device_contacts_export<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, record)): Path<(Uuid, String, String)>,
+    Extension(caller): Extension<Caller>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<Json<DeviceContactsExportBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return invalid_body();
+    };
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .record_device_contacts_export(
+            &object,
+            &record,
+            body.id,
+            body.exported_at,
             context(&request_id, &caller),
         )
         .await

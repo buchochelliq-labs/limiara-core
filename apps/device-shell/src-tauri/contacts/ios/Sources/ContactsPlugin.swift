@@ -3,18 +3,48 @@ import ContactsUI
 import Tauri
 import UIKit
 
-/// One contact the member picks from the phone's own Contacts, for the
-/// shell's guided create. The system's picker runs out of the app's
-/// process: the app sees only the one contact the member chose, and needs
-/// no Contacts permission and no usage string for it. Nothing is read
-/// from the contacts store and nothing is kept.
+/// A postal address for the New Contact screen, already checked by the
+/// shell.
+class NewAddressArgs: Decodable {
+    let street: String
+    let postalCode: String
+    let city: String
+    let state: String
+    let isoCountryCode: String
+}
+
+/// What the New Contact screen is filled with, already checked by the
+/// shell: plain text only.
+class NewContactArgs: Decodable {
+    let givenName: String
+    let familyName: String
+    let phoneNumbers: [String]
+    let emailAddresses: [String]
+    let postalAddress: NewAddressArgs?
+}
+
+/// The phone's own Contacts for the shell, both ways, and never with a
+/// Contacts permission or a usage string:
 ///
-/// The native half is thin: it hands back the contact's parts as plain
-/// text, with no business logic and no messages of its own. The shell
-/// (`src/contact_pick.rs`) checks every part.
-class ContactsPlugin: Plugin, CNContactPickerDelegate {
+/// - `pick`: one contact the member picks, for guided create (ADR 0046).
+///   The system's picker runs out of the app's process: the app sees only
+///   the one contact the member chose.
+/// - `add`: the system's New Contact screen (ADR 0052), filled with the
+///   parts the shell gives. The system saves the contact when the member
+///   taps Done; the app learns only whether they saved or cancelled, never
+///   reads the address book, and never writes to it itself. The
+///   organisation is left empty.
+///
+/// The native half is thin: it moves plain text, with no business logic
+/// and no messages of its own. The shell (`src/contact_pick.rs`,
+/// `src/contact_add.rs`) checks every part, both ways. Every API used is
+/// older than the app's deployment target (iOS 14): the picker and
+/// `CNContactViewController(forNewContact:)` need iOS 9.
+class ContactsPlugin: Plugin, CNContactPickerDelegate, CNContactViewControllerDelegate {
     /// The pick waiting for the member: one at a time.
     private var picking: Invoke?
+    /// The New Contact screen waiting for the member: one at a time.
+    private var adding: Invoke?
 
     /// Shows the system's contact picker for one contact, and answers
     /// `{"contact": null}` when the member cancels.
@@ -44,6 +74,68 @@ class ContactsPlugin: Plugin, CNContactPickerDelegate {
     func contactPickerDidCancel(_ picker: CNContactPickerViewController) {
         picking?.resolve(["contact": NSNull()])
         picking = nil
+    }
+
+    /// Shows the system's New Contact screen filled with the given parts,
+    /// and answers `{"result": "saved"}` once the member taps Done, or
+    /// `{"result": "cancelled"}`.
+    @objc public func add(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(NewContactArgs.self)
+        DispatchQueue.main.async {
+            // A screen left waiting is answered first, as cancelled.
+            self.adding?.resolve(["result": "cancelled"])
+            self.adding = nil
+            guard let presenter = ContactsPlugin.presenter() else {
+                invoke.reject("no view to present the new contact screen from")
+                return
+            }
+            let screen = CNContactViewController(forNewContact: ContactsPlugin.contact(from: args))
+            screen.delegate = self
+            screen.allowsActions = false
+            let navigation = UINavigationController(rootViewController: screen)
+            // Full screen: a swipe down cannot leave it unanswered.
+            navigation.modalPresentationStyle = .fullScreen
+            self.adding = invoke
+            presenter.present(navigation, animated: true)
+        }
+    }
+
+    func contactViewController(_ viewController: CNContactViewController, didCompleteWith contact: CNContact?) {
+        // Done hands back the saved contact; Cancel hands back none. The
+        // contact itself is not read.
+        let result = contact == nil ? "cancelled" : "saved"
+        viewController.navigationController?.dismiss(animated: true)
+        guard let invoke = adding else { return }
+        adding = nil
+        invoke.resolve(["result": result])
+    }
+
+    /// The new contact, from the shell's checked parts. The organisation is
+    /// never set.
+    private static func contact(from args: NewContactArgs) -> CNMutableContact {
+        let contact = CNMutableContact()
+        contact.givenName = args.givenName
+        contact.familyName = args.familyName
+        contact.phoneNumbers = args.phoneNumbers.map {
+            CNLabeledValue(label: nil, value: CNPhoneNumber(stringValue: $0))
+        }
+        contact.emailAddresses = args.emailAddresses.map {
+            CNLabeledValue(label: nil, value: $0 as NSString)
+        }
+        if let parts = args.postalAddress {
+            let address = CNMutablePostalAddress()
+            address.street = parts.street
+            address.postalCode = parts.postalCode
+            address.city = parts.city
+            address.state = parts.state
+            address.isoCountryCode = parts.isoCountryCode.lowercased()
+            if !parts.isoCountryCode.isEmpty,
+               let country = Locale.current.localizedString(forRegionCode: parts.isoCountryCode) {
+                address.country = country
+            }
+            contact.postalAddresses = [CNLabeledValue(label: nil, value: address)]
+        }
+        return contact
     }
 
     /// The view controller on top, to present from. None while it is

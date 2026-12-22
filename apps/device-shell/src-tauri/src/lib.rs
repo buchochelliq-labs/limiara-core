@@ -11,6 +11,8 @@
 //! - `/api/device/appearance` takes the member's resolved appearance, keeps
 //!   it for the next launch and applies it to the native chrome
 //!   (`appearance`);
+//! - `/api/device/contacts/add` opens the phone's New Contact screen
+//!   from a record, when the workspace allows it (`contact_add`);
 //! - `/api/device/energy` answers the phone's battery reports, exports
 //!   them, and turns sharing their daily summaries with the signed-in
 //!   workspace on and off (`energy`);
@@ -37,6 +39,7 @@ pub mod address;
 pub mod app;
 pub mod appearance;
 pub mod backup;
+pub mod contact_add;
 pub mod contact_pick;
 pub mod energy;
 pub mod extend;
@@ -100,6 +103,8 @@ pub struct Shell {
     address: Arc<address::Lookups>,
     /// Pick from Contacts, through the platform's contact picker.
     contact_pick: Arc<contact_pick::ContactPicks>,
+    /// Add to Contacts, through the platform's New Contact screen.
+    contact_add: Arc<contact_add::ContactAdds>,
     /// Speech recognised on the phone only (ADR 0051 §2).
     speech: Arc<speech::Listening>,
     /// The platform's file sheets, for manual exports and restore.
@@ -209,6 +214,7 @@ impl Shell {
             energy: None,
             address: Arc::new(address::Lookups::none()),
             contact_pick: Arc::new(contact_pick::ContactPicks::none()),
+            contact_add: Arc::new(contact_add::ContactAdds::none()),
             speech: Arc::new(speech::Listening::none()),
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -305,6 +311,12 @@ impl Shell {
     /// Where `/api/device/speech` listens.
     pub fn with_speech(mut self, listening: speech::Listening) -> Self {
         self.speech = Arc::new(listening);
+        self
+    }
+
+    /// Where `/api/device/contacts/add` opens the New Contact screen.
+    pub fn with_contact_add(mut self, adds: contact_add::ContactAdds) -> Self {
+        self.contact_add = Arc::new(adds);
         self
     }
 
@@ -411,6 +423,20 @@ impl Shell {
         }
         if path == contact_pick::CONTACT_PICK_PATH {
             let response = self.contact_pick.respond(&request).await;
+            return secure(no_store(response));
+        }
+        if path == contact_add::CONTACT_ADD_PATH {
+            let response = self.contact_add.respond(&request).await;
+            let saved = request.method() == Method::POST
+                && response.status().is_success()
+                && serde_json::from_slice::<Value>(response.body())
+                    .is_ok_and(|body| body["result"] == "saved");
+            if saved {
+                // A save was recorded: it goes with the next push, and in
+                // the next backup of a local workspace.
+                self.controller.local_change();
+                self.back_up_after_change();
+            }
             return secure(no_store(response));
         }
         if path == energy::SHARING_PATH {

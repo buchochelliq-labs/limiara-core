@@ -22,9 +22,9 @@ use uuid::Uuid;
 
 pub use handlers::{
     add_app_card, app_contributions, create_personal_widget, dashboard_card, dashboard_layout,
-    delete_personal_widget, draft_expiry_days, guided_create_contributions, personal_widgets,
-    put_dashboard_layout, remove_app_card, reset_dashboard_layout, ui_contributions,
-    update_personal_widget, workspace_default_theme, AddAppCard,
+    delete_personal_widget, draft_expiry_days, error_response, guided_create_contributions,
+    personal_widgets, put_dashboard_layout, remove_app_card, reset_dashboard_layout,
+    ui_contributions, update_personal_widget, workspace_default_theme, AddAppCard,
 };
 pub use themes::{theme_contributions, themes_revision_part};
 
@@ -374,6 +374,10 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
         .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/sharing/:kind/:grantee",
             axum::routing::put(handlers::put_share::<H>).delete(handlers::delete_share::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/device-contacts-exports",
+            post(handlers::record_device_contacts_export::<H>),
         )
         .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/owner",

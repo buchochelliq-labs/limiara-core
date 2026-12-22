@@ -14,6 +14,7 @@ import {calendarFieldsOf} from './calendarRange';
 import {BlockedDraft, CancelChoice, CreateDraftChooser, DraftMessages, DraftStatus, formatDraftTime, RestorePrompt} from '../drafts/components';
 import {changedFields} from '../drafts/model';
 import {createDraftsFor, editDraftFor, useDraftList} from '../drafts/lists';
+import {RecordConflictNotice} from '../conflicts/ConflictsPage';
 import {useDrafts} from '../drafts/runtime';
 import {useFormDraft, type Restored} from '../drafts/useFormDraft';
 import type {DraftDocument, DraftKey, DraftParent, StoredDraft} from '../drafts/types';
@@ -27,6 +28,7 @@ import {RecordNotes} from './RecordNotes';
 import {RecordRows} from './RecordRows';
 import {useT} from '../i18n';
 import {telHref, useCallTarget} from './callTarget';
+import {AddToContactsButton} from './contactExport';
 import './objects.css';
 
 export {editableFields, toApiValue, toDraftValue, type DraftValue} from './formValues';
@@ -447,6 +449,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={record.name} headingRef={headingRef} badge={record.archivedAt && <Badge variant="warning">Archived</Badge>}>
       {call && <a className="ui-button ui-button--secondary ui-button--medium" href={call.href}><span><Phone aria-hidden="true" weight="bold" />{call.own ? t('objects.record.call') : t('objects.record.call_name', {name: call.name})}</span></a>}
+      <AddToContactsButton object={object} record={record} onNotice={setNotice} onError={setError} />
       {available.map(action => action.kind === 'update' && action.fields.length === 0
         ? <React.Fragment key={action.name}>
           <Button variant="secondary" aria-disabled={pressing !== null || undefined} aria-busy={pressing === action.name || undefined} aria-label={confirming === action.name ? t('objects.action.confirm_action', {action: action.label}) : undefined} onClick={() => void runNow(action)}>{confirming === action.name ? t('objects.action.confirm') : action.label}</Button>
@@ -460,6 +463,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <div className="sr-only" aria-live="polite">{notice}</div>
     {error && <Alert variant="danger" title={error} />}
     <ArchivedNotice record={record} />
+    <RecordConflictNotice apiName={object.apiName} recordId={record.id} onNavigate={onNavigate} />
     {editDraft && !editing && canEdit && <p className="draft-notice">Unsaved draft from {formatDraftTime(editDraft.meta.changedAt)} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Continue editing</Button></p>}
     {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title">
       <p id="object-confirm-title"><strong>Delete {record.name}?</strong> It moves to the recycle bin, where it can be restored.</p>
