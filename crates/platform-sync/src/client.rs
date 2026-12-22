@@ -66,6 +66,8 @@ pub struct SyncReport {
     pub directory: Option<(usize, usize)>,
     /// The version of the workspace settings taken, when they changed.
     pub workspace_settings: Option<i64>,
+    /// The member's drafts on the device that expired (ADR 0036 §9).
+    pub drafts_expired: i64,
     /// Records the member's device pins keep that the replica did not hold,
     /// fetched in full by this sync (ADR 0041 §8).
     pub pinned: usize,
@@ -207,6 +209,25 @@ impl<T: SyncTransport> SyncClient<T> {
         self.engine.apply_directory(&directory).await?;
         report.directory = Some((directory.members.len(), directory.roles.len()));
         self.take_workspace_settings(&mut report).await?;
+        // The draft expiry, one small read: drafts sweep with the
+        // workspace's setting (ADR 0036 §9).
+        // A server that cannot answer it now leaves the expiry as it was:
+        // drafts are no reason to fail the sync.
+        match self.net(self.transport.draft_expiry_days()).await {
+            Ok(Some(days)) => {
+                if let Err(error) = self.engine.apply_remote_draft_settings(days).await {
+                    tracing::warn!(%error, "the draft expiry was not taken");
+                }
+            }
+            Ok(None) => {}
+            Err(SyncError::Server { status, code }) => {
+                tracing::warn!(status, %code, "the draft expiry was not read");
+            }
+            Err(SyncError::Protocol(error)) => {
+                tracing::warn!(%error, "the draft expiry was not read");
+            }
+            Err(other) => return Err(other),
+        }
         self.sync_appearance().await?;
         if self.revoke.load(Ordering::Relaxed) {
             report.revoked = self.revocations().await?;
@@ -232,6 +253,17 @@ impl<T: SyncTransport> SyncClient<T> {
             // Merged edits push against the server's version straight away.
             self.push(&mut report, context).await?;
         }
+        // On a device, drafts expire after each sync too (ADR 0036 §9),
+        // revoked records' kept drafts included.
+        // A sweep that fails is tried again at the next sync or when the
+        // shell starts; it never fails this one.
+        report.drafts_expired = match self.engine.sweep_local_drafts().await {
+            Ok(expired) => expired,
+            Err(error) => {
+                tracing::warn!(%error, "drafts were not swept");
+                0
+            }
+        };
         Ok(report)
     }
 

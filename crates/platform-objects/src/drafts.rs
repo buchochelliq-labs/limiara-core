@@ -110,6 +110,40 @@ impl ObjectService {
     }
 }
 
+impl ObjectService {
+    /// Takes the server's draft expiry into a replica (ADR 0036 §9,
+    /// "Delivery"), so the device sweeps its drafts with the workspace's
+    /// setting. Nothing is audited or published: the server did that. A
+    /// value outside 1 to 90 days is ignored. Only a replica's engine may.
+    /// Returns whether the replica's setting changed.
+    pub async fn apply_remote_draft_settings(&self, expiry_days: i32) -> Result<bool, ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        if !(DRAFT_EXPIRY_DAYS_MIN..=DRAFT_EXPIRY_DAYS_MAX).contains(&expiry_days) {
+            return Ok(false);
+        }
+        let mut tx = self.begin().await?;
+        let local = tx.draft_settings().await?;
+        let current = local.clone().unwrap_or_default();
+        if current.expiry_days == expiry_days {
+            return Ok(false);
+        }
+        let expected = local.map_or(0, |local| local.version);
+        let settings = DraftSettings {
+            expiry_days,
+            version: expected + 1,
+            updated_at: Some(Utc::now().trunc_subsecs(6)),
+            updated_by: None,
+        };
+        if !tx.put_draft_settings(&settings, expected).await? {
+            return Err(ObjectError::VersionConflict);
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

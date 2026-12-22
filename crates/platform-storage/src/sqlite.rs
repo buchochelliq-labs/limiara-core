@@ -122,6 +122,9 @@ pub struct SqliteTenantDatabases {
     /// Set by [`SqliteTenantDatabases::suspend`]; read and written only
     /// while holding `pools`.
     suspended: std::sync::atomic::AtomicBool,
+    /// Tables emptied in every copy [`export_copy`](Self::export_copy)
+    /// makes ([`SqliteTenantDatabases::clearing_in_copies`]).
+    cleared_in_copies: &'static [&'static str],
 }
 
 impl SqliteTenantDatabases {
@@ -144,7 +147,19 @@ impl SqliteTenantDatabases {
             keys: None,
             create_missing: true,
             suspended: std::sync::atomic::AtomicBool::new(false),
+            cleared_in_copies: &[],
         }
+    }
+
+    /// Empties `tables` in every copy [`export_copy`](Self::export_copy)
+    /// makes, with secure deletion, before the copy is finished: data that
+    /// belongs to the workspace's file only and never to a backup. A table
+    /// a file does not have is passed over. The names are the caller's
+    /// constants and must be plain SQL identifiers; any other is refused
+    /// when a copy is made.
+    pub fn clearing_in_copies(mut self, tables: &'static [&'static str]) -> Self {
+        self.cleared_in_copies = tables;
+        self
     }
 
     /// Opens only files that already exist: a missing one fails with
@@ -290,7 +305,10 @@ impl SqliteTenantDatabases {
             destination,
             key,
             "copy",
-            Finish::AddManifest(manifest),
+            Finish::AddManifest {
+                manifest,
+                cleared: self.cleared_in_copies,
+            },
         )
         .await;
         drop(connection);
@@ -586,8 +604,11 @@ fn sqlcipher_key(key: &crate::keys::DatabaseKey) -> String {
 /// copy is attached first and detached last.
 #[cfg(feature = "encryption")]
 enum Finish<'a> {
-    /// A new copy: its manifest goes in.
-    AddManifest(&'a str),
+    /// A new copy: its manifest goes in, and `cleared` tables are emptied.
+    AddManifest {
+        manifest: &'a str,
+        cleared: &'a [&'a str],
+    },
     /// A restored workspace: the copy's manifest is not part of it.
     DropManifest,
 }
@@ -624,7 +645,36 @@ async fn copy_into(
             .execute(&mut *tx)
             .await?;
         match finish {
-            Finish::AddManifest(manifest) => {
+            Finish::AddManifest { manifest, cleared } => {
+                if !cleared.is_empty() {
+                    // Deleted pages are overwritten, so the copy keeps no
+                    // trace of the rows.
+                    sqlx::query(&format!("PRAGMA {name}.secure_delete = ON"))
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                for table in cleared {
+                    if table.is_empty()
+                        || !table
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                    {
+                        return Err(sqlx::Error::Protocol(format!(
+                            "{table:?} is not a table name"
+                        )));
+                    }
+                    let present: i64 = sqlx::query_scalar(&format!(
+                        "SELECT count(*) FROM {name}.sqlite_master WHERE type = 'table' AND name = ?1"
+                    ))
+                    .bind(*table)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if present > 0 {
+                        sqlx::query(&format!("DELETE FROM {name}.{table}"))
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
                 sqlx::query(&format!(
                     "CREATE TABLE {name}.backup_manifest (format INTEGER NOT NULL, manifest TEXT NOT NULL)"
                 ))
