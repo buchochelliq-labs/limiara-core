@@ -358,12 +358,11 @@ impl SqliteTenantDatabases {
                 return Err(SqliteStoreError::Exists);
             }
             std::fs::rename(&partial, destination)?;
-            // The rename is made durable where a directory can be flushed;
-            // Windows cannot open one for that.
+            // The copy is complete at its name now, so it is kept whatever
+            // follows: making the rename durable is best effort, where a
+            // directory can be flushed (Windows cannot open one for that).
             #[cfg(not(windows))]
-            if let Some(directory) = destination.parent() {
-                std::fs::File::open(directory)?.sync_all()?;
-            }
+            sync_directory_of(destination);
             Ok(())
         });
         if result.is_err() {
@@ -820,10 +819,9 @@ async fn read_copy(
     Ok(manifest)
 }
 
-/// Removes a file a failed copy left, with any journal SQLite made for it.
-#[cfg(feature = "encryption")]
 /// Refuses a table name that is not plain lowercase letters and
 /// underscores, since names go into statements.
+#[cfg(feature = "encryption")]
 fn plain_table_names(tables: &[&str]) -> Result<(), SqliteStoreError> {
     match tables.iter().find(|table| {
         table.is_empty()
@@ -847,6 +845,25 @@ pub fn sync_file(path: &std::path::Path) -> std::io::Result<()> {
         .sync_all()
 }
 
+/// Flushes the directory that holds `path`, so a rename into it survives
+/// a power cut. Best effort: a failure is logged, without the path, and
+/// ignored. A bare file name's directory is the current one.
+#[cfg(all(feature = "encryption", not(windows)))]
+fn sync_directory_of(path: &std::path::Path) {
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    if std::fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .is_err()
+    {
+        tracing::warn!("the directory of a backup copy could not be flushed");
+    }
+}
+
+/// Removes a file a failed copy left, with any journal SQLite made for it.
+#[cfg(feature = "encryption")]
 fn remove_with_logs(path: &std::path::Path) {
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();

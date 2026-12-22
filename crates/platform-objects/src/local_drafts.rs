@@ -16,9 +16,6 @@
 
 use crate::service::ObjectService;
 use crate::{ObjectDefinition, ObjectError, ObjectTx, Record};
-
-/// Drafts are closed: the replica's lease is locked.
-pub(crate) const LEASE_EXPIRED: &str = "sync.lease_expired";
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -31,6 +28,8 @@ pub const LOCAL_DRAFTS_MAX: i64 = 50;
 pub const LOCAL_DRAFT_BYTES_MAX: usize = 1_048_576;
 /// The kind of a draft the replica kept when a record left it.
 pub const KEPT_DRAFT_KIND: &str = "kept";
+/// Drafts are closed: the replica's lease is locked.
+pub(crate) const LEASE_EXPIRED: &str = "sync.lease_expired";
 /// The kinds the web shell's forms write.
 const FORM_KINDS: [&str; 3] = ["edit", "action", "create"];
 /// The document format the web shell reads (ADR 0036 §3).

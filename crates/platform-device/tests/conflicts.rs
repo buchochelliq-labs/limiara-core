@@ -1375,6 +1375,68 @@ async fn a_record_held_again_settles_while_its_old_card_is_listed() {
     world.finish().await;
 }
 
+/// A record that left twice, its first card never removed, has two cards
+/// and no current record. Removing one takes the older; the other stays
+/// and names the draft kept by the later departure.
+#[tokio::test]
+async fn of_two_cards_for_a_record_that_left_twice_removing_one_keeps_the_other() {
+    let world = World::new().await;
+    let visit = left_with_kept_draft(&world).await;
+    let current = world.on_server(&visit.public_id).await;
+    world
+        .admin
+        .change_owner(
+            VISIT,
+            &visit.public_id,
+            world.member_id,
+            current.version,
+            context(),
+        )
+        .await
+        .expect("given back");
+    world.client.reconnected();
+    world.sync().await;
+    world
+        .edit_on_device(&visit.public_id, json!({STATUS: "in_progress"}))
+        .await;
+    world
+        .edit_at_office(&visit.public_id, json!({STATUS: "scheduled"}))
+        .await;
+    world.sync().await;
+    // It leaves again, with the member's held change kept.
+    let current = world.on_server(&visit.public_id).await;
+    world
+        .admin
+        .change_owner(
+            VISIT,
+            &visit.public_id,
+            Uuid::now_v7(),
+            current.version,
+            context(),
+        )
+        .await
+        .expect("reassigned again");
+    world.client.reconnected();
+    world.sync().await;
+    let body = world.conflicts().await;
+    let data = body["data"].as_array().expect("data");
+    assert_eq!(data.len(), 2, "{body}");
+    assert!(
+        data.iter().all(|entry| entry["available"] == false),
+        "{body}"
+    );
+    let drafts = world.engine.local_drafts().await.expect("drafts");
+    assert_eq!(drafts.len(), 1);
+    let kept = json!(drafts[0].id.to_string());
+    assert_eq!(data[1]["kept_draft"], kept, "{body}");
+    let (status, _) = world.dismiss(&visit.public_id).await;
+    assert_eq!(status, 204);
+    let body = world.conflicts().await;
+    assert_eq!(body["data"].as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(body["data"][0]["kept_draft"], kept, "{body}");
+    world.finish().await;
+}
+
 /// A kept draft made before drafts recorded the local record that left
 /// is still named, as it was then.
 #[tokio::test]

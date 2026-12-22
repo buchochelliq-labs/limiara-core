@@ -438,7 +438,11 @@ impl ObjectService {
     /// can be held twice: once for the local record that left, whose card
     /// stays until the member removes it, and once for the one now here.
     /// Settling takes the one for the record now here; removing takes the
-    /// one for a record that left, so neither card blocks the other.
+    /// one for a record that left, so neither card blocks the other. When
+    /// none is for the record now here (it left twice and the first card
+    /// was kept), removing takes the oldest, whichever card was pressed:
+    /// the route names the record, not the card. Nothing is lost, as the
+    /// newer card is the one naming the latest kept draft.
     async fn held_row(
         &self,
         api_name: &str,

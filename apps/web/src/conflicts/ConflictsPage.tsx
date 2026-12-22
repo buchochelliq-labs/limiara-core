@@ -48,8 +48,13 @@ type Descriptions = Record<string, ObjectDescription | 'failed'>;
 
 /** What identifies a held conflict as the member reviews it: held again with other values, it is a new review and earlier choices go. */
 export function conflictRevision(conflict: HeldConflict): string {
-  if (!conflict.available) return `${conflict.object}/${conflict.recordId}/unavailable`;
+  if (!conflict.available) return `${conflict.object}/${conflict.recordId}/${conflict.heldAt}/unavailable`;
   return `${conflict.object}/${conflict.recordId}/${conflict.officeUpdatedAt}/${conflict.deletion ?? ''}/${JSON.stringify(conflict.fields.map(field => [field.field, field.editable, field.start, field.office, field.mine]))}`;
+}
+
+/** The element id of a conflict's card. A record that left and came back can have two cards, held at different times, so the time is part of it. */
+export function conflictElementId(conflict: HeldConflict): string {
+  return `conflict-${conflict.recordId}-${conflict.heldAt.replace(/[^A-Za-z0-9]/g, '')}`;
 }
 
 /** The review of sync conflicts (ADR 0036 slice 2, ADR 0041 §8): each record field by field, with where it started, the office's value and the member's. */
@@ -129,7 +134,7 @@ function ConflictCard({conflict, description, names, onDone, onNavigate, onRetry
 /** The record's definitions could not be read just now: the record may well still be there, so nothing is said of it being gone. */
 function DescribeFailedCard({conflict, onRetry}: {conflict: AvailableConflict; onRetry: () => void}) {
   const t = useT();
-  const id = `conflict-${conflict.recordId}`;
+  const id = conflictElementId(conflict);
   return <section className="conflict-card" aria-labelledby={id}>
     <p className="conflict-card__object">{conflict.objectLabel}</p>
     <h2 id={id} dir="auto">{conflict.name || t('conflicts.untitled')}</h2>
@@ -155,7 +160,7 @@ function UnavailableCard({conflict, onDone, onNavigate}: {conflict: UnavailableC
   const [failed, setFailed] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const confirmRef = useRef<HTMLParagraphElement>(null);
-  const id = `conflict-${conflict.recordId}`;
+  const id = conflictElementId(conflict);
   const dismiss = async () => {
     if (!runtime) return;
     setBusy(true);
@@ -227,8 +232,8 @@ function ReviewCard({conflict, description, names, onDone}: {conflict: Available
   const choosable = shown.filter(({field}) => field.editable);
   const deletionOpen = conflict.deletion !== null && keepDeletion === undefined;
   const missing = choosable.filter(({field}) => !chosen[field.field]).length + (deletionOpen ? 1 : 0);
-  const deletionReasonId = `conflict-${conflict.recordId}-deletion-reason`;
-  const id = `conflict-${conflict.recordId}`;
+  const deletionReasonId = `${conflictElementId(conflict)}-deletion-reason`;
+  const id = conflictElementId(conflict);
   const reasonId = `${id}-reason`;
   const savedBy = conflict.officeUpdatedBy ? names[conflict.officeUpdatedBy] : undefined;
   const time = formatTime(t, conflict.officeUpdatedAt);
