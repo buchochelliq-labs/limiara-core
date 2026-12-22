@@ -149,9 +149,10 @@ pub const OWNER_ROLE: &str = "Owner";
 
 /// The system permissions a standalone workspace's owner holds: an
 /// owner's on a server. Only [`DeviceHost::standalone`] gives them.
-const OWNER_PERMISSIONS: [&str; 7] = [
+const OWNER_PERMISSIONS: [&str; 8] = [
     platform_objects::WORKSPACE_SETTINGS_MANAGE_PERMISSION,
     platform_objects::MAPS_SETTINGS_MANAGE_PERMISSION,
+    platform_objects::CONTACTS_EXPORT_MANAGE_PERMISSION,
     platform_objects::OBJECTS_MANAGE_PERMISSION,
     platform_objects::RECORDS_VIEW_ALL_PERMISSION,
     platform_objects::RECORDS_MODIFY_ALL_PERMISSION,
@@ -568,9 +569,10 @@ fn server_only() -> Response {
 
 /// The engine's permissions for changes only the server makes; the device
 /// leaves them out of its contributions so the shell hides those actions.
-const SERVER_ONLY_PERMISSIONS: [&str; 4] = [
+const SERVER_ONLY_PERMISSIONS: [&str; 5] = [
     platform_objects::WORKSPACE_SETTINGS_MANAGE_PERMISSION,
     platform_objects::MAPS_SETTINGS_MANAGE_PERMISSION,
+    platform_objects::CONTACTS_EXPORT_MANAGE_PERMISSION,
     platform_objects::OBJECTS_MANAGE_PERMISSION,
     platform_objects::REPORTS_MANAGE_PERMISSION,
 ];

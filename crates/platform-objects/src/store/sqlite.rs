@@ -1313,12 +1313,22 @@ CREATE TABLE replica_notes_reloads (
 ALTER TABLE replica_notes_reloads RENAME TO replica_record_loads;
 "#,
     },
+    // Allow Add to Contacts (ADR 0052 §2): 1 on, 0 off, and off by
+    // default.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0065_workspace_contacts_export",
+        sql: r#"
+ALTER TABLE workspace_settings ADD COLUMN contacts_export_ios INTEGER NOT NULL DEFAULT 0
+  CHECK (contacts_export_ios IN (0, 1));
+"#,
+    },
     // Quick actions offered only while a picklist holds some values, and
     // the quick actions and validation rules a plugin's manifest declares,
     // which the plugin keeps (ADR 0032, ADR 0041 §7).
     TenantMigration {
         owner: ENGINE_CONTEXT,
-        id: "0065_plugin_actions_and_rules",
+        id: "0066_plugin_actions_and_rules",
         sql: r#"
 ALTER TABLE quick_actions ADD COLUMN offered_when TEXT
   CHECK (offered_when IS NULL OR (json_valid(offered_when) AND json_type(offered_when) = 'object'));
@@ -3574,7 +3584,7 @@ impl ObjectTx for SqliteObjectTx {
     ) -> Result<Option<crate::WorkspaceSettings>, ObjectError> {
         let row = sqlx::query(
             "SELECT time_zone, default_theme, address_lookup_ios, address_lookup_android, \
-             address_lookup_web, version, updated_at, updated_by \
+             address_lookup_web, contacts_export_ios, version, updated_at, updated_by \
              FROM workspace_settings WHERE tenant_id = ?1",
         )
         .bind(&self.tenant)
@@ -3589,6 +3599,7 @@ impl ObjectTx for SqliteObjectTx {
                     android: row.try_get("address_lookup_android")?,
                     web: row.try_get("address_lookup_web")?,
                 },
+                contacts_export_ios: row.try_get("contacts_export_ios")?,
                 version: row.try_get("version")?,
                 updated_at: Some(time(&row, "updated_at")?),
                 updated_by: optional_uuid(&row, "updated_by")?,
@@ -3607,8 +3618,9 @@ impl ObjectTx for SqliteObjectTx {
             sqlx::query(
                 "INSERT INTO workspace_settings \
                  (tenant_id, time_zone, default_theme, address_lookup_ios, \
-                 address_lookup_android, address_lookup_web, version, updated_at, updated_by) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (tenant_id) DO NOTHING",
+                 address_lookup_android, address_lookup_web, contacts_export_ios, version, \
+                 updated_at, updated_by) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (tenant_id) DO NOTHING",
             )
             .bind(&self.tenant)
             .bind(settings.time_zone.as_deref())
@@ -3616,6 +3628,7 @@ impl ObjectTx for SqliteObjectTx {
             .bind(settings.address_lookup.ios)
             .bind(settings.address_lookup.android)
             .bind(settings.address_lookup.web)
+            .bind(settings.contacts_export_ios)
             .bind(settings.version)
             .bind(timestamp(updated_at))
             .bind(text(settings.updated_by))
@@ -3625,14 +3638,16 @@ impl ObjectTx for SqliteObjectTx {
             sqlx::query(
                 "UPDATE workspace_settings SET time_zone = ?1, default_theme = ?2, \
                  address_lookup_ios = ?3, address_lookup_android = ?4, \
-                 address_lookup_web = ?5, version = ?6, updated_at = ?7, updated_by = ?8 \
-                 WHERE tenant_id = ?9 AND version = ?10",
+                 address_lookup_web = ?5, contacts_export_ios = ?6, version = ?7, \
+                 updated_at = ?8, updated_by = ?9 \
+                 WHERE tenant_id = ?10 AND version = ?11",
             )
             .bind(settings.time_zone.as_deref())
             .bind(settings.default_theme.as_deref())
             .bind(settings.address_lookup.ios)
             .bind(settings.address_lookup.android)
             .bind(settings.address_lookup.web)
+            .bind(settings.contacts_export_ios)
             .bind(settings.version)
             .bind(timestamp(updated_at))
             .bind(text(settings.updated_by))

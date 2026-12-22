@@ -2013,6 +2013,81 @@ async fn the_owner_turns_address_lookup_on_and_the_shell_reads_it() {
     phone.shut_down().await;
 }
 
+/// The owner of a local workspace decides whether members may save a
+/// record's person to the iPhone's Contacts (ADR 0052 §2): off until they
+/// turn it on, saved as the workspace's setting, and read by the shell from
+/// the open workspace.
+#[tokio::test]
+async fn the_owner_allows_add_to_contacts_and_the_shell_reads_it() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Contacts", "Ada")
+        .await
+        .expect("created");
+    let contributions = format!("/api/v1/workspaces/{}/ui/contributions", created.id);
+    let (_, ui) = call(&controller, "GET", &contributions, None).await;
+    assert!(
+        ui["permissions"]
+            .as_array()
+            .is_some_and(|held| held.contains(&json!("contacts.export.manage"))),
+        "{ui}"
+    );
+    let settings = format!(
+        "/api/v1/workspaces/{}/objects/workspace-settings",
+        created.id
+    );
+    let (status, read) = call(&controller, "GET", &settings, None).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read["contacts_export_ios"], json!(false), "off: {read}");
+    let off = controller.workspace_settings().await.expect("open");
+    assert!(!off.contacts_export_ios);
+
+    let (status, refused) = call(
+        &controller,
+        "PUT",
+        &settings,
+        Some(json!({"contacts_export_ios": "yes", "expected_version": read["version"]})),
+    )
+    .await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(
+        refused["errors"][0]["code"], "settings.contacts_export_ios_invalid",
+        "{refused}"
+    );
+    let (status, on) = call(
+        &controller,
+        "PUT",
+        &settings,
+        Some(json!({"contacts_export_ios": true, "expected_version": read["version"]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{on}");
+    assert_eq!(on["contacts_export_ios"], json!(true));
+    assert!(
+        controller
+            .workspace_settings()
+            .await
+            .expect("open")
+            .contacts_export_ios
+    );
+
+    // Kept with the workspace, also after a restart.
+    controller.close_local().await;
+    drop(controller);
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("opened");
+    assert!(
+        controller
+            .workspace_settings()
+            .await
+            .expect("open")
+            .contacts_export_ios
+    );
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
 /// The themes plugin has no objects, so it is enabled from the workspace's
 /// features rather than by putting objects in service (ADR 0047 §10), and
 /// its themes are offered while it is.

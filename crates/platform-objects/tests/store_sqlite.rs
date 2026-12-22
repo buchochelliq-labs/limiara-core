@@ -487,7 +487,8 @@ async fn sqlite_store_passes_the_workspace_settings_conformance_suite() {
     assert!(events
         .iter()
         .all(|envelope| envelope.contains("\"previous_time_zone\"")
-            && envelope.contains("\"previous_address_lookup\"")));
+            && envelope.contains("\"previous_address_lookup\"")
+            && envelope.contains("\"previous_contacts_export_ios\"")));
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_log WHERE action = 'objects.workspace_settings.updated'",
     )
@@ -495,6 +496,23 @@ async fn sqlite_store_passes_the_workspace_settings_conformance_suite() {
     .await
     .expect("audit");
     assert_eq!(audited, changes);
+    // Allow Add to Contacts turned on and off again (ADR 0052 §2), each
+    // audited with the value before.
+    let turned: Vec<(bool, bool)> = sqlx::query_as(
+        "SELECT json_extract(metadata, '$.previous_contacts_export_ios'), \
+         json_extract(metadata, '$.contacts_export_ios') FROM audit_log \
+         WHERE action = 'objects.workspace_settings.updated' \
+         AND json_extract(metadata, '$.previous_contacts_export_ios') \
+         <> json_extract(metadata, '$.contacts_export_ios') \
+         ORDER BY occurred_at, id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audited changes");
+    assert_eq!(
+        turned,
+        [(false, true), (true, false), (false, true), (true, false)]
+    );
 }
 
 #[tokio::test]

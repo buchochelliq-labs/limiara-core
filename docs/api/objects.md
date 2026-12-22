@@ -1372,8 +1372,9 @@ workspace's expiry and each browser's key.
 member; `PUT /objects/workspace-settings` with `{"time_zone":
 "Europe/Lisbon", "expected_version": 0}` changes them. Each setting has
 its own permission: the time zone needs `objects.manage`, the default
-theme `workspace.settings.manage`, and address lookup
-`maps.settings.manage`.
+theme `workspace.settings.manage`, address lookup
+`maps.settings.manage`, and Allow Add to Contacts
+`contacts.export.manage`.
 
 ```json
 {
@@ -1381,6 +1382,7 @@ theme `workspace.settings.manage`, and address lookup
   "effective_time_zone": "Europe/Lisbon",
   "default_theme": "platform.themes:tuga",
   "address_lookup": {"ios": true},
+  "contacts_export_ios": false,
   "version": 1,
   "updated_at": "2026-12-20T09:30:00Z",
   "updated_by": {"id": "…", "name": "Hannah Okafor"}
@@ -1415,6 +1417,16 @@ theme `workspace.settings.manage`, and address lookup
   empty object returns `400 validation.failed` with
   `settings.address_lookup_invalid` on `address_lookup`. Only the iPhone
   has a provider yet (Apple Maps).
+- `contacts_export_ios` is **Allow Add to Contacts**
+  (ADR 0052 §2): whether members may
+  save a record's person to their iPhone's own Contacts. It is `false`
+  by default and is always `true` or `false`. A saved contact leaves the
+  workspace and cannot be removed from the phone, so it stays off until
+  a holder of `contacts.export.manage` turns it on;
+  `"contacts_export_ios": null` returns it to the default, off. Any other
+  value returns `400 validation.failed` with
+  `settings.contacts_export_ios_invalid` on `contacts_export_ios`.
+  Add to Contacts itself, on the record page on iPhone, is not built yet.
 - A change names only the settings it changes: one left out keeps its
   value, and one given as null goes back to its default. The caller needs
   the permission of each setting given, or gets `403`. A change that gives
@@ -1426,7 +1438,7 @@ theme `workspace.settings.manage`, and address lookup
   `settings.time_zone_invalid` on `time_zone`; unknown fields are refused.
 - A change writes an audit record (`objects.workspace_settings.updated`,
   target `workspace_settings`, with the old and new time zone, default
-  theme and address lookup) and
+  theme, address lookup and Allow Add to Contacts) and
   `platform.objects.workspace-settings-updated.v1` in the same transaction,
   and moves the workspace `metadata_version`. It writes no change-log entry.
 - The setting is engine metadata in both stores (`workspace_settings`,
@@ -1439,19 +1451,21 @@ theme `workspace.settings.manage`, and address lookup
   no body. A synced device asks so on every sync, and again when the
   change stream announces a new `metadata_version`, so it is sent the
   settings only when they changed, and reads them as the server does:
-  `TODAY` in the workspace's time zone, the workspace's default theme and
-  address lookup. Every setting here is one any member may read; the
-  device keeps the server's version and writes nothing for a version it
-  holds. A server that answers `404` or `403` leaves the device's copy as
+  `TODAY` in the workspace's time zone, the workspace's default theme,
+  address lookup and Allow Add to Contacts. Every setting here is one any
+  member may read; the device keeps the server's version and writes
+  nothing for a version it holds. A server that answers `404` or `403` leaves the device's copy as
   it is, which is the default until a server sends one; a setting a
   server leaves out keeps its default; and a time zone or theme the
   device would refuse is kept as its default.
 - The web shell offers the time zone as Settings → Time zone to holders of
   `objects.manage`, the default theme in Settings → Appearance to
-  holders of `workspace.settings.manage`, and address lookup in Settings →
-  Address lookup to holders of `maps.settings.manage`, where every other
-  member sees what was chosen. The owner of a local workspace on a device
-  holds all three.
+  holders of `workspace.settings.manage`, address lookup in Settings →
+  Address lookup to holders of `maps.settings.manage`, and Allow Add to
+  Contacts as a switch in Settings → Add to Contacts to holders of
+  `contacts.export.manage`; on the last two, every other member sees what
+  was chosen. The owner of a local workspace on a device holds all four;
+  a synced device leaves them out, so there the settings read only.
 - `NOW()`, `DATEVALUE`, `YEAR`, `MONTH`, `DAY` and `WEEKDAY` of a date-time
   still read it in UTC.
 

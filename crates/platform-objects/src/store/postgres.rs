@@ -2179,24 +2179,36 @@ impl ObjectTx for PostgresObjectTx {
             Option<bool>,
             Option<bool>,
             Option<bool>,
+            bool,
             i64,
             DateTime<Utc>,
             Option<Uuid>,
         );
         let row: Option<Row> = sqlx::query_as(
             "SELECT time_zone, default_theme, address_lookup_ios, address_lookup_android, \
-             address_lookup_web, version, updated_at, updated_by \
+             address_lookup_web, contacts_export_ios, version, updated_at, updated_by \
              FROM workspace_settings WHERE tenant_id = $1",
         )
         .bind(self.tenant_id)
         .fetch_optional(&mut *self.tx)
         .await?;
         Ok(row.map(
-            |(time_zone, default_theme, ios, android, web, version, updated_at, updated_by)| {
+            |(
+                time_zone,
+                default_theme,
+                ios,
+                android,
+                web,
+                contacts_export_ios,
+                version,
+                updated_at,
+                updated_by,
+            )| {
                 crate::WorkspaceSettings {
                     time_zone,
                     default_theme,
                     address_lookup: crate::AddressLookup { ios, android, web },
+                    contacts_export_ios,
                     version,
                     updated_at: Some(updated_at),
                     updated_by,
@@ -2215,8 +2227,9 @@ impl ObjectTx for PostgresObjectTx {
             sqlx::query(
                 "INSERT INTO workspace_settings \
                  (tenant_id, time_zone, default_theme, address_lookup_ios, \
-                 address_lookup_android, address_lookup_web, version, updated_at, updated_by) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (tenant_id) DO NOTHING",
+                 address_lookup_android, address_lookup_web, contacts_export_ios, version, \
+                 updated_at, updated_by) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (tenant_id) DO NOTHING",
             )
             .bind(self.tenant_id)
             .bind(settings.time_zone.as_deref())
@@ -2224,6 +2237,7 @@ impl ObjectTx for PostgresObjectTx {
             .bind(settings.address_lookup.ios)
             .bind(settings.address_lookup.android)
             .bind(settings.address_lookup.web)
+            .bind(settings.contacts_export_ios)
             .bind(settings.version)
             .bind(updated_at)
             .bind(settings.updated_by)
@@ -2233,14 +2247,16 @@ impl ObjectTx for PostgresObjectTx {
             sqlx::query(
                 "UPDATE workspace_settings SET time_zone = $1, default_theme = $2, \
                  address_lookup_ios = $3, address_lookup_android = $4, \
-                 address_lookup_web = $5, version = $6, updated_at = $7, updated_by = $8 \
-                 WHERE tenant_id = $9 AND version = $10",
+                 address_lookup_web = $5, contacts_export_ios = $6, version = $7, \
+                 updated_at = $8, updated_by = $9 \
+                 WHERE tenant_id = $10 AND version = $11",
             )
             .bind(settings.time_zone.as_deref())
             .bind(settings.default_theme.as_deref())
             .bind(settings.address_lookup.ios)
             .bind(settings.address_lookup.android)
             .bind(settings.address_lookup.web)
+            .bind(settings.contacts_export_ios)
             .bind(settings.version)
             .bind(updated_at)
             .bind(settings.updated_by)

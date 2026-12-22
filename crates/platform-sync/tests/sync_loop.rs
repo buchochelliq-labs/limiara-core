@@ -286,6 +286,7 @@ impl SyncTransport for LocalTransport {
             "time_zone": settings.time_zone,
             "default_theme": settings.default_theme,
             "address_lookup": settings.address_lookup,
+            "contacts_export_ios": settings.contacts_export_ios,
             "effective_time_zone": settings.zone().name(),
             "version": settings.version,
             "updated_at": settings.updated_at,
@@ -2232,6 +2233,7 @@ fn settings_admin(world: &World) -> ObjectService {
                 OBJECTS_MANAGE_PERMISSION,
                 WORKSPACE_SETTINGS_MANAGE_PERMISSION,
                 MAPS_SETTINGS_MANAGE_PERMISSION,
+                CONTACTS_EXPORT_MANAGE_PERMISSION,
             ],
             &[],
         ),
@@ -2301,6 +2303,7 @@ async fn every_workspace_setting_reaches_the_device_once_per_change() {
             "time_zone": "Europe/Lisbon",
             "default_theme": "platform.themes:tuga",
             "address_lookup": {"ios": false, "web": true},
+            "contacts_export_ios": true,
         }),
     )
     .await;
@@ -2312,6 +2315,7 @@ async fn every_workspace_setting_reaches_the_device_once_per_change() {
     assert!(!read.address_lookup.on("ios"));
     assert!(read.address_lookup.on("android"));
     assert!(read.address_lookup.on("web"));
+    assert!(read.contacts_export_ios);
     assert_eq!(read.version, changed.version);
     assert_eq!(read.updated_by, changed.updated_by);
     // Workspace-wide, from the server's copy: every setting the server
@@ -2354,15 +2358,25 @@ async fn every_workspace_setting_reaches_the_device_once_per_change() {
     // A change back to the defaults reaches the device too.
     let reset = change_settings(
         &world,
-        json!({"time_zone": null, "default_theme": null, "address_lookup": null}),
+        json!({
+            "time_zone": null,
+            "default_theme": null,
+            "address_lookup": null,
+            "contacts_export_ios": null,
+        }),
     )
     .await;
     let report = world.sync().await;
     assert_eq!(report.workspace_settings, Some(reset.version));
     let read = world.device().workspace_settings().await.expect("read");
     assert_eq!(
-        (read.time_zone, read.default_theme, read.address_lookup),
-        (None, None, AddressLookup::default())
+        (
+            read.time_zone,
+            read.default_theme,
+            read.address_lookup,
+            read.contacts_export_ios
+        ),
+        (None, None, AddressLookup::default(), false)
     );
 }
 

@@ -204,6 +204,7 @@ pub async fn ui_contributions<H: ObjectsHost>(
         platform_objects::REPORTS_MANAGE_PERMISSION,
         platform_objects::WORKSPACE_SETTINGS_MANAGE_PERMISSION,
         platform_objects::MAPS_SETTINGS_MANAGE_PERMISSION,
+        platform_objects::CONTACTS_EXPORT_MANAGE_PERMISSION,
     ]
     .into_iter()
     .filter(|permission| caller.permissions.contains(*permission))
@@ -1587,6 +1588,9 @@ fn workspace_settings_json(settings: &platform_objects::WorkspaceSettings) -> Va
         // Address lookup per platform (ADR 0046 §4.3): a platform left out
         // is undecided, which keeps lookup off.
         "address_lookup": settings.address_lookup,
+        // Allow Add to Contacts on the iPhone (ADR 0052 §2); off by
+        // default.
+        "contacts_export_ios": settings.contacts_export_ios,
         // What TODAY is read in: the chosen zone, or the system's.
         "effective_time_zone": settings.zone().name(),
         "version": settings.version,
@@ -1645,8 +1649,9 @@ fn names_tag(headers: &axum::http::HeaderMap, tag: &str) -> bool {
 }
 
 /// `PUT .../objects/workspace-settings`: the time zone needs
-/// `objects.manage`, the default theme `workspace.settings.manage` and
-/// address lookup `maps.settings.manage`.
+/// `objects.manage`, the default theme `workspace.settings.manage`,
+/// address lookup `maps.settings.manage` and Allow Add to Contacts
+/// `contacts.export.manage`.
 pub async fn update_workspace_settings<H: ObjectsHost>(
     State(state): State<H>,
     Path(_workspace): Path<Uuid>,

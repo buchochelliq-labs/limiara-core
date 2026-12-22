@@ -1,9 +1,9 @@
 /**
  * The workspace's settings: any member reads them. `objects.manage` changes
  * the time zone (ADR 0045 E2), `workspace.settings.manage` the default
- * theme (ADR 0047 §8) and `maps.settings.manage` address lookup (ADR 0046
- * §4.3). A change names only the setting it changes; the server keeps the
- * others.
+ * theme (ADR 0047 §8), `maps.settings.manage` address lookup (ADR 0046
+ * §4.3) and `contacts.export.manage` Allow Add to Contacts (ADR 0052 §2).
+ * A change names only the setting it changes; the server keeps the others.
  */
 
 /** The platforms address lookup is decided for, one by one. */
@@ -18,6 +18,8 @@ export type AddressLookupSetting = Partial<Record<AddressLookupPlatform, boolean
 export type AddressLookupChange = Partial<Record<AddressLookupPlatform, boolean | null>>;
 /** The permission that changes address lookup. */
 export const mapsSettingsManagePermission = 'maps.settings.manage';
+/** The permission that turns Allow Add to Contacts on or off. */
+export const contactsExportManagePermission = 'contacts.export.manage';
 
 export type WorkspaceSettings = {
   /** An IANA time zone name, or `null` for the system's. */
@@ -28,6 +30,8 @@ export type WorkspaceSettings = {
   defaultTheme: string | null;
   /** Address lookup per platform (ADR 0046 §4.3). */
   addressLookup: AddressLookupSetting;
+  /** Allow Add to Contacts on the iPhone (ADR 0052 §2); off by default. */
+  contactsExportIos: boolean;
   version: number;
 };
 
@@ -44,6 +48,7 @@ export type WorkspaceSettingsClient = {
   update(timeZone: string | null, expectedVersion: number): Promise<WorkspaceSettings>;
   setDefaultTheme(theme: string | null, expectedVersion: number): Promise<WorkspaceSettings>;
   setAddressLookup(change: AddressLookupChange, expectedVersion: number): Promise<WorkspaceSettings>;
+  setContactsExportIos(on: boolean, expectedVersion: number): Promise<WorkspaceSettings>;
 };
 
 function addressLookupFromApi(value: unknown): AddressLookupSetting {
@@ -57,9 +62,9 @@ function addressLookupFromApi(value: unknown): AddressLookupSetting {
 }
 
 function fromApi(value: unknown): WorkspaceSettings {
-  const body = (typeof value === 'object' && value !== null ? value : {}) as {time_zone?: unknown; effective_time_zone?: unknown; default_theme?: unknown; address_lookup?: unknown; version?: unknown};
+  const body = (typeof value === 'object' && value !== null ? value : {}) as {time_zone?: unknown; effective_time_zone?: unknown; default_theme?: unknown; address_lookup?: unknown; contacts_export_ios?: unknown; version?: unknown};
   if (typeof body.effective_time_zone !== 'string' || typeof body.version !== 'number') throw new WorkspaceSettingsError('unavailable');
-  return {timeZone: typeof body.time_zone === 'string' ? body.time_zone : null, effectiveTimeZone: body.effective_time_zone, defaultTheme: typeof body.default_theme === 'string' && body.default_theme !== '' ? body.default_theme : null, addressLookup: addressLookupFromApi(body.address_lookup), version: body.version};
+  return {timeZone: typeof body.time_zone === 'string' ? body.time_zone : null, effectiveTimeZone: body.effective_time_zone, defaultTheme: typeof body.default_theme === 'string' && body.default_theme !== '' ? body.default_theme : null, addressLookup: addressLookupFromApi(body.address_lookup), contactsExportIos: body.contacts_export_ios === true, version: body.version};
 }
 
 export function createWorkspaceSettingsClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): WorkspaceSettingsClient {
@@ -76,6 +81,7 @@ export function createWorkspaceSettingsClient(workspaceId: string, fetcher: type
     update: async (timeZone, expectedVersion) => read(await fetcher(url, {method: 'PUT', headers: {'content-type': 'application/json', accept: 'application/json'}, body: JSON.stringify({time_zone: timeZone, expected_version: expectedVersion})})),
     setDefaultTheme: async (theme, expectedVersion) => read(await fetcher(url, {method: 'PUT', headers: {'content-type': 'application/json', accept: 'application/json'}, body: JSON.stringify({default_theme: theme, expected_version: expectedVersion})})),
     setAddressLookup: async (change, expectedVersion) => read(await fetcher(url, {method: 'PUT', headers: {'content-type': 'application/json', accept: 'application/json'}, body: JSON.stringify({address_lookup: change, expected_version: expectedVersion})})),
+    setContactsExportIos: async (on, expectedVersion) => read(await fetcher(url, {method: 'PUT', headers: {'content-type': 'application/json', accept: 'application/json'}, body: JSON.stringify({contacts_export_ios: on, expected_version: expectedVersion})})),
   };
 }
 
