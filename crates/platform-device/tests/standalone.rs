@@ -867,6 +867,11 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/owner",
         false,
     ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/device-contacts-exports",
+        false,
+    ),
 ];
 
 /// The route paths a source file declares: each string literal starting
