@@ -382,3 +382,8 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .object-switch input:disabled { opacity: .6; cursor: progress; }
 .record-notes > .object-section__header { flex-wrap: wrap; }
 .record-notes textarea, .record-notes__voice textarea { padding-block: var(--space-2); line-height: var(--leading-body); }
+
+/* An action's message template (ADR 0041 §9). */
+textarea.ui-field__control.action-message__text { height: auto; min-height: 8rem; padding-block: var(--space-3); line-height: var(--leading-body); resize: vertical; }
+.action-message__fields { display: grid; gap: var(--space-2); }
+.action-message__chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }

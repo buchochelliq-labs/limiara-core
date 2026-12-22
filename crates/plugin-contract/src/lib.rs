@@ -2,6 +2,7 @@
 pub mod apps;
 pub mod cards;
 pub mod guided;
+pub mod messages;
 pub mod objects;
 pub mod reports;
 pub mod themes;

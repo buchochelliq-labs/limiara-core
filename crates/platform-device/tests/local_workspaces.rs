@@ -2792,3 +2792,184 @@ async fn my_day_runs_in_a_standalone_workspace() {
     assert!(answer["record"].is_null(), "{answer}");
     phone.shut_down().await;
 }
+
+/// On my way on a phone with no server (ADR 0041 §9, #360): a standalone
+/// workspace prepares the text to the client through the bridge exactly as
+/// the server does: the number and the merged text only, in the member's
+/// language, from the workspace's own template once it has one; and with no
+/// number the status is still set and the answer says so.
+#[tokio::test]
+async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local_with("Tuga", "Ada Lovelace", &every_plugin())
+        .await
+        .expect("created");
+    let base = format!("/api/v1/workspaces/{}", created.id);
+    let jobs = format!("{base}/objects/platform.fieldservice:job/records");
+    let visits = format!("{base}/objects/platform.fieldservice:visit/records");
+    let templates = format!("{base}/objects/platform.fieldservice:visit/action-messages");
+    let visit_for = |job: Value| {
+        let (controller, jobs, visits) = (controller.clone(), jobs.clone(), visits.clone());
+        async move {
+            let (status, job) = call(&controller, "POST", &jobs, Some(job)).await;
+            assert_eq!(status, 201, "{job}");
+            let (status, visit) = call(
+                &controller,
+                "POST",
+                &visits,
+                Some(json!({
+                    "name": "Leak under the sink",
+                    "platform.fieldservice:job": job["id"],
+                    "platform.fieldservice:scheduled_start": chrono::Utc::now().to_rfc3339(),
+                })),
+            )
+            .await;
+            assert_eq!(status, 201, "{visit}");
+            visit
+        }
+    };
+    let on_my_way = |visit: Value| {
+        let (controller, visits) = (controller.clone(), visits.clone());
+        async move {
+            let id = visit["id"].as_str().expect("visit id").to_owned();
+            let (status, moved) = call(
+                &controller,
+                "POST",
+                &format!("{visits}/{id}/quick-actions/on_my_way"),
+                Some(json!({"expected_version": visit["version"], "values": {}})),
+            )
+            .await;
+            assert_eq!(status, 200, "{moved}");
+            assert_eq!(moved["platform.fieldservice:status"], "on_the_way");
+            format!("{visits}/{id}/quick-actions/on_my_way/message")
+        }
+    };
+
+    // The card says On my way prepares a message; it carries none itself.
+    let visit = visit_for(json!({
+        "name": "Leak under the sink",
+        "platform.fieldservice:client_name": "Maria Silva",
+        "platform.fieldservice:client_phone": "+351 912 345 678",
+    }))
+    .await;
+    let (status, card) = call(
+        &controller,
+        "GET",
+        &format!("{base}/dashboard-cards/platform.fieldservice:next_visit"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{card}");
+    assert_eq!(card["actions"][0]["name"], "on_my_way", "{card}");
+    assert_eq!(card["actions"][0]["message"], true, "{card}");
+    assert!(card["actions"][1].get("message").is_none(), "{card}");
+    assert!(!card.to_string().contains("912"), "{card}");
+
+    // The status is set, then the message is written: the number as a
+    // leading + and digits, and the text in the member's language.
+    let message = on_my_way(visit).await;
+    let (status, prepared) =
+        call(&controller, "GET", &format!("{message}?locale=pt-PT"), None).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert_eq!(
+        prepared,
+        json!({
+            "status": "ready",
+            "to": "+351912345678",
+            "body": "Olá Maria, daqui Ada (Tuga). Estou a caminho.",
+        })
+    );
+    let (_, english) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
+    assert_eq!(english["body"], "Hi Maria, Ada from Tuga is on the way.");
+    // A language that is no language tag chooses nothing.
+    let (status, odd) = call(
+        &controller,
+        "GET",
+        &format!("{message}?locale=%7B%7Bx%7D%7D"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{odd}");
+    assert_eq!(odd["body"], english["body"]);
+
+    // No number: the status is still set, and the answer says no message.
+    let bare =
+        visit_for(json!({"name": "No phone", "platform.fieldservice:client_name": "Rui"})).await;
+    let message = on_my_way(bare).await;
+    let (status, none) = call(&controller, "GET", &message, None).await;
+    assert_eq!(status, 200, "{none}");
+    assert_eq!(none, json!({"status": "no_number"}));
+
+    // The owner's own template: listed with its merge fields, checked when
+    // saved, used from then on, and reset to the plugin's.
+    let (status, listed) = call(&controller, "GET", &templates, None).await;
+    assert_eq!(status, 200, "{listed}");
+    let template = &listed["data"][0];
+    assert_eq!(template["action"]["name"], "on_my_way", "{listed}");
+    assert_eq!(template["action"]["message"]["body"], Value::Null);
+    assert_eq!(template["max_length"], 300);
+    assert!(
+        template["merge_fields"]
+            .as_array()
+            .expect("merge fields")
+            .iter()
+            .any(|field| field["token"] == "{{record.job.client_name}}"),
+        "{listed}"
+    );
+    let put = format!("{templates}/on_my_way");
+    let version = template["action"]["version"].clone();
+    for (text, code) in [
+        (
+            "Hi {{member.password}}",
+            "quick_actions.message_field_unknown",
+        ),
+        (
+            "Hi {{member.first_name",
+            "quick_actions.message_template_invalid",
+        ),
+    ] {
+        let (status, refused) = call(
+            &controller,
+            "PUT",
+            &put,
+            Some(json!({"expected_version": version, "body": text})),
+        )
+        .await;
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["errors"][0]["code"], code, "{refused}");
+    }
+    let (status, saved) = call(
+        &controller,
+        "PUT",
+        &put,
+        Some(json!({
+            "expected_version": version,
+            "body": "{{member.first_name}} da {{workspace.name}} está a chegar, {{record.job.client_name|first_word}}.",
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    let visit = visit_for(json!({
+        "name": "Boiler",
+        "platform.fieldservice:client_name": "Maria Silva",
+        "platform.fieldservice:client_phone": "+351 912 345 678",
+    }))
+    .await;
+    let message = on_my_way(visit).await;
+    let (_, ours) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
+    assert_eq!(ours["body"], "Ada da Tuga está a chegar, Maria.");
+    let (status, reset) = call(
+        &controller,
+        "PUT",
+        &put,
+        Some(json!({"expected_version": saved["action"]["version"], "body": null})),
+    )
+    .await;
+    assert_eq!(status, 200, "{reset}");
+    assert_eq!(reset["action"]["message"]["body"], Value::Null);
+    let (_, again) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
+    assert_eq!(again["body"], "Hi Maria, Ada from Tuga is on the way.");
+    phone.shut_down().await;
+}

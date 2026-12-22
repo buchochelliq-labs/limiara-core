@@ -802,6 +802,21 @@ const ROUTES: &[(&str, &str, bool)] = &[
         true,
     ),
     (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/quick-actions/:action/message",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/objects/:object/action-messages",
+        true,
+    ),
+    (
+        "PUT",
+        "/api/v1/workspaces/:workspace_id/objects/:object/action-messages/:action",
+        true,
+    ),
+    (
         "POST",
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/archive",
         false,

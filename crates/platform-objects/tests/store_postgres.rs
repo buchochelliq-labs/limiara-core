@@ -456,6 +456,51 @@ async fn postgres_store_passes_the_validation_rule_conformance_suite() {
     conformance::rules::run(store, tenant).await;
 }
 
+/// The template's changes are audited and published without its text.
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_prepares_action_messages() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Action message conformance')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::action_messages::run(store, tenant).await;
+
+    let audited: Vec<(String,)> = sqlx::query_as(
+        "SELECT metadata::text FROM audit_log \
+         WHERE tenant_id = $1 AND action = 'objects.quick_action.message_changed'",
+    )
+    .bind(tenant)
+    .fetch_all(&migrator)
+    .await
+    .expect("audit");
+    assert!(audited.len() >= 4, "{}", audited.len());
+    assert!(audited
+        .iter()
+        .any(|(metadata,)| metadata.contains("\"custom\": true")));
+    assert!(audited
+        .iter()
+        .any(|(metadata,)| metadata.contains("\"custom\": false")));
+    let mark = conformance::action_messages::TEMPLATE_MARK;
+    let everything: Vec<(String,)> = sqlx::query_as(
+        "SELECT metadata::text FROM audit_log WHERE tenant_id = $1 \
+         UNION ALL SELECT envelope::text FROM outbox WHERE tenant_id = $1",
+    )
+    .bind(tenant)
+    .fetch_all(&migrator)
+    .await
+    .expect("evidence");
+    assert!(everything.iter().all(|(text,)| !text.contains(mark)));
+    assert!(everything
+        .iter()
+        .all(|(text,)| !text.contains("message.sent") && !text.contains("message.prepared")));
+}
+
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_store_passes_the_quick_action_conformance_suite() {

@@ -1347,6 +1347,19 @@ ALTER TABLE quick_actions ADD COLUMN owner_plugin TEXT;
 ALTER TABLE validation_rules ADD COLUMN owner_plugin TEXT;
 "#,
     },
+    // The message a quick action prepares for the member to send from
+    // their own phone (ADR 0041 §9): who it is to, the plugin's starting
+    // templates and the workspace's own text, as JSON. The table already
+    // carries tenant_id.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0068_quick_action_messages",
+        sql: r#"
+ALTER TABLE quick_actions ADD COLUMN message TEXT
+  CHECK (message IS NULL OR (json_valid(message) AND json_type(message) = 'object'
+         AND length(message) <= 65536));
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -1893,7 +1906,7 @@ fn actions_text(automation: &crate::Automation) -> Result<String, ObjectError> {
 
 const QUICK_ACTION_COLUMNS: &str = "q.id, q.object_id, q.name, q.label, q.kind, q.position, \
      q.target_object_id, t.api_name AS target_object, q.target_field, q.fields, q.presets, \
-     q.offered_when, q.owner_plugin, q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
+     q.offered_when, q.message, q.owner_plugin, q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
 const QUICK_ACTION_FROM: &str = "FROM quick_actions q LEFT JOIN object_definitions t \
      ON t.tenant_id = q.tenant_id AND t.id = q.target_object_id";
 
@@ -1901,6 +1914,7 @@ fn quick_action_from_row(row: &SqliteRow) -> Result<crate::QuickAction, ObjectEr
     let fields: String = row.try_get("fields")?;
     let presets: String = row.try_get("presets")?;
     let offered_when: Option<String> = row.try_get("offered_when")?;
+    let message: Option<String> = row.try_get("message")?;
     Ok(crate::QuickAction {
         id: uuid(row, "id")?,
         object_id: uuid(row, "object_id")?,
@@ -1918,6 +1932,10 @@ fn quick_action_from_row(row: &SqliteRow) -> Result<crate::QuickAction, ObjectEr
             .map(|text| serde_json::from_str(&text))
             .transpose()
             .map_err(|_| ObjectError::Invariant)?,
+        message: message
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|_| ObjectError::Invariant)?,
         owner_plugin: row.try_get("owner_plugin")?,
         version: row.try_get("version")?,
         created_at: time(row, "created_at")?,
@@ -1929,6 +1947,10 @@ fn quick_action_from_row(row: &SqliteRow) -> Result<crate::QuickAction, ObjectEr
 
 fn offered_when_text(action: &crate::QuickAction) -> Result<Option<String>, ObjectError> {
     action.offered_when.as_ref().map(encode).transpose()
+}
+
+fn message_text(action: &crate::QuickAction) -> Result<Option<String>, ObjectError> {
+    action.message.as_ref().map(encode).transpose()
 }
 
 const RELATED_ACTION_COLUMNS: &str = "id, object_id, field_id, owner_plugin, name, label, \
@@ -3554,8 +3576,8 @@ impl ObjectTx for SqliteObjectTx {
         sqlx::query(
             "INSERT INTO quick_actions (tenant_id, id, object_id, name, label, kind, position, \
              target_object_id, target_field, fields, presets, version, created_at, created_by, \
-             updated_at, updated_by, offered_when, owner_plugin) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+             updated_at, updated_by, offered_when, owner_plugin, message) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         )
         .bind(&self.tenant)
         .bind(action.id.to_string())
@@ -3575,6 +3597,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(text(action.updated_by))
         .bind(offered_when_text(action)?)
         .bind(&action.owner_plugin)
+        .bind(message_text(action)?)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "quick_actions.duplicate_name"))?;
@@ -3588,7 +3611,8 @@ impl ObjectTx for SqliteObjectTx {
     ) -> Result<bool, ObjectError> {
         let result = sqlx::query(
             "UPDATE quick_actions SET label = ?1, position = ?2, fields = ?3, presets = ?4, \
-             version = ?5, updated_at = ?6, updated_by = ?7, offered_when = ?11 \
+             version = ?5, updated_at = ?6, updated_by = ?7, offered_when = ?11, \
+             message = ?12 \
              WHERE tenant_id = ?8 AND id = ?9 AND version = ?10",
         )
         .bind(&action.label)
@@ -3602,6 +3626,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(action.id.to_string())
         .bind(expected_version)
         .bind(offered_when_text(action)?)
+        .bind(message_text(action)?)
         .execute(&mut *self.tx)
         .await?;
         Ok(result.rows_affected() == 1)

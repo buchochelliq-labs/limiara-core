@@ -1375,6 +1375,7 @@ fn quick_action_json(action: &QuickAction) -> Value {
         "fields": action.fields,
         "presets": action.presets,
         "offered_when": action.offered_when,
+        "message": action.message,
         "plugin": action.owner_plugin,
         "version": action.version,
         "created_at": action.created_at,
@@ -1511,6 +1512,121 @@ pub async fn run_quick_action<H: ObjectsHost>(
                 one_record_json(&service, &object, &updated).await,
             )
             .await
+        }
+        Err(error) => error_response(error),
+    }
+}
+
+// --- Messages a quick action prepares (ADR 0041 §9) --------------------------
+
+fn action_message_json(template: &platform_objects::ActionMessageTemplate) -> Value {
+    json!({
+        "action": quick_action_json(&template.action),
+        "merge_fields": template.merge_fields,
+        "max_template_length": plugin_contract::messages::MAX_MESSAGE_TEMPLATE_CHARS,
+        "max_length": plugin_contract::messages::MAX_MESSAGE_CHARS,
+    })
+}
+
+/// `GET .../objects/{object}/action-messages`: the messages the object's
+/// actions prepare, with the merge fields their templates may use, for
+/// whoever may customise the object.
+pub async fn list_action_messages<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object)): Path<(Uuid, String)>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.action_message_templates(&object).await {
+        Ok(templates) => {
+            let mut body = json!({
+                "data": templates.iter().map(action_message_json).collect::<Vec<_>>()
+            });
+            state.name_users(caller.tenant_id, &mut body).await;
+            Json(body).into_response()
+        }
+        Err(error) => error_response(error),
+    }
+}
+
+/// `PUT .../objects/{object}/action-messages/{action}`: the workspace's own template,
+/// or `null` to go back to the plugin's.
+pub async fn update_action_message<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, action)): Path<(Uuid, String, String)>,
+    Extension(caller): Extension<Caller>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<
+        Json<platform_objects::UpdateActionMessage>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    let Ok(Json(input)) = body else {
+        return invalid_body();
+    };
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    if let Err(error) = service
+        .update_action_message(&object, &action, input, context(&request_id, &caller))
+        .await
+    {
+        return error_response(error);
+    }
+    match service.action_message_template(&object, &action).await {
+        Ok(template) => Json(action_message_json(&template)).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// The language the message is wanted in: a short tag, used only to choose
+/// among the plugin's starting templates.
+#[derive(Debug, Deserialize)]
+pub struct MessageQuery {
+    #[serde(default)]
+    locale: Option<String>,
+}
+
+/// `GET .../records/{id}/quick-actions/{action}/message`: the message the
+/// action prepares for this record, written as the member: the number of a
+/// phone field they can read and the merged text, or that there is no
+/// number. The link is the caller's to build from those two.
+pub async fn prepare_action_message<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, record, action)): Path<(Uuid, String, String, String)>,
+    Extension(caller): Extension<Caller>,
+    query: Result<Query<MessageQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return invalid_query();
+    };
+    let locale = query
+        .locale
+        .filter(|locale| plugin_contract::messages::valid_message_locale(locale));
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    let sender = platform_objects::MessageSender {
+        member_name: state
+            .member_names(caller.tenant_id, &[caller.user_id])
+            .await
+            .remove(&caller.user_id),
+        workspace_name: state.workspace_name(caller.tenant_id).await,
+    };
+    match service
+        .prepare_action_message(&object, &record, &action, locale.as_deref(), &sender)
+        .await
+    {
+        Ok(platform_objects::PreparedMessage::Ready { to, body }) => {
+            Json(json!({"status": "ready", "to": to, "body": body})).into_response()
+        }
+        Ok(platform_objects::PreparedMessage::NoNumber) => {
+            Json(json!({"status": "no_number"})).into_response()
         }
         Err(error) => error_response(error),
     }
@@ -3744,6 +3860,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             offered_when: None,
+            message: None,
             owner_plugin: None,
             version: 1,
             created_at: now,

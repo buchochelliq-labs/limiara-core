@@ -417,6 +417,47 @@ What the engine does with them:
 - **On cards.** A `next` card offers the quick actions of its record that
   the member may run there and then (see [Dashboard cards](#dashboard-cards)).
 
+### Messages
+
+A quick action may prepare a text for the member to send from their own
+phone, once the action has run
+([ADR 0041 §9](../adr/0041-field-service.md#9-on-my-way-texts)). The
+platform sends nothing and records nothing as sent.
+
+```toml
+[[objects.quick_actions]]
+name = "on_my_way"
+label = "On my way"
+presets = { status = "on_the_way" }
+
+[objects.quick_actions.message]
+to = ["job.client_mobile", "job.client_phone"]
+
+[objects.quick_actions.message.template]
+en = "Hi {{record.job.client_name|first_word}}, {{member.first_name}} from {{workspace.name}} is on the way."
+pt-PT = "Olá {{record.job.client_name|first_word}}, daqui {{member.first_name}} ({{workspace.name}}). Estou a caminho."
+```
+
+| Setting | Rule |
+| --- | --- |
+| `to` | 1 to 4 phone fields, tried in order: one of the object's own (`phone`), or one a reference away (`job.client_phone`, through a lookup or master-detail field). The first the member can read that holds a number is used, reduced to a leading `+` and digits. |
+| `template` | A text per language tag, up to 20, `en` among them. Each is one paragraph of plain text, 1 to 500 characters, with at most 12 merge fields. |
+
+Merge fields are `{{member.first_name}}`, `{{member.name}}`,
+`{{workspace.name}}`, `{{record.<field>}}` and
+`{{record.<reference>.<field>}}`; `<field>` is a text, email or phone
+field, or `name`. `|first_word` keeps the value's first word. Fields are
+short names in the namespace of the object they are on, or full API names.
+A path that names no such field refuses the install.
+
+The engine writes the message as the member: a field, or a referenced
+record, the member cannot read is left out, and the text is cut to 300
+characters with control and bidirectional formatting characters removed.
+Whoever may customise the object may replace the text with the
+workspace's own, which upgrades keep; if an upgrade removes a field that
+text uses, the workspace goes back to the plugin's. Only update actions
+the plugin declares may carry a message.
+
 ## Validation rules
 
 An object may declare validation rules (ADR 0022): conditions under which

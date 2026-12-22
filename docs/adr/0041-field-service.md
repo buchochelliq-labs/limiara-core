@@ -620,6 +620,39 @@ changes and sends it; Limiara sends nothing.
 - **A messaging connector** that sends texts through a provider, with
   delivery status and replies, is deferred to its own ADR.
 
+**As built** (Field Service 0.1.8, iOS). The engine knows nothing of
+visits: any plugin's update quick action may declare a `message`, the
+phone fields to try in order and a default text per language (see
+[Plugin objects](../plugins/objects.md#messages)).
+
+- **Who writes it.** The server, or the device bridge in a standalone
+  workspace, writes the message as the member through the ordinary record
+  read, and answers only a number and the finished text, or that there is
+  no number. The web shell never merges anything: it builds the `sms:`
+  link from those two validated parts, the number as `+` and digits and
+  the text percent-encoded, and opens it only inside the phone shell.
+- **The template** is kept with the action. A member who may customise the
+  object may replace the plugin's text with the workspace's own, in the
+  Object Manager; it is checked when saved (plain text, at most 500
+  characters, at most 12 merge fields, only fields that exist and are
+  text, email or phone), survives the plugin's upgrades, and can be put
+  back. The change is audited and published without the text.
+- **Merge fields** are `{{member.first_name}}`, `{{member.name}}`,
+  `{{workspace.name}}`, `{{record.<field>}}` and, one reference away,
+  `{{record.<reference>.<field>}}`, each optionally `|first_word`. The
+  engine has no masked field level yet: a field is readable or absent.
+  When it gains one, a masked field must read as absent here.
+- **Language.** The workspace's own text if there is one; otherwise the
+  plugin's in the member's language, then the same language of another
+  region, then English.
+- **Nothing is recorded** when a message is prepared: no audit entry, no
+  event, no history. Preparing is a read.
+- **Opening Messages.** The shell follows the link itself after the
+  status is saved, and the card keeps an **Open Messages** link for when
+  the OS does not follow a link that no tap started. This has not been
+  checked on an iPhone from here; Android's `?body=` form follows with
+  Android.
+
 ### 10. Maps on the phone
 
 A first-party native plugin, `device-maps`, shows a native map: MapKit on

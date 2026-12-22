@@ -390,6 +390,11 @@ impl ObjectsHost for DeviceHost {
     async fn is_member(&self, _tenant_id: Uuid, user_id: Uuid) -> Result<bool, Response> {
         Ok(self.directory().await?.members.contains_key(&user_id))
     }
+
+    /// The workspace's name, as the device holds it.
+    async fn workspace_name(&self, _tenant_id: Uuid) -> Option<String> {
+        Some(self.0.workspace.name.clone())
+    }
 }
 
 fn problem(status: StatusCode, code: &str, detail: &str) -> Response {
@@ -540,6 +545,12 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "records", _] if object(name) => get || patch || delete,
         ["objects", name, "records", _, "undelete"] if object(name) => post,
         ["objects", name, "records", _, "quick-actions", _] if object(name) => post,
+        // The message an action prepares for the member to send from
+        // their own phone (ADR 0041 §9), written here as the member, and
+        // the workspace's own template for it.
+        ["objects", name, "records", _, "quick-actions", _, "message"] if object(name) => get,
+        ["objects", name, "action-messages"] if object(name) => get,
+        ["objects", name, "action-messages", _] if object(name) => *method == Method::PUT,
         ["objects", name, "records", _, "related"]
         | ["objects", name, "records", _, "related", _, _]
         | ["objects", name, "records", _, "timeline" | "history" | "activity"]
