@@ -1701,3 +1701,65 @@ async fn apps_reach_the_replica_filtered_for_the_member() {
     }
     world.finish().await;
 }
+
+/// Add to Contacts on a synced device (ADR 0052 §4): the shell records a
+/// save through the bridge, the replica keeps it, and the next sync has the
+/// server audit it once.
+#[tokio::test]
+async fn a_save_to_contacts_goes_through_the_bridge_and_the_next_sync() {
+    let world = World::new().await;
+    let settings_admin = ObjectService::new(
+        world.server_store.clone(),
+        ObjectCaller::new(
+            world.workspace,
+            Uuid::now_v7(),
+            BTreeSet::from([CONTACTS_EXPORT_MANAGE_PERMISSION.to_owned()]),
+            Vec::new(),
+        ),
+    );
+    let version = settings_admin
+        .workspace_settings()
+        .await
+        .expect("settings")
+        .version;
+    settings_admin
+        .update_workspace_settings(
+            UpdateWorkspaceSettings {
+                contacts_export_ios: Some(Some(json!(true))),
+                expected_version: version,
+                ..UpdateWorkspaceSettings::default()
+            },
+            context(),
+        )
+        .await
+        .expect("allowed");
+    let (status, made) = world
+        .call(
+            "POST",
+            &world.path(&format!("/objects/{ACCOUNT}/records")),
+            Some(json!({"name": "Acme Lda"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{made}");
+    let id = made["id"].as_str().expect("id").to_owned();
+    let (status, body) = world
+        .call(
+            "POST",
+            &world.path(&format!(
+                "/objects/{ACCOUNT}/records/{id}/device-contacts-exports"
+            )),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, 204, "{body}");
+    world.client.sync_once(context()).await.expect("sync");
+    let pool = world.files[0].pool(world.workspace).await.expect("pool");
+    let audited: Vec<(String,)> = sqlx::query_as(
+        "SELECT target FROM audit_log WHERE action = 'records.record.exported_to_device_contacts'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    assert_eq!(audited, [(format!("record:{id}"),)]);
+    world.finish().await;
+}

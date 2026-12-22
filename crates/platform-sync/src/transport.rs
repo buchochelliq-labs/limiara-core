@@ -144,6 +144,14 @@ pub trait SyncTransport: Send + Sync {
         choice: &platform_objects::MemberAppearanceChoice,
     ) -> Result<(), SyncError>;
 
+    /// `POST /objects/{object}/records/{id}/device-contacts-exports`: the
+    /// member saved this record's person to the phone's Contacts at
+    /// `exported_at` (ADR 0052 §4), for the server's audit trail.
+    async fn device_contacts_export(
+        &self,
+        export: &platform_objects::device_exports::DeviceContactsExport,
+    ) -> Result<(), SyncError>;
+
     /// `POST /sync/revocations`: of the records named, by object, those the
     /// member can no longer read. At most 1,000 ids a request.
     async fn revocations(

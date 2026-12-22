@@ -27,6 +27,7 @@ import {RecordNotes} from './RecordNotes';
 import {RecordRows} from './RecordRows';
 import {useT} from '../i18n';
 import {telHref, useCallTarget} from './callTarget';
+import {AddToContactsButton} from './contactExport';
 import './objects.css';
 
 export {editableFields, toApiValue, toDraftValue, type DraftValue} from './formValues';
@@ -404,6 +405,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={record.name} headingRef={headingRef} badge={record.archivedAt && <Badge variant="warning">Archived</Badge>}>
       {call && <a className="ui-button ui-button--secondary ui-button--medium" href={call.href}><span><Phone aria-hidden="true" weight="bold" />{call.own ? t('objects.record.call') : t('objects.record.call_name', {name: call.name})}</span></a>}
+      <AddToContactsButton object={object} record={record} onNotice={setNotice} onError={setError} />
       {available.map(action => <Button key={action.name} variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setRunning(action); }}>{action.label}</Button>)}
       {canEdit && <Button variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Edit</Button>}
       {canEdit && <Button variant="secondary" disabled={archiving} aria-busy={archiving || undefined} onClick={() => void toggleArchive()}>{record.archivedAt ? 'Unarchive' : 'Archive'}</Button>}
