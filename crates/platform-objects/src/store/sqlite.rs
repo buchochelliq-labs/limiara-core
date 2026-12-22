@@ -1636,7 +1636,10 @@ fn storage(error: SqliteStoreError) -> ObjectError {
         SqliteStoreError::NotACopy
         | SqliteStoreError::NewerCopy
         | SqliteStoreError::Exists
-        | SqliteStoreError::NotATableName(_) => ObjectError::Invariant,
+        | SqliteStoreError::NotATableName(_)
+        | SqliteStoreError::NotUnicodePath
+        | SqliteStoreError::NotAFilePath
+        | SqliteStoreError::CopyNotCompact => ObjectError::Invariant,
     }
 }
 
@@ -5889,6 +5892,34 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&self.tenant)
         .bind(member.to_string())
         .bind(id.to_string())
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.as_ref().map(local_draft_row).transpose()
+    }
+
+    async fn kept_local_draft(
+        &mut self,
+        member: Uuid,
+        key: &str,
+        local_record: Uuid,
+    ) -> Result<Option<crate::LocalDraft>, ObjectError> {
+        // A document that is not JSON reads as recording no local record
+        // (CASE, unlike AND, is evaluated in order), so it fails to parse
+        // below rather than failing the query.
+        let row = sqlx::query(
+            "SELECT draft_id, draft_key, kind, object, changed_at_ms, revision, writer, size, \
+             document FROM ( \
+               SELECT *, CASE WHEN json_valid(document) \
+                 THEN json_extract(document, '$.kept.local_record') END AS local_record \
+               FROM replica_drafts WHERE tenant_id = ?1 AND member_id = ?2 \
+               AND draft_key = ?3 AND kind = 'kept') \
+             WHERE local_record = ?4 OR local_record IS NULL \
+             ORDER BY local_record IS NULL, changed_at_ms DESC LIMIT 1",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .bind(key)
+        .bind(local_record.to_string())
         .fetch_optional(&mut *self.tx)
         .await?;
         row.as_ref().map(local_draft_row).transpose()

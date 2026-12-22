@@ -196,6 +196,7 @@
   "drafts.page.empty_title": "Sem rascunhos",
   "drafts.page.expires_tomorrow": "Expira amanhã",
   "drafts.page.failed": "Não foi possível ler os seus rascunhos. Tente novamente dentro de momentos.",
+  "drafts.page.focus_missing": "O rascunho que abriu já não está aqui: foi descartado ou expirou.",
   "drafts.page.intro_browser": "Alterações a registos ainda não guardadas, mantidas neste navegador até as guardar ou descartar.",
   "drafts.page.intro_device": "Alterações a registos ainda não guardadas, mantidas neste dispositivo até as guardar ou descartar.",
   "drafts.page.kind_action": "Ação: {action}",

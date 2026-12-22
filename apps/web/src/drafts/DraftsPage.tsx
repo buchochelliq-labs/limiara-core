@@ -5,7 +5,7 @@ import {useT} from '../i18n';
 import {formatLocale} from '../i18n/format';
 import {addressLines, type AddressValue} from '../objects/address';
 import {formatDraftTime} from './components';
-import {draftTitle, planRestore} from './model';
+import {draftIdPattern, draftTitle, planRestore} from './model';
 import {useDrafts} from './runtime';
 import {expiresAt, expiresSoon, type DraftNotices, type KeptValue, type StoredDraft} from './types';
 import './drafts.css';
@@ -220,15 +220,28 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
     return () => { cancelled = true; };
   }, [client, runtime, refresh]);
 
-  const focused = useRef(false);
+  // Each draft a link names is focused once, after the list loads, so it
+  // follows the shell's focus on the page heading; a later link focuses its
+  // own while the page stays open. A link with no draft, or with text that
+  // is no draft's id, focuses nothing and clears the notice.
+  const focusedFor = useRef<string | undefined>(undefined);
+  const [focusMissing, setFocusMissing] = useState(false);
+  const focusId = focusDraft !== undefined && draftIdPattern.test(focusDraft) ? focusDraft : undefined;
   useEffect(() => {
-    if (!rows || !focusDraft || focused.current) return;
-    const heading = document.getElementById(`kept-draft-${focusDraft}`);
+    if (focusId === undefined) {
+      focusedFor.current = undefined;
+      setFocusMissing(false);
+      return;
+    }
+    if (!rows || focusedFor.current === focusId) return;
+    focusedFor.current = focusId;
+    const row = rows.find(candidate => candidate.draft.meta.id === focusId);
+    const heading = row && document.getElementById(`${row.state === 'kept' ? 'kept-draft' : 'form-draft'}-${focusId}`);
+    setFocusMissing(!heading);
     if (!heading) return;
-    focused.current = true;
     heading.scrollIntoView?.({block: 'center'});
     heading.focus();
-  }, [rows, focusDraft]);
+  }, [rows, focusId]);
 
   const intro = runtime?.contribution.store === 'host' ? t('drafts.page.intro_device') : t('drafts.page.intro_browser');
   const header = <header className="page-header"><div><p className="page-header__breadcrumb">{t('drafts.page.breadcrumb')}</p><h1 ref={headingRef} tabIndex={-1}>{t('drafts.page.title')}</h1><p>{intro}</p></div></header>;
@@ -281,6 +294,7 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
     {header}
     <div className="sr-only" aria-live="polite">{announcement}</div>
     {noticeText.map(line => <Alert key={line} variant="info" title={line} />)}
+    {focusMissing && <Alert variant="info" title={t('drafts.page.focus_missing')} />}
     {discardFailed !== null && forms.some(row => row.draft.meta.id === discardFailed) && <Alert variant="danger" title={t('drafts.page.discard_failed')} />}
     {rows.length === 0
       ? <EmptyState title={t('drafts.page.empty_title')} description={t('drafts.page.empty')} />
@@ -294,7 +308,7 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
               // A draft whose object or record is not available shows no title.
               const title = state === 'unavailable' ? t('drafts.page.state_unavailable') : draftTitle(draft.document);
               return <tr key={draft.meta.id}>
-                <th scope="row">{title}</th>
+                <th scope="row" id={`form-draft-${draft.meta.id}`} tabIndex={-1}>{title}</th>
                 <td>{objectLabel}</td>
                 <td>{kindText(draft)}</td>
                 <td>{formatDraftTime(draft.meta.changedAt)}</td>

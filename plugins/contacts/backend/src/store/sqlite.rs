@@ -214,7 +214,10 @@ fn storage(error: SqliteStoreError) -> ContactsError {
         SqliteStoreError::NotACopy
         | SqliteStoreError::NewerCopy
         | SqliteStoreError::Exists
-        | SqliteStoreError::NotATableName(_) => ContactsError::Invariant,
+        | SqliteStoreError::NotATableName(_)
+        | SqliteStoreError::NotUnicodePath
+        | SqliteStoreError::NotAFilePath
+        | SqliteStoreError::CopyNotCompact => ContactsError::Invariant,
         SqliteStoreError::Io(error) => ContactsError::Database(sqlx::Error::Io(error)),
     }
 }

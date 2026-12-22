@@ -55,7 +55,7 @@ lists them, plus `POST .../drafts/sweep` and `GET|POST .../drafts/notices`, and
 its `drafts` contribution (`store: "host"`); the web shell's host store; the
 expiry taken at every sync and swept after it; and drafts left out of the
 push queue, the change feed, the assistant bridge and backup copies, which
-are written with those tables emptied and then rebuilt. It also delivers ADR 0041 §8's unsent
+are written with those tables emptied and no free pages left. It also delivers ADR 0041 §8's unsent
 notes: a record that leaves the replica because the member lost access
 keeps their edits not yet sent as a draft of kind `kept`, holding only the
 fields they changed and may still read, with the values they typed and no
@@ -565,21 +565,40 @@ SQLCipher with the workspace key and follow the replica's lease and wipe:
   or anything the server sent. Their open edit and action drafts of the
   record lose `record.name` and every field's `start`, so nothing the
   server sent stays behind. It is the one place a record hands the
-  member's work over as it leaves; the conflict review names the kept
-  draft for a record no longer available, and only when one was kept.
+  member's work over as it leaves. The kept draft records the local
+  record that left; the conflict review names it for a record no longer
+  available only when that conflict was held for the same local record,
+  so a record that left, came back (as a new local record) and left
+  again keeping nothing never names the earlier draft. That earlier
+  draft stays the member's, on the Drafts page, until they discard it or
+  it expires; a later departure that keeps edits replaces it. A kept draft
+  made before drafts recorded the local record is named as it was then,
+  by its record alone, so that old imprecision stays for those drafts
+  only. While the lease is locked, drafts are closed and no conflict
+  names one; a kept draft that cannot be read is not named. A record
+  held again while the card of its earlier departure is still listed has
+  two conflicts: settling takes the one for the record now on the
+  device, and removing a card takes the one for the record that left.
 - **Wipe and sign-out** delete the workspace file and its key, so drafts go
   with them. An interrupted wipe leaves nothing readable, because the key is
   destroyed first.
 - **Not record changes.** Draft writes enter neither the push queue nor the
   change log, nor the backup journal (ADR 0024, "Backup to the member's own
   cloud"). A backup copy is written encrypted (SQLCipher's export to a
-  new file under the backup key) and, in the same transaction, its
-  `replica_drafts` and `replica_draft_notices` are emptied with
-  `secure_delete` on; the copy is then rebuilt (`VACUUM`) so it has no
-  free pages. Drafts are therefore never in the copy in plaintext, and
-  nothing of them, freed or not, is left in it once it is written. This
-  is equivalent to emptying the tables before encrypting, which would
-  mean deleting them from the member's own file.
+  new file under the backup key) under a hidden temporary name beside
+  its destination, and, in the same transaction, its `replica_drafts` and
+  `replica_draft_notices` are emptied with `secure_delete` on. The copy
+  is made with `auto_vacuum = FULL`, so the pages those tables free are
+  moved out and the file truncated as the transaction commits: it has no
+  free pages, and no transient rebuild is held in memory. Only then is it
+  renamed to its destination, so a crash never leaves a complete-looking
+  copy there. Each export goes to a fresh directory in the app's scratch,
+  which the app empties at start, so that is what removes a temporary file
+  a crash left (an export also removes one under its own name, as a
+  defence); restore reads only a file the member picks. Drafts are
+  therefore never in the copy in plaintext, and nothing of them is left
+  in it. This is equivalent to emptying the tables before encrypting,
+  which would mean deleting them from the member's own file.
 - **The change feed ignores drafts.** Writing a draft emits no replica
   change feed event (ADR 0034 §9), because no record changed.
 - **Not for assistants.** The assistant bridge (ADR 0034) has no operation

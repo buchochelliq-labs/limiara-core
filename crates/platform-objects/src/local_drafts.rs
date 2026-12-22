@@ -28,6 +28,8 @@ pub const LOCAL_DRAFTS_MAX: i64 = 50;
 pub const LOCAL_DRAFT_BYTES_MAX: usize = 1_048_576;
 /// The kind of a draft the replica kept when a record left it.
 pub const KEPT_DRAFT_KIND: &str = "kept";
+/// Drafts are closed: the replica's lease is locked.
+pub(crate) const LEASE_EXPIRED: &str = "sync.lease_expired";
 /// The kinds the web shell's forms write.
 const FORM_KINDS: [&str; 3] = ["edit", "action", "create"];
 /// The document format the web shell reads (ADR 0036 §3).
@@ -92,8 +94,7 @@ fn invalid(field: &str, detail: &str) -> ObjectError {
     ObjectError::invalid(field, "drafts.invalid", detail)
 }
 
-/// The plain key of a kept draft, in the web shell's key format.
-/// The key of the `kept` draft holding the member's unsent edits to
+/// The key, in the web shell's key format, of the `kept` draft holding the member's unsent edits to
 /// `record` of `object` once it left the replica (ADR 0036 §10).
 #[must_use]
 pub fn kept_draft_key(object: &str, record: &str) -> String {
@@ -136,7 +137,7 @@ fn option_labels(definition: &crate::FieldDefinition, value: &Value) -> Option<V
 impl ObjectService {
     /// Refuses the member while the replica's offline lease has run out
     /// (ADR 0036 §10): drafts are unavailable then, not deleted.
-    async fn drafts_open(&self, tx: &mut dyn ObjectTx) -> Result<(), ObjectError> {
+    pub(crate) async fn drafts_open(&self, tx: &mut dyn ObjectTx) -> Result<(), ObjectError> {
         if self.is_replica()
             && crate::replica::Lease::at(
                 &tx.replica_lease().await?,
@@ -145,7 +146,7 @@ impl ObjectService {
             )
             .locked
         {
-            return Err(ObjectError::Conflict("sync.lease_expired"));
+            return Err(ObjectError::Conflict(LEASE_EXPIRED));
         }
         Ok(())
     }
@@ -492,7 +493,10 @@ impl ObjectService {
             "object": object.api_name,
             "objectLabel": object.label,
             "fields": {},
-            "kept": {"reason": "access_lost", "values": values},
+            // The local record that left: a conflict held for it names
+            // this draft, and one held for the record after it came back
+            // (a new local record) never does.
+            "kept": {"reason": "access_lost", "values": values, "local_record": record.id.to_string()},
             "startedAt": now,
             "changedAt": now,
         });

@@ -25,9 +25,10 @@
 //! sent; keeping them for the member is the device drafts' (ADR 0036 slice
 //! 3).
 
+use crate::local_drafts::LEASE_EXPIRED;
 use crate::replica::{Choices, DeleteConflict, FieldConflict, RemoteRecord, SettleOptions, Side};
 use crate::service::{MutationContext, ObjectService};
-use crate::{FieldType, ObjectDefinition, ObjectError, Record};
+use crate::{FieldType, ObjectDefinition, ObjectError, ObjectTx, Record};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -125,6 +126,10 @@ pub struct HeldConflict {
     /// What the member reviews, or `None` when the record is no longer
     /// available to them: then nothing of it is shown.
     pub review: Option<ConflictReview>,
+    /// For a record no longer available: the member's `kept` draft holding
+    /// their unsent changes, when the record's own departure kept one
+    /// (ADR 0036 §10), and only then.
+    pub kept_draft: Option<Uuid>,
 }
 
 /// A settled conflict, with the member's changes that were not kept.
@@ -195,6 +200,15 @@ pub enum ConflictChoice {
     Fields(BTreeMap<String, Side>),
 }
 
+/// Which of a record's held conflicts a call means, when it has two.
+#[derive(Clone, Copy)]
+enum Held {
+    /// The one for the local record now on the device: settling.
+    Current,
+    /// One for a local record that left: removing its card.
+    Departed,
+}
+
 impl ObjectService {
     /// Holds the server's copy of a record for the member's review, when a
     /// merge needs their choice. The sync loop calls it. Replica only.
@@ -231,16 +245,65 @@ impl ObjectService {
             return Err(ObjectError::PermissionDenied);
         }
         let mut found = Vec::new();
+        let mut departed = Vec::new();
         for row in self.held_rows().await? {
             let review = self.review(&row).await?.map(|reviewed| reviewed.review);
+            if review.is_none() {
+                departed.push((found.len(), row.clone()));
+            }
             found.push(HeldConflict {
                 object: row.object,
                 public_id: row.public_id,
                 held_at: row.held_at,
                 review,
+                kept_draft: None,
             });
         }
+        if !departed.is_empty() {
+            let mut tx = self.begin().await?;
+            // Drafts are closed while the lease is locked: none is named.
+            match self.drafts_open(tx.as_mut()).await {
+                Ok(()) => {
+                    for (index, row) in &departed {
+                        if let Some(conflict) = found.get_mut(*index) {
+                            conflict.kept_draft = self.kept_draft_for(tx.as_mut(), row).await?;
+                        }
+                    }
+                }
+                Err(ObjectError::Conflict(LEASE_EXPIRED)) => {}
+                Err(error) => return Err(error),
+            }
+            tx.commit().await?;
+        }
         Ok(found)
+    }
+
+    /// The member's kept draft made when this conflict's record left the
+    /// replica. A kept draft from an earlier departure of the same record
+    /// (it left, came back as a new local record and was held again) is not
+    /// this one's, and neither is another member's. One kept before drafts
+    /// recorded the local record that left is named as it was then. One
+    /// that cannot be read is not named.
+    async fn kept_draft_for(
+        &self,
+        tx: &mut dyn ObjectTx,
+        row: &HeldConflictRow,
+    ) -> Result<Option<Uuid>, ObjectError> {
+        match tx
+            .kept_local_draft(
+                self.caller().user_id(),
+                &crate::kept_draft_key(&row.object, &row.public_id),
+                row.record_id,
+            )
+            .await
+        {
+            Ok(draft) => Ok(draft.map(|draft| draft.id)),
+            Err(ObjectError::Invariant) => {
+                tracing::warn!("a kept draft could not be read; its conflict names no draft");
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Settles a held conflict with the member's choice, against the
@@ -259,7 +322,7 @@ impl ObjectService {
         if !self.is_replica() {
             return Err(ObjectError::PermissionDenied);
         }
-        let row = self.held_row(api_name, public_id).await?;
+        let row = self.held_row(api_name, public_id, Held::Current).await?;
         let Some(reviewed) = self.review(&row).await? else {
             return Err(ObjectError::Conflict(CONFLICT_UNAVAILABLE));
         };
@@ -355,7 +418,7 @@ impl ObjectService {
         if !self.is_replica() {
             return Err(ObjectError::PermissionDenied);
         }
-        let row = self.held_row(api_name, public_id).await?;
+        let row = self.held_row(api_name, public_id, Held::Departed).await?;
         if self.review(&row).await?.is_some() {
             return Err(ObjectError::Conflict(CONFLICT_AVAILABLE));
         }
@@ -371,15 +434,47 @@ impl ObjectService {
         Ok(rows)
     }
 
+    /// The held conflict for a record. A record that left and came back
+    /// can be held twice: once for the local record that left, whose card
+    /// stays until the member removes it, and once for the one now here.
+    /// Settling takes the one for the record now here; removing takes the
+    /// one for a record that left, so neither card blocks the other. When
+    /// none is for the record now here (it left twice and the first card
+    /// was kept), removing takes the oldest, whichever card was pressed:
+    /// the route names the record, not the card. Nothing is lost, as the
+    /// newer card is the one naming the latest kept draft.
     async fn held_row(
         &self,
         api_name: &str,
         public_id: &str,
+        want: Held,
     ) -> Result<HeldConflictRow, ObjectError> {
-        self.held_rows()
+        let mut rows: Vec<HeldConflictRow> = self
+            .held_rows()
             .await?
             .into_iter()
-            .find(|row| row.object == api_name && row.public_id == public_id)
+            .filter(|row| row.object == api_name && row.public_id == public_id)
+            .collect();
+        if rows.len() > 1 {
+            let mut tx = self.begin().await?;
+            let current = match tx.object_by_api_name(api_name).await? {
+                Some(object) => tx
+                    .record(object.id, public_id)
+                    .await?
+                    .map(|record| record.id),
+                None => None,
+            };
+            tx.commit().await?;
+            let is_current = |row: &HeldConflictRow| Some(row.record_id) == current;
+            if let Some(index) = rows.iter().position(|row| match want {
+                Held::Current => is_current(row),
+                Held::Departed => !is_current(row),
+            }) {
+                return Ok(rows.swap_remove(index));
+            }
+        }
+        rows.into_iter()
+            .next()
             .ok_or(ObjectError::Conflict(CONFLICT_NOT_HELD))
     }
 
@@ -443,7 +538,7 @@ impl ObjectService {
             .collect();
         // The member's changes to fields they may no longer read, conflicting
         // or not: they are dropped, and counted, never named.
-        let mut unshown: BTreeSet<&str> = changed
+        let mut not_shown: BTreeSet<&str> = changed
             .keys()
             .map(String::as_str)
             .filter(|field| {
@@ -473,7 +568,7 @@ impl ObjectService {
                 .iter()
                 .find(|definition| definition.api_name == field && readable.contains_key(field))
             else {
-                unshown.insert(field);
+                not_shown.insert(field);
                 continue;
             };
             fields.push(ReviewedField {
@@ -492,7 +587,7 @@ impl ObjectService {
                 office_updated_at: remote.updated_at,
                 office_updated_by: remote.updated_by,
                 fields,
-                hidden: unshown.len(),
+                hidden: not_shown.len(),
                 deletion: plan.merge.deletion,
             },
             remote,

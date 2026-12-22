@@ -1107,9 +1107,10 @@ web shell offers the review only there.
   unshared, its object gone) is listed as `{"object", "record_id",
   "held_at", "available": false}` with nothing else: the replica empties
   the held copy when the record leaves it. When the member's unsent
-  changes to it were kept as their draft as it left (ADR 0036 §10), and
-  only then, the entry adds `"kept_draft"`, that draft's id; removing the
-  conflict leaves the draft.
+  changes to it were kept as their draft as that record left (ADR 0036
+  §10), and only then, the entry adds `"kept_draft"`, that draft's id; a
+  kept draft from an earlier departure of the same record is never named.
+  Removing the conflict leaves the draft.
 - `POST /sync/conflicts/{object}/{record_id}/settle` takes `{"choice":
   "mine"}`, `{"choice": "office"}` or `{"choice": "fields", "fields":
   {"<field>": "mine" | "office", …}}`, naming every listed field and no
@@ -1722,7 +1723,8 @@ nothing. Refusals:
 - `422 drafts.limit`: a new draft past 50 form drafts (existing drafts keep
   saving; nothing is evicted);
 - `413 drafts.too_large`: a document over 1 MiB, or a body over the
-  route's limit (1 MiB and 16 KiB), which is refused before it is read;
+  route's single limit of 1 MiB + 16 KiB, which is refused before it is
+  read;
 - `422 drafts.invalid`: a malformed body, or a `kind` other than `edit`,
   `action` or `create`;
 - `409 drafts.kept_read_only`: the draft is a `kept` one (below);
@@ -1743,9 +1745,11 @@ record]`, and its document holds only the fields the member changed and may
 still read, each with the value they typed:
 
 ```json
-"kept": {"reason": "access_lost", "values": {"notes": {"label": null, "type": "long_text", "value": "Gate code 4411"}}}
+"kept": {"reason": "access_lost", "local_record": "0190…", "values": {"notes": {"label": null, "type": "long_text", "value": "Gate code 4411"}}}
 ```
 
+`local_record` is the device's own id of the record that left, which ties
+the draft to that departure's conflict (absent on drafts kept before it).
 It holds no start values, no record name unless the member typed one, no
 owner, and none of the server's other values. Only the replica writes it;
 the member reads, copies and discards it on the Drafts page. Draft writes

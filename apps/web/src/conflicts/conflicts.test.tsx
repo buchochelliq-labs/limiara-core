@@ -243,12 +243,39 @@ describe('the conflict review', () => {
     expect(links).toHaveLength(1);
     expect(links[0].getAttribute('href')).toBe(`/drafts?draft=${kept}`);
     expect(plain(links[0].textContent)).toBe('Open your kept changes');
+    expect(links[0].className).toBe('conflict-card__kept-link');
     await act(async () => links[0].click());
     expect(navigate).toHaveBeenCalledWith(`/drafts?draft=${kept}`);
     // Removing it says the kept changes stay.
     await act(async () => (cards[0].querySelector('button') as HTMLButtonElement).click());
     expect(plain(cards[0].textContent)).toContain('Your kept changes stay in your drafts.');
     expect(plain(cards[0].textContent)).not.toContain('can’t be undone');
+  });
+
+  it('keeps two cards for one record apart: each its own heading, and its own confirm', async () => {
+    const record = 'a0V000000000000002';
+    const visit = cancelledVisit({record_id: record, held_at: '2026-12-22T11:00:00Z'});
+    const client = host([{data: [
+      {object: 'field_service:visit', record_id: record, held_at: '2026-12-22T09:00:00Z', available: false},
+      {object: 'field_service:visit', record_id: record, held_at: '2026-12-22T10:00:00Z', available: false, kept_draft: '01890000-0000-7000-8000-0000000000cc'},
+      ...visit.data,
+    ], names: visit.names}]);
+    await open(client);
+    await waitFor(() => container.querySelectorAll('section.conflict-card').length === 3);
+    const cards = [...container.querySelectorAll('section.conflict-card')];
+    const ids = cards.map(card => card.getAttribute('aria-labelledby'));
+    expect(new Set(ids).size).toBe(3);
+    for (const card of cards) {
+      const heading = document.getElementById(card.getAttribute('aria-labelledby') ?? '');
+      expect(heading).not.toBeNull();
+      expect(card.contains(heading)).toBe(true);
+    }
+    expect(new Set([...container.querySelectorAll('[id]')].map(element => element.id)).size).toBe(container.querySelectorAll('[id]').length);
+    // Removing the second asks on the second only.
+    await act(async () => (cards[1].querySelector('button') as HTMLButtonElement).click());
+    expect(cards[1].querySelector('.conflict-card__confirm')).not.toBeNull();
+    expect(cards[0].querySelector('.conflict-card__confirm')).toBeNull();
+    expect(plain(cards[1].textContent)).toContain('Your kept changes stay in your drafts.');
   });
 
   it('offers to try again when the record’s object could not be described, without calling it gone', async () => {

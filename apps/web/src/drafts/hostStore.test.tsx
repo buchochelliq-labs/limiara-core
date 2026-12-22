@@ -2,7 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createFixtureObjectsClient} from '../objects/api';
+import {createFixtureObjectsClient, type ObjectsClient} from '../objects/api';
 import {RecordForm} from '../objects/ObjectPages';
 import {DraftsPage, keptText, type KeptWords} from './DraftsPage';
 import {HostDraftStore} from './hostStore';
@@ -68,8 +68,8 @@ function editDraft(code: string): DraftDocument {
 
 const editRow = (code: string): Row => ({id: '018f0000-0000-7000-8000-00000000d001', key: JSON.stringify(['edit', 'custom:project', apollo]), kind: 'edit', object: 'custom:project', changed_at: Date.now(), revision: 1, writer: 'tab-b', size: 100, document: editDraft(code)});
 
-const keptRow = (): Row => ({
-  id: '018f0000-0000-7000-8000-00000000c001',
+const keptRow = (id = '018f0000-0000-7000-8000-00000000c001'): Row => ({
+  id,
   key: '["kept","custom:visit","0000000000000009"]',
   kind: 'kept',
   object: 'custom:visit',
@@ -245,6 +245,63 @@ describe('the Drafts page on a device', () => {
     await renderPage(bridge, row.id);
     await until(() => document.activeElement?.id === `kept-draft-${row.id}`);
     expect(plain(document.activeElement?.textContent)).toBe('Unsent changes to a record you no longer have (Visit)');
+  });
+
+  it('focuses the draft a second link names while the page stays open', async () => {
+    const first = keptRow();
+    const second = keptRow('018f0000-0000-7000-8000-00000000c002');
+    const bridge = fakeBridge([first, second], {expired: 0, kept: 0});
+    const {runtime, client} = await renderPage(bridge, first.id);
+    await until(() => document.activeElement?.id === `kept-draft-${first.id}`);
+    await act(async () => root.render(<DraftsContext.Provider value={runtime}><DraftsPage client={client} onNavigate={() => undefined} focusDraft={second.id} /></DraftsContext.Provider>));
+    await until(() => document.activeElement?.id === `kept-draft-${second.id}`);
+  });
+
+  it('says so when the draft a link names is no longer there', async () => {
+    const bridge = fakeBridge([keptRow()], {expired: 0, kept: 0});
+    await renderPage(bridge, '018f0000-0000-7000-8000-0000000000ff');
+    await until(() => text().includes('The draft you opened is no longer here: it was discarded or has expired.'));
+  });
+
+  const missingNotice = 'The draft you opened is no longer here: it was discarded or has expired.';
+  const rerender = async (runtime: DraftRuntime, client: ObjectsClient, focusDraft?: string) => {
+    await act(async () => root.render(<DraftsContext.Provider value={runtime}><DraftsPage client={client} onNavigate={() => undefined} focusDraft={focusDraft} /></DraftsContext.Provider>));
+  };
+
+  it('ignores a link whose draft is not a draft id', async () => {
+    const row = keptRow();
+    const bridge = fakeBridge([row], {expired: 0, kept: 0});
+    await renderPage(bridge, row.id.toUpperCase());
+    await until(() => text().includes('Unsent changes to a record you no longer have (Visit)'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(text()).not.toContain(missingNotice);
+    expect(document.activeElement?.id ?? '').not.toContain(row.id);
+  });
+
+  it('focuses a form draft a link names in its row', async () => {
+    const row = editRow('AP-9');
+    const bridge = fakeBridge([keptRow(), row], {expired: 0, kept: 0});
+    await renderPage(bridge, row.id);
+    await until(() => document.activeElement?.id === `form-draft-${row.id}`);
+    expect(document.activeElement?.tagName).toBe('TH');
+    expect(text()).not.toContain(missingNotice);
+  });
+
+  it('clears the notice when the link goes, and focuses the same draft linked again', async () => {
+    const row = keptRow();
+    const bridge = fakeBridge([row], {expired: 0, kept: 0});
+    const {runtime, client} = await renderPage(bridge, '018f0000-0000-7000-8000-0000000000ff');
+    await until(() => text().includes(missingNotice));
+    await rerender(runtime, client, row.id);
+    await until(() => document.activeElement?.id === `kept-draft-${row.id}`);
+    expect(text()).not.toContain(missingNotice);
+    await rerender(runtime, client, '018f0000-0000-7000-8000-0000000000ff');
+    await until(() => text().includes(missingNotice));
+    await rerender(runtime, client, undefined);
+    await until(() => !text().includes(missingNotice));
+    (document.activeElement as HTMLElement | null)?.blur();
+    await rerender(runtime, client, row.id);
+    await until(() => document.activeElement?.id === `kept-draft-${row.id}`);
   });
 
   it('keeps a draft the device refused to discard, and says so', async () => {

@@ -399,7 +399,7 @@ impl BackupFolders for DirectoryFolders {
         let folder = Self::folder(bookmark)?;
         let partial = folder.join(format!("{name}.partial"));
         let copied = std::fs::copy(file, &partial)
-            .and_then(|_| std::fs::File::open(&partial)?.sync_all())
+            .and_then(|_| platform_storage::sqlite::sync_file(&partial))
             .and_then(|()| std::fs::rename(&partial, folder.join(name)));
         if let Err(error) = copied {
             let _ = std::fs::remove_file(&partial);

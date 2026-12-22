@@ -4075,6 +4075,15 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
+    async fn kept_local_draft(
+        &mut self,
+        _: Uuid,
+        _: &str,
+        _: Uuid,
+    ) -> Result<Option<crate::LocalDraft>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
     async fn count_local_form_drafts(&mut self, _: Uuid) -> Result<i64, ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }

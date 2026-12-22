@@ -113,6 +113,17 @@ pub enum SqliteStoreError {
     /// letters and underscores), so no copy is made.
     #[error("{0:?} is not a table name")]
     NotATableName(String),
+    /// A copy's path is not valid Unicode, which SQLite's `ATTACH` needs.
+    #[error("the path is not valid Unicode")]
+    NotUnicodePath,
+    /// A copy's path names no file.
+    #[error("the path names no file")]
+    NotAFilePath,
+    /// A copy that empties tables did not take `auto_vacuum = FULL`, or
+    /// still has free pages once written, so it could hold freed pages of
+    /// the emptied tables: no copy is made.
+    #[error("the copy could not be made without free pages")]
+    CopyNotCompact,
 }
 
 /// Opens and migrates one database file per workspace, on first use.
@@ -267,6 +278,11 @@ impl SqliteTenantDatabases {
     /// folder"). The copy is made in one read transaction, so it is
     /// consistent while the workspace stays in use. `destination` must not
     /// exist; a copy that fails is removed.
+    ///
+    /// The caller gives an absolute path in a directory private to this
+    /// export (the app makes a fresh one each time): the check that
+    /// `destination` is free and the rename into it are not atomic, and
+    /// two exports to one destination at once are not supported.
     #[cfg(feature = "encryption")]
     pub async fn export_copy(
         &self,
@@ -278,7 +294,27 @@ impl SqliteTenantDatabases {
         if self.keys.is_none() {
             return Err(SqliteStoreError::Key);
         }
+        plain_table_names(self.cleared_in_copies)?;
+        let file_name = destination
+            .file_name()
+            .ok_or(SqliteStoreError::NotAFilePath)?
+            .to_str()
+            .ok_or(SqliteStoreError::NotUnicodePath)?;
+        if destination.to_str().is_none() {
+            return Err(SqliteStoreError::NotUnicodePath);
+        }
+        if destination.exists() {
+            return Err(SqliteStoreError::Exists);
+        }
         let pool = self.pool(tenant_id).await?;
+        // Written under a hidden name beside the destination and renamed
+        // once complete, so a crash never leaves a complete-looking copy at
+        // its name. The app exports into a fresh directory each time and
+        // empties its scratch at start, which is what removes a temporary
+        // file a crash left; removing one under the same name here is only
+        // a defence.
+        let partial = destination.with_file_name(format!(".{file_name}.partial"));
+        remove_with_logs(&partial);
         // Made here, empty, which SQLite reads as an empty database: the
         // pool's connections may not create files (an
         // [`existing_only`](Self::existing_only) pool, or one reopened
@@ -286,18 +322,17 @@ impl SqliteTenantDatabases {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(destination)
+            .open(&partial)
         {
             Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(SqliteStoreError::Exists);
-            }
+            // Something that is not a file (a directory, say) holds the
+            // temporary name: an I/O failure, not the destination's.
             Err(error) => return Err(error.into()),
         }
         let mut connection = match pool.acquire().await {
             Ok(connection) => connection,
             Err(error) => {
-                remove_with_logs(destination);
+                remove_with_logs(&partial);
                 return Err(error.into());
             }
         };
@@ -306,7 +341,7 @@ impl SqliteTenantDatabases {
         connection.close_on_drop();
         let result = copy_into(
             &mut connection,
-            destination,
+            &partial,
             key,
             "copy",
             Finish::AddManifest {
@@ -316,8 +351,22 @@ impl SqliteTenantDatabases {
         )
         .await;
         drop(connection);
+        let result = result.and_then(|()| {
+            sync_file(&partial)?;
+            // Checked again: rename would replace a file made meanwhile.
+            if destination.exists() {
+                return Err(SqliteStoreError::Exists);
+            }
+            std::fs::rename(&partial, destination)?;
+            // The copy is complete at its name now, so it is kept whatever
+            // follows: making the rename durable is best effort, where a
+            // directory can be flushed (Windows cannot open one for that).
+            #[cfg(not(windows))]
+            sync_directory_of(destination);
+            Ok(())
+        });
         if result.is_err() {
-            remove_with_logs(destination);
+            remove_with_logs(&partial);
         }
         result
     }
@@ -625,20 +674,13 @@ async fn copy_into(
     name: &str,
     finish: Finish<'_>,
 ) -> Result<(), SqliteStoreError> {
-    let path = path.to_str().ok_or(SqliteStoreError::Exists)?;
+    let path = path.to_str().ok_or(SqliteStoreError::NotUnicodePath)?;
     // Table names go into statements, so they are checked before anything
     // is attached or written.
     if let Finish::AddManifest { cleared, .. } = &finish {
-        if let Some(table) = cleared.iter().find(|table| {
-            table.is_empty()
-                || !table
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-        }) {
-            return Err(SqliteStoreError::NotATableName((*table).to_owned()));
-        }
+        plain_table_names(cleared)?;
     }
-    let vacuum = matches!(&finish, Finish::AddManifest { cleared, .. } if !cleared.is_empty());
+    let clears = matches!(&finish, Finish::AddManifest { cleared, .. } if !cleared.is_empty());
     // The key is a literal in the statement, as SQLCipher requires; the
     // connection's statement logging is off, so it never reaches a log.
     sqlx::query(&format!(
@@ -649,7 +691,28 @@ async fn copy_into(
     .execute(&mut *connection)
     .await?;
     let copied = async {
+        if clears {
+            // Set on the new, empty copy before the export makes any table:
+            // pages the emptied tables free are moved out and the file
+            // truncated when the transaction commits, so the copy has no
+            // free pages. Unlike a VACUUM this builds no transient copy,
+            // which the bundled SQLCipher would keep in memory on Android
+            // (built with SQLITE_TEMP_STORE=3, which no pragma changes).
+            sqlx::query(&format!("PRAGMA {name}.auto_vacuum = FULL"))
+                .execute(&mut *connection)
+                .await?;
+        }
         let mut tx = sqlx::Connection::begin(&mut *connection).await?;
+        // SQLite ignores the setting without a word once the file's page
+        // layout is fixed, so it is read back rather than trusted.
+        if clears {
+            let mode: i64 = sqlx::query_scalar(&format!("PRAGMA {name}.auto_vacuum"))
+                .fetch_one(&mut *tx)
+                .await?;
+            if mode != 1 {
+                return Err(SqliteStoreError::CopyNotCompact);
+            }
+        }
         // Reads the schema first, which starts the transaction's snapshot
         // and loads what other connections changed since this one last
         // looked (the migrations, for a file just made): the export does
@@ -664,8 +727,10 @@ async fn copy_into(
         match finish {
             Finish::AddManifest { manifest, cleared } => {
                 if !cleared.is_empty() {
-                    // Deleted pages are overwritten, so the copy keeps no
-                    // trace of the rows.
+                    // Deleted content is overwritten, so the copy keeps no
+                    // trace of the rows. The bundled SQLCipher already
+                    // forces this for keyed databases; it is said here so
+                    // the copy does not depend on that.
                     sqlx::query(&format!("PRAGMA {name}.secure_delete = ON"))
                         .execute(&mut *tx)
                         .await?;
@@ -701,17 +766,18 @@ async fn copy_into(
                     .await?;
             }
         }
+        // The rows were never in the copy outside this transaction, which
+        // wrote it and emptied them together.
         tx.commit().await?;
-        // The emptied tables' pages are zeroed and free; rebuilding the
-        // copy leaves it no free pages at all, so it holds nothing of
-        // them, encrypted or not. The rows were never in it outside this
-        // transaction, which wrote the copy and emptied them together.
-        if vacuum {
-            sqlx::query(&format!("VACUUM {name}"))
-                .execute(&mut *connection)
+        if clears {
+            let free: i64 = sqlx::query_scalar(&format!("PRAGMA {name}.freelist_count"))
+                .fetch_one(&mut *connection)
                 .await?;
+            if free != 0 {
+                return Err(SqliteStoreError::CopyNotCompact);
+            }
         }
-        Ok::<(), sqlx::Error>(())
+        Ok::<(), SqliteStoreError>(())
     }
     .await;
     let detached = sqlx::query(&format!("DETACH DATABASE {name}"))
@@ -751,6 +817,49 @@ async fn read_copy(
         }
     }
     Ok(manifest)
+}
+
+/// Refuses a table name that is not plain lowercase letters and
+/// underscores, since names go into statements.
+#[cfg(feature = "encryption")]
+fn plain_table_names(tables: &[&str]) -> Result<(), SqliteStoreError> {
+    match tables.iter().find(|table| {
+        table.is_empty()
+            || !table
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+    }) {
+        Some(table) => Err(SqliteStoreError::NotATableName((*table).to_owned())),
+        None => Ok(()),
+    }
+}
+
+/// Flushes a closed file's contents to disk. The file is opened for
+/// writing, never read-only: on Windows `sync_all` (`FlushFileBuffers`)
+/// needs write access and fails on a read-only handle, while Unix accepts
+/// either.
+pub fn sync_file(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
+
+/// Flushes the directory that holds `path`, so a rename into it survives
+/// a power cut. Best effort: a failure is logged, without the path, and
+/// ignored. A bare file name's directory is the current one.
+#[cfg(all(feature = "encryption", not(windows)))]
+fn sync_directory_of(path: &std::path::Path) {
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    if std::fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .is_err()
+    {
+        tracing::warn!("the directory of a backup copy could not be flushed");
+    }
 }
 
 /// Removes a file a failed copy left, with any journal SQLite made for it.
@@ -851,6 +960,20 @@ pub async fn append_outbox(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The handle `sync_file` flushes is a writable one, which Windows
+    /// needs; the read-only case fails only there and is not reproduced
+    /// on this platform. This checks it flushes a closed file and keeps
+    /// its contents.
+    #[test]
+    fn sync_file_flushes_a_closed_file_and_keeps_it() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("copy");
+        std::fs::write(&path, b"complete copy").expect("write");
+        sync_file(&path).expect("synced");
+        assert_eq!(std::fs::read(&path).expect("read"), b"complete copy");
+        assert!(sync_file(&directory.path().join("missing")).is_err());
+    }
 
     const WIDGETS: TenantMigration = TenantMigration {
         owner: "example.widgets",
