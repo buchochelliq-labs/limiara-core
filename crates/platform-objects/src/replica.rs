@@ -739,10 +739,10 @@ pub struct Choices {
 
 /// What [`ObjectService::merge_remote`] works out, with what `settle`
 /// needs to apply it.
-struct Plan {
-    merge: Merge,
-    object: ObjectDefinition,
-    local: Record,
+pub(crate) struct Plan {
+    pub(crate) merge: Merge,
+    pub(crate) object: ObjectDefinition,
+    pub(crate) local: Record,
     local_values: BTreeMap<String, Value>,
     local_changed: BTreeMap<String, Value>,
     local_deleted: bool,
@@ -991,12 +991,14 @@ impl ObjectService {
                 .await?
                 .1;
         }
+        // Settled: any conflict held for the member's review is answered.
+        tx.release_replica_conflict(plan.local.id).await?;
         tx.commit().await?;
         self.with_formula(&plan.object, Self::project(&plan.object, record))
             .await
     }
 
-    async fn plan_merge(
+    pub(crate) async fn plan_merge(
         &self,
         tx: &mut dyn ObjectTx,
         api_name: &str,

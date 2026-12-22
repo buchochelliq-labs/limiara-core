@@ -69,6 +69,9 @@ import {GuidedCreatesContext} from '../objects/guidedContext';
 import {DraftsContext, createDraftRuntime, type DraftRuntime} from '../drafts/runtime';
 import {useDraftList} from '../drafts/lists';
 import {DraftsPage, draftsRoute} from '../drafts/DraftsPage';
+import {createConflictsApiClient, type ConflictsClient} from '../conflicts/api';
+import {ConflictsProvider, conflictsRoute} from '../conflicts/context';
+import {ConflictsNotice, ConflictsPage} from '../conflicts/ConflictsPage';
 import {DraftSettingsPage, draftSettingsRoute} from '../drafts/DraftSettingsPage';
 import {TimeZoneSettingsPage, timeZoneSettingsRoute} from '../workspace/TimeZoneSettingsPage';
 import {AddressLookupSettingsPage, addressLookupSettingsRoute} from '../workspace/AddressLookupSettingsPage';
@@ -101,6 +104,8 @@ type AppShellProps = {
   workspaceCardsClient?: WorkspaceCardsClient;
   /** The member's own widgets; the workspace's routes by default. */
   personalWidgetsClient?: PersonalWidgetsClient;
+  /** The host's sync conflicts, for tests; otherwise the bridge's, where the contributions offer them. */
+  conflictsClient?: ConflictsClient;
   /** Signs out; without it the menu item is shown disabled. */
   onSignOut?: () => void;
   /** A ready draft runtime, for tests; otherwise built from the model's `drafts` block. */
@@ -259,6 +264,7 @@ function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShel
         <p>{t.intl.formatDate(now, {weekday: 'long', day: 'numeric', month: 'long'})}</p>
       </div>
     </header>
+    <ConflictsNotice onNavigate={onNavigate} />
     {((app.cards && app.cards.length > 0) || today.manage || today.widgets) && <TodayCards cards={app.cards ?? noCards} client={today.cards} describe={today.describe} userName={today.userName} onNavigate={onNavigate} layoutScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id, appId: app.id}} manage={today.manage && {...today.manage, appId: app.id}} widgets={today.widgets && {...today.widgets, appId: app.id}} />}
     <section className={app.cards && app.cards.length > 0 ? 'home-apps today-items' : 'home-apps'} aria-labelledby="home-apps-heading">
       <h2 id="home-apps-heading">{t.rich('shell.apps.home_items', {app: quote(text.label(app))})}</h2>
@@ -281,6 +287,7 @@ function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShel
         <p>{workspace ? t.rich('shell.home.features_enabled', {count: model.navigation.length, workspace: quote(workspace.name)}) : t('shell.home.features_enabled_here', {count: model.navigation.length})}</p>
       </div>
     </header>
+    <ConflictsNotice onNavigate={onNavigate} />
     <section className="home-apps" aria-labelledby="home-apps-heading">
       <h2 id="home-apps-heading">{t('shell.home.your_features')}</h2>
       <ul>
@@ -430,7 +437,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   const detailPersonName = detailPersonId ? detailPersonId.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') : '';
   const organisationName = (editOrganisationId ?? detailOrganisationId)?.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') ?? '';
   const draftId = new URLSearchParams(search).get('draft') ?? undefined;
-  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
+  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === conflictsRoute ? t('shell.title.conflicts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
   const subtitle = activeContribution ? t.rich('shell.page.manage_feature', {feature: quote(activeContribution.label)}) : t('shell.page.route_unavailable_here');
   const headingRef = useRef<HTMLHeadingElement>(null);
   const hasMounted = useRef(false);
@@ -447,6 +454,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (route === aboutRoute) return <AboutPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === appearanceSettingsRoute) return <AppearanceSettingsPage onNavigate={onNavigate} headingRef={headingRef} workspaceDefault={callerPermissions.has('workspace.settings.manage') ? {workspaceId: model.activeWorkspaceId, onChanged: readThemesAgain} : undefined} />;
   if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
+  if (route === conflictsRoute) return <ConflictsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === draftSettingsRoute) return <DraftSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;
   if (route === timeZoneSettingsRoute) return <TimeZoneSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;
   if (route === addressLookupSettingsRoute) return <AddressLookupSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has(mapsSettingsManagePermission)} headingRef={headingRef} onNavigate={onNavigate} />;
@@ -527,7 +535,7 @@ function useModalFocus(open: boolean, ref: React.RefObject<HTMLDivElement | null
   }, [open, ref]);
 }
 
-export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, personalWidgetsClient, onSignOut, draftRuntime}: AppShellProps) {
+export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, personalWidgetsClient, conflictsClient, onSignOut, draftRuntime}: AppShellProps) {
   const t = useT();
   // A workspace with no navigation yet still opens its pages, and their
   // forms keep drafts as in a ready one.
@@ -544,6 +552,9 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const workspaceSheetRef = useRef<HTMLDivElement>(null);
   const workspaceButtonRef = useRef<HTMLButtonElement>(null);
   const shellFormFactor = useResponsiveFormFactor();
+  // Sync conflicts wait for review only where the host holds them (ADR 0036 slice 2).
+  const offersConflicts = model.syncConflicts === true && model.status === 'ready' && model.activeWorkspaceId !== '';
+  const resolvedConflicts = useMemo(() => offersConflicts ? conflictsClient ?? createConflictsApiClient(model.activeWorkspaceId) : null, [offersConflicts, conflictsClient, model.activeWorkspaceId]);
   const drawerRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -704,7 +715,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     </div>}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <ConflictsProvider key={`conflicts-${workspaceStateKey(model)}`} client={resolvedConflicts}><PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} /></ConflictsProvider> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
     {shellFormFactor === 'compact' && model.status === 'ready' && <TabBar layout={tabs.layout} app={currentApp} navigation={model.navigation} route={route} search={search} onNavigate={navigate} />}
   </div></AddressLookupContext.Provider></GuidedCreatesContext.Provider></DraftsContext.Provider></AppearanceProvider>;

@@ -10,7 +10,10 @@ use crate::{
     RecordActivity, RecordChange, RecordIndex, RecordQuery, RecordShare, RolePermission,
     ShareAccess, ValidationRule,
 };
-use crate::{RemoteVersion, ReplicaAppearance, ReplicaDirectory, ReplicaLease, SyncPositions};
+use crate::{
+    HeldConflictRow, RemoteVersion, ReplicaAppearance, ReplicaDirectory, ReplicaLease,
+    SyncPositions,
+};
 use async_trait::async_trait;
 use platform_audit::AuditEvent;
 use platform_events::EventEnvelope;
@@ -841,6 +844,17 @@ pub trait ObjectTx: Send {
         &mut self,
         appearance: Option<&ReplicaAppearance>,
     ) -> Result<(), ObjectError>;
+
+    /// Holds the server's copy of a record whose changes conflict with the
+    /// member's unpushed ones, for the member's review (ADR 0036 slice 2,
+    /// ADR 0041 §8), replacing a copy held before. Replica only.
+    async fn hold_replica_conflict(&mut self, held: &HeldConflictRow) -> Result<(), ObjectError>;
+
+    /// The conflicts held for review, oldest first. Replica only.
+    async fn held_replica_conflicts(&mut self) -> Result<Vec<HeldConflictRow>, ObjectError>;
+
+    /// Forgets the conflict held for a record; whether one was held.
+    async fn release_replica_conflict(&mut self, record_id: Uuid) -> Result<bool, ObjectError>;
 
     /// The records a replica holds as the server sent them, recycle bin
     /// included, as `(object API name, public id)`, oldest first: what a

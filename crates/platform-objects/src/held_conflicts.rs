@@ -1,0 +1,412 @@
+//! Sync conflicts held for the member's review (ADR 0036 slice 2, ADR 0041
+//! §8). When a push meets a version conflict, or a pull meets the member's
+//! unpushed edits, and some field needs the member's choice, the sync loop
+//! holds the server's copy here. The member reviews each conflicted record
+//! field by field, with the value both sides started from, the server's
+//! (the office's) and their own, and settles it: keep theirs, take the
+//! office's, or choose per field. Settling is [`ObjectService::settle`]: the
+//! replica takes the server's copy and makes the changes the member keeps
+//! again as their own edits, which push through the normal path, where the
+//! server checks permissions, validation and sharing again and audits them.
+//!
+//! Only what the member may read now is reviewed: a field they cannot read,
+//! or that the object hides from them, is never returned, and its conflict
+//! settles to the office's value. A record the member can no longer read
+//! (reassigned, unshared, its object gone) is reviewed only as "no longer
+//! available", without any of its values; the replica empties the held copy
+//! when the record leaves it.
+
+use crate::replica::{Choices, DeleteConflict, FieldConflict, RemoteRecord, Side};
+use crate::service::{MutationContext, ObjectService};
+use crate::{FieldType, ObjectDefinition, ObjectError, Record};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+/// No conflict is held for that record.
+pub const CONFLICT_NOT_HELD: &str = "sync.conflict_not_held";
+/// The record is no longer available to the member; the conflict can only
+/// be dismissed.
+pub const CONFLICT_UNAVAILABLE: &str = "sync.conflict_unavailable";
+/// The record is still available; its conflict is settled, not dismissed.
+pub const CONFLICT_AVAILABLE: &str = "sync.conflict_available";
+/// A per-field choice names a field that is not in conflict, or misses one
+/// that is.
+pub const CHOICE_INVALID: &str = "sync.choice_invalid";
+
+/// A held conflict as the replica stores it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldConflictRow {
+    /// The local record's id.
+    pub record_id: Uuid,
+    pub object: String,
+    pub public_id: String,
+    /// The server's copy, or `None` once the record left the replica.
+    pub remote: Option<Value>,
+    pub held_at: DateTime<Utc>,
+}
+
+/// The server's copy as it is kept.
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredRemote {
+    public_id: String,
+    name: String,
+    notes: Option<String>,
+    owner_id: Option<Uuid>,
+    values: Map<String, Value>,
+    version: i64,
+    created_at: DateTime<Utc>,
+    created_by: Option<Uuid>,
+    updated_at: DateTime<Utc>,
+    updated_by: Option<Uuid>,
+    touched_at: DateTime<Utc>,
+    archived_at: Option<DateTime<Utc>>,
+    deleted_at: Option<DateTime<Utc>>,
+}
+
+impl From<&RemoteRecord> for StoredRemote {
+    fn from(remote: &RemoteRecord) -> Self {
+        Self {
+            public_id: remote.public_id.clone(),
+            name: remote.name.clone(),
+            notes: remote.notes.clone(),
+            owner_id: remote.owner_id,
+            values: remote.values.clone(),
+            version: remote.version,
+            created_at: remote.created_at,
+            created_by: remote.created_by,
+            updated_at: remote.updated_at,
+            updated_by: remote.updated_by,
+            touched_at: remote.touched_at,
+            archived_at: remote.archived_at,
+            deleted_at: remote.deleted_at,
+        }
+    }
+}
+
+impl From<StoredRemote> for RemoteRecord {
+    fn from(stored: StoredRemote) -> Self {
+        Self {
+            public_id: stored.public_id,
+            name: stored.name,
+            notes: stored.notes,
+            owner_id: stored.owner_id,
+            values: stored.values,
+            version: stored.version,
+            created_at: stored.created_at,
+            created_by: stored.created_by,
+            updated_at: stored.updated_at,
+            updated_by: stored.updated_by,
+            touched_at: stored.touched_at,
+            archived_at: stored.archived_at,
+            deleted_at: stored.deleted_at,
+        }
+    }
+}
+
+/// A conflict held for the member, as they may see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldConflict {
+    pub object: String,
+    pub public_id: String,
+    pub held_at: DateTime<Utc>,
+    /// What the member reviews, or `None` when the record is no longer
+    /// available to them: then nothing of it is shown.
+    pub review: Option<ConflictReview>,
+}
+
+/// One conflicted record, with only what the member may read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConflictReview {
+    pub object_label: String,
+    /// The object's label for the name field.
+    pub name_label: String,
+    /// The record's name on the device.
+    pub name: String,
+    /// When and by whom the server's copy was last saved.
+    pub office_updated_at: DateTime<Utc>,
+    pub office_updated_by: Option<Uuid>,
+    /// The fields both sides changed, that the member may read.
+    pub fields: Vec<ReviewedField>,
+    pub deletion: Option<DeleteConflict>,
+}
+
+/// A conflicted field the member may read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewedField {
+    /// `base` is where both started, `server` the office's value and
+    /// `local` the member's.
+    pub conflict: FieldConflict,
+    /// The field's label; `None` for `name`, `notes` and `owner`.
+    pub label: Option<String>,
+    pub field_type: Option<FieldType>,
+    /// For a lookup: the object it points at.
+    pub reference_object: Option<String>,
+    /// Whether the member may still change it. A field they may not keeps
+    /// the office's value whatever they choose.
+    pub editable: bool,
+}
+
+/// How the member settles a conflicted record.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConflictChoice {
+    /// Their own value for every conflicted field.
+    Mine,
+    /// The office's value for every conflicted field.
+    Office,
+    /// One side per conflicted field the member may read; every one of
+    /// them, and no other.
+    Fields(BTreeMap<String, Side>),
+}
+
+impl ObjectService {
+    /// Holds the server's copy of a record for the member's review, when a
+    /// merge needs their choice. The sync loop calls it. Replica only.
+    pub async fn hold_conflict(
+        &self,
+        api_name: &str,
+        remote: &RemoteRecord,
+    ) -> Result<(), ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let object = self.active_object(tx.as_mut(), api_name).await?;
+        let local = tx
+            .record(object.id, &remote.public_id)
+            .await?
+            .ok_or(ObjectError::NotFound)?;
+        let stored =
+            serde_json::to_value(StoredRemote::from(remote)).map_err(|_| ObjectError::Invariant)?;
+        tx.hold_replica_conflict(&HeldConflictRow {
+            record_id: local.id,
+            object: object.api_name,
+            public_id: local.public_id,
+            remote: Some(stored),
+            held_at: Utc::now(),
+        })
+        .await?;
+        tx.commit().await
+    }
+
+    /// The conflicts waiting for the member, oldest first. Replica only.
+    pub async fn held_conflicts(&self) -> Result<Vec<HeldConflict>, ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut found = Vec::new();
+        for row in self.held_rows().await? {
+            let review = self.review(&row).await?.map(|(review, _)| review);
+            found.push(HeldConflict {
+                object: row.object,
+                public_id: row.public_id,
+                held_at: row.held_at,
+                review,
+            });
+        }
+        Ok(found)
+    }
+
+    /// Settles a held conflict with the member's choice, against the
+    /// server's copy held for it: see [`ObjectService::settle`]. The
+    /// changes the member keeps push with the next sync, as their own.
+    pub async fn settle_held(
+        &self,
+        api_name: &str,
+        public_id: &str,
+        choice: &ConflictChoice,
+        keep_deletion: Option<bool>,
+        context: MutationContext,
+    ) -> Result<Record, ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let row = self.held_row(api_name, public_id).await?;
+        let Some((review, remote)) = self.review(&row).await? else {
+            return Err(ObjectError::Conflict(CONFLICT_UNAVAILABLE));
+        };
+        let mut tx = self.begin().await?;
+        let plan = self.plan_merge(tx.as_mut(), api_name, &remote).await?;
+        tx.commit().await?;
+        let shown: BTreeMap<&str, &ReviewedField> = review
+            .fields
+            .iter()
+            .map(|field| (field.conflict.field.as_str(), field))
+            .collect();
+        if let ConflictChoice::Fields(chosen) = choice {
+            let unknown = chosen
+                .keys()
+                .any(|field| !shown.contains_key(field.as_str()));
+            let missing = shown.keys().any(|field| !chosen.contains_key(*field));
+            if unknown || missing {
+                return Err(ObjectError::invalid(
+                    "fields",
+                    CHOICE_INVALID,
+                    "choose a side for every conflicting field, and only those",
+                ));
+            }
+        }
+        let mut choices = Choices::default();
+        for conflict in &plan.merge.conflicts {
+            // A field the member may not read or change keeps the office's
+            // value: their own would be refused on push anyway.
+            let side = match shown.get(conflict.field.as_str()) {
+                Some(field) if field.editable => match choice {
+                    ConflictChoice::Mine => Side::Local,
+                    ConflictChoice::Office => Side::Server,
+                    ConflictChoice::Fields(chosen) => {
+                        chosen.get(&conflict.field).copied().unwrap_or(Side::Server)
+                    }
+                },
+                _ => Side::Server,
+            };
+            choices.fields.insert(conflict.field.clone(), side);
+        }
+        choices.keep_deletion = match (plan.merge.deletion, choice, keep_deletion) {
+            (None, _, _) => None,
+            (Some(_), _, Some(keep)) => Some(keep),
+            (Some(DeleteConflict::DeletedHere), ConflictChoice::Mine, None) => Some(true),
+            (Some(DeleteConflict::DeletedHere), ConflictChoice::Office, None) => Some(false),
+            (Some(DeleteConflict::DeletedOnServer), ConflictChoice::Mine, None) => Some(false),
+            (Some(DeleteConflict::DeletedOnServer), ConflictChoice::Office, None) => Some(true),
+            (Some(_), ConflictChoice::Fields(_), None) => {
+                return Err(ObjectError::invalid(
+                    "keep_deletion",
+                    CHOICE_INVALID,
+                    "confirm or undo the deletion",
+                ))
+            }
+        };
+        self.settle(api_name, &remote, &choices, context).await
+    }
+
+    /// Dismisses a conflict on a record that is no longer available to the
+    /// member. One still available is settled instead
+    /// (`sync.conflict_available`). The member's unsent changes to it stay
+    /// where they are; handing them over is the record drafts' (ADR 0036).
+    pub async fn dismiss_held(&self, api_name: &str, public_id: &str) -> Result<(), ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let row = self.held_row(api_name, public_id).await?;
+        if self.review(&row).await?.is_some() {
+            return Err(ObjectError::Conflict(CONFLICT_AVAILABLE));
+        }
+        let mut tx = self.begin().await?;
+        tx.release_replica_conflict(row.record_id).await?;
+        tx.commit().await
+    }
+
+    async fn held_rows(&self) -> Result<Vec<HeldConflictRow>, ObjectError> {
+        let mut tx = self.begin().await?;
+        let rows = tx.held_replica_conflicts().await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    async fn held_row(
+        &self,
+        api_name: &str,
+        public_id: &str,
+    ) -> Result<HeldConflictRow, ObjectError> {
+        self.held_rows()
+            .await?
+            .into_iter()
+            .find(|row| row.object == api_name && row.public_id == public_id)
+            .ok_or(ObjectError::Conflict(CONFLICT_NOT_HELD))
+    }
+
+    /// What the member may see of a held conflict, with the server's copy,
+    /// or `None` when the record is no longer available to them.
+    async fn review(
+        &self,
+        row: &HeldConflictRow,
+    ) -> Result<Option<(ConflictReview, RemoteRecord)>, ObjectError> {
+        let Some(remote) = row
+            .remote
+            .clone()
+            .and_then(|remote| serde_json::from_value::<StoredRemote>(remote).ok())
+            .map(RemoteRecord::from)
+        else {
+            return Ok(None);
+        };
+        if remote.public_id != row.public_id {
+            return Ok(None);
+        }
+        let mut tx = self.begin().await?;
+        let access = self.access(tx.as_mut()).await?;
+        let Some(object) = tx
+            .object_by_api_name(&row.object)
+            .await?
+            .filter(ObjectDefinition::is_active)
+        else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let flags = access.for_object(object.id);
+        let local = tx.record(object.id, &row.public_id).await?;
+        let Some(local) = local.filter(|local| flags.read && local.id == row.record_id) else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let rights = self
+            .rights_on(tx.as_mut(), &access, &object, &local)
+            .await?;
+        if !rights.read {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        let plan = self.plan_merge(tx.as_mut(), &row.object, &remote).await?;
+        let hidden: BTreeSet<String> = self.hidden_fields(tx.as_mut(), &access, &object).await?;
+        tx.commit().await?;
+        let fields =
+            plan.merge
+                .conflicts
+                .iter()
+                .filter_map(|conflict| {
+                    let field = conflict.field.as_str();
+                    if matches!(field, "name" | "owner" | crate::values::NOTES) {
+                        return Some(ReviewedField {
+                            conflict: conflict.clone(),
+                            label: None,
+                            field_type: None,
+                            reference_object: None,
+                            editable: if field == "owner" {
+                                rights.transfer
+                            } else {
+                                rights.edit
+                            },
+                        });
+                    }
+                    let definition = object.fields.iter().find(|definition| {
+                        definition.api_name == field && definition.is_active()
+                    })?;
+                    let field_access = access.field(definition);
+                    if !field_access.read || hidden.contains(field) {
+                        return None;
+                    }
+                    Some(ReviewedField {
+                        conflict: conflict.clone(),
+                        label: Some(definition.label.clone()),
+                        field_type: Some(definition.field_type),
+                        reference_object: definition.reference_object.clone(),
+                        editable: rights.edit && field_access.edit,
+                    })
+                })
+                .collect();
+        Ok(Some((
+            ConflictReview {
+                object_label: object.label.clone(),
+                name_label: object.name_label.clone(),
+                name: local.name.clone(),
+                office_updated_at: remote.updated_at,
+                office_updated_by: remote.updated_by,
+                fields,
+                deletion: plan.merge.deletion,
+            },
+            remote,
+        )))
+    }
+}

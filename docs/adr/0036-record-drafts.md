@@ -27,6 +27,19 @@ no user deactivation yet, so the deletion of a deactivated user's keys
 waits for it (`platform_db::delete_user_draft_keys` is ready; deleting a
 user deletes their keys). Slices 2 to 4 remain.
 
+**Slice 2, first part (2026-12-22):** the three-value review of §6 and §8
+for sync conflicts on a device (ADR 0041 §8, "as for any record"): the
+replica holds the server's copy of a record whose push or pull needs the
+member's choice (`replica_conflicts`), the bridge lists the member's held
+conflicts with only the fields they may read and settles them (keep mine,
+take the office's, or per field) through the replica's settle and the
+normal push, and the web shell's Changes to review page, reached from Today
+and the record page, shows each field's start, office and member values
+with a choice per field. A record no longer available shows nothing of
+itself and can only be removed from the list; its unsent changes are
+handed over as a draft by slice 3. The same review for an edit draft whose
+record changed (§6) remains.
+
 Decided by the product owner before design (2026-11-17):
 
 - Drafts are kept on the device first: IndexedDB in the browser, the

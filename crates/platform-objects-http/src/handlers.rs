@@ -144,7 +144,7 @@ fn error_problem(
     }
 }
 
-fn error_response(error: ObjectError) -> Response {
+pub fn error_response(error: ObjectError) -> Response {
     let (status, code, detail, errors) = error_problem(error);
     problem(status, code, detail, errors)
 }

@@ -1323,6 +1323,27 @@ ALTER TABLE workspace_settings ADD COLUMN contacts_export_ios INTEGER NOT NULL D
   CHECK (contacts_export_ios IN (0, 1));
 "#,
     },
+    // Conflicts held for the member's review (ADR 0036 slice 2, ADR 0041
+    // §8): the server's copy of a record whose changes conflict with the
+    // member's unpushed ones. Replica only. `remote` is emptied when the
+    // record leaves the replica, so nothing of a record the member may no
+    // longer read stays behind.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0068_replica_conflicts",
+        sql: r#"
+CREATE TABLE replica_conflicts (
+  tenant_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  object TEXT NOT NULL CHECK (length(object) BETWEEN 1 AND 300),
+  public_id TEXT NOT NULL CHECK (length(public_id) BETWEEN 1 AND 300),
+  remote TEXT CHECK (remote IS NULL OR json_valid(remote)),
+  held_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, record_id)
+);
+CREATE INDEX replica_conflicts_tenant_held_idx ON replica_conflicts (tenant_id, held_at);
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -5291,6 +5312,7 @@ impl ObjectTx for SqliteObjectTx {
                 "DELETE FROM replica_versions WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_pending_references WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2",
+                "UPDATE replica_conflicts SET remote = NULL WHERE tenant_id = ?1 AND record_id = ?2",
             ] {
                 sqlx::query(statement)
                     .bind(&self.tenant)
@@ -5695,6 +5717,69 @@ impl ObjectTx for SqliteObjectTx {
         Ok(())
     }
 
+    async fn hold_replica_conflict(
+        &mut self,
+        held: &crate::HeldConflictRow,
+    ) -> Result<(), ObjectError> {
+        let remote = held
+            .remote
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| ObjectError::Invariant)?;
+        sqlx::query(
+            "INSERT INTO replica_conflicts (tenant_id, record_id, object, public_id, remote, held_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT (tenant_id, record_id) DO UPDATE SET object = excluded.object, \
+             public_id = excluded.public_id, remote = excluded.remote, held_at = excluded.held_at",
+        )
+        .bind(&self.tenant)
+        .bind(held.record_id.to_string())
+        .bind(&held.object)
+        .bind(&held.public_id)
+        .bind(remote)
+        .bind(timestamp(held.held_at))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn held_replica_conflicts(&mut self) -> Result<Vec<crate::HeldConflictRow>, ObjectError> {
+        let rows: Vec<(String, String, String, Option<String>, String)> = sqlx::query_as(
+            "SELECT record_id, object, public_id, remote, held_at FROM replica_conflicts \
+             WHERE tenant_id = ?1 ORDER BY held_at, record_id",
+        )
+        .bind(&self.tenant)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.into_iter()
+            .map(|(record_id, object, public_id, remote, held_at)| {
+                Ok(crate::HeldConflictRow {
+                    record_id: Uuid::parse_str(&record_id).map_err(|_| ObjectError::Invariant)?,
+                    object,
+                    public_id,
+                    remote: remote
+                        .map(|remote| serde_json::from_str(&remote))
+                        .transpose()
+                        .map_err(|_| ObjectError::Invariant)?,
+                    held_at: parse(parse_timestamp(&held_at))?,
+                })
+            })
+            .collect()
+    }
+
+    async fn release_replica_conflict(&mut self, record_id: Uuid) -> Result<bool, ObjectError> {
+        Ok(
+            sqlx::query("DELETE FROM replica_conflicts WHERE tenant_id = ?1 AND record_id = ?2")
+                .bind(&self.tenant)
+                .bind(record_id.to_string())
+                .execute(&mut *self.tx)
+                .await?
+                .rows_affected()
+                > 0,
+        )
+    }
+
     async fn replace_replica_directory(
         &mut self,
         directory: &ReplicaDirectory,
@@ -5753,6 +5838,9 @@ impl ObjectTx for SqliteObjectTx {
             "DELETE FROM replica_versions WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_pending_references WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2",
+            // A conflict on a record that leaves keeps no server values:
+            // the member sees only that it is no longer available.
+            "UPDATE replica_conflicts SET remote = NULL WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_assistant_marks WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM record_cleared_lookups WHERE tenant_id = ?1 \
              AND (deleted_record_id = ?2 OR record_id = ?2)",
