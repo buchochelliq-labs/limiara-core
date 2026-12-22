@@ -93,7 +93,10 @@ fn invalid(field: &str, detail: &str) -> ObjectError {
 }
 
 /// The plain key of a kept draft, in the web shell's key format.
-fn kept_key(object: &str, record: &str) -> String {
+/// The key of the `kept` draft holding the member's unsent edits to
+/// `record` of `object` once it left the replica (ADR 0036 §10).
+#[must_use]
+pub fn kept_draft_key(object: &str, record: &str) -> String {
     json!([KEPT_DRAFT_KIND, object, record]).to_string()
 }
 
@@ -482,7 +485,7 @@ impl ObjectService {
         }
         let member = self.caller().user_id();
         let now = Utc::now().timestamp_millis();
-        let key = kept_key(&object.api_name, &record.public_id);
+        let key = kept_draft_key(&object.api_name, &record.public_id);
         let document = json!({
             "format": DOCUMENT_FORMAT,
             "key": {"kind": KEPT_DRAFT_KIND, "object": object.api_name, "record": record.public_id},
@@ -532,7 +535,7 @@ mod tests {
     #[test]
     fn a_kept_key_reads_as_the_web_shell_writes_keys() {
         assert_eq!(
-            kept_key("custom:visit", "rec1"),
+            kept_draft_key("custom:visit", "rec1"),
             r#"["kept","custom:visit","rec1"]"#
         );
     }

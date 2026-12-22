@@ -211,9 +211,10 @@ fn storage(error: SqliteStoreError) -> ContactsError {
             ContactsError::Invariant
         }
         // Contacts never makes or restores a copy of its file.
-        SqliteStoreError::NotACopy | SqliteStoreError::NewerCopy | SqliteStoreError::Exists => {
-            ContactsError::Invariant
-        }
+        SqliteStoreError::NotACopy
+        | SqliteStoreError::NewerCopy
+        | SqliteStoreError::Exists
+        | SqliteStoreError::NotATableName(_) => ContactsError::Invariant,
         SqliteStoreError::Io(error) => ContactsError::Database(sqlx::Error::Io(error)),
     }
 }

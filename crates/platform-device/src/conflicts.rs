@@ -16,7 +16,10 @@
 //!   may no longer read (`hidden`).
 //! - `DELETE .../sync/conflicts/{object}/{record}` removes a conflict on a
 //!   record that is no longer available. The member's changes to such a
-//!   record were not sent and are not kept here.
+//!   record were not sent; when the record left the device they were kept
+//!   as the member's `kept` draft (ADR 0036 §10), whose id the list names
+//!   as `kept_draft`, and only then. Removing the conflict leaves the
+//!   draft as it is.
 //!
 //! The server answers none of these routes; only a replica's contributions
 //! say `sync_conflicts`, so the web shell offers the review only there.
@@ -27,8 +30,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use platform_objects::{
-    ConflictChoice, DeleteConflict, HeldConflict, MutationContext, ObjectError, Side,
-    CHOICE_INVALID, CONFLICT_NOT_HELD,
+    kept_draft_key, ConflictChoice, DeleteConflict, HeldConflict, MutationContext, ObjectError,
+    Side, CHOICE_INVALID, CONFLICT_NOT_HELD, KEPT_DRAFT_KIND,
 };
 use platform_objects_http::ObjectsHost;
 use serde::Deserialize;
@@ -167,7 +170,19 @@ pub(crate) async fn list(State(host): State<DeviceHost>) -> Response {
     for (id, name) in host.member_names(host.caller().tenant_id, &members).await {
         names.insert(id.to_string(), Value::String(name));
     }
-    let data: Vec<Value> = held.iter().map(entry).collect();
+    // The member's kept drafts, for records no longer available: the list
+    // says their changes were kept only when a draft holds them.
+    let mut kept = BTreeMap::new();
+    if held.iter().any(|conflict| conflict.review.is_none()) {
+        if let Ok(drafts) = host.engine().local_drafts().await {
+            for draft in drafts {
+                if draft.kind == KEPT_DRAFT_KIND {
+                    kept.insert(draft.key, draft.id);
+                }
+            }
+        }
+    }
+    let data: Vec<Value> = held.iter().map(|conflict| entry(conflict, &kept)).collect();
     let mut response = Json(json!({"data": data, "names": names})).into_response();
     response.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
@@ -176,15 +191,20 @@ pub(crate) async fn list(State(host): State<DeviceHost>) -> Response {
     response
 }
 
-fn entry(conflict: &HeldConflict) -> Value {
+fn entry(conflict: &HeldConflict, kept: &BTreeMap<String, Uuid>) -> Value {
     let Some(review) = &conflict.review else {
-        // Nothing of a record the member may no longer read.
-        return json!({
+        // Nothing of a record the member may no longer read, only whether
+        // their changes to it were kept, and where.
+        let mut entry = json!({
             "object": conflict.object,
             "record_id": conflict.public_id,
             "held_at": conflict.held_at,
             "available": false,
         });
+        if let Some(id) = kept.get(&kept_draft_key(&conflict.object, &conflict.public_id)) {
+            entry["kept_draft"] = Value::String(id.to_string());
+        }
+        return entry;
     };
     json!({
         "object": conflict.object,

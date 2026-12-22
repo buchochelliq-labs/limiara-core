@@ -727,8 +727,17 @@ async fn a_record_no_longer_available_shows_nothing_of_it() {
             "record_id": visit.public_id,
             "held_at": body["data"][0]["held_at"],
             "available": false,
+            "kept_draft": body["data"][0]["kept_draft"],
         }]),
         "{body}"
+    );
+    // The member's changes were kept as their draft, which the entry names.
+    let drafts = world.engine.local_drafts().await.expect("drafts");
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    assert_eq!(drafts[0].kind, "kept");
+    assert_eq!(
+        body["data"][0]["kept_draft"],
+        json!(drafts[0].id.to_string())
     );
     let text = body.to_string();
     for hidden in [
@@ -753,6 +762,8 @@ async fn a_record_no_longer_available_shows_nothing_of_it() {
     let (status, _) = world.call("DELETE", &path, None).await;
     assert_eq!(status, 204);
     assert_eq!(world.conflicts().await["data"], json!([]));
+    // Removing the conflict leaves the kept draft.
+    assert_eq!(world.engine.local_drafts().await.expect("drafts").len(), 1);
     let (status, gone) = world.call("DELETE", &path, None).await;
     assert_eq!(status, 404, "{gone}");
     assert_eq!(gone["code"], "sync.conflict_not_held");
@@ -1270,6 +1281,9 @@ async fn a_purged_record_is_no_longer_available() {
     .expect("purged");
     let body = world.conflicts().await;
     assert_eq!(body["data"][0]["available"], false, "{body}");
+    // Nothing was kept for a record purged on the device, so the entry
+    // says nothing of a draft.
+    assert!(body["data"][0].get("kept_draft").is_none(), "{body}");
     assert!(!body.to_string().contains("Customer cancelled"), "{body}");
     let (status, _) = world.dismiss(&visit.public_id).await;
     assert_eq!(status, 204);
