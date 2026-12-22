@@ -29,6 +29,8 @@ Agreed in discussion (2026-12-22):
   button to contact the company.
 - **A workspace on one device**, with no server, sends a one-off message
   from the phone instead of a live page.
+- It is called **Arrival updates** in the app, for the setting and the
+  page.
 - Costs stay low: the arrival time and arrival come from the phone's own
   maps and location services; no paid routing, tracking or map service is
   needed.
@@ -233,8 +235,6 @@ two hours anyway.
 
 ## Open questions
 
-- The name in the app: "Arrival updates" is proposed for the setting and
-  the page.
 - The default first-journey distance (2 km proposed) and the three-hour
   limit on sharing.
 - Whether the ring should show at all before Nearby, or only the
