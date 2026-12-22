@@ -868,13 +868,12 @@ async fn sqlite_replica_forgets_change_values_with_their_record_and_change() {
 
 #[tokio::test]
 async fn a_replica_made_before_step_pushes_takes_definitions_again_once() {
-    use platform_objects::ObjectTx;
     // The migration that keeps each change's values (ADR 0041 §8) makes a
     // replica take the server's definitions again at its next sync, so it
     // drops before-save automations the server no longer serves to devices.
     let index = SQLITE_MIGRATIONS
         .iter()
-        .position(|migration| migration.id == "0069_replica_change_values")
+        .position(|migration| migration.id == "0070_replica_change_values")
         .expect("migration");
     let directory = tempfile::tempdir().expect("temp dir");
     let tenant = uuid::Uuid::now_v7();

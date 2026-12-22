@@ -874,6 +874,9 @@ impl<T: SyncTransport> SyncClient<T> {
                 .retain(|pending| pending.public_id != remote.public_id);
             return Ok(true);
         }
+        // Held for the member's review (ADR 0036 slice 2), which settles it
+        // later, offline too, against this copy.
+        self.engine.hold_conflict(object, remote).await?;
         report
             .conflicts
             .retain(|pending| pending.public_id != remote.public_id);

@@ -515,6 +515,9 @@ impl ObjectService {
             .all(|(field, value)| same_value(&remote_value(remote, field), value));
         if answered {
             crate::replica::take_step_in(tx, record.id, remote, step.through, &step.values).await?;
+            // A conflict held for the member over the same copy, by a
+            // device before this rule, was no conflict.
+            tx.release_replica_conflict(record.id).await?;
             return Ok(StepFetch::Answered);
         }
         let plan = self.plan_merge(tx, api_name, remote).await?;
@@ -536,6 +539,7 @@ impl ObjectService {
             },
         )
         .await?;
+        tx.release_replica_conflict(record.id).await?;
         Ok(StepFetch::Rebased)
     }
 

@@ -47,6 +47,7 @@ pub mod assistant;
 pub mod auto_backup;
 pub mod backup;
 pub mod capabilities;
+mod conflicts;
 pub mod energy_share;
 pub mod feed;
 pub mod marks;
@@ -462,6 +463,11 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
         (&Method::POST, ["objects", _, "records", _, "quick-actions", _]) => true,
         // A read with a body: which held records the member may no longer see.
         (&Method::POST, ["sync", "revocations"]) => true,
+        // Settling a held conflict (ADR 0036 slice 2) is a record change the
+        // sync loop pushes; dismissing one on a record no longer available
+        // stays on the device.
+        (&Method::POST, ["sync", "conflicts", _, _, "settle"])
+        | (&Method::DELETE, ["sync", "conflicts", _, _]) => true,
         // A read with a body: a typed value checked as a save would check
         // it, against the replica's definitions.
         (&Method::POST, ["objects", _, "fields", _, "check"]) => true,
@@ -851,6 +857,12 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     if host.0.routes.is_some() {
         contributions["route_context"] = Value::Bool(true);
     }
+    // A replica holds the member's sync conflicts for review (ADR 0036
+    // slice 2); the server's contributions never say so, and a local
+    // workspace has no server to conflict with.
+    if host.0.mode == Mode::Replica {
+        contributions["sync_conflicts"] = Value::Bool(true);
+    }
     Json(contributions)
 }
 
@@ -1180,6 +1192,18 @@ impl Bridge {
             .route(
                 "/api/v1/workspaces/:workspace_id/me/appearance",
                 get(appearance).put(choose_appearance),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/sync/conflicts",
+                get(conflicts::list),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/sync/conflicts/:object/:record_id/settle",
+                post(conflicts::settle),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/sync/conflicts/:object/:record_id",
+                axum::routing::delete(conflicts::dismiss),
             )
             .merge(platform_objects_http::routes::<DeviceHost>())
             .layer(middleware::from_fn_with_state(host.clone(), boundary))

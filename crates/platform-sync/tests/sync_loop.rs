@@ -4248,6 +4248,61 @@ async fn a_lost_answer_to_a_step_is_taken_from_the_servers_copy() {
 }
 
 #[tokio::test]
+async fn a_lost_answer_held_as_a_conflict_is_released_once_taken() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    offline(&world);
+    move_on_device(&world, &visit.public_id, &["on_the_way", "in_progress"]).await;
+    online(&world);
+    world
+        .client
+        .transport()
+        .lose_answer
+        .store(true, Ordering::Relaxed);
+    assert!(world.client.sync_once(context()).await.is_err());
+    // A device before this rule held the server's copy for review.
+    let server = world.on_server(VISIT, &visit.public_id).await;
+    let remote = RemoteRecord {
+        public_id: server.public_id.clone(),
+        name: server.name.clone(),
+        notes: server.notes.clone(),
+        owner_id: server.owner_id,
+        values: server.values.clone().into_iter().collect(),
+        version: server.version,
+        created_at: server.created_at,
+        created_by: server.created_by,
+        updated_at: server.updated_at,
+        updated_by: server.updated_by,
+        touched_at: server.touched_at,
+        archived_at: server.archived_at,
+        deleted_at: server.deleted_at,
+    };
+    world
+        .device()
+        .hold_conflict(VISIT, &remote)
+        .await
+        .expect("held");
+
+    clean(&world.sync().await);
+    assert!(
+        world
+            .device()
+            .held_conflicts()
+            .await
+            .expect("held")
+            .is_empty(),
+        "nothing left for the member to review"
+    );
+    assert_eq!(
+        history_of(&world, VISIT, &visit.public_id, &fs("status")).await,
+        vec![json!("on_the_way"), json!("in_progress")]
+    );
+}
+
+#[tokio::test]
 async fn an_office_edit_to_another_field_keeps_the_steps() {
     let world = World::new().await;
     install_field_service(&world).await;
