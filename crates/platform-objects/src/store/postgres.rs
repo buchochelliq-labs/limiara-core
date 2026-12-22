@@ -3701,8 +3701,17 @@ impl ObjectTx for PostgresObjectTx {
     async fn scrub_field_values(
         &mut self,
         _: &ObjectDefinition,
-        _: &str,
+        _: &FieldDefinition,
+        _: Uuid,
     ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn retired_fields_scrubbed(&mut self) -> Result<bool, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn set_retired_fields_scrubbed(&mut self) -> Result<(), ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 

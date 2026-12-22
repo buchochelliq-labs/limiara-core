@@ -127,16 +127,38 @@ impl ObjectService {
             // Nor does making a field readable to the member: the copy
             // takes the values the server now sends of stored fields it
             // holds none of, merged with the member's unsent edits when it
-            // has any.
-            let arrived = pushed.is_none()
-                && taken == Some(remote.version)
-                && remote.values.iter().any(|(name, value)| {
-                    !value.is_null()
-                        && !current.values.contains_key(name)
-                        && object.field(name).is_some_and(|field| {
-                            !matches!(field.field_type, FieldType::Formula | FieldType::Rollup)
-                        })
-                });
+            // has any. A field the member emptied and has not sent holds
+            // none either, but has a base: it is theirs, not an arrival.
+            // A roll-up's value is the server's, taken only by a copy with
+            // no unsent edits, since a merge never writes one.
+            let arrived = if pushed.is_none() && taken == Some(remote.version) {
+                let edited = taken != Some(current.version);
+                let bases = tx.replica_bases(current.id).await?;
+                remote.values.iter().any(|(name, value)| {
+                    let stored = object
+                        .field(name)
+                        .is_some_and(|field| match field.field_type {
+                            FieldType::Formula => false,
+                            FieldType::Rollup => !edited,
+                            _ => true,
+                        });
+                    if value.is_null() || !stored {
+                        return false;
+                    }
+                    match bases.get(name) {
+                        None => !current.values.contains_key(name),
+                        // Written here before the server's value of a
+                        // returned field arrived: both stand, for the
+                        // member to choose.
+                        Some(base) => {
+                            base.is_null()
+                                && current.values.get(name).is_some_and(|local| local != value)
+                        }
+                    }
+                })
+            } else {
+                false
+            };
             let decision = match pushed {
                 // The member edited again after the push: keep the edit, and
                 // remember the server version it now builds on.

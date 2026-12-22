@@ -468,23 +468,22 @@ impl ObjectService {
         // Fields that name no other field first, then roll-ups, which name
         // the detail object's master-detail field and summarised field.
         let mut changed_objects = BTreeSet::new();
-        // Nothing of a retired field's values stays (ADR 0024 §4). Asked of
-        // every retired field each time, so a device that retired one
-        // before its values were removed loses them now, and a field that
-        // returns below starts with none: its values are the server's to
+        // Objects that lost a field's values in this pass.
+        let mut scrubbed = BTreeSet::new();
+        // Nothing of a retired field's values stays (ADR 0024 §4): they go
+        // when the field is retired, below. A device that retired fields
+        // before that was so still holds their values, and loses them
+        // here, once, before any of those fields returns: a field that
+        // returns starts with no value, its values being the server's to
         // send.
-        for object_id in ids.values() {
-            let retired = tx.retired_fields(*object_id).await?;
-            if retired.is_empty() {
-                continue;
+        if !tx.retired_fields_scrubbed().await? {
+            for object in tx.list_objects().await? {
+                for field in tx.retired_fields(object.id).await? {
+                    tx.scrub_field_values(&object, &field, actor).await?;
+                    scrubbed.insert(object.api_name.clone());
+                }
             }
-            let object = tx
-                .object_by_id(*object_id)
-                .await?
-                .ok_or(ObjectError::Invariant)?;
-            for field in &retired {
-                tx.scrub_field_values(&object, &field.api_name).await?;
-            }
+            tx.set_retired_fields_scrubbed().await?;
         }
         for rollups in [false, true] {
             for remote in objects {
@@ -544,7 +543,10 @@ impl ObjectService {
                 // the field, or the member may no longer read it (ADR 0024
                 // §4). The member's unsent edits to it go too, with their
                 // merge bases, so nothing of it is pushed or merged later.
-                tx.scrub_field_values(&local, &field.api_name).await?;
+                // The changes that go are counted for the member's next
+                // notice (ADR 0036 §5.5).
+                tx.scrub_field_values(&local, field, actor).await?;
+                scrubbed.insert(local.api_name.clone());
                 changed_objects.insert(object_id);
                 applied
                     .fields
@@ -654,6 +656,8 @@ impl ObjectService {
                 reindex(tx.as_mut(), &object).await?;
             }
         }
+        self.release_automatic_conflicts(tx.as_mut(), &scrubbed)
+            .await?;
         tx.commit().await?;
         if !retired_objects.is_empty() {
             self.observe(crate::ReplicaEvent::ObjectsRetired {

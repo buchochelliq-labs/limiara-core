@@ -667,13 +667,23 @@ pub trait ObjectTx: Send {
     ) -> Result<Vec<FieldDefinition>, ObjectError>;
     /// Removes what a replica holds of one field's values (ADR 0024 §4):
     /// from the object's records, their merge bases, held conflicts,
-    /// queued changes (the values and the field's name), history entries
-    /// and the members' drafts. Index rows go with `drop_field_index`.
+    /// queued changes (the values and the field's name), history entries,
+    /// cleared lookups and the form and kept drafts of the object. Index
+    /// rows go with `drop_field_index`. The unsent changes that go with it
+    /// (merge bases, and drafts that held a value of it) are added to the
+    /// `dropped` count of the member's notices: `member` for the bases,
+    /// each draft's own member for the drafts.
     async fn scrub_field_values(
         &mut self,
         object: &ObjectDefinition,
-        field: &str,
+        field: &FieldDefinition,
+        member: Uuid,
     ) -> Result<(), ObjectError>;
+    /// Whether the replica has removed the values of the fields it retired
+    /// before retiring removed them.
+    async fn retired_fields_scrubbed(&mut self) -> Result<bool, ObjectError>;
+    /// Records that it has, so that pass runs once.
+    async fn set_retired_fields_scrubbed(&mut self) -> Result<(), ObjectError>;
     /// Takes every field `plugin_id` added to another plugin's objects out
     /// of service or back into it (ADR 0035 G6), and returns the objects
     /// whose fields changed.

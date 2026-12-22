@@ -244,8 +244,12 @@ workspace metadata version, and device replicas take them with the rest of
 the definition. A field the member may no longer read leaves the replica
 with its values, the member's unsent edits to it included
 ([ADR 0024](../adr/0024-limiara-on-device.md#fields-that-leave-and-return-2026-12-22)
-lists what is removed and what is not); one made readable again comes
-back, and the object's records are read again. A role gaining or losing a
+lists what is removed and what is not: an answer typed for the field in
+a guided create's draft stays until that draft is restored, discarded or
+expired); the unsent changes that went are counted in the `dropped` of
+the device's [drafts notices](#drafts-on-a-device). One made readable again
+comes back, and the object's records are read again, after the member's
+edits are pushed. A role gaining or losing a
 field's permission does not move the metadata version.
 
 A member without a field's read permission never sees the field:
@@ -1142,7 +1146,8 @@ web shell offers the review only there.
   now). Only fields the member may read now are listed; `hidden` counts
   the member's changes to fields they may no longer read, which are
   dropped and never named (a change to a field that has left the device
-  went with it and is not counted). A `names` map names the members and records the
+  went with it and is counted by the drafts notices' `dropped`
+  instead). A `names` map names the members and records the
   values point at. A record the member can no longer read (reassigned,
   unshared, its object gone) is listed as `{"object", "record_id",
   "held_at", "available": false}` with nothing else: the replica empties
@@ -1746,7 +1751,7 @@ routes as the signed-in member, over the workspace's encrypted replica:
 | `PUT /drafts/{draft}` | Writes a form's whole draft (below). |
 | `DELETE /drafts/{draft}` | Discards one (`204`, also when it is not there). |
 | `POST /drafts/sweep` | Deletes drafts past the expiry now, by the lease's trusted time: `{"expired": 1}`. |
-| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1}`. |
+| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1}`. `dropped` counts the member's unsent changes that went with a field that left the device, with no field and no value; the shell shows one sentence for it, not the number. |
 | `POST /drafts/notices` | Acknowledges the counts shown, `{"expired", "kept", "dropped"}` (non-negative; each optional), and answers what is left. |
 
 A draft is `{"id", "key", "kind", "object", "changed_at", "revision",
