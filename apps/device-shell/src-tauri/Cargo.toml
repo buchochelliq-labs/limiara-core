@@ -10,7 +10,7 @@ description = "The Limiara app shell for desktop and mobile: the web shell over 
 # Its own workspace: it links the platform's GUI libraries (WebKitGTK on
 # Linux), which the server workspace must not need.
 [workspace]
-members = ["browser", "contacts", "keystore", "places", "push", "route-probe", "system"]
+members = ["browser", "contacts", "keystore", "places", "push", "route-probe", "speech", "system"]
 
 [lib]
 name = "device_shell"
@@ -32,6 +32,7 @@ device-contacts = { path = "contacts" }
 device-keystore = { path = "keystore" }
 device-places = { path = "places" }
 device-push = { path = "push" }
+device-speech = { path = "speech" }
 device-route-probe = { path = "route-probe" }
 device-system = { path = "system" }
 http = "1.1"

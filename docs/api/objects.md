@@ -2312,6 +2312,41 @@ own web view only; plugins cannot reach it.
   picker), `contact_pick.busy` (`409`) and `contact_pick.failed` (`502`,
   the picker could not be shown).
 
+## Speech on a device
+
+Voice answers and voice notes (ADR 0051) turn what the member says into
+text with the phone's own recogniser, on the device only: on iPhone, the
+Speech framework with on-device recognition required, so nothing said
+leaves the phone and no recording is kept. Like Pick from Contacts, this
+is the app shell's, served to its own web view only; plugins cannot reach
+it. The web app in a browser offers no microphone.
+
+- `GET /api/device/speech?language=pt-PT` answers `{"available": bool}`:
+  true only where the language can be recognised on the device. It asks
+  the member nothing. The web asks in the member's language in Limiara
+  (ADR 0042), with Portuguese as `pt-PT`.
+- `POST /api/device/speech` with `{"language": "pt-PT"}` listens once (a
+  `POST`: the first time, the phone asks for the microphone and speech
+  recognition, with Limiara's reasons) and answers `{"transcript": "…"}`,
+  or `{"transcript": null}` when nothing was heard. Listening ends at
+  Done, after two seconds of silence once the member has spoken, after
+  eight seconds if they say nothing, or after one minute.
+- `POST /api/device/speech/stop` is Done: the listen under way ends and
+  answers what it heard. It answers `204`, with or without one.
+- **Speaking saves nothing.** The text fills what the member then checks,
+  edits and saves as usual.
+- **One listen at a time:** a second while one is under way answers
+  `409 speech.busy`.
+- **The transcript is untrusted.** Control characters are dropped, runs
+  of space are made one and it is cut to 4,000 characters.
+- **Nothing is kept or logged** but a failure's message, never what was
+  said.
+- **Error codes:** `speech.language_invalid` (`400`, not a language tag),
+  `speech.denied` (`403`, the microphone or speech recognition is turned
+  off for the app in Settings), `speech.unavailable` (`503`, the device
+  cannot recognise the language on the device), `speech.busy` (`409`) and
+  `speech.failed` (`502`, the phone could not listen).
+
 ## Events and audit
 
 Every mutation writes an audit record and a `platform.objects.*.v1` event in
