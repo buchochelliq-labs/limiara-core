@@ -1396,3 +1396,31 @@ async fn add_to_contacts_works_in_a_local_workspace() {
     assert_eq!(json_body(&cancelled), json!({"result": "cancelled"}));
     assert_eq!(counted.recorded.load(Ordering::SeqCst), 1);
 }
+
+/// Only the iPhone app opens Messages (ADR 0041 §9): a shell built without
+/// the phone's opener, as the desktop and Android shells are, says it
+/// cannot and opens nothing, and its answers are never cached.
+#[tokio::test]
+async fn a_shell_without_messages_says_so_and_opens_nothing() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path());
+    let state = send(&shell, "GET", "/api/device/message", None).await;
+    assert_eq!(state.status(), http::StatusCode::OK);
+    assert_eq!(json_body(&state), json!({"available": false}));
+    assert_eq!(
+        state
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let refused = send(
+        &shell,
+        "POST",
+        "/api/device/message",
+        Some(json!({"to": "+351912345678", "body": "Hi"})),
+    )
+    .await;
+    assert_eq!(refused.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(json_body(&refused)["code"], "message.unavailable");
+}

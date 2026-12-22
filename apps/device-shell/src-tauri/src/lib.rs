@@ -13,6 +13,8 @@
 //!   (`appearance`);
 //! - `/api/device/contacts/add` opens the phone's New Contact screen
 //!   from a record, when the workspace allows it (`contact_add`);
+//! - `/api/device/message` opens the phone's Messages with a text
+//!   already written, on the iPhone app only (`message_open`);
 //! - `/api/device/energy` answers the phone's battery reports, exports
 //!   them, and turns sharing their daily summaries with the signed-in
 //!   workspace on and off (`energy`);
@@ -46,6 +48,7 @@ pub mod extend;
 pub mod fixture;
 pub mod keychain;
 pub mod local;
+pub mod message_open;
 #[cfg(any(mobile, test))]
 pub mod phone;
 pub mod probe;
@@ -103,6 +106,7 @@ pub struct Shell {
     address: Arc<address::Lookups>,
     /// Pick from Contacts, through the platform's contact picker.
     contact_pick: Arc<contact_pick::ContactPicks>,
+    message_open: Arc<message_open::MessageOpens>,
     /// Add to Contacts, through the platform's New Contact screen.
     contact_add: Arc<contact_add::ContactAdds>,
     /// Speech recognised on the phone only (ADR 0051 §2).
@@ -214,6 +218,7 @@ impl Shell {
             energy: None,
             address: Arc::new(address::Lookups::none()),
             contact_pick: Arc::new(contact_pick::ContactPicks::none()),
+            message_open: Arc::new(message_open::MessageOpens::none()),
             contact_add: Arc::new(contact_add::ContactAdds::none()),
             speech: Arc::new(speech::Listening::none()),
             files: backup::FileState::none(),
@@ -320,6 +325,12 @@ impl Shell {
         self
     }
 
+    /// Where `/api/device/message` opens Messages.
+    pub fn with_message_open(mut self, opens: message_open::MessageOpens) -> Self {
+        self.message_open = Arc::new(opens);
+        self
+    }
+
     /// Where `/api/device/contact-pick` picks a contact.
     pub fn with_contact_pick(mut self, picks: contact_pick::ContactPicks) -> Self {
         self.contact_pick = Arc::new(picks);
@@ -423,6 +434,10 @@ impl Shell {
         }
         if path == contact_pick::CONTACT_PICK_PATH {
             let response = self.contact_pick.respond(&request).await;
+            return secure(no_store(response));
+        }
+        if path == message_open::MESSAGE_PATH {
+            let response = self.message_open.respond(&request).await;
             return secure(no_store(response));
         }
         if path == contact_add::CONTACT_ADD_PATH {

@@ -408,8 +408,8 @@ export type MergeField = {token: string; kind: 'member_first_name' | 'member_nam
  * phone (ADR 0041 §9): the workspace's own text, or null while it uses the
  * plugin's, given by language.
  */
-export type ActionMessageTemplate = {action: string; label: string; version: number; body: string | null; defaults: Record<string, string>; mergeFields: MergeField[]; maxTemplateLength: number; maxLength: number};
-type ApiActionMessage = {action?: {name?: unknown; label?: unknown; version?: unknown; message?: {body?: unknown; defaults?: unknown} | null}; merge_fields?: unknown; max_template_length?: unknown; max_length?: unknown};
+export type ActionMessageTemplate = {action: string; label: string; version: number; body: string | null; defaults: Record<string, string>; mergeFields: MergeField[]; maxTemplateLength: number; maxLength: number; /** Whether this member may change the text: only who manages objects may. */ canEdit: boolean; /** Details the text names that are no longer available. */ stale: string[]; /** Whether more details exist than are listed. */ mergeFieldsTruncated: boolean};
+type ApiActionMessage = {action?: {name?: unknown; label?: unknown; version?: unknown; message?: {body?: unknown; defaults?: unknown} | null}; merge_fields?: unknown; max_template_length?: unknown; max_length?: unknown; can_edit?: unknown; stale?: unknown; merge_fields_truncated?: unknown};
 const mergeKinds: ReadonlySet<string> = new Set(['member_first_name', 'member_name', 'workspace_name', 'field']);
 /** A template of the documented shape, or null. */
 export function actionMessageFromApi(value: ApiActionMessage): ActionMessageTemplate | null {
@@ -431,6 +431,9 @@ export function actionMessageFromApi(value: ApiActionMessage): ActionMessageTemp
     defaults, mergeFields,
     maxTemplateLength: typeof value.max_template_length === 'number' ? value.max_template_length : 500,
     maxLength: typeof value.max_length === 'number' ? value.max_length : 300,
+    canEdit: value.can_edit !== false,
+    stale: (Array.isArray(value.stale) ? value.stale : []).filter((token: unknown): token is string => typeof token === 'string'),
+    mergeFieldsTruncated: value.merge_fields_truncated === true,
   };
 }
 /** Quick actions per object (ADR 0032 §2). */

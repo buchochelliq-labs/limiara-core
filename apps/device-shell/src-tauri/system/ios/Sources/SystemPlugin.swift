@@ -14,6 +14,10 @@ class PathArgs: Decodable {
     let path: String
 }
 
+class LinkArgs: Decodable {
+    let link: String
+}
+
 class BackgroundArgs: Decodable {
     let id: Int
 }
@@ -405,6 +409,21 @@ class SystemPlugin: Plugin {
     /// Deletes backups from the chosen folder.
     @objc public func deleteFromFolder(_ invoke: Invoke) throws {
         folder.delete(invoke, try invoke.parseArgs(FolderDeleteArgs.self))
+    }
+
+    /// Opens the phone's Messages with the link the shell built: an
+    /// `sms:` link and nothing else. Answers whether the phone took it.
+    @objc public func openMessage(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(LinkArgs.self)
+        guard let url = URL(string: args.link), url.scheme == "sms" else {
+            invoke.reject("link_refused")
+            return
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url, options: [:]) { opened in
+                invoke.resolve(["opened": opened])
+            }
+        }
     }
 
     /// Gives back the background time held when the app went to the

@@ -200,15 +200,25 @@ permissions, with the change in the visit's history as the action's:
 
 **On my way's text.** In the iPhone app, once the status is saved, On my
 way opens Messages with a text to the client's phone number, ready for you
-to read, change and send: "Hi Maria, Ada from Northstar is on the way."
-Limiara sends nothing and records nothing as sent. The text uses only
-what you can see; with no phone number you can see, the status is still
-saved and the card says no message could be prepared. If Messages does
-not open by itself, the card has an **Open Messages** link. On the web,
-On my way saves the status only. Whoever may customise Visit can change
-the text under **Messages** in the Object Manager, with details such as
-the member's first name and the workspace name added from a list, or go
-back to the app's text.
+to read, change and send: "Hi Maria, this is Ada from Northstar. I am on
+my way." Limiara sends nothing and records nothing as sent. The text uses
+only what you can see, and a detail that is missing is left out with the
+words around it, so it still reads well. With no phone number you can
+see, the status is still saved and the card says no message could be
+prepared; on a synced phone it says so separately when the client's
+details are not on the device. If Messages does not open by itself, the
+card says the message is written and has an **Open Messages** link. This
+has not yet been checked on an iPhone. On the web, and in the Android and
+desktop apps, On my way saves the status only.
+
+Only someone who manages the workspace's objects can change the text,
+under **Messages** in the Object Manager, with details such as the
+member's first name and the workspace name added from a list and a
+preview with sample details, or go back to the app's text. One text
+serves every member, whatever language they use; until a workspace
+writes its own, each member gets the app's text in their language. A
+phone-only workspace's one member manages it, so they can change the
+text.
 
 They belong to the plugin: administrators see them in the Object Manager
 but cannot change or delete them. The plugin also checks every save of a

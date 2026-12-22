@@ -491,6 +491,16 @@ mod ios {
     }
 
     #[derive(Serialize)]
+    struct Link<'a> {
+        link: &'a str,
+    }
+
+    #[derive(Deserialize)]
+    struct Opened {
+        opened: bool,
+    }
+
+    #[derive(Serialize)]
     struct Background {
         id: u64,
     }
@@ -538,6 +548,15 @@ mod ios {
         pub fn next(&self) -> Result<Event, SystemError> {
             self.0
                 .run_mobile_plugin::<Event>("next", ())
+                .map_err(failed)
+        }
+
+        /// Opens the phone's Messages with `link`, an `sms:` link the shell
+        /// built: whether the phone took it.
+        pub fn open_message(&self, link: &str) -> Result<bool, SystemError> {
+            self.0
+                .run_mobile_plugin::<Opened>("openMessage", Link { link })
+                .map(|answer| answer.opened)
                 .map_err(failed)
         }
 

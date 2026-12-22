@@ -49,6 +49,7 @@ export function ActionMessages({client, object}: {client: Client; object: Object
   return <section className="object-section" aria-labelledby={headingId}>
     <div className="object-section__header"><h2 id={headingId}>{t('objects.messages.title')}</h2></div>
     <p>{t('objects.messages.intro')}</p>
+    <p>{t('objects.messages.one_text')}</p>
     {load.status === 'loading' && <Skeleton label={t('objects.messages.loading')} lines={3} />}
     {load.status === 'denied' && <Alert variant="warning" title={t('objects.messages.denied')} />}
     {load.status === 'failed' && <div className="object-page__state"><Alert variant="danger" title={t('objects.messages.load_failed')}>{t('objects.messages.try_again_soon')}</Alert><Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>{t('objects.messages.retry')}</Button></div>}
@@ -63,6 +64,16 @@ function mergeLabel(field: MergeField, t: ReturnType<typeof useT>): string {
     case 'workspace_name': return t('objects.messages.field_workspace_name');
     case 'field': return field.via ? t('objects.messages.field_via', {via: field.via, label: field.label ?? ''}) : field.label ?? field.token;
   }
+}
+
+/**
+ * The text with sample details in place, as a client might read it: the
+ * marks of optional parts go, and each detail the editor offers is
+ * replaced by a sample. It is shown as text and nothing else.
+ */
+export function previewMessage(text: string, fields: MergeField[], t: ReturnType<typeof useT>): string {
+  const samples = new Map(fields.map(field => [field.token, field.kind === 'member_first_name' ? t('objects.messages.sample_first_name') : field.kind === 'member_name' ? t('objects.messages.sample_name') : field.kind === 'workspace_name' ? t('objects.messages.sample_workspace') : `‹${field.label ?? field.token}›`]));
+  return text.replace(/\[\[|\]\]/g, '').replace(/\{\{\s*([^{}|]+?)\s*(?:\|\s*first_word\s*)?\}\}/g, (whole, path: string) => samples.get(`{{${path}}}`) ?? whole);
 }
 
 function MessageForm({client, object, template, onSaved, onStale}: {client: Client; object: ObjectDescription; template: ActionMessageTemplate; onSaved: (saved: ActionMessageTemplate) => void; onStale: () => void}) {
@@ -108,7 +119,7 @@ function MessageForm({client, object, template, onSaved, onStale}: {client: Clie
         setError(t('objects.messages.error_conflict'));
         onStale();
       } else if (reason instanceof ObjectsApiError && reason.reason === 'denied') {
-        setError(t('objects.messages.denied'));
+        setError(t('objects.messages.read_only'));
       } else {
         setError(t('objects.messages.error_failed'));
       }
@@ -116,20 +127,43 @@ function MessageForm({client, object, template, onSaved, onStale}: {client: Clie
       setBusy(null);
     }
   };
+  const stale = template.stale.length > 0 && <p className="action-message__stale">{t('objects.messages.stale', {details: template.stale.join(', ')})}</p>;
+  const preview = <div className="action-message__preview">
+    <span className="ui-field__label" id={`${id}-preview`}>{t('objects.messages.preview')}</span>
+    <p className="action-message__preview-text" dir="auto" aria-labelledby={`${id}-preview`}>{previewMessage(text, template.mergeFields, t)}</p>
+  </div>;
+  // Only who manages the workspace's objects changes the text; anyone
+  // else who may customise the object reads it.
+  if (!template.canEdit) {
+    return <div className="object-form action-message">
+      <Alert variant="warning" title={t('objects.messages.read_only')} />
+      <span className="ui-field__label" id={`${id}-read`}>{t('objects.messages.label', {action: template.label})}</span>
+      <p className="action-message__read" dir="auto" aria-labelledby={`${id}-read`}>{shown}</p>
+      {stale}
+      {preview}
+    </div>;
+  }
   return <form className="object-form action-message" noValidate onSubmit={event => { event.preventDefault(); if (!tooLong && !blank) void save(text.trim()); }}>
     <div className="ui-field">
       <label className="ui-field__label" htmlFor={`${id}-text`}>{t('objects.messages.label', {action: template.label})}</label>
       <textarea ref={area} id={`${id}-text`} className="ui-field__control action-message__text" rows={5} dir="auto" value={text} disabled={busy !== null}
-        aria-invalid={problem ? true : undefined} aria-describedby={`${id}-hint ${id}-count${problem ? ` ${id}-error` : ''}`}
+        aria-invalid={problem ? true : undefined} aria-describedby={`${id}-hint ${id}-count ${id}-optional${problem ? ` ${id}-error` : ''}`}
         onChange={event => { setText(event.currentTarget.value); setError(null); setNotice(''); }} />
       <span className="ui-field__description" id={`${id}-hint`}>{t('objects.messages.hint', {max: template.maxLength})}</span>
-      <span className="ui-field__description" id={`${id}-count`}>{t('objects.messages.count', {count: length, max: template.maxTemplateLength})} · {t(template.body === null ? 'objects.messages.using_default' : 'objects.messages.using_own')}</span>
+      <span className="ui-field__description" id={`${id}-count`}>{t('objects.messages.count', {count: length, max: template.maxTemplateLength, left: Math.max(0, template.maxTemplateLength - length)})} · {t(template.body === null ? 'objects.messages.using_default' : 'objects.messages.using_own')}</span>
+      <span className="ui-field__description" id={`${id}-optional`}>{t('objects.messages.optional_hint', {example: '[[, {{member.first_name}}]]'})}</span>
       {problem && <span className="ui-field__error" id={`${id}-error`} role="alert">{problem}</span>}
     </div>
+    {stale}
     {template.mergeFields.length > 0 && <div className="action-message__fields" role="group" aria-labelledby={`${id}-fields`}>
       <span className="ui-field__label" id={`${id}-fields`}>{t('objects.messages.add_detail')}</span>
-      <div className="action-message__chips">{template.mergeFields.map(field => <Button key={field.token} type="button" size="small" variant="secondary" disabled={busy !== null} onClick={() => insert(field.token)}>{mergeLabel(field, t)}</Button>)}</div>
+      <div className="action-message__chips">{template.mergeFields.map(field => <button key={field.token} type="button" className="action-message__chip" disabled={busy !== null} onClick={() => insert(field.token)}>
+        <span className="action-message__chip-label">{mergeLabel(field, t)}</span>
+        <code dir="ltr">{field.token}</code>
+      </button>)}</div>
+      {template.mergeFieldsTruncated && <p className="action-message__more ui-field__description">{t('objects.messages.more_fields', {example: '{{record.field}}'})}</p>}
     </div>}
+    {preview}
     <div className="object-page__actions">
       <Button type="submit" variant="primary" loading={busy === 'save'} disabled={busy !== null || tooLong || blank || text.trim() === shown.trim()}>{t('objects.messages.save')}</Button>
       {template.body !== null && <Button type="button" variant="secondary" loading={busy === 'reset'} disabled={busy !== null} onClick={() => void save(null)}>{t('objects.messages.reset')}</Button>}

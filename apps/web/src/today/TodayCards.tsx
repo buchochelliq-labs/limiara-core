@@ -878,6 +878,16 @@ function Fields({record}: {record: ShownRecord}) {
 }
 
 /** Why running an action or ticking an item failed, said in the member's language, with the engine's issues. */
+/** What the card says became of the message an action prepared. */
+const messageNotices = {
+  ready: 'today.next.message_ready',
+  written: 'today.next.message_written',
+  no_number: 'today.next.message_none',
+  not_here: 'today.next.message_not_here',
+  unprepared: 'today.next.message_unprepared',
+  failed: 'today.next.message_failed',
+} as const satisfies Record<string, MessageId>;
+
 type Refusal = {message: string; issues: ValidationIssue[]};
 
 function refusal(error: unknown, t: ReturnType<typeof useT>): Refusal {
@@ -926,7 +936,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
   const [failed, setFailed] = useState<Refusal | null>(null);
   const [said, setSaid] = useState('');
   // What became of the message the last action prepared, for this record.
-  const [message, setMessage] = useState<{record: string; state: 'ready'; href: string} | {record: string; state: 'no_number' | 'failed'} | null>(null);
+  const [message, setMessage] = useState<{record: string; state: 'ready' | 'written'; href: string} | {record: string; state: 'no_number' | 'not_here' | 'unprepared' | 'failed'} | null>(null);
   const {language} = useLanguage();
   const address = readAddress(record.address);
   const maps = address ? mapsWebUrl(address) : null;
@@ -969,21 +979,24 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       setOpen(null);
       setValues({});
       setSaid(t('today.next.ran', {action: action.label}));
-      // The action is saved. On the phone, one that prepares a message
-      // then opens Messages with it (ADR 0041 §9); the engine wrote it as
-      // the member, and the link is built from its number and text alone.
-      // On the web the action only saves.
-      if (action.message && client.prepareMessage && messageHost.onPhone()) {
+      // The action is saved. In the iPhone app, one that prepares a
+      // message then opens Messages with it (ADR 0041 §9): the engine
+      // wrote it as the member, and the shell builds the link from its
+      // number and text alone. Everywhere else the action only saves.
+      if (action.message && client.prepareMessage && await messageHost.onPhone()) {
         try {
           const prepared = await client.prepareMessage(object, record.id, action.name, language);
-          const href = prepared.status === 'ready' ? smsHref(prepared.to, prepared.body) : null;
-          if (href) {
-            setMessage({record: record.id, state: 'ready', href});
-            setSaid(t('today.next.message_ready'));
-            messageHost.open(href);
+          if (prepared.status === 'ready') {
+            const href = smsHref(prepared.to, prepared.body);
+            if (!href) throw new ObjectsApiError('unavailable');
+            // "Ready in Messages" only once the phone took it; otherwise
+            // the member is offered the link, and told nothing more.
+            const state = await messageHost.open(prepared.to, prepared.body) ? 'ready' : 'written';
+            setMessage({record: record.id, state, href});
+            setSaid(t(messageNotices[state]));
           } else {
-            setMessage({record: record.id, state: 'no_number'});
-            setSaid(t('today.next.message_none'));
+            setMessage({record: record.id, state: prepared.status});
+            setSaid(t(messageNotices[prepared.status]));
           }
         } catch {
           setMessage({record: record.id, state: 'failed'});
@@ -1069,9 +1082,9 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       {failed.issues.length > 0 && <ul>{failed.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
     </div>}
     {message && message.record === record.id && <div className={`today-next__message today-next__message--${message.state}`}>
-      {message.state === 'ready'
-        ? <><p>{t('today.next.message_ready')}</p><a className="ui-button ui-button--secondary ui-button--medium today-action" href={message.href}><span><ChatText aria-hidden="true" />{t('today.next.message_open')}</span></a></>
-        : <p>{t(message.state === 'no_number' ? 'today.next.message_none' : 'today.next.message_failed')}</p>}
+      {message.state === 'ready' || message.state === 'written'
+        ? <><p>{t(messageNotices[message.state])}</p><a className="ui-button ui-button--secondary ui-button--medium today-action" href={message.href}><span><ChatText aria-hidden="true" />{t('today.next.message_open')}</span></a></>
+        : <p>{t(messageNotices[message.state])}</p>}
     </div>}
     <p className="sr-only" aria-live="polite">{said}</p>
   </div>;

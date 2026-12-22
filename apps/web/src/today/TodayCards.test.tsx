@@ -832,9 +832,9 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       await settle();
     };
     const notice = () => next()?.querySelector('.today-next__message');
-    const phone = (onPhone: boolean) => {
-      vi.spyOn(messageHost, 'onPhone').mockReturnValue(onPhone);
-      return vi.spyOn(messageHost, 'open').mockImplementation(() => undefined);
+    const phone = (onPhone: boolean, accepted = true) => {
+      vi.spyOn(messageHost, 'onPhone').mockResolvedValue(onPhone);
+      return vi.spyOn(messageHost, 'open').mockResolvedValue(accepted);
     };
 
     it('on the phone, saves the status, then opens the sms link with the prepared text encoded', async () => {
@@ -843,7 +843,7 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       const client = host([withMessage, onTheWay], {
         prepareMessage: vi.fn(async () => { order.push('prepare'); return {status: 'ready' as const, to: '+351912345678', body: 'Hi Maria, Ada from Tuga & Co is on the way.'}; }),
       });
-      opened.mockImplementation(() => { order.push('open'); });
+      opened.mockImplementation(async () => { order.push('open'); return true; });
       const advance = client.runAction;
       client.runAction = vi.fn(async (...args: Parameters<typeof advance>) => { order.push('run'); await advance(...args); });
       await mount([card('next_visit', 'next')], client);
@@ -852,7 +852,8 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 3, {});
       expect(client.prepareMessage).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 'en');
       const href = 'sms:+351912345678&body=Hi%20Maria%2C%20Ada%20from%20Tuga%20%26%20Co%20is%20on%20the%20way.';
-      expect(opened).toHaveBeenCalledWith(href);
+      // The shell is handed the number and the text; it builds the link itself.
+      expect(opened).toHaveBeenCalledWith('+351912345678', 'Hi Maria, Ada from Tuga & Co is on the way.');
       // The notice says nothing was sent, and keeps a way back to Messages.
       expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
       const again = notice()?.querySelector('a');
@@ -861,6 +862,54 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       expect(plain(next()?.querySelector('[aria-live="polite"]')?.textContent)).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
       // The card shows the visit as it is now.
       expect(buttons()).toEqual(['Navigate', 'Start']);
+    });
+
+    it('says the text is ready only when the phone took it; otherwise it offers the link without saying so', async () => {
+      const opened = phone(true, false);
+      const client = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'ready' as const, to: '+351912345678', body: 'Hi Maria'}))});
+      await mount([card('next_visit', 'next')], client);
+      await press('On my way');
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Saved. Your message is written. Open Messages to read it and send it; nothing is sent until you do.');
+      expect(notice()?.textContent).not.toContain('ready in Messages');
+      expect(notice()?.querySelector('a')?.getAttribute('href')).toBe('sms:+351912345678&body=Hi%20Maria');
+    });
+
+    it('tells a record that is not on this device, and a text that cannot be written, from no number', async () => {
+      const opened = phone(true);
+      for (const [status, text] of [
+        ['not_here', 'Saved. No message could be prepared: the client\'s details are not on this device. Connect and sync, then send your own message.'],
+        ['unprepared', 'Saved. No message could be prepared: the message text needs attention. Ask someone who manages the workspace to check it.'],
+      ] as const) {
+        const client = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status}))});
+        await mount([card('next_visit', 'next')], client);
+        await press('On my way');
+        expect(plain(notice()?.textContent)).toBe(text);
+        expect(notice()?.querySelector('a')).toBeNull();
+        act(() => root?.unmount());
+        container?.remove();
+      }
+      expect(opened).not.toHaveBeenCalled();
+    });
+
+    it('with a Confirm step, opens Messages only once the action is confirmed and saved', async () => {
+      const opened = phone(true);
+      const confirming: CardBody = {presentation: 'next', record: record('scheduled', 3), actions: [{name: 'on_my_way', label: 'On my way', fields: [], confirm: true, message: true}]};
+      const client = host([confirming, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'ready' as const, to: '+351912345678', body: 'Hi Maria'}))});
+      await mount([card('next_visit', 'next')], client);
+      const first = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+      await act(async () => { first()?.click(); });
+      await settle();
+      // The first press only asks: nothing is saved, written or opened.
+      expect(plain(first()?.textContent)).toBe('Confirm');
+      expect(client.runAction).not.toHaveBeenCalled();
+      expect(client.prepareMessage).not.toHaveBeenCalled();
+      expect(opened).not.toHaveBeenCalled();
+      await act(async () => { first()?.click(); });
+      await settle();
+      expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 3, {});
+      expect(opened).toHaveBeenCalledWith('+351912345678', 'Hi Maria');
+      expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
     });
 
     it('on the web, only saves the status', async () => {
@@ -889,11 +938,12 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
 
     it('opens nothing when the answer is not a number and a text, or cannot be had', async () => {
       const opened = phone(true);
+      // A number that is no number never reaches the phone, and is not "no number" either: it is an error.
       const odd = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'ready' as const, to: '+351912345678,+1999&body=x', body: 'Hi'}))});
       await mount([card('next_visit', 'next')], odd);
       await press('On my way');
       expect(opened).not.toHaveBeenCalled();
-      expect(plain(notice()?.textContent)).toContain('No message could be prepared');
+      expect(plain(notice()?.textContent)).toBe('Saved. The message could not be prepared. Try again in a moment.');
       act(() => root?.unmount());
       container?.remove();
       const failing = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => { throw new ObjectsApiError('unavailable'); })});
@@ -926,7 +976,7 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       for (let index = 0; index < 400 && !next()?.textContent?.includes('Navegar'); index += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
       await press('On my way');
       expect(client.prepareMessage).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 'pt-PT');
-      expect(opened).toHaveBeenCalledWith('sms:+351912345678&body=Ol%C3%A1%20Maria%2C%20daqui%20Ada%20%28Tuga%29.%20Estou%20a%20caminho.');
+      expect(opened).toHaveBeenCalledWith('+351912345678', 'Olá Maria, daqui Ada (Tuga). Estou a caminho.');
       expect(plain(notice()?.querySelector('p')?.textContent)).toBe('A sua mensagem está pronta na aplicação Mensagens. Nada é enviado até a enviar.');
       expect(notice()?.querySelector('a')?.textContent).toBe('Abrir Mensagens');
       act(() => root?.unmount());

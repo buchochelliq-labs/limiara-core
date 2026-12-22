@@ -485,29 +485,40 @@ presets = { status = "on_the_way" }
 to = ["job.client_mobile", "job.client_phone"]
 
 [objects.quick_actions.message.template]
-en = "Hi {{record.job.client_name|first_word}}, {{member.first_name}} from {{workspace.name}} is on the way."
-pt-PT = "Olá {{record.job.client_name|first_word}}, daqui {{member.first_name}} ({{workspace.name}}). Estou a caminho."
+en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way."
+pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}]][[, da {{workspace.name}}]]. Estou a caminho."
 ```
 
 | Setting | Rule |
 | --- | --- |
-| `to` | 1 to 4 phone fields, tried in order: one of the object's own (`phone`), or one a reference away (`job.client_phone`, through a lookup or master-detail field). The first the member can read that holds a number is used, reduced to a leading `+` and digits. |
+| `to` | 1 to 4 phone fields, tried in order: one of the object's own (`phone`), or one a reference away (`job.client_phone`, through a lookup or master-detail field). The first the member can read that holds a number is used: an optional `+` and 7 to 15 digits, read up to the first character that is not a digit, a space, `-`, `.`, `(` or `)`, so two numbers in one field are never joined. |
 | `template` | A text per language tag, up to 20, `en` among them. Each is one paragraph of plain text, 1 to 500 characters, with at most 12 merge fields. |
 
 Merge fields are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
 <span v-pre>`{{workspace.name}}`</span>, <span v-pre>`{{record.<field>}}`</span> and
 <span v-pre>`{{record.<reference>.<field>}}`</span>; `<field>` is a text, email or phone
 field, or `name`. `|first_word` keeps the value's first word. Fields are
-short names in the namespace of the object they are on, or full API names.
-A path that names no such field refuses the install.
+short names in the namespace of the object they are on, or full API names,
+another plugin's field on a referenced object among them
+(<span v-pre>`{{record.client.example.loyalty:tier}}`</span>). A path that names no
+such active field refuses the install.
+
+A part between `[[` and `]]` is optional: it holds at least one merge
+field, holds no other `[[ ]]`, and is left out whole when a merge field in
+it is empty. Write a member's or a workspace's name inside one, since
+either may be missing; nothing else tidies the words around an empty
+merge field.
 
 The engine writes the message as the member: a field, or a referenced
-record, the member cannot read is left out, and the text is cut to 300
-characters with control and bidirectional formatting characters removed.
-Whoever may customise the object may replace the text with the
-workspace's own, which upgrades keep; if an upgrade removes a field that
-text uses, the workspace goes back to the plugin's. Only update actions
-the plugin declares may carry a message.
+record, the member cannot read is left out. A member's name that is an
+e-mail address or a sign-in identifier counts as missing. The text is cut
+to 300 characters, at a word where one is near, with control and
+bidirectional formatting characters removed. Only members who manage
+objects may replace the text with the workspace's own, which serves every
+language and which upgrades keep; if an upgrade leaves that text naming a
+field that no longer exists, the workspace goes back to the plugin's and
+the audit says why. Only update actions the plugin declares may carry a
+message.
 
 ## Validation rules
 

@@ -1,3 +1,4 @@
+import {ObjectsApiError} from '../objects/api';
 import {isLocalRoute} from '../shell/data';
 import {describe, expect, it, vi} from 'vitest';
 import {appCardsFromApi, appsFromApi} from '../shell/data';
@@ -318,7 +319,11 @@ describe('the message an action prepares (ADR 0041 §9)', () => {
 
   it('is no message when there is no number, or the answer is not a number and a text', async () => {
     expect(await createDashboardCardsApiClient('ws', answer(200, {status: 'no_number'})).prepareMessage?.('o', 'r', 'a', 'en')).toEqual({status: 'no_number'});
-    expect(await createDashboardCardsApiClient('ws', answer(200, {status: 'ready', to: '+351 912;x', body: 'Hi'})).prepareMessage?.('o', 'r', 'a', 'en')).toEqual({status: 'no_number'});
+    expect(await createDashboardCardsApiClient('ws', answer(200, {status: 'not_here'})).prepareMessage?.('o', 'r', 'a', 'en')).toEqual({status: 'not_here'});
+    expect(await createDashboardCardsApiClient('ws', answer(200, {status: 'unprepared'})).prepareMessage?.('o', 'r', 'a', 'en')).toEqual({status: 'unprepared'});
+    // An answer that is not of the documented shape is an error, never "no number".
+    await expect(createDashboardCardsApiClient('ws', answer(200, {status: 'ready', to: '+351 912;x', body: 'Hi'})).prepareMessage?.('o', 'r', 'a', 'en')).rejects.toBeInstanceOf(ObjectsApiError);
+    await expect(createDashboardCardsApiClient('ws', answer(200, {})).prepareMessage?.('o', 'r', 'a', 'en')).rejects.toBeInstanceOf(ObjectsApiError);
     await expect(createDashboardCardsApiClient('ws', answer(404, {code: 'resource.not_found'})).prepareMessage?.('o', 'r', 'a', 'en')).rejects.toBeInstanceOf(Error);
   });
 
