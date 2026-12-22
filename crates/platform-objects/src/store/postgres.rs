@@ -3694,6 +3694,24 @@ impl ObjectTx for PostgresObjectTx {
         row.as_ref().map(field_from_row).transpose()
     }
 
+    async fn retired_field(
+        &mut self,
+        object_id: Uuid,
+        api_name: &str,
+    ) -> Result<Option<FieldDefinition>, ObjectError> {
+        let row = sqlx::query(&format!(
+            "SELECT {FIELD_COLUMNS} {FIELD_FROM} \
+             WHERE f.tenant_id = $1 AND f.object_id = $2 AND f.api_name = $3 \
+               AND f.status = 'deleted'"
+        ))
+        .bind(self.tenant_id)
+        .bind(object_id)
+        .bind(api_name)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.as_ref().map(field_from_row).transpose()
+    }
+
     async fn set_extension_fields_suspended(
         &mut self,
         plugin_id: &str,

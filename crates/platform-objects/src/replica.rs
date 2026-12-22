@@ -124,6 +124,19 @@ impl ObjectService {
                 });
                 return Ok(Applied::Updated(present(record)));
             }
+            // Nor does making a field readable to the member: a copy the
+            // member has not edited takes the values the server now sends
+            // of stored fields it holds none of.
+            let arrived = pushed.is_none()
+                && taken == Some(remote.version)
+                && taken == Some(current.version)
+                && remote.values.iter().any(|(name, value)| {
+                    !value.is_null()
+                        && !current.values.contains_key(name)
+                        && object.field(name).is_some_and(|field| {
+                            !matches!(field.field_type, FieldType::Formula | FieldType::Rollup)
+                        })
+                });
             let decision = match pushed {
                 // The member edited again after the push: keep the edit, and
                 // remember the server version it now builds on.
@@ -143,7 +156,7 @@ impl ObjectService {
                     Some(unchanged(current))
                 }
                 Some(_) => None,
-                None if stale => Some(unchanged(current)),
+                None if stale && !arrived => Some(unchanged(current)),
                 // Unpushed edits move the local version past the server's.
                 None if taken != Some(current.version) => {
                     Some(Applied::Conflict(present(current.clone())))

@@ -207,7 +207,9 @@ its own fields in its manifest, and administrators cannot change those
 `objects.field_permission_unknown`. Formula and roll-up summary fields take
 a read permission only. The settings are metadata: changing them moves the
 workspace metadata version, and device replicas take them with the rest of
-the definition.
+the definition. A field the member may no longer read leaves the replica
+with its values; one made readable again comes back, and the object's
+records are read again.
 
 A member without a field's read permission never sees the field:
 

@@ -659,6 +659,13 @@ pub trait ObjectTx: Send {
         object_id: Uuid,
         api_name: &str,
     ) -> Result<Option<FieldDefinition>, ObjectError>;
+    /// A deleted field by API name, whose name stays taken: a replica
+    /// brings one back when the server describes it to the member again.
+    async fn retired_field(
+        &mut self,
+        object_id: Uuid,
+        api_name: &str,
+    ) -> Result<Option<FieldDefinition>, ObjectError>;
     /// Takes every field `plugin_id` added to another plugin's objects out
     /// of service or back into it (ADR 0035 G6), and returns the objects
     /// whose fields changed.

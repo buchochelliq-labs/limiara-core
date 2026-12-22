@@ -491,7 +491,13 @@ Built (2026-10-19):
      that page (`ObjectService::apply_remote_definitions`):
      - objects, fields and validation rules are matched by API name and
        keep the server's key prefixes, so device-assigned ids match;
-     - objects and fields the server no longer describes are retired;
+     - objects and fields the server no longer describes are retired, and
+       a retired field's values leave the records: the server leaves out a
+       field the member may no longer read (§4);
+     - a field the server describes again, or one it changed before the
+       device first saw it, may already have values, so the object's
+       records are read again and unedited copies take them, though no
+       version moved;
      - nothing is logged, and the server's version is stored with the
        pull;
      - the member's access to each object is granted to the replica
