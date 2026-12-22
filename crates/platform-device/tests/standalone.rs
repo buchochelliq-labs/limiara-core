@@ -520,6 +520,26 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/apps/:app_id/layout",
         true,
     ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/apps/:app_id/widgets",
+        true,
+    ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/apps/:app_id/widgets",
+        true,
+    ),
+    (
+        "PUT",
+        "/api/v1/workspaces/:workspace_id/apps/:app_id/widgets/:widget_id",
+        true,
+    ),
+    (
+        "DELETE",
+        "/api/v1/workspaces/:workspace_id/apps/:app_id/widgets/:widget_id",
+        true,
+    ),
     ("POST", "/api/v1/workspaces/:workspace_id/ui/route", false),
     ("GET", "/api/v1/workspaces/:workspace_id/users", true),
     (
@@ -949,6 +969,87 @@ async fn the_owner_keeps_an_arrangement_of_today_in_the_workspace() {
     assert_eq!(status, 204);
     let reset = world.ok("GET", app, None).await;
     assert_eq!(reset["arranged"], false, "{reset}");
+    world.finish().await;
+}
+
+/// The owner makes widgets of their own on an app's Today (ADR 0048 §10,
+/// slice 1): kept in the workspace's file, answered as the owner, changed
+/// and deleted.
+#[tokio::test]
+async fn the_owner_makes_widgets_of_their_own_on_today() {
+    let world = World::new();
+    // Any object the owner can read, their own included.
+    world
+        .ok(
+            "POST",
+            "/objects",
+            Some(json!({"name": "job", "label": "Job", "plural_label": "Jobs"})),
+        )
+        .await;
+    let widgets = "/apps/platform.fieldservice:jobs/widgets";
+    let none = world.ok("GET", widgets, None).await;
+    assert_eq!(none["widgets"], json!([]), "{none}");
+    let made = world
+        .call(
+            "POST",
+            &world.path(widgets),
+            Some(json!({
+                "kind": "count",
+                "label": "Every job",
+                "query": "SELECT COUNT() FROM custom:job",
+            })),
+        )
+        .await;
+    assert_eq!(made.0, 201, "{}", made.1);
+    let id = made.1["id"].as_str().expect("id").to_owned();
+    // Listed as the owner's, and answered as them. (This workspace has
+    // none of the app's own objects, so the app is not offered here; the
+    // engine's conformance suite checks the widget joins the app's cards.)
+    let listed = world.ok("GET", widgets, None).await;
+    assert_eq!(listed["widgets"][0]["id"], id, "{listed}");
+    assert_eq!(listed["widgets"][0]["label"], "Every job", "{listed}");
+    let answer = world
+        .ok("GET", &format!("/dashboard-cards/@widget:{id}"), None)
+        .await;
+    assert_eq!(answer["personal"], true, "{answer}");
+    assert_eq!(answer["count"], 0, "{answer}");
+    // A query its presentation cannot show is refused.
+    let (status, body) = world
+        .call(
+            "POST",
+            &world.path(widgets),
+            Some(json!({
+                "kind": "count",
+                "label": "Names",
+                "query": "SELECT name FROM custom:job",
+            })),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["errors"][0]["code"], "dashboards.widget_unusable",
+        "{body}"
+    );
+    let changed = world
+        .ok(
+            "PUT",
+            &format!("{widgets}/{id}"),
+            Some(json!({
+                "kind": "list",
+                "label": "Jobs",
+                "query": "SELECT name FROM custom:job ORDER BY name",
+            })),
+        )
+        .await;
+    assert_eq!(changed["kind"], "list", "{changed}");
+    let (status, _) = world
+        .call("DELETE", &world.path(&format!("{widgets}/{id}")), None)
+        .await;
+    assert_eq!(status, 204);
+    let (status, _) = world
+        .call("GET", &world.path("/apps/elsewhere:app/widgets"), None)
+        .await;
+    assert_eq!(status, 404);
     world.finish().await;
 }
 

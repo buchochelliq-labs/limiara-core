@@ -1311,3 +1311,37 @@ async fn sqlite_store_passes_the_phone_conformance_suite() {
     let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
     conformance::phones::run(store, uuid::Uuid::now_v7()).await;
 }
+
+#[test]
+fn sqlite_store_keeps_each_members_own_widgets() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+        let tenant = uuid::Uuid::now_v7();
+        let changes = conformance::personal_widgets::run(store, tenant).await;
+        // Each change left one audit entry naming the app, never the
+        // widget's name or query.
+        let pool = databases.pool(tenant).await.expect("pool");
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE action IN \
+             ('apps.widget.created', 'apps.widget.updated', 'apps.widget.deleted') \
+             AND target = 'app:example.today:today'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("audit");
+        assert_eq!(audited, changes);
+        let leaked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE action LIKE 'apps.widget.%' \
+             AND (metadata LIKE '%My visits%' OR metadata LIKE '%SELECT%')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("details");
+        assert_eq!(leaked, 0, "audit entries name no widget's name or query");
+    });
+}

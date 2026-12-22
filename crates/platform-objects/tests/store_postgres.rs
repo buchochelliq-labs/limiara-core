@@ -792,6 +792,106 @@ async fn dashboard_layouts_suite() {
     assert_eq!(own, 1);
 }
 
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_each_members_own_widgets() {
+    conformance::on_large_stack(personal_widgets_suite);
+}
+
+async fn personal_widgets_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    let other = Uuid::now_v7();
+    for (id, name) in [
+        (tenant, "Personal widgets"),
+        (other, "Personal widgets, other"),
+    ] {
+        sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, $2)")
+            .bind(id)
+            .bind(name)
+            .execute(&migrator)
+            .await
+            .expect("tenant");
+    }
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let changes = conformance::personal_widgets::run(store, tenant).await;
+
+    // Each change left one event and one audit entry, naming the app and
+    // the widget's id and kind, never its name or query.
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox WHERE tenant_id = $1 \
+         AND event_type IN ('platform.objects.personal-widget-created.v1', \
+         'platform.objects.personal-widget-updated.v1', 'platform.objects.personal-widget-deleted.v1') \
+         AND envelope->'payload'->>'app' = 'example.today:today' \
+         AND NOT (envelope::text LIKE '%My visits%' OR envelope::text LIKE '%SELECT%')",
+    )
+    .bind(tenant)
+    .fetch_one(&migrator)
+    .await
+    .expect("events");
+    assert_eq!(events, changes);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 \
+         AND action IN ('apps.widget.created', 'apps.widget.updated', 'apps.widget.deleted') \
+         AND target = 'app:example.today:today'",
+    )
+    .bind(tenant)
+    .fetch_one(&migrator)
+    .await
+    .expect("audit");
+    assert_eq!(audited, changes);
+
+    // Forced RLS with both policies: no rows without a workspace context,
+    // none of another workspace's, and none written into another.
+    let forced: (bool, bool) = sqlx::query_as(
+        "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'personal_widgets'",
+    )
+    .fetch_one(&migrator)
+    .await
+    .expect("rls flags");
+    assert_eq!(forced, (true, true));
+    let policies: Vec<String> = sqlx::query_scalar(
+        "SELECT policyname::text FROM pg_policies WHERE tablename = 'personal_widgets' ORDER BY 1",
+    )
+    .fetch_all(&migrator)
+    .await
+    .expect("policies");
+    assert_eq!(
+        policies,
+        [
+            "personal_widgets_migrator_management",
+            "personal_widgets_tenant_isolation"
+        ]
+    );
+    let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM personal_widgets")
+        .fetch_one(&app)
+        .await
+        .expect("no context");
+    assert_eq!(visible, 0, "personal_widgets without app.tenant_id");
+    let mut tx = platform_db::begin_tenant_tx(&app, other)
+        .await
+        .expect("other");
+    let foreign: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM personal_widgets WHERE tenant_id = $1")
+            .bind(tenant)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("foreign");
+    assert_eq!(foreign, 0, "another workspace cannot read the widgets");
+    let smuggled = sqlx::query(
+        "INSERT INTO personal_widgets \
+         (tenant_id, id, user_id, app_id, kind, label, query, fields, created_at, updated_at) \
+         VALUES ($1, $2, $3, 'example.today:today', 'count', 'x', 'SELECT COUNT() FROM x', '[]', now(), now())",
+    )
+    .bind(tenant)
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .execute(&mut *tx)
+    .await;
+    assert!(smuggled.is_err(), "another workspace cannot write one");
+}
+
 async fn dashboard_cards_suite() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;

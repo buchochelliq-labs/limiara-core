@@ -736,6 +736,12 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
             json!({"widgets": [], "hidden": []}),
         ),
         ("GET", "/apps/platform.sales:sales/layout", json!({})),
+        ("GET", "/apps/platform.sales:sales/widgets", json!({})),
+        (
+            "POST",
+            "/apps/platform.sales:sales/widgets",
+            json!({"kind": "count", "label": "x", "query": "SELECT COUNT() FROM platform.sales:opportunity"}),
+        ),
     ] {
         let (status, refused) = world.call(method, &world.path(path), Some(body)).await;
         assert_eq!(status, 403, "{method} {path}: {refused}");

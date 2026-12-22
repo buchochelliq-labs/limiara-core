@@ -59,6 +59,11 @@ pub const APP_CARD_REMOVED_V1: &str = "platform.objects.app-card-removed.v1";
 /// §5): the app and how many widgets, never what they show.
 pub const DASHBOARD_LAYOUT_SAVED_V1: &str = "platform.objects.dashboard-layout-saved.v1";
 pub const DASHBOARD_LAYOUT_RESET_V1: &str = "platform.objects.dashboard-layout-reset.v1";
+/// A member made, changed or deleted a widget of their own (ADR 0048 §5):
+/// the app, the widget's id and presentation, never its name or query.
+pub const PERSONAL_WIDGET_CREATED_V1: &str = "platform.objects.personal-widget-created.v1";
+pub const PERSONAL_WIDGET_UPDATED_V1: &str = "platform.objects.personal-widget-updated.v1";
+pub const PERSONAL_WIDGET_DELETED_V1: &str = "platform.objects.personal-widget-deleted.v1";
 
 /// Quick actions (ADR 0032): definitions only, never preset values.
 pub const QUICK_ACTION_CREATED_V1: &str = "platform.objects.quick-action-created.v1";
@@ -74,7 +79,7 @@ pub const DRAFT_SETTINGS_UPDATED_V1: &str = "platform.objects.draft-settings-upd
 /// The workspace settings changed (ADR 0045 E2).
 pub const WORKSPACE_SETTINGS_UPDATED_V1: &str = "platform.objects.workspace-settings-updated.v1";
 
-pub const ENGINE_EVENT_TYPES: [&str; 41] = [
+pub const ENGINE_EVENT_TYPES: [&str; 44] = [
     OBJECT_CREATED_V1,
     OBJECT_UPDATED_V1,
     OBJECT_DELETED_V1,
@@ -110,6 +115,9 @@ pub const ENGINE_EVENT_TYPES: [&str; 41] = [
     APP_CARD_REMOVED_V1,
     DASHBOARD_LAYOUT_SAVED_V1,
     DASHBOARD_LAYOUT_RESET_V1,
+    PERSONAL_WIDGET_CREATED_V1,
+    PERSONAL_WIDGET_UPDATED_V1,
+    PERSONAL_WIDGET_DELETED_V1,
     QUICK_ACTION_CREATED_V1,
     QUICK_ACTION_UPDATED_V1,
     QUICK_ACTION_DELETED_V1,
@@ -212,6 +220,12 @@ pub enum Change<'a> {
     DashboardLayoutSaved(&'a crate::DashboardLayout),
     /// A member went back to the app's own arrangement; names the app.
     DashboardLayoutReset(&'a str),
+    /// A member made a widget of their own (ADR 0048 §5).
+    PersonalWidgetCreated(&'a crate::PersonalWidget),
+    /// A member changed a widget of their own.
+    PersonalWidgetUpdated(&'a crate::PersonalWidget),
+    /// A member deleted a widget of their own.
+    PersonalWidgetDeleted(&'a crate::PersonalWidget),
     QuickActionCreated(&'a ObjectDefinition, &'a crate::QuickAction),
     QuickActionUpdated(&'a ObjectDefinition, &'a crate::QuickAction),
     QuickActionDeleted(&'a ObjectDefinition, &'a crate::QuickAction),
@@ -463,6 +477,24 @@ impl Change<'_> {
                     "widgets": layout.widgets.len(),
                     "hidden": layout.hidden.len(),
                 }),
+            ),
+            Self::PersonalWidgetCreated(widget) => (
+                PERSONAL_WIDGET_CREATED_V1,
+                "apps.widget.created",
+                format!("app:{}", widget.app_id),
+                personal_widget_payload(widget),
+            ),
+            Self::PersonalWidgetUpdated(widget) => (
+                PERSONAL_WIDGET_UPDATED_V1,
+                "apps.widget.updated",
+                format!("app:{}", widget.app_id),
+                personal_widget_payload(widget),
+            ),
+            Self::PersonalWidgetDeleted(widget) => (
+                PERSONAL_WIDGET_DELETED_V1,
+                "apps.widget.deleted",
+                format!("app:{}", widget.app_id),
+                personal_widget_payload(widget),
             ),
             Self::DashboardLayoutReset(app_id) => (
                 DASHBOARD_LAYOUT_RESET_V1,
@@ -801,6 +833,15 @@ fn app_card_payload(card: &crate::AppReportCard) -> Value {
         "app": card.app_id,
         "report_id": card.report_id,
         "position": card.position,
+    })
+}
+
+/// Names the app, the widget and how it shows; its name and query stay out.
+fn personal_widget_payload(widget: &crate::PersonalWidget) -> Value {
+    json!({
+        "app": widget.app_id,
+        "widget_id": widget.id,
+        "kind": widget.kind.as_str(),
     })
 }
 

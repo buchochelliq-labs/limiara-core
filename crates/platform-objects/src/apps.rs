@@ -258,6 +258,21 @@ impl ObjectService {
                         .collect();
                     cards.extend(added);
                 }
+                // Then the member's own widgets (ADR 0048 §5).
+                {
+                    let tx = match &mut cards_tx {
+                        Some(tx) => tx,
+                        None => {
+                            let mut tx = self.begin().await?;
+                            let context = self.card_context(tx.as_mut(), reports).await?;
+                            cards_tx.insert((tx, context))
+                        }
+                    };
+                    let own = self
+                        .resolve_personal_widgets(tx.0.as_mut(), &tx.1, &manifest.id, &app_id)
+                        .await?;
+                    cards.extend(own);
+                }
                 apps.push(ResolvedApp {
                     id: app_id,
                     plugin: manifest.id.clone(),
