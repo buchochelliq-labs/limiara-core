@@ -47,9 +47,13 @@ administrator turns it on.
   number or email address the member can read.
 - It opens the system's own **New Contact** screen, filled in with the
   record's name, phone numbers, email addresses and address that the member
-  can read, and the workspace's name as the organisation where the record
-  has none. Nothing else is copied: no notes, no custom fields, no record
+  can read. Nothing else is copied: no notes, no custom fields, no record
   link or identifier.
+- The organisation is left **empty**. A person is just a person: a
+  customer is not part of the workspace's company, so the workspace's name
+  is never filled in. Filling it from the organisation a person belongs to
+  (an employee's or a partner's company) waits for record types; see
+  Follow-up.
 - The member checks it and taps **Done** to save, or **Cancel**. Limiara
   never saves a contact without that tap, and never edits or deletes an
   existing contact.
@@ -117,11 +121,22 @@ administrator turns it on.
 2. The shell route and the iOS New Contact screen, and **Add to Contacts**
    on the record page, with the audit event.
 
+## Follow-up
+
+- **Record types for people.** A person could be a customer, an employee
+  or a partner. An employee or a partner belongs to a company or
+  organisation, and Add to Contacts would then fill in that organisation's
+  name; a customer's stays empty. That needs record types (or subtypes) on
+  an object, which the platform does not have yet. Tracked on the roadmap.
+
+## Decided
+
+- Names (2026-12-22): **Add to Contacts** (pt: **Adicionar aos
+  Contactos**) and **Allow Add to Contacts** (pt: **Permitir Adicionar aos
+  Contactos**).
+- Organisation (2026-12-22): left empty; never the workspace's name.
+
 ## Open questions
 
-- Names: **Add to Contacts** (pt: **Adicionar aos Contactos**), **Allow
-  Add to Contacts** (pt: **Permitir Adicionar aos Contactos**),
-  `contacts_export_ios`, `contacts.export.manage` and
+- Key names: `contacts_export_ios`, `contacts.export.manage` and
   `record.exported_to_device_contacts`.
-- Whether the organisation shown should be the workspace's name, or left
-  empty when the record has none.
