@@ -24,6 +24,7 @@ pub mod customise;
 pub mod dashboard_cards;
 pub mod dashboard_layouts;
 pub mod definitions;
+pub mod device_exports;
 pub mod device_pins;
 pub mod draft_settings;
 pub mod extensible;

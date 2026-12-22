@@ -167,6 +167,19 @@ async fn workspace_settings(headers: HeaderMap) -> Response {
     }
 }
 
+/// Keeps each save to Contacts as it arrives: the path and the body.
+async fn contacts_export(
+    State(seen): State<Shared>,
+    Path((_, object, id)): Path<(String, String, String)>,
+    Json(body): Json<Value>,
+) -> Response {
+    seen.calls
+        .lock()
+        .expect("calls")
+        .push(format!("export {object} {id} {body}"));
+    StatusCode::NO_CONTENT.into_response()
+}
+
 async fn transport() -> (HttpTransport, Shared) {
     let seen = Shared::default();
     let base = "/api/v1/workspaces/:workspace";
@@ -179,6 +192,10 @@ async fn transport() -> (HttpTransport, Shared) {
         .route(
             &format!("{base}/objects/:object/records/:id"),
             get(one_record),
+        )
+        .route(
+            &format!("{base}/objects/:object/records/:id/device-contacts-exports"),
+            post(contacts_export),
         )
         .route(&format!("{base}/objects/changes"), get(changes))
         .route(&format!("{base}/objects/changes/stream"), get(stream))
@@ -338,4 +355,30 @@ async fn a_refused_token_asks_the_app_to_refresh() {
         stale.objects().await,
         Err(SyncError::Unauthorized)
     ));
+}
+
+#[tokio::test]
+async fn a_save_to_contacts_is_sent_with_its_own_id_every_time() {
+    let (transport, seen) = transport().await;
+    let export = platform_objects::device_exports::DeviceContactsExport {
+        id: Uuid::now_v7(),
+        object: "custom:deal".into(),
+        record: "a0B1".into(),
+        exported_at: "2026-11-01T10:00:00Z".parse().expect("time"),
+    };
+    // Sent again after a lost answer: the same id both times, so the
+    // server records it once.
+    for _ in 0..2 {
+        transport
+            .device_contacts_export(&export)
+            .await
+            .expect("sent");
+    }
+    let calls = seen.calls.lock().expect("calls").clone();
+    assert_eq!(calls.len(), 2);
+    let body: Value =
+        serde_json::from_str(calls[0].splitn(4, ' ').nth(3).expect("body")).expect("json");
+    assert_eq!(body["id"], json!(export.id));
+    assert_eq!(body["exported_at"], json!("2026-11-01T10:00:00Z"));
+    assert_eq!(calls[0], calls[1]);
 }

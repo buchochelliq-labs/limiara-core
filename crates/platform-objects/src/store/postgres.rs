@@ -4055,6 +4055,64 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
+    async fn device_contacts_exports(
+        &mut self,
+        _: u16,
+    ) -> Result<Vec<crate::device_exports::DeviceContactsExport>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn queue_device_contacts_export(
+        &mut self,
+        _: &crate::device_exports::DeviceContactsExport,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn forget_device_contacts_export(&mut self, _: Uuid) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn device_contacts_exports_queued(&mut self) -> Result<u64, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn note_device_contacts_export(
+        &mut self,
+        user_id: Uuid,
+        id: Uuid,
+        received_at: DateTime<Utc>,
+    ) -> Result<bool, ObjectError> {
+        let noted = sqlx::query(
+            "INSERT INTO device_contacts_exports (tenant_id, user_id, id, received_at) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        )
+        .bind(self.tenant_id)
+        .bind(user_id)
+        .bind(id)
+        .bind(received_at)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(noted.rows_affected() == 1)
+    }
+
+    async fn device_contacts_exports_since(
+        &mut self,
+        user_id: Uuid,
+        since: DateTime<Utc>,
+    ) -> Result<u64, ObjectError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM device_contacts_exports \
+             WHERE tenant_id = $1 AND user_id = $2 AND received_at >= $3",
+        )
+        .bind(self.tenant_id)
+        .bind(user_id)
+        .bind(since)
+        .fetch_one(&mut *self.tx)
+        .await?;
+        u64::try_from(count).map_err(|_| ObjectError::Invariant)
+    }
+
     async fn put_replica_appearance(
         &mut self,
         _: Option<&ReplicaAppearance>,
