@@ -336,7 +336,7 @@ impl SqliteTenantDatabases {
         .await;
         drop(connection);
         let result = result.and_then(|()| {
-            std::fs::File::open(&partial)?.sync_all()?;
+            sync_file(&partial)?;
             // Checked again: rename would replace a file made meanwhile.
             if destination.exists() {
                 return Err(SqliteStoreError::Exists);
@@ -786,6 +786,17 @@ async fn read_copy(
 
 /// Removes a file a failed copy left, with any journal SQLite made for it.
 #[cfg(feature = "encryption")]
+/// Flushes a closed file's contents to disk. The file is opened for
+/// writing, never read-only: on Windows `sync_all` (`FlushFileBuffers`)
+/// needs write access and fails on a read-only handle, while Unix accepts
+/// either.
+pub fn sync_file(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
+
 fn remove_with_logs(path: &std::path::Path) {
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
@@ -882,6 +893,20 @@ pub async fn append_outbox(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The handle `sync_file` flushes is a writable one, which Windows
+    /// needs; the read-only case fails only there and is not reproduced
+    /// on this platform. This checks it flushes a closed file and keeps
+    /// its contents.
+    #[test]
+    fn sync_file_flushes_a_closed_file_and_keeps_it() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("copy");
+        std::fs::write(&path, b"complete copy").expect("write");
+        sync_file(&path).expect("synced");
+        assert_eq!(std::fs::read(&path).expect("read"), b"complete copy");
+        assert!(sync_file(&directory.path().join("missing")).is_err());
+    }
 
     const WIDGETS: TenantMigration = TenantMigration {
         owner: "example.widgets",

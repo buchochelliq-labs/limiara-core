@@ -473,7 +473,7 @@ impl ObjectService {
             .collect();
         // The member's changes to fields they may no longer read, conflicting
         // or not: they are dropped, and counted, never named.
-        let mut unshown: BTreeSet<&str> = changed
+        let mut not_shown: BTreeSet<&str> = changed
             .keys()
             .map(String::as_str)
             .filter(|field| {
@@ -503,7 +503,7 @@ impl ObjectService {
                 .iter()
                 .find(|definition| definition.api_name == field && readable.contains_key(field))
             else {
-                unshown.insert(field);
+                not_shown.insert(field);
                 continue;
             };
             fields.push(ReviewedField {
@@ -522,7 +522,7 @@ impl ObjectService {
                 office_updated_at: remote.updated_at,
                 office_updated_by: remote.updated_by,
                 fields,
-                hidden: unshown.len(),
+                hidden: not_shown.len(),
                 deletion: plan.merge.deletion,
             },
             remote,
