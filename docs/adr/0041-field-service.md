@@ -544,9 +544,12 @@ in order of start, with a `next` card on top.
   (500 by default), checked when the plugin is installed; a manifest whose
   pin cannot be bounded is refused.
 - **Offline changes.** Status changes, checklist ticks and notes queue
-  offline as ordinary record changes and are pushed in order. The times
-  set by Start and Done are the device's, marked as asserted by the
-  device (ADR 0024, "Trusted elapsed time").
+  offline as ordinary record changes. Each status change reaches the
+  server as its own update, in the order made, so the visit's history and
+  after-save automations see On my way, In progress and Done; other edits
+  go with the step they were made in or after. The times set by Start and
+  Done are the device's, marked as asserted by the device (ADR 0024,
+  "Trusted elapsed time").
 - **Conflicts.** If the office cancelled or reassigned a visit while the
   member was offline, the push meets a conflict. The member sees the
   office's change and their own, field by field, as for any record; a
@@ -570,8 +573,9 @@ in order of start, with a `next` card on top.
   cannot read is never in it. Tiered storage (ADR 0024) is not built, so
   today a pin means *the sync fetches every pinned record the replica
   lacks, in full, and keeps it*: it protects against a pinned record the
-  change log would not bring back (shared to the member before the device
-  first synced, or dropped from the replica), not yet against eviction to
+  change log would not bring back (shared with the member after the
+  device's first sync, which leaves no change in the log for them, or
+  dropped from the replica), not yet against eviction to
   cold storage, which does not exist. The lease, wipe and revocations are
   untouched: a reassigned visit is revoked and forgotten despite its pin.
   *Offline changes.* A synced device now takes each object's active
@@ -592,9 +596,83 @@ in order of start, with a `next` card on top.
   the status field by field (base, theirs, the office's), and their note
   kept on the device. Still to build: showing these conflicts to the
   member, and keeping the unsent changes of a visit reassigned away as a
-  draft (see the roadmap). *Notifications.* Tests check every value the
-  APNs and FCM requests carry: the device token, the workspace and fixed
-  constants only.
+  draft (see the roadmap). *Notifications.* Tests check every key and
+  value the APNs and FCM requests carry, against an exact set, and every
+  header: the device token, the workspace and fixed constants only.
+- **Review fixes, as built** (2026-12-22, #360, after #483).
+  - *Automations the device runs.* Only before-save automations that are
+    safe to run twice reach a device: those whose values read no field
+    that any of the object's device automations set. The device runs them
+    on the member's save and pushes what they set, and the server runs
+    every before-save automation again over the pushed values; one such as
+    `count = count + 1` would otherwise count twice, so it stays on the
+    server. A guarded timestamp (`ISBLANK(finished_at)` in the condition,
+    `NOW()` as the value) sets nothing the second time and runs on both.
+    The same timestamp written as `IF(ISBLANK(finished_at), NOW(),
+    finished_at)` reads what it sets and stays on the server, so the
+    server's time is kept. The list also leaves out, for each member, any
+    automation whose condition, `when`, values or targets name a field
+    hidden from them (field-level security), so its text never reveals
+    one; the server still runs it on push.
+  - *What the server labels the device's.* `NOW()` is found in the
+    compiled formula, however it is spaced. The server stamps a field
+    `asserted_by: "device"` only when the marker names it, the operation
+    sent a value for it, the change wrote it, the server's own before-save
+    automations set it from `NOW()`, and the record kept the value sent:
+    a time the server's automations set again is the server's. A marker
+    naming a field that is not one of the object's date-and-time fields,
+    or malformed, is refused with its own code,
+    `sync.device_clock_invalid`; `sync.device_clock_not_accepted` stays
+    for a marker from anything but a synced device's push. A stamped value
+    later than the server's receive time is kept and listed under
+    `after_received`, never refused.
+  - *Trusted readings per change.* The device records, with each of the
+    member's changes, the values it wrote and the trusted elapsed time as
+    it was made (`replica_change_values`). A push sends, per stamped field,
+    the reading of the change that set it (`changed`), beside the reading
+    at send time; the audit entry keeps both and, from the same boot, the
+    time between the change and the push on a clock the member cannot set
+    (`elapsed_before_send_ms`). Without the app's trusted clock, only the
+    wall-clock times are recorded.
+  - *One update per step.* A record's offline changes merge into one
+    update until a change writes again a *step field* that an earlier
+    change in the update already wrote; that change starts the next
+    update. Step fields are the object's path field (ADR 0037 §2) and the
+    fields its update quick actions preset: the fields that move a record
+    through its stages. So each status change, and the times its
+    automations set, reaches the server as its own update, in the order
+    made, each with its own marker, and the history and after-save
+    automations see every step. Edits to other fields go with the step
+    they were made in or after, and repeated edits to them still merge, so
+    a burst of typing stays one update. The rule is generic: it names no
+    field or plugin. A step whose answer comes back
+    moves the version the record builds on, and the next step pushes in
+    the next round of the same sync. If a step conflicts, the later steps
+    of that record wait behind it, and once the member settles the
+    conflict what they keep goes as one update. A record whose unsent
+    changes run past what one push reads goes as one update, as before.
+  - *Read-only times.* A device never pushes a value its member may not
+    write. So a timestamp field the member may read but not write (a
+    write permission they lack) keeps the server's time: the device sets
+    it offline, the push leaves it out, the server's automation sets it
+    again at push, and nothing is stamped as the device's. Write access is
+    not widened for this. Today an administrator cannot change the write
+    permission of a plugin's fields (`objects.plugin_owned`), so Started
+    at and Finished at stay writable; once role-based field-level security
+    (#316) can make them read-only for a role, that role's times are the
+    server's at push.
+  - *The children cap.* A pin's children are kept in the pin's order of
+    their parents, so when the cap cuts them off, the earliest visits keep
+    all their checklist items.
+  - *The bound is a shape check.* Installing checks that the filter's
+    top-level `AND` conditions bound an indexed date field from below and
+    above with date values. A bound under `NOT` or `OR`, or compared with
+    `NULL`, does not count; a bound years ahead passes, and the cap is
+    what limits what the pin keeps.
+  - *How often pins run.* A sync asks `GET /sync/pins` after new
+    definitions, after a reconnect, and otherwise at most every fifteen
+    minutes. A failing pins request never stops the sync, and the push of
+    merged edits that follows still goes.
 
 ### 9. "On my way" texts
 

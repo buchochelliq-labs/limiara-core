@@ -1027,8 +1027,9 @@ A synced device takes its definitions from the routes above: `GET
 /objects/assistant-policy`, `GET /objects`, then `GET /objects/{api_name}`,
 its validation rules, its quick actions and its before-save automations
 (`GET /objects/{api_name}/before-save-automations`: the active ones that
-set only the record's own fields, readable by every member who reads the
-object) for each object, whenever a change page's `metadata_version` is newer than the one it
+set only the record's own fields and are safe to run twice, readable by
+every member who reads the object, without those that name a field hidden
+from the caller) for each object, whenever a change page's `metadata_version` is newer than the one it
 applied. It reads each changed record with `include_deleted=true`, and pushes
 its queued changes as composite requests (ADR 0024). A related-to field
 keeps, on the device, only the objects of its allowlist the device holds.
@@ -1043,7 +1044,9 @@ The device runs the before-save automations offline; one that does not
 compile against its definitions is left to the server, which runs every
 automation again on push.
 
-`GET /sync/pins` answers the ids of the records the caller's device pins
+A device asks `GET /sync/pins` after new definitions, after a reconnect,
+and otherwise at most every fifteen minutes; a failure there never stops
+its sync. It answers the ids of the records the caller's device pins
 keep, by object, with their lookups and children:
 `{"pinned": {"platform.fieldservice:visit": ["a0V…"], …}}`. It runs each
 pin's query as the caller, up to the pin's cap, so it never names a record
@@ -1052,13 +1055,26 @@ does not hold, after the pull.
 
 A composite create or update from a device's push may carry
 `"device_clock": {"fields": [...], "sent_at": "…", "trusted": {"boot":
-"…", "since_boot_ms": n}}` (`trusted` optional): the date-and-time fields
-that a before-save `NOW()` set with the device's clock. The values are kept
-as sent, and the record's audit entry records `device_clock` with
-`asserted_by: "device"`, the fields the change wrote, the device's clocks
-and the server's receive time. Only a synced device's push may send it;
+"…", "since_boot_ms": n}, "changed": {"<field>": {"boot": "…",
+"since_boot_ms": n}}}` (`trusted` and `changed` optional): the
+date-and-time fields that a before-save `NOW()` set with the device's
+clock, and the trusted reading when each was set. The record's audit entry
+records `device_clock` with `asserted_by: "device"` for the fields the
+operation sent, the change wrote, the server's own before-save automations
+set from `NOW()` and the record kept as sent, with the device's clocks,
+the server's receive time, the readings at each change and, from the same
+boot, `elapsed_before_send_ms`. A kept value later than the receive time
+is listed under `after_received`. Only a synced device's push may send it;
 any other request has that operation refused (`400 validation.failed`,
-issue code `sync.device_clock_not_accepted`; ADR 0041 §8).
+issue code `sync.device_clock_not_accepted`). A malformed marker, or one
+naming a field that is not a date-and-time field of the object, is refused
+with issue code `sync.device_clock_invalid` (ADR 0041 §8).
+
+A device pushes a record's offline changes one step at a time: they merge
+into one update until a change writes again a step field (the object's
+path field, or a field its update quick actions preset) that an earlier
+one in the update wrote, which starts the next update, sent in the next
+composite request.
 
 ## Query
 
