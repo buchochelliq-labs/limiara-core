@@ -2934,3 +2934,64 @@ async fn only_a_devices_push_may_say_a_time_came_from_its_clock() {
         "{error:?}"
     );
 }
+
+/// ADR 0041 §8: the office cancels a visit while the member, offline,
+/// starts it. The push meets a conflict that shows, field by field, the
+/// office's value and the member's against what both started from; the
+/// member's other changes merge on their own.
+#[tokio::test]
+async fn a_visit_the_office_cancelled_offline_waits_for_the_member_field_by_field() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    world.client.transport().down.store(true, Ordering::Relaxed);
+    world
+        .edit(
+            world.device(),
+            VISIT,
+            &visit.public_id,
+            json!({fs("status"): "in_progress", fs("completion_notes"): "Gate code 4411"}),
+        )
+        .await;
+    world
+        .edit(
+            &world.admin,
+            VISIT,
+            &visit.public_id,
+            json!({fs("status"): "cancelled"}),
+        )
+        .await;
+
+    world.client.transport().down.store(false, Ordering::Relaxed);
+    let report = world.sync().await;
+    assert_eq!(report.conflicts.len(), 1, "{report:?}");
+    let pending = &report.conflicts[0];
+    assert_eq!(pending.public_id, visit.public_id);
+    let status = pending
+        .merge
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.field == fs("status"))
+        .expect("the status needs the member's choice");
+    assert_eq!(status.local, json!("in_progress"));
+    assert_eq!(status.server, json!("cancelled"));
+    // The member's note is kept on the device until they choose.
+    let held = world
+        .on_device(VISIT, &visit.public_id)
+        .await
+        .expect("held");
+    assert_eq!(
+        held.values.get(&fs("completion_notes")),
+        Some(&json!("Gate code 4411"))
+    );
+    assert_eq!(
+        world
+            .on_server(VISIT, &visit.public_id)
+            .await
+            .values
+            .get(&fs("status")),
+        Some(&json!("cancelled"))
+    );
+}
