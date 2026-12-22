@@ -182,3 +182,21 @@ named in their own ADRs.
   default.
 - The permission reasons in Portuguese: the app has no localised
   `InfoPlist.strings` yet.
+
+## Slice 3 as built, and follow-ups (2026-12-22)
+
+- The microphone is offered beside a step's first field when the step
+  has a field a voice answer reads. With several fields, each field's
+  answer follows its name ("Phone 912 345 678, email …"); the words before
+  the first name answer the first field. Types §3 does not read
+  (addresses, lookups, multi-select picklists, text lists, web addresses)
+  are left for the member and said so.
+- Numbers, money and checkboxes are read too: digits or words, with
+  decimal commas in Portuguese; yes or no.
+- A spoken date is read against the device's clock and time zone, the
+  zone the form's date-time inputs already use. A time said without its
+  half of the day is read in working hours (one to six are afternoon).
+- Follow-ups: the record page's Voice note and voice answers each declare
+  the shell's speech context; once both are in, the record page uses the
+  shared `device/speechContext.ts`. Reading a spoken address into the
+  address finder is not built.
