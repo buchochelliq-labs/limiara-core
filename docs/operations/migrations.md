@@ -47,7 +47,9 @@ newest file. That is all:
   it from the directory, so readiness (`/health/ready`) and
   `api preflight` (`preflight.schema_older`, `preflight.schema_newer`,
   `preflight.schema_gap`) follow the new file without another edit;
-- a unit test in `platform-db` fails when the numbers have a gap or a repeat.
+- the build stops, naming the file, on a `.sql` file that is not named this
+  way, is a link or a directory, or repeats a number;
+- a unit test in `platform-db` fails when the numbers have a gap.
 
 ### Workspace files (SQLite)
 
@@ -65,31 +67,51 @@ records a SHA-256 checksum of the whole file in the workspace file's ledger.
 So, in these files:
 
 - no semicolon appears in a comment, a literal or a quoted name;
-- comments are `--` lines placed before the statement they explain, and
-  nothing follows the last semicolon;
+- there are no triggers or other `BEGIN ... END` bodies, whose statements
+  end with semicolons;
+- comments are `--` lines placed before the statement they explain, the
+  file starts with one saying what it is for, and nothing follows the last
+  semicolon;
 - a merged file is never edited, not even a comment: a workspace file that
   applied it refuses to open when the checksum differs. Fix a mistake with a
   new migration.
 
-The directory's `README.md` repeats these rules, and the crate's tests check
-them, apply a file through a real workspace file, and guard the frozen steps.
+The directory's `README.md` repeats these rules and says what checks each.
+The build stops on a file that is misnamed, is a link or a directory, repeats
+a number, or is numbered `0074` or below. The crate's tests check the
+semicolon, `BEGIN` and comment rules, apply a file through a real workspace
+file, and guard the frozen steps.
 
-The steps `0001` to `0074` (there is no `0072`) are not moved into files. Their text is frozen by
-the same checksum, on every workspace file that exists, so moving them would
-gain nothing and would risk changing a byte. A test holds one digest over all
-of them and fails when a step is edited, or when a step is added to that list
-instead of the directory.
+The steps `0001` to `0074` (there is no `0072`) are not moved into files.
+Their text is frozen by the same checksum, on every workspace file that
+exists, so moving them would gain nothing and would risk changing a byte. A
+test holds one digest over all of them and fails when a step is edited, or
+when a step is added to that list instead of the directory.
 
-### When two changes take the same number
+### When two changes take the same number, or merge out of order
 
 Two branches can still choose the same next number. Git reports no conflict,
-because the files have different names, but the build of the merged result
-stops and names both files, and the tests fail. Rename the file that has not
-merged yet to the next free number and merge again. Do the same when another
-change merged first with a higher number than yours: a database that already
-applied the higher one would apply yours after it, while a new database
-applies them in file order, so a later migration must never be numbered
-below a merged one. A file that has merged keeps its name.
+because the files have different names. A later migration must also never be
+numbered below a merged one: a database that already applied the higher
+number would apply the lower one after it, while a new database applies them
+in file order. Neither runner refuses that, because a refusal would leave a
+database that cannot be opened or migrated at all.
+
+Three things catch it:
+
+- on every pull request, the `migration-numbers` check
+  (`bash scripts/check-migration-numbers.sh origin/main`) fails when a file
+  the branch adds, in either directory, is not numbered above the newest on
+  the branch it merges into, or when the branch changes, renames or removes
+  a migration that is already there;
+- two files with the same number stop the build of the merged result, which
+  names both;
+- the tests fail on a repeated or missing server number.
+
+The check runs when the pull request is pushed, against the base branch as
+it is then. If another migration merges afterwards, merge the base branch
+into yours, or re-run the check, before merging. Then rename your file to
+the next free number. A file that has merged keeps its name.
 
 ## Extensions and what a plugin migration may not do
 

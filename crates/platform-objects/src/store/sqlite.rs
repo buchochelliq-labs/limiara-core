@@ -56,6 +56,31 @@ const ALL_SQLITE_MIGRATIONS: [TenantMigration; SQLITE_MIGRATION_COUNT] = {
     all
 };
 
+/// The number an id starts with (`NNNN_name`), at compile time.
+const fn step_number(id: &str) -> u32 {
+    let bytes = id.as_bytes();
+    let mut number = 0;
+    let mut index = 0;
+    while index < 4 {
+        assert!(
+            bytes[index].is_ascii_digit(),
+            "an id starts with four digits"
+        );
+        number = number * 10 + (bytes[index] - b'0') as u32;
+        index += 1;
+    }
+    number
+}
+
+// The build script refuses a file in `migrations/sqlite/` numbered at or
+// below the last frozen step, by a number it holds. This stops the build
+// when that number and the frozen list disagree.
+const _: () = assert!(
+    step_number(FROZEN_SQLITE_MIGRATIONS[FROZEN_SQLITE_MIGRATIONS.len() - 1].id)
+        == FILE_SQLITE_MIGRATIONS_ABOVE,
+    "LAST_FROZEN_STEP in build.rs is the number of the last frozen step"
+);
+
 /// Engine tables in every workspace file: the steps written before
 /// migrations moved to files ([`FROZEN_SQLITE_MIGRATIONS`]), then one step
 /// per file in `migrations/sqlite/`, in file-name order. A new step is a new
@@ -6799,6 +6824,9 @@ mod tests {
     /// comment is not a statement.
     fn problems(sql: &str) -> Vec<String> {
         let mut problems = Vec::new();
+        if sql.starts_with('\u{feff}') {
+            problems.push("starts with a byte-order mark".to_owned());
+        }
         if sql.contains('\r') {
             problems.push("has a carriage return; migrations use LF line endings".to_owned());
         }
@@ -6814,6 +6842,19 @@ mod tests {
             code.push_str(before);
             code.push('\n');
         }
+        // A trigger's body holds statements of its own, each ended by a
+        // semicolon, so the runner would cut it apart. `BEGIN` is refused
+        // as a word anywhere outside a comment, which also keeps
+        // transaction control out: the runner owns the transaction.
+        if code
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .any(|word| word.eq_ignore_ascii_case("begin"))
+        {
+            problems.push(
+                "has the word BEGIN; triggers and other BEGIN ... END bodies cannot be split"
+                    .to_owned(),
+            );
+        }
         let mut pieces: Vec<&str> = code.split(';').collect();
         let after_last = pieces.pop().unwrap_or_default();
         if !after_last.trim().is_empty() {
@@ -6826,7 +6867,11 @@ mod tests {
             if piece.trim().is_empty() {
                 problems.push(format!("statement {} is empty", index + 1));
             }
-            if piece.matches('\'').count() % 2 != 0 || piece.matches('"').count() % 2 != 0 {
+            if piece.matches('\'').count() % 2 != 0
+                || piece.matches('"').count() % 2 != 0
+                || piece.matches('`').count() % 2 != 0
+                || piece.matches('[').count() != piece.matches(']').count()
+            {
                 problems.push(format!(
                     "statement {}: a semicolon inside a literal or a quoted name",
                     index + 1
@@ -6852,6 +6897,7 @@ mod tests {
                 .is_empty()
         );
         assert!(problems("CREATE TABLE a (b TEXT DEFAULT 'it''s');\n").is_empty());
+        assert!(problems("CREATE TABLE [a] (`b` TEXT, beginning TEXT);\n").is_empty());
         for refused in [
             "-- first; then second\nCREATE TABLE a (b TEXT);\n",
             "CREATE TABLE a (b TEXT); -- one; two\n",
@@ -6861,6 +6907,12 @@ mod tests {
             "CREATE TABLE a (b TEXT);;\n",
             "CREATE TABLE a (b TEXT)\n",
             "/* why */ CREATE TABLE a (b TEXT);\n",
+            "CREATE TABLE [a;b] (c TEXT);\n",
+            "CREATE TABLE `a;b` (c TEXT);\n",
+            "\u{feff}CREATE TABLE a (b TEXT);\n",
+            "CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE a SET b = 1; END;\n",
+            "CREATE TRIGGER t AFTER INSERT ON a begin\n  UPDATE a SET b = 1;\nEND;\n",
+            "BEGIN;\nCREATE TABLE a (b TEXT);\n",
             "CREATE TABLE a (b TEXT);\r\n",
             "-- only a comment\n",
             "",
@@ -6902,10 +6954,18 @@ mod tests {
                     number(migration.id) > frozen,
                     "{relative}/{file} is numbered above the frozen steps ({frozen:04})"
                 );
+                assert!(
+                    number(migration.id) > super::FILE_SQLITE_MIGRATIONS_ABOVE,
+                    "the build refuses a file at or below the last frozen step"
+                );
                 let sql = std::fs::read_to_string(path).expect("the migration file");
                 assert_eq!(
                     sql, migration.sql,
                     "{relative}/{file} is what was compiled in"
+                );
+                assert!(
+                    sql.starts_with("-- "),
+                    "{relative}/{file} starts with a `--` comment saying what it is for"
                 );
                 let problems = problems(&sql);
                 assert!(problems.is_empty(), "{relative}/{file}: {problems:?}");
@@ -6978,6 +7038,135 @@ mod tests {
             assert_eq!(recorded, expected, "every step is recorded once, in order");
             assert_eq!(recorded.last().map(|(id, _)| id.as_str()), Some(fixture.id));
             databases.close_all().await;
+        }
+    }
+
+    /// The listing both build scripts use, compiled here to test it.
+    mod migration_files {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../platform-db/migration_files.rs"
+        ));
+    }
+
+    fn rules(above: Option<u32>, may_be_missing: bool) -> migration_files::Rules<'static> {
+        migration_files::Rules {
+            label: "migrations",
+            above,
+            may_be_missing,
+        }
+    }
+
+    fn directory_of(files: &[&str]) -> tempfile::TempDir {
+        let directory = tempfile::tempdir().expect("temp dir");
+        for file in files {
+            std::fs::write(directory.path().join(file), "-- A step.\nSELECT 1;\n").expect("file");
+        }
+        directory
+    }
+
+    #[test]
+    fn the_build_lists_migration_files_in_order_and_ignores_other_files() {
+        let directory = directory_of(&[
+            "0003_c.sql",
+            "0001_a.sql",
+            "0010_b2.sql",
+            "README.md",
+            ".gitkeep",
+        ]);
+        assert_eq!(
+            migration_files::list(directory.path(), &rules(None, false)),
+            Ok(vec![
+                "0001_a.sql".to_owned(),
+                "0003_c.sql".to_owned(),
+                "0010_b2.sql".to_owned()
+            ])
+        );
+        // An empty directory lists as empty.
+        let empty = directory_of(&["README.md"]);
+        assert_eq!(
+            migration_files::list(empty.path(), &rules(Some(74), false)),
+            Ok(vec![])
+        );
+        assert_eq!(migration_files::number("0075_a.sql"), Some(75));
+    }
+
+    #[test]
+    fn the_build_refuses_a_file_it_would_skip_or_run_out_of_order() {
+        let refused = |directory: &tempfile::TempDir, above: Option<u32>, part: &str| {
+            let error = migration_files::list(directory.path(), &rules(above, false))
+                .expect_err("the listing is refused");
+            assert!(error.contains(part), "{error:?} says {part:?}");
+        };
+        // Two files with one number.
+        refused(
+            &directory_of(&["0075_a.sql", "0075_b.sql"]),
+            None,
+            "have the same number",
+        );
+        // Names that are not `NNNN_name.sql`.
+        for name in [
+            "75_a.sql",
+            "0075.sql",
+            "0075_.sql",
+            "0075-a.sql",
+            "0075_A.sql",
+            "00075_a.sql",
+            "a.sql",
+            ".sql",
+        ] {
+            refused(&directory_of(&[name]), None, "is not named NNNN_name.sql");
+        }
+        // A directory named like a migration.
+        let directory = directory_of(&[]);
+        std::fs::create_dir(directory.path().join("0075_a.sql")).expect("directory");
+        refused(&directory, None, "is not a plain file");
+        // A number at or below the frozen steps, and one above them.
+        refused(
+            &directory_of(&["0074_a.sql"]),
+            Some(74),
+            "must be numbered above 0074",
+        );
+        refused(
+            &directory_of(&["0001_a.sql", "0075_b.sql"]),
+            Some(74),
+            "0001_a.sql",
+        );
+        assert!(migration_files::list(
+            directory_of(&["0075_a.sql"]).path(),
+            &rules(Some(74), false)
+        )
+        .is_ok());
+        // A directory that is not there, unless it may be missing.
+        let parent = directory_of(&[]);
+        let missing = parent.path().join("missing");
+        assert!(migration_files::list(&missing, &rules(None, false))
+            .is_err_and(|error| error.starts_with("cannot list migrations/")));
+        assert_eq!(
+            migration_files::list(&missing, &rules(None, true)),
+            Ok(vec![])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_build_refuses_a_link_and_a_name_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        // A link, even to a real migration beside it.
+        let directory = directory_of(&["0075_a.sql"]);
+        std::os::unix::fs::symlink(
+            directory.path().join("0075_a.sql"),
+            directory.path().join("0076_b.sql"),
+        )
+        .expect("link");
+        assert!(migration_files::list(directory.path(), &rules(None, false))
+            .is_err_and(|error| error.contains("0076_b.sql is not a plain file")));
+        // A name that is not UTF-8.
+        let directory = directory_of(&[]);
+        let name = std::ffi::OsStr::from_bytes(b"0075_\xff.sql");
+        if std::fs::write(directory.path().join(name), "SELECT 1;\n").is_ok() {
+            assert!(migration_files::list(directory.path(), &rules(None, false))
+                .is_err_and(|error| error.contains("is not a UTF-8 file name")));
         }
     }
 }

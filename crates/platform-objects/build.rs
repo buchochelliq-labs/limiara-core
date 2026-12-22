@@ -6,6 +6,16 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
+// One listing for this script and `platform-db`'s.
+#[path = "../platform-db/migration_files.rs"]
+mod migration_files;
+
+/// The number of the last step in `FROZEN_SQLITE_MIGRATIONS`
+/// (`src/store/sqlite.rs`). A file numbered at or below it stops the
+/// build; a constant assertion beside the frozen list stops the build when
+/// this number and the list disagree.
+const LAST_FROZEN_STEP: u32 = 74;
+
 fn main() -> ExitCode {
     match generate() {
         Ok(()) => ExitCode::SUCCESS,
@@ -21,73 +31,59 @@ fn generate() -> Result<(), String> {
         .map_err(|_| "CARGO_MANIFEST_DIR is not set".to_owned())?;
     let out = std::env::var("OUT_DIR").map_err(|_| "OUT_DIR is not set".to_owned())?;
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../platform-db/migration_files.rs");
     // The migrations every workspace file gets, after the frozen ones.
-    list(
+    let mut source = entries(
         Path::new(&manifest),
-        "migrations/sqlite",
+        &migration_files::Rules {
+            label: "migrations/sqlite",
+            above: Some(LAST_FROZEN_STEP),
+            may_be_missing: false,
+        },
         "FILE_SQLITE_MIGRATIONS",
-        &Path::new(&out).join("sqlite_migrations.rs"),
     )?;
+    writeln!(
+        source,
+        "/// Files in `migrations/sqlite/` are numbered above this step.\n\
+         const FILE_SQLITE_MIGRATIONS_ABOVE: u32 = {LAST_FROZEN_STEP};"
+    )
+    .map_err(|error| format!("cannot format the migration list: {error}"))?;
+    write(&Path::new(&out).join("sqlite_migrations.rs"), &source)?;
     // A fixture in the same layout, compiled into this crate's tests only.
-    list(
+    // A copy of the crate without its tests has no fixture, and builds.
+    let fixtures = entries(
         Path::new(&manifest),
-        "tests/fixtures/sqlite_migrations",
+        &migration_files::Rules {
+            label: "tests/fixtures/sqlite_migrations",
+            above: None,
+            may_be_missing: true,
+        },
         "FIXTURE_SQLITE_MIGRATIONS",
+    )?;
+    write(
         &Path::new(&out).join("sqlite_migration_fixtures.rs"),
+        &fixtures,
     )
 }
 
-/// Writes `const <name>: &[TenantMigration]` to `target`: one entry per
-/// `.sql` file directly in `<manifest>/<relative>`, in file-name order.
-/// Other files (the README) are ignored. The script reads nothing: it
-/// lists names, and the compiler embeds each file with `include_str!`.
-fn list(manifest: &Path, relative: &str, name: &str, target: &Path) -> Result<(), String> {
-    let directory = manifest.join(relative);
+fn write(target: &Path, source: &str) -> Result<(), String> {
+    std::fs::write(target, source)
+        .map_err(|error| format!("cannot write {}: {error}", target.display()))
+}
+
+/// `const <name>: &[TenantMigration]`: one entry per `.sql` file directly
+/// in `<manifest>/<label>`, in file-name order. The script reads no file:
+/// it lists names, and the compiler embeds each file with `include_str!`.
+fn entries(
+    manifest: &Path,
+    rules: &migration_files::Rules<'_>,
+    name: &str,
+) -> Result<String, String> {
+    let relative = rules.label;
     // Cargo reruns this script when a file in the directory is added,
     // removed or changed.
     println!("cargo:rerun-if-changed={relative}");
-    let mut files = Vec::new();
-    let entries = std::fs::read_dir(&directory)
-        .map_err(|error| format!("cannot list {}: {error}", directory.display()))?;
-    for entry in entries {
-        let entry =
-            entry.map_err(|error| format!("cannot list {}: {error}", directory.display()))?;
-        let file = entry
-            .file_name()
-            .into_string()
-            .map_err(|file| format!("{file:?} in {relative}/ is not a UTF-8 file name"))?;
-        if !file.ends_with(".sql") {
-            continue;
-        }
-        if !is_migration_name(&file) {
-            return Err(format!(
-                "{relative}/{file} is not named NNNN_name.sql \
-                 (four digits, then lowercase letters, digits and underscores)"
-            ));
-        }
-        // A link could name a file outside the directory, so only plain
-        // files are migrations.
-        let kind = entry
-            .file_type()
-            .map_err(|error| format!("cannot read {relative}/{file}: {error}"))?;
-        if !kind.is_file() {
-            return Err(format!(
-                "{relative}/{file} is not a plain file; a migration is never a link or a directory"
-            ));
-        }
-        files.push(file);
-    }
-    files.sort();
-    for pair in files.windows(2) {
-        if pair[0][..4] == pair[1][..4] {
-            return Err(format!(
-                "{relative}/{} and {relative}/{} have the same number; \
-                 renumber the newer one above every other migration",
-                pair[0], pair[1]
-            ));
-        }
-    }
-
+    let files = migration_files::list(&manifest.join(relative), rules)?;
     let mut source = format!(
         "/// Generated by `build.rs` from `{relative}/`.\n\
          const {name}: &[platform_storage::sqlite::TenantMigration] = &[\n"
@@ -105,21 +101,5 @@ fn list(manifest: &Path, relative: &str, name: &str, target: &Path) -> Result<()
         .map_err(|error| format!("cannot format the migration list: {error}"))?;
     }
     source.push_str("];\n");
-    std::fs::write(target, source)
-        .map_err(|error| format!("cannot write {}: {error}", target.display()))
-}
-
-/// `NNNN_name.sql`: four digits, an underscore, then lowercase letters,
-/// digits and underscores.
-fn is_migration_name(file: &str) -> bool {
-    let Some(stem) = file.strip_suffix(".sql") else {
-        return false;
-    };
-    let bytes = stem.as_bytes();
-    bytes.len() > 5
-        && bytes[..4].iter().all(u8::is_ascii_digit)
-        && bytes[4] == b'_'
-        && bytes[5..]
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+    Ok(source)
 }

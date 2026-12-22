@@ -54,6 +54,19 @@ jobs:
           name: assistant-harness-export
           path: ${{ runner.temp }}/assistant-harness
           retention-days: 14
+  migration-numbers:
+    # A migration a pull request adds is numbered above the newest on the
+    # branch it merges into, and leaves that branch's migrations as they are.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: bash scripts/test-check-migration-numbers.sh
+      - if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: bash scripts/check-migration-numbers.sh "origin/$BASE_REF"
   postgres-role-boundary:
     runs-on: ubuntu-latest
     timeout-minutes: 5
