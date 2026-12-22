@@ -959,4 +959,61 @@ mod tests {
             Some(timestamp(earlier))
         );
     }
+
+    /// What happens when a step numbered below one a file already applied
+    /// appears later (two changes merged in the other order): the file
+    /// applies it on its next open, after the higher one, while a new file
+    /// applies the two in list order. The runner does not refuse this: a
+    /// refusal would leave a workspace file that cannot be opened at all,
+    /// and lists exist whose numbers were never contiguous. Keeping a new
+    /// step numbered above every merged one is checked before merge
+    /// (`scripts/check-migration-numbers.sh`).
+    #[tokio::test]
+    async fn a_lower_numbered_step_added_later_is_applied_after_the_higher_one() {
+        const FIRST: TenantMigration = TenantMigration {
+            owner: "example.widgets",
+            id: "0001_first",
+            sql: "CREATE TABLE p_first (tenant_id TEXT NOT NULL);",
+        };
+        const LATE: TenantMigration = TenantMigration {
+            owner: "example.widgets",
+            id: "0002_late",
+            sql: "CREATE TABLE p_late (tenant_id TEXT NOT NULL);",
+        };
+        const THIRD: TenantMigration = TenantMigration {
+            owner: "example.widgets",
+            id: "0003_third",
+            sql: "CREATE TABLE p_third (tenant_id TEXT NOT NULL);",
+        };
+        async fn applied(databases: &SqliteTenantDatabases, tenant: Uuid) -> Vec<String> {
+            let pool = databases.pool(tenant).await.expect("pool");
+            sqlx::query_scalar(
+                "SELECT id FROM migration_ledger WHERE owner = 'example.widgets' ORDER BY rowid",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("ledger")
+        }
+        let directory = tempfile::tempdir().expect("temp dir");
+        let old_file = Uuid::now_v7();
+        let before = SqliteTenantDatabases::new(directory.path(), &[FIRST, THIRD]);
+        assert_eq!(
+            applied(&before, old_file).await,
+            ["0001_first", "0003_third"]
+        );
+        before.close_all().await;
+
+        let after = SqliteTenantDatabases::new(directory.path(), &[FIRST, LATE, THIRD]);
+        assert_eq!(
+            applied(&after, old_file).await,
+            ["0001_first", "0003_third", "0002_late"],
+            "the file that had the higher step applies the lower one after it"
+        );
+        assert_eq!(
+            applied(&after, Uuid::now_v7()).await,
+            ["0001_first", "0002_late", "0003_third"],
+            "a new file applies them in list order"
+        );
+        after.close_all().await;
+    }
 }

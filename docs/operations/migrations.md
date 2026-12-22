@@ -30,6 +30,89 @@ and exits before the migration owner applies SQL. It never blanket-grants over
 existing plugin objects, so deliberate plugin table and function ACLs survive
 credential rotation.
 
+## Adding a migration
+
+A database change is one new file. No shared list or constant is edited, so
+two changes in progress at the same time do not touch the same lines.
+
+### Server (PostgreSQL)
+
+Add `crates/platform-db/migrations/NNNN_name.sql`: four digits, an underscore,
+then lowercase letters, digits and underscores. The number is one above the
+newest file. That is all:
+
+- the migration service applies the files in lexical order;
+- the newest file name is the schema version a build expects
+  (`platform_db::CORE_MIGRATION_SENTINEL`). The crate's build script derives
+  it from the directory, so readiness (`/health/ready`) and
+  `api preflight` (`preflight.schema_older`, `preflight.schema_newer`,
+  `preflight.schema_gap`) follow the new file without another edit;
+- the build stops, naming the file, on a `.sql` file that is not named this
+  way, is a link or a directory, or repeats a number;
+- a unit test in `platform-db` fails when the numbers have a gap.
+
+### Workspace files (SQLite)
+
+The object engine's tables in each workspace file, on a phone and wherever
+SQLite is the backend ([ADR 0013](../adr/0013-swappable-storage-backends.md)),
+change the same way. Add
+`crates/platform-objects/migrations/sqlite/NNNN_name.sql`, numbered above
+every earlier step. The crate's build script lists the directory in file-name
+order and appends the files to `SQLITE_MIGRATIONS` after the steps `0001` to
+`0074`, which stay in `crates/platform-objects/src/store/sqlite.rs`. New files
+start at `0075`.
+
+The runner splits a migration on every semicolon and runs each piece, and it
+records a SHA-256 checksum of the whole file in the workspace file's ledger.
+So, in these files:
+
+- no semicolon appears in a comment, a literal or a quoted name;
+- there are no triggers or other `BEGIN ... END` bodies, whose statements
+  end with semicolons;
+- comments are `--` lines placed before the statement they explain, the
+  file starts with one saying what it is for, and nothing follows the last
+  semicolon;
+- a merged file is never edited, not even a comment: a workspace file that
+  applied it refuses to open when the checksum differs. Fix a mistake with a
+  new migration.
+
+The directory's `README.md` repeats these rules and says what checks each.
+The build stops on a file that is misnamed, is a link or a directory, repeats
+a number, or is numbered `0074` or below. The crate's tests check the
+semicolon, `BEGIN` and comment rules, apply a file through a real workspace
+file, and guard the frozen steps.
+
+The steps `0001` to `0074` (there is no `0072`) are not moved into files.
+Their text is frozen by the same checksum, on every workspace file that
+exists, so moving them would gain nothing and would risk changing a byte. A
+test holds one digest over all of them and fails when a step is edited, or
+when a step is added to that list instead of the directory.
+
+### When two changes take the same number, or merge out of order
+
+Two branches can still choose the same next number. Git reports no conflict,
+because the files have different names. A later migration must also never be
+numbered below a merged one: a database that already applied the higher
+number would apply the lower one after it, while a new database applies them
+in file order. Neither runner refuses that, because a refusal would leave a
+database that cannot be opened or migrated at all.
+
+Three things catch it:
+
+- on every pull request, the `migration-numbers` check
+  (`bash scripts/check-migration-numbers.sh origin/main`) fails when a file
+  the branch adds, in either directory, is not numbered above the newest on
+  the branch it merges into, or when the branch changes, renames or removes
+  a migration that is already there;
+- two files with the same number stop the build of the merged result, which
+  names both;
+- the tests fail on a repeated or missing server number.
+
+The check runs when the pull request is pushed, against the base branch as
+it is then. If another migration merges afterwards, merge the base branch
+into yours, or re-run the check, before merging. Then rename your file to
+the next free number. A file that has merged keeps its name.
+
 ## Extensions and what a plugin migration may not do
 
 Only the bootstrap role installs, updates or removes PostgreSQL extensions, so
