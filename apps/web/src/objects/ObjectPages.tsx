@@ -23,6 +23,7 @@ import {GuidedCreateModal} from './GuidedCreate';
 import {useGuidedCreate} from './guidedContext';
 import {issueMessage} from './issues';
 import {PhoneInput} from './PhoneInput';
+import {RecordNotes} from './RecordNotes';
 import {RecordRows} from './RecordRows';
 import {useT} from '../i18n';
 import {telHref, useCallTarget} from './callTarget';
@@ -281,7 +282,7 @@ function FieldValue({field, value, related, relatedObjects = {}, onNavigate}: {f
 }
 
 /** One record of an engine object, with inline edit and delete. */
-export function ObjectRecordPage({client, apiName, recordId, onNavigate, headingRef, draftId}: {client: ObjectsClient; apiName: string; recordId: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; draftId?: string}) {
+export function ObjectRecordPage({client, apiName, recordId, onNavigate, headingRef, draftId, memberName = ''}: {client: ObjectsClient; apiName: string; recordId: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; draftId?: string; memberName?: string}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
   const [load, setLoad] = useState<Load<ObjectRecord>>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
@@ -446,6 +447,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
         {readableFields(object.fields).filter(field => isShown(object, field, apiName => record.values[apiName])).map(field => <div key={field.apiName}><dt>{field.label}</dt><dd><FieldValue field={field} value={record.values[field.apiName]} related={record.related} relatedObjects={record.relatedObjects} onNavigate={onNavigate} /></dd></div>)}
       </dl>
     </section>
+    <RecordNotes client={client} object={object} record={record} canEdit={canEdit} memberName={memberName} onSaved={(saved, message) => { setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}}); setNotice(message); }} />
     <RelatedLists client={client} apiName={object.apiName} recordId={record.id} recordName={record.name} refresh={relatedRefresh} onNavigate={onNavigate} />
     {/* Its actions reuse the quick-action modal above; a save refreshes it with the related lists. */}
     <ActivityTimeline client={client} apiName={object.apiName} recordId={record.id} recordName={record.name} actions={available} refresh={relatedRefresh} onRun={action => { setError(''); setRunning(action); }} onNavigate={onNavigate} />
