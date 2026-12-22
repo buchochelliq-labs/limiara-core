@@ -399,6 +399,8 @@ impl ObjectService {
                 if !tx.update_object(&retired, local.version).await? {
                     return Err(ObjectError::VersionConflict);
                 }
+                // Nothing of a retired object is read again.
+                tx.set_notes_reload(local.id, false).await?;
                 retired_objects.push(crate::RetiredObject {
                     api_name: local.api_name.clone(),
                     owner_plugin: local.owner_plugin.clone(),
@@ -555,8 +557,9 @@ impl ObjectService {
     }
 
     /// The objects whose notes were turned back on and whose records the
-    /// replica has still to read again for them, by API name. An object the
-    /// replica no longer holds is left out.
+    /// replica has still to read again for them, by API name. A mark on an
+    /// object the replica no longer holds, retired or with notes off, is
+    /// dropped instead.
     pub async fn pending_notes_reloads(&self) -> Result<Vec<String>, ObjectError> {
         if !self.is_replica() {
             return Err(ObjectError::PermissionDenied);
@@ -564,10 +567,11 @@ impl ObjectService {
         let mut tx = self.begin().await?;
         let mut objects = Vec::new();
         for id in tx.notes_reloads().await? {
-            if let Some(object) = tx.object_by_id(id).await? {
-                if object.notes_enabled {
+            match tx.object_by_id(id).await? {
+                Some(object) if object.is_active() && object.notes_enabled => {
                     objects.push(object.api_name);
                 }
+                _ => tx.set_notes_reload(id, false).await?,
             }
         }
         tx.commit().await?;

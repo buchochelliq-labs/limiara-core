@@ -512,7 +512,17 @@ impl<T: SyncTransport> SyncClient<T> {
         context: MutationContext,
     ) -> Result<(), SyncError> {
         for object in self.engine.pending_notes_reloads().await? {
-            self.resync_object(&object, report, context).await?;
+            match self.resync_object(&object, report, context).await {
+                Ok(()) => {}
+                // The member lost the object, or the server no longer has
+                // it: there is nothing left to read, and the next taking of
+                // definitions retires it on the device. Any other failure
+                // stops the sync and the mark stays for the next one.
+                Err(SyncError::Server {
+                    status: 403 | 404, ..
+                }) => {}
+                Err(error) => return Err(error),
+            }
             self.engine.finish_notes_reload(&object).await?;
         }
         Ok(())

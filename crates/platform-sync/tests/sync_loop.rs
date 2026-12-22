@@ -1181,6 +1181,58 @@ async fn notes_turned_on_arrive_even_when_the_first_reading_is_cut_off() {
 }
 
 #[tokio::test]
+async fn a_cut_off_notes_reading_for_an_object_since_lost_stops_no_sync() {
+    let world = World::new().await;
+    world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "notes": "Prefers mornings"}),
+        )
+        .await;
+    set_notes(&world, false).await;
+    world.sync().await;
+
+    // The reading for notes is cut off, then the member loses the object
+    // before the device tries again.
+    set_notes(&world, true).await;
+    world
+        .client
+        .transport()
+        .no_records
+        .store(true, Ordering::Relaxed);
+    world
+        .client
+        .sync_once(context())
+        .await
+        .expect_err("the reading is cut off");
+    world
+        .client
+        .transport()
+        .no_records
+        .store(false, Ordering::Relaxed);
+    world
+        .admin
+        .set_object_permission(ACCOUNT, world.role, AccessFlags::default(), context())
+        .await
+        .expect("revoke");
+
+    // Every later sync still runs, and other objects keep arriving.
+    let bob = world
+        .create(&world.member, CONTACT, json!({"name": "Bob"}))
+        .await;
+    world.sync().await;
+    world.sync().await;
+    assert!(world.on_device(CONTACT, &bob.public_id).await.is_some());
+    assert!(world
+        .device()
+        .pending_notes_reloads()
+        .await
+        .expect("reloads")
+        .is_empty());
+}
+
+#[tokio::test]
 async fn records_the_member_loses_are_forgotten_after_a_reconnect() {
     let world = World::new().await;
     let kept = world
