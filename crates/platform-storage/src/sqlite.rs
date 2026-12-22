@@ -109,6 +109,10 @@ pub enum SqliteStoreError {
     /// there.
     #[error("the file is already there")]
     Exists,
+    /// A table to empty in copies is not a plain table name (lowercase
+    /// letters and underscores), so no copy is made.
+    #[error("{0:?} is not a table name")]
+    NotATableName(String),
 }
 
 /// Opens and migrates one database file per workspace, on first use.
@@ -622,6 +626,19 @@ async fn copy_into(
     finish: Finish<'_>,
 ) -> Result<(), SqliteStoreError> {
     let path = path.to_str().ok_or(SqliteStoreError::Exists)?;
+    // Table names go into statements, so they are checked before anything
+    // is attached or written.
+    if let Finish::AddManifest { cleared, .. } = &finish {
+        if let Some(table) = cleared.iter().find(|table| {
+            table.is_empty()
+                || !table
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        }) {
+            return Err(SqliteStoreError::NotATableName((*table).to_owned()));
+        }
+    }
+    let vacuum = matches!(&finish, Finish::AddManifest { cleared, .. } if !cleared.is_empty());
     // The key is a literal in the statement, as SQLCipher requires; the
     // connection's statement logging is off, so it never reaches a log.
     sqlx::query(&format!(
@@ -654,15 +671,6 @@ async fn copy_into(
                         .await?;
                 }
                 for table in cleared {
-                    if table.is_empty()
-                        || !table
-                            .bytes()
-                            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-                    {
-                        return Err(sqlx::Error::Protocol(format!(
-                            "{table:?} is not a table name"
-                        )));
-                    }
                     let present: i64 = sqlx::query_scalar(&format!(
                         "SELECT count(*) FROM {name}.sqlite_master WHERE type = 'table' AND name = ?1"
                     ))
@@ -693,7 +701,17 @@ async fn copy_into(
                     .await?;
             }
         }
-        tx.commit().await
+        tx.commit().await?;
+        // The emptied tables' pages are zeroed and free; rebuilding the
+        // copy leaves it no free pages at all, so it holds nothing of
+        // them, encrypted or not. The rows were never in it outside this
+        // transaction, which wrote the copy and emptied them together.
+        if vacuum {
+            sqlx::query(&format!("VACUUM {name}"))
+                .execute(&mut *connection)
+                .await?;
+        }
+        Ok::<(), sqlx::Error>(())
     }
     .await;
     let detached = sqlx::query(&format!("DETACH DATABASE {name}"))

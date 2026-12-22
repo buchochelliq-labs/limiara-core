@@ -342,6 +342,93 @@ impl Formula {
 }
 
 impl Formula {
+    /// Whether the formula calls `function` anywhere, however it is
+    /// spelled or spaced, or through a formula field it uses.
+    pub fn calls(&self, function: Function) -> bool {
+        fn walk(node: &Node, function: Function) -> bool {
+            match node {
+                Node::Const(_) | Node::Field(_) | Node::Prior(_) | Node::Changed(_) => false,
+                Node::Unary(_, operand) => walk(operand, function),
+                Node::Binary(_, left, right) => walk(left, function) || walk(right, function),
+                Node::Call(called, arguments) => {
+                    *called == function || arguments.iter().any(|argument| walk(argument, function))
+                }
+                Node::Matches(subject, _) => walk(subject, function),
+                Node::Related(related) => {
+                    function == Function::RelatedCount
+                        || related
+                            .condition
+                            .as_ref()
+                            .is_some_and(|condition| walk(&condition.node, function))
+                }
+            }
+        }
+        walk(&self.node, function)
+    }
+
+    /// Whether the formula is the guarded time stamp of `field`, set once
+    /// and then kept: `IF(ISBLANK(field), NOW(), field)` or
+    /// `BLANKVALUE(field, NOW())`, however spelled or spaced, reading the
+    /// record's own `field` and nothing else. Running it again gives the
+    /// same value, so a synced device may run it (ADR 0041 §8).
+    pub fn sets_once(&self, field: &str) -> bool {
+        let is_field = |node: &Node| {
+            matches!(node, Node::Field(FieldRef { hops, leaf: Leaf::Field { api_name, .. }, .. })
+                if hops.is_empty() && api_name == field)
+        };
+        let is_now = |node: &Node| matches!(node, Node::Call(Function::Now, arguments) if arguments.is_empty());
+        match &self.node {
+            Node::Call(Function::If, arguments) => match arguments.as_slice() {
+                [Node::Call(Function::IsBlank, guard), then, otherwise] => {
+                    matches!(guard.as_slice(), [read] if is_field(read))
+                        && is_now(then)
+                        && is_field(otherwise)
+                }
+                _ => false,
+            },
+            Node::Call(Function::BlankValue, arguments) => {
+                matches!(arguments.as_slice(), [read, then] if is_field(read) && is_now(then))
+            }
+            _ => false,
+        }
+    }
+
+    /// The record's own fields the formula reads, by API name, directly or
+    /// through a formula field it uses: a field it reads on the record, its
+    /// prior value or whether it changed, and each lookup it follows
+    /// first. Standard fields go by their names (`name`, `owner`).
+    pub fn own_fields(&self) -> BTreeSet<String> {
+        fn walk(node: &Node, out: &mut BTreeSet<String>) {
+            match node {
+                Node::Const(_) => {}
+                Node::Field(field) | Node::Prior(field) | Node::Changed(field) => {
+                    match (field.hops.first(), &field.leaf) {
+                        (Some(lookup), _) => out.insert(lookup.clone()),
+                        (None, Leaf::Field { api_name, .. }) => out.insert(api_name.clone()),
+                        (None, Leaf::Standard(standard)) => out.insert(standard.as_str().into()),
+                    };
+                }
+                Node::Unary(_, operand) => walk(operand, out),
+                Node::Binary(_, left, right) => {
+                    walk(left, out);
+                    walk(right, out);
+                }
+                Node::Call(_, arguments) => {
+                    arguments.iter().for_each(|argument| walk(argument, out))
+                }
+                Node::Matches(subject, _) => walk(subject, out),
+                // The related records' condition reads their fields, not
+                // the record's.
+                Node::Related(_) => {}
+            }
+        }
+        let mut out = BTreeSet::new();
+        walk(&self.node, &mut out);
+        out
+    }
+}
+
+impl Formula {
     /// Whether the formula reads a field of `kind`, on the record or on a
     /// record its lookups lead to, directly or through a formula field it
     /// uses (formula fields are inlined into `node`).

@@ -1039,6 +1039,7 @@ async fn put_automations(
         .ok_or(ObjectError::Invariant)?;
     let reachable = crate::rules::formula_objects(tx, &current).await?;
     let mut kept = BTreeSet::new();
+    let mut runnable = Vec::new();
     for automation in remote {
         let candidate = crate::Automation {
             id: local
@@ -1064,17 +1065,29 @@ async fn put_automations(
             .iter()
             .all(|action| matches!(action, crate::AutomationAction::UpdateRecord { .. }));
         let targets = crate::automation::action_targets(tx, &current, &candidate.actions).await?;
-        if !own_fields
-            || crate::automation::compile_automation(&candidate, &current, &reachable, &targets)
-                .is_err()
-        {
+        match crate::automation::compile_automation(&candidate, &current, &reachable, &targets) {
+            Ok(compiled) if own_fields => runnable.push((candidate, compiled)),
+            _ => applied
+                .deferred_automations
+                .push(format!("{}.{}", object.api_name, automation.name)),
+        }
+    }
+    // Only those the device can run before the server runs them again,
+    // without applying anything twice (`replay_safe`); the server runs
+    // the rest on push.
+    let compiled: Vec<&crate::automation::Compiled> =
+        runnable.iter().map(|(_, compiled)| compiled).collect();
+    let safe = crate::automation::replay_safe(&compiled);
+    for ((candidate, _), safe) in runnable.into_iter().zip(safe) {
+        let name = candidate.name.clone();
+        if !safe {
             applied
                 .deferred_automations
-                .push(format!("{}.{}", object.api_name, automation.name));
+                .push(format!("{}.{name}", object.api_name));
             continue;
         }
-        kept.insert(automation.name.clone());
-        match local.get(&automation.name) {
+        kept.insert(name.clone());
+        match local.get(&name) {
             None => tx.insert_automation(&candidate).await?,
             Some(existing) => {
                 let same = existing.description == candidate.description
@@ -1099,7 +1112,7 @@ async fn put_automations(
         }
         applied
             .automations
-            .push(format!("{}.{}", object.api_name, automation.name));
+            .push(format!("{}.{name}", object.api_name));
     }
     for (name, automation) in &local {
         if !kept.contains(name) {

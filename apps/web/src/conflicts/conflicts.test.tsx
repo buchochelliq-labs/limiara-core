@@ -82,8 +82,8 @@ async function waitFor(check: () => boolean) {
   for (let index = 0; index < 400 && !check(); index += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 }
 
-async function open(client: ConflictsClient, language = 'en-GB', objectsClient = objects(), until = language === 'en-GB' ? 'Changes to review' : 'Alterações a rever') {
-  await act(async () => root.render(<LanguageProvider preferred={[language]}><ConflictsProvider client={client}><ConflictsPage client={objectsClient} onNavigate={() => undefined} /></ConflictsProvider></LanguageProvider>));
+async function open(client: ConflictsClient, language = 'en-GB', objectsClient = objects(), onNavigate: (route: string) => void = () => undefined, until = language === 'en-GB' ? 'Changes to review' : 'Alterações a rever') {
+  await act(async () => root.render(<LanguageProvider preferred={[language]}><ConflictsProvider client={client}><ConflictsPage client={objectsClient} onNavigate={onNavigate} /></ConflictsProvider></LanguageProvider>));
   await waitFor(() => plain(container.textContent).includes(until));
 }
 
@@ -220,6 +220,35 @@ describe('the conflict review', () => {
     await act(async () => button('Remove')?.click());
     expect(client.dismiss).toHaveBeenCalledWith('field_service:visit', 'a0V000000000000002');
     await waitFor(() => plain(container.textContent).includes('Nothing to review'));
+  });
+
+  it('says the changes were kept and links to the kept draft only when the host kept one', async () => {
+    const kept = '01890000-0000-7000-8000-0000000000cc';
+    const navigate = vi.fn();
+    const client = host([{data: [
+      {object: 'field_service:visit', record_id: 'a0V000000000000002', held_at: '2026-12-22T09:00:00Z', available: false, kept_draft: kept},
+      {object: 'field_service:visit', record_id: 'a0V000000000000003', held_at: '2026-12-22T09:00:00Z', available: false},
+      // Not a draft id: shown as not kept, never as a link.
+      {object: 'field_service:visit', record_id: 'a0V000000000000004', held_at: '2026-12-22T09:00:00Z', available: false, kept_draft: 'javascript:alert(1)'},
+    ], names: {}}]);
+    await open(client, 'en-GB', objects(), navigate);
+    await waitFor(() => plain(container.textContent).includes('Record no longer available'));
+    const cards = [...container.querySelectorAll('section.conflict-card--unavailable')];
+    expect(cards).toHaveLength(3);
+    expect(plain(cards[0].textContent)).toContain('but they were kept in your drafts');
+    expect(plain(cards[1].textContent)).toContain('Your changes to it were not sent.');
+    expect(plain(cards[1].textContent)).not.toContain('kept');
+    expect(plain(cards[2].textContent)).not.toContain('kept');
+    const links = container.querySelectorAll('a');
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute('href')).toBe(`/drafts?draft=${kept}`);
+    expect(plain(links[0].textContent)).toBe('Open your kept changes');
+    await act(async () => links[0].click());
+    expect(navigate).toHaveBeenCalledWith(`/drafts?draft=${kept}`);
+    // Removing it says the kept changes stay.
+    await act(async () => (cards[0].querySelector('button') as HTMLButtonElement).click());
+    expect(plain(cards[0].textContent)).toContain('Your kept changes stay in your drafts.');
+    expect(plain(cards[0].textContent)).not.toContain('can’t be undone');
   });
 
   it('offers to try again when the record’s object could not be described, without calling it gone', async () => {

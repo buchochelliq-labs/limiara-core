@@ -11,10 +11,11 @@
 //!
 //! Tiered storage (ADR 0024, "Tiered storage") is not built yet, so a
 //! replica keeps every record it holds in full. Today a pin therefore
-//! means: after each sync, the device asks for the pinned records and
-//! fetches any it does not hold, so they are on the phone before the
-//! member goes offline even when the change log could not bring them (a
-//! record shared with the member, or one their replica dropped). Once
+//! means: now and then, after a sync, the device asks for the pinned
+//! records and fetches any it does not hold, so they are on the phone
+//! before the member goes offline even when the change log could not bring
+//! them (a record shared with the member after the device's first sync, or
+//! one their replica dropped). Once
 //! records can move to cold storage, the pin is also what keeps them out
 //! of it.
 
@@ -406,7 +407,9 @@ impl ObjectService {
     }
 
     /// The records of `child.object` pointing at `parents` through
-    /// `child.field`, up to `cap`, as the caller.
+    /// `child.field`, up to `cap`, as the caller. `parents` are in the
+    /// pin's order, earliest first, and so are the children kept: when the
+    /// cap cuts them off, the earliest parents keep all their children.
     async fn children_of(
         &self,
         tx: &mut dyn ObjectTx,
@@ -428,20 +431,53 @@ impl ObjectService {
             if found.len() >= cap {
                 break;
             }
+            let left = cap - found.len();
             let values: Vec<String> = chunk.iter().map(|id| literal(id)).collect();
             let text = format!(
-                "SELECT id FROM {} WHERE {} IN ({}) ORDER BY id",
+                "SELECT id, {field} FROM {} WHERE {field} IN ({}) ORDER BY id",
                 child.object,
-                child.field,
-                values.join(", ")
+                values.join(", "),
+                field = child.field,
             );
-            match self.read_rows(tx, access, &text, cap - found.len()).await {
-                Ok(rows) => found.extend(ids_of(rows)),
+            // One more than is left tells whether the cap cuts the chunk.
+            let rows = match self.read_rows(tx, access, &text, left + 1).await {
+                Ok(rows) => rows,
                 // A lookup the member cannot read pins no children.
                 Err(ObjectError::Validation(_) | ObjectError::PermissionDenied) => break,
                 Err(error) => return Err(error),
+            };
+            let mut by_parent: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let cut = rows.len() > left;
+            if !cut {
+                for mut row in rows {
+                    if let (Some(Value::String(id)), Some(Value::String(parent))) =
+                        (row.remove("id"), row.remove(&child.field))
+                    {
+                        by_parent.entry(parent).or_default().push(id);
+                    }
+                }
+            }
+            for parent in chunk {
+                if found.len() >= cap {
+                    break;
+                }
+                let children = if cut {
+                    // The cap falls inside this chunk: parent by parent, in
+                    // the pin's order, so the earliest keep theirs.
+                    let text = format!(
+                        "SELECT id FROM {} WHERE {} = {} ORDER BY id",
+                        child.object,
+                        child.field,
+                        literal(parent)
+                    );
+                    ids_of(self.read_rows(tx, access, &text, cap - found.len()).await?)
+                } else {
+                    by_parent.remove(parent).unwrap_or_default()
+                };
+                found.extend(children);
             }
         }
+        found.truncate(cap);
         Ok(found)
     }
 }

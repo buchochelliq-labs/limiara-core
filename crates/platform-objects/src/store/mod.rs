@@ -999,16 +999,41 @@ pub trait ObjectTx: Send {
         marker: &crate::AssistantMarker,
     ) -> Result<(), ObjectError>;
 
-    /// The latest assistant marker on a record's changes after `after`, if
-    /// any of them was an assistant's.
+    /// The latest assistant marker on a record's changes after `after`, up
+    /// to `through` when given, if any of them was an assistant's.
     async fn assistant_mark(
         &mut self,
         record_id: Uuid,
         after: i64,
+        through: Option<i64>,
     ) -> Result<Option<crate::AssistantMarker>, ObjectError>;
 
     /// Forgets the marks of changes at or before `through`, once pushed.
     async fn prune_assistant_marks(&mut self, through: i64) -> Result<(), ObjectError>;
+
+    /// Remembers what the replica change at `position` wrote, with the
+    /// device's trusted elapsed time then (ADR 0041 §8), so a record's
+    /// changes can push one by one. Replicas only.
+    async fn put_change_values(
+        &mut self,
+        position: i64,
+        record_id: Uuid,
+        change: &crate::push::ChangeValues,
+    ) -> Result<(), ObjectError>;
+
+    /// What a record's changes after `after` wrote, by position.
+    async fn change_values(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<BTreeMap<i64, crate::push::ChangeValues>, ObjectError>;
+
+    /// Forgets the values of changes at or before `through`, once pushed.
+    async fn prune_change_values(&mut self, through: i64) -> Result<(), ObjectError>;
+
+    /// Forgets what every change of a record wrote, so its changes push as
+    /// one update with its current values (ADR 0041 §8).
+    async fn drop_change_values(&mut self, record_id: Uuid) -> Result<(), ObjectError>;
 
     /// Marks a point the transaction can return to (`SAVEPOINT`), so one
     /// failed step can be undone without losing the rest: an import check

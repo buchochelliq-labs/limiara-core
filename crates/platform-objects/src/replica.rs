@@ -171,6 +171,50 @@ impl ObjectService {
         })
     }
 
+    /// Takes the server's answer to one step of a record's changes (ADR
+    /// 0041 §8): the record builds on the server's new version from now on,
+    /// and keeps its later changes, which push next. The server's values of
+    /// the fields the step sent become their base for a later merge. The
+    /// rest of the server's copy arrives with the record's last step.
+    ///
+    /// An answer that leaves the version where the replica took it means
+    /// the server changed nothing: the step counts as taken when the server
+    /// holds what it sent. Any other such answer would only come again, so
+    /// the record's changes go as one update with its current values from
+    /// then on. `false` when the step was not taken.
+    pub(crate) async fn take_pushed_step(
+        &self,
+        api_name: &str,
+        remote: &RemoteRecord,
+        through: i64,
+        sent: &Map<String, Value>,
+    ) -> Result<bool, ObjectError> {
+        let mut tx = self.begin().await?;
+        let object = self.active_object(tx.as_mut(), api_name).await?;
+        let Some(record) = tx.record(object.id, &remote.public_id).await? else {
+            tx.commit().await?;
+            return Ok(false);
+        };
+        let taken = tx.remote_version(record.id).await?;
+        if taken.is_some_and(|taken| taken.through >= through) {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        let moved = taken.is_none_or(|taken| remote.version > taken.version);
+        let kept = taken.is_some_and(|taken| remote.version == taken.version)
+            && sent
+                .iter()
+                .all(|(field, value)| crate::push::same_value(&remote_field(remote, field), value));
+        if !moved && !kept {
+            tx.drop_change_values(record.id).await?;
+            tx.commit().await?;
+            return Ok(false);
+        }
+        take_step_in(tx.as_mut(), record.id, remote, through, sent).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Stores the server's copy of a record as the local one, whatever the
     /// member changed: its version, owner, stamps, values, archive and
     /// recycle bin state. The member's changes so far count as part of the copy.
@@ -782,9 +826,41 @@ pub(crate) struct Plan {
     pub(crate) object: ObjectDefinition,
     pub(crate) local: Record,
     local_values: BTreeMap<String, Value>,
-    local_changed: BTreeMap<String, Value>,
+    pub(crate) local_changed: BTreeMap<String, Value>,
     local_deleted: bool,
-    server_values: BTreeMap<String, Value>,
+    pub(crate) server_values: BTreeMap<String, Value>,
+}
+
+/// A field's value in a server copy: its name, notes or a stored value.
+fn remote_field(remote: &RemoteRecord, field: &str) -> Value {
+    match field {
+        "name" => Value::String(remote.name.clone()),
+        crate::values::NOTES => remote.notes.clone().map_or(Value::Null, Value::String),
+        _ => remote.values.get(field).cloned().unwrap_or(Value::Null),
+    }
+}
+
+/// Takes `remote` as the answer to a record's step through `through`: the
+/// record builds on its version, and the fields the step `sent` take the
+/// server's values as their base.
+pub(crate) async fn take_step_in(
+    tx: &mut dyn ObjectTx,
+    record_id: Uuid,
+    remote: &RemoteRecord,
+    through: i64,
+    sent: &Map<String, Value>,
+) -> Result<(), ObjectError> {
+    tx.set_remote_version(record_id, remote.taken(through))
+        .await?;
+    let mut bases = tx.replica_bases(record_id).await?;
+    for field in sent.keys() {
+        bases.insert(field.clone(), remote_field(remote, field));
+    }
+    tx.clear_replica_bases(record_id).await?;
+    for (field, value) in &bases {
+        tx.remember_base(record_id, field, value).await?;
+    }
+    Ok(())
 }
 
 /// Each merged field's value: `name`, `owner` and the fields that hold

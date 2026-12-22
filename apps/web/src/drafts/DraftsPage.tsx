@@ -1,4 +1,4 @@
-import {useEffect, useState, type RefObject} from 'react';
+import {useEffect, useRef, useState, type RefObject} from 'react';
 import {Alert, Button, EmptyState, Skeleton} from '../components/ui';
 import type {ObjectsClient} from '../objects/api';
 import {useT} from '../i18n';
@@ -157,7 +157,7 @@ function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied}
   const kept = today ? t('drafts.kept.when', {time}) : t('drafts.kept.when_date', {date: `${day(changedAt)}, ${time}`});
   const expires = expiresSoon(changedAt, expiryDays) ? t('drafts.page.expires_tomorrow') : t('drafts.kept.expires', {date: day(expiresAt(changedAt, expiryDays))});
   return <section className="kept-draft" aria-labelledby={headingId}>
-    <h2 id={headingId}>{t('drafts.kept.title', {object: objectLabel})}</h2>
+    <h2 id={headingId} tabIndex={-1}>{t('drafts.kept.title', {object: objectLabel})}</h2>
     <p className="kept-draft__meta">{kept} · {expires}</p>
     <p>{t('drafts.kept.help')}</p>
     <dl className="kept-draft__values">
@@ -183,7 +183,8 @@ function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied}
 }
 
 /** The member's drafts in this workspace, from the user menu (ADR 0036 §8). */
-export function DraftsPage({client, onNavigate, headingRef}: {client: ObjectsClient; onNavigate: (route: string) => void; headingRef?: RefObject<HTMLHeadingElement | null>}) {
+/** `focusDraft` names a draft to bring into view and focus once listed, as a link from another page does (`/drafts?draft=`). */
+export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client: ObjectsClient; onNavigate: (route: string) => void; headingRef?: RefObject<HTMLHeadingElement | null>; focusDraft?: string}) {
   const t = useT();
   const runtime = useDrafts();
   const [rows, setRows] = useState<Row[] | null>(null);
@@ -218,6 +219,16 @@ export function DraftsPage({client, onNavigate, headingRef}: {client: ObjectsCli
     })();
     return () => { cancelled = true; };
   }, [client, runtime, refresh]);
+
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!rows || !focusDraft || focused.current) return;
+    const heading = document.getElementById(`kept-draft-${focusDraft}`);
+    if (!heading) return;
+    focused.current = true;
+    heading.scrollIntoView?.({block: 'center'});
+    heading.focus();
+  }, [rows, focusDraft]);
 
   const intro = runtime?.contribution.store === 'host' ? t('drafts.page.intro_device') : t('drafts.page.intro_browser');
   const header = <header className="page-header"><div><p className="page-header__breadcrumb">{t('drafts.page.breadcrumb')}</p><h1 ref={headingRef} tabIndex={-1}>{t('drafts.page.title')}</h1><p>{intro}</p></div></header>;

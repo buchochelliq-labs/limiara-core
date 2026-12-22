@@ -1027,8 +1027,9 @@ A synced device takes its definitions from the routes above: `GET
 /objects/assistant-policy`, `GET /objects`, then `GET /objects/{api_name}`,
 its validation rules, its quick actions and its before-save automations
 (`GET /objects/{api_name}/before-save-automations`: the active ones that
-set only the record's own fields, readable by every member who reads the
-object) for each object, whenever a change page's `metadata_version` is newer than the one it
+set only the record's own fields and are safe to run twice, readable by
+every member who reads the object, without those that name a field hidden
+from the caller) for each object, whenever a change page's `metadata_version` is newer than the one it
 applied. It reads each changed record with `include_deleted=true`, and pushes
 its queued changes as composite requests (ADR 0024). A related-to field
 keeps, on the device, only the objects of its allowlist the device holds.
@@ -1043,7 +1044,9 @@ The device runs the before-save automations offline; one that does not
 compile against its definitions is left to the server, which runs every
 automation again on push.
 
-`GET /sync/pins` answers the ids of the records the caller's device pins
+A device asks `GET /sync/pins` after new definitions, after a reconnect,
+and otherwise at most every fifteen minutes by the wall clock; a failure
+there never stops its sync. It answers the ids of the records the caller's device pins
 keep, by object, with their lookups and children:
 `{"pinned": {"platform.fieldservice:visit": ["a0V…"], …}}`. It runs each
 pin's query as the caller, up to the pin's cap, so it never names a record
@@ -1052,13 +1055,32 @@ does not hold, after the pull.
 
 A composite create or update from a device's push may carry
 `"device_clock": {"fields": [...], "sent_at": "…", "trusted": {"boot":
-"…", "since_boot_ms": n}}` (`trusted` optional): the date-and-time fields
-that a before-save `NOW()` set with the device's clock. The values are kept
-as sent, and the record's audit entry records `device_clock` with
-`asserted_by: "device"`, the fields the change wrote, the device's clocks
-and the server's receive time. Only a synced device's push may send it;
+"…", "since_boot_ms": n}, "changed": {"<field>": {"boot": "…",
+"since_boot_ms": n}}}` (`trusted` and `changed` optional): the
+date-and-time fields that a before-save `NOW()` set with the device's
+clock, and the trusted reading when each was set. The record's audit entry
+records `device_clock` with `asserted_by: "device"` for the fields the
+operation sent, the change wrote, the server's own before-save automations
+set from `NOW()` and the record kept as sent, with the device's clocks,
+the server's receive time, the readings at each change and, from the same
+boot, `elapsed_before_send_ms`. A kept value later than the receive time
+is listed under `after_received`. Only a synced device's push may send it;
 any other request has that operation refused (`400 validation.failed`,
-issue code `sync.device_clock_not_accepted`; ADR 0041 §8).
+issue code `sync.device_clock_not_accepted`). A malformed marker, or one
+naming anything but a date-and-time field of the object that the caller
+may read, is refused with issue code `sync.device_clock_invalid`; a field
+hidden from the caller is answered exactly as one the object does not have
+(ADR 0041 §8).
+
+A device pushes a record's offline changes one step at a time: they merge
+into one update until a change writes again a step field (the object's
+path field, or a field its update quick actions preset) that an earlier
+one in the update wrote, which starts the next update, sent in the next
+composite request. An owner change, or a lookup to a record that reaches
+the server only later, ends a step before it. A step that cannot go whole,
+or that the server refuses for anything but a version conflict, leaves the
+record's remaining changes to go as one update with its current values. A
+record made offline goes as one create with its final values.
 
 ### Reviewing sync conflicts on a device
 
@@ -1084,7 +1106,10 @@ web shell offers the review only there.
   values point at. A record the member can no longer read (reassigned,
   unshared, its object gone) is listed as `{"object", "record_id",
   "held_at", "available": false}` with nothing else: the replica empties
-  the held copy when the record leaves it.
+  the held copy when the record leaves it. When the member's unsent
+  changes to it were kept as their draft as it left (ADR 0036 §10), and
+  only then, the entry adds `"kept_draft"`, that draft's id; removing the
+  conflict leaves the draft.
 - `POST /sync/conflicts/{object}/{record_id}/settle` takes `{"choice":
   "mine"}`, `{"choice": "office"}` or `{"choice": "fields", "fields":
   {"<field>": "mine" | "office", …}}`, naming every listed field and no
@@ -1629,25 +1654,33 @@ routes as the signed-in member, over the workspace's encrypted replica:
 | `GET /drafts/{draft}` | One draft, or `404 drafts.not_found`. |
 | `PUT /drafts/{draft}` | Writes a form's whole draft (below). |
 | `DELETE /drafts/{draft}` | Discards one (`204`, also when it is not there). |
-| `POST /drafts/sweep` | Deletes drafts past the expiry now: `{"expired": 1}`. |
-| `POST /drafts/notices` | Reads and resets the counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1}`. |
+| `POST /drafts/sweep` | Deletes drafts past the expiry now, by the lease's trusted time: `{"expired": 1}`. |
+| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1}`. |
+| `POST /drafts/notices` | Acknowledges the counts shown, `{"expired", "kept", "dropped"}` (non-negative; each optional), and answers what is left. |
 
 A draft is `{"id", "key", "kind", "object", "changed_at", "revision",
 "writer", "size", "document"}`, with `changed_at` in milliseconds by the
 device's clock. `PUT` takes `{"key", "kind", "object", "document",
 "expected_revision", "writer"}`, where `expected_revision` is 0 for a new
-draft, and answers the stored draft. Refusals:
+draft, and answers the stored draft. The same write again from the same
+writer, as after a lost answer, answers the stored draft and changes
+nothing. Refusals:
 
 - `409 drafts.revision_conflict`: another tab or view wrote a newer
   revision;
+- `409 drafts.key_changed`: the draft exists with another `key`, `kind`
+  or `object`, which never change;
 - `422 drafts.limit`: a new draft past 50 form drafts (existing drafts keep
   saving; nothing is evicted);
-- `413 drafts.too_large`: a document over 1 MiB;
+- `413 drafts.too_large`: a document over 1 MiB, or a body over the
+  route's limit (1 MiB and 16 KiB), which is refused before it is read;
 - `422 drafts.invalid`: a malformed body, or a `kind` other than `edit`,
   `action` or `create`;
 - `409 drafts.kept_read_only`: the draft is a `kept` one (below);
 - `409 sync.lease_expired`: the replica is locked (ADR 0024 §4); drafts are
-  unavailable, not deleted, until the next sync. The sweep still runs.
+  unavailable, not deleted, until the next sync. The sweep and the
+  notices answer the same, so nothing expires on a clock the lease does
+  not trust.
 
 Requests for another workspace answer `404 workspace.not_found`, and every
 query names the signed-in member, so no route reads or changes another
