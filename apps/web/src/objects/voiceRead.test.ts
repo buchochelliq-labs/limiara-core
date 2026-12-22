@@ -60,6 +60,29 @@ describe('numbers and money', () => {
     expect(readNumber('quinze por cento', 'pt')).toBe('15');
   });
 
+  it('keeps a written number\'s sign and size, or refuses it', () => {
+    expect(readNumber('-12.5', 'en')).toBe('-12.5');
+    expect(readNumber('−3', 'en')).toBe('-3');
+    expect(readNumber('-12,5', 'pt')).toBe('-12.5');
+    expect(readNumber('.5', 'en')).toBe('0.5');
+    expect(readNumber(',5', 'pt')).toBe('0.5');
+    expect(readNumber('-.5', 'en')).toBe('-0.5');
+    expect(read('currency', '-80,00 €', pt)).toEqual({ok: true, value: '-80'});
+    // Said, the same: "minus" and "menos" only in front.
+    expect(readNumber('minus 12.5', 'en')).toBe('-12.5');
+    expect(readNumber('menos doze vírgula cinco', 'pt')).toBe('-12.5');
+    expect(readNumber('twelve minus', 'en')).toBeNull();
+    expect(readNumber('minus minus 3', 'en')).toBeNull();
+    expect(readNumber('minus -3', 'en')).toBeNull();
+    // A mark that would be dropped, or read as another number, refuses the whole.
+    expect(readNumber('.5', 'pt')).toBeNull();
+    expect(readNumber(',5', 'en')).toBeNull();
+    expect(readNumber('12 - 5', 'en')).toBeNull();
+    expect(readNumber('-€12', 'en')).toBeNull();
+    expect(readNumber('5-', 'en')).toBeNull();
+    expect(readNumber('twenty-five', 'en')).toBe('25');
+  });
+
   it('reads money with its unit and cents', () => {
     expect(read('currency', 'doze euros e cinquenta', pt)).toEqual({ok: true, value: '12.5'});
     expect(read('currency', '€ 80,00', pt)).toEqual({ok: true, value: '80'});

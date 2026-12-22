@@ -285,13 +285,36 @@ function tidy(number: string): string {
 }
 
 /**
+ * A written number's minus sign and leading decimal point as words that
+ * keep them, since `words` drops the marks around a word: "-12,5" is
+ * "minus 12,5", ".5" is "0.5" in English and ",5" is "0,5" in Portuguese.
+ * Null when a mark would otherwise be dropped or read as another number
+ * (".5" in Portuguese, "12 - 5", "-€12"): the value's sign and size never change.
+ */
+function signsAndPoints(text: string, language: VoiceLanguage): string | null {
+  const point = language === 'en' ? '.' : ',';
+  const other = language === 'en' ? ',' : '.';
+  let result = text.trim().replace(/[\u2212\u2013]/g, '-');
+  // A minus in front of digits or of a leading point; hyphens inside words ("twenty-five") stay.
+  result = result.replace(/(^|\s)-(?=\d|[.,]\d)/g, '$1minus ');
+  // A leading decimal point.
+  result = result.replace(new RegExp(`(^|\\s)\\${point}(?=\\d)`, 'g'), (_match, before: string) => `${before}0${point}`);
+  // Any minus left that is not inside a word, or a point before digits with none in front, would be lost.
+  if (/(^|[^\p{L}])-|-($|[^\p{L}])/u.test(result)) return null;
+  if (new RegExp(`(^|[^\\d])[\\${point}\\${other}]\\d`).test(result)) return null;
+  return result;
+}
+
+/**
  * A spoken number as a number field holds it, such as "12.5" from "doze
  * vírgula cinco" or "12,5": null when the words are not one number. Money
  * may be said with its unit and cents ("doze euros e cinquenta"); it keeps
  * at most two decimals.
  */
 export function readNumber(text: string, language: VoiceLanguage, money = false): string | null {
-  const said = words(text).filter(word => !PERCENT_WORDS.includes(word));
+  const marked = signsAndPoints(text, language);
+  if (marked === null) return null;
+  const said = words(marked).filter(word => !PERCENT_WORDS.includes(word));
   // "Por cento" and "per cent" are two words.
   let list = said.filter((word, index) => !(word === 'por' && said[index + 1] === 'cento') && !(word === 'cento' && said[index - 1] === 'por') && !(word === 'per' && said[index + 1] === 'cent') && !(word === 'cent' && said[index - 1] === 'per'));
   let negative = false;
