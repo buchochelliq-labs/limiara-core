@@ -102,7 +102,7 @@ pub use personal_widgets::{
     PERSONAL_WIDGET_UNUSABLE,
 };
 pub use plugin_objects::{AllowlistJoined, ObjectsWoken, PluginObjectsInstalled};
-pub use push::{PushAnswer, PushBatch, PushOperation, PushReport};
+pub use push::{PushAnswer, PushBatch, PushOperation, PushReport, StepFetch};
 pub use query::{QueryColumn, QueryRequest, QueryResult};
 pub use recycle_bin::{
     purge_recycle_bin, ClearedLookup, LookupRestore, PurgeOutcome, SkipReason,

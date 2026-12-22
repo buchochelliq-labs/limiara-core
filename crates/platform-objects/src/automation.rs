@@ -216,6 +216,15 @@ impl Compiled {
             }))
     }
 
+    /// The automation's condition and each action's `when`.
+    pub(crate) fn guards(&self) -> impl Iterator<Item = &Formula> {
+        self.condition.iter().chain(
+            self.actions
+                .iter()
+                .filter_map(|action| action.when.as_ref()),
+        )
+    }
+
     /// The fields the automation sets, each with the formula it sets it
     /// from.
     pub(crate) fn assignments(&self) -> impl Iterator<Item = (&str, &Formula)> {
@@ -230,32 +239,64 @@ impl Compiled {
 
 /// Of an object's before-save automations, compiled, which a synced device
 /// may run as well as the server (ADR 0024 §3, ADR 0041 §8): those whose
-/// values never read a field that any of them sets.
+/// values never read a field that any of them sets, and whose condition and
+/// `when` never read a field that another of them sets. A value that is the
+/// guarded time stamp of the field it sets, `IF(ISBLANK(f), NOW(), f)`,
+/// counts as reading nothing, while no other automation sets `f`: once set
+/// it keeps its value, so the server keeps the device's time.
 ///
 /// The device runs them on the member's save and pushes what they set;
 /// the server applies the pushed values, then runs every before-save
 /// automation again over them. An automation whose value reads a field the
 /// device's automations set, such as `count = count + 1`, would then apply
 /// twice. One whose values read none of those fields gives the same value
-/// again, or the server's own reading of `NOW()`, and a condition or `when`
-/// that reads them only decides whether it runs again: the guarded
-/// timestamp, `ISBLANK(finished_at)` then `NOW()`, sets nothing the second
-/// time. Dropping an automation only shrinks the fields set, so one pass
-/// keeps the rest safe. The server still runs every automation on push.
+/// again, or the server's own reading of `NOW()`. A condition or `when`
+/// that reads only the fields its own automation sets decides whether it
+/// runs again, and the guarded timestamp, `ISBLANK(finished_at)` then
+/// `NOW()`, sets nothing the second time. One that reads a field another
+/// automation sets can fire on the server where it did not on the device:
+/// automations run in order, so one that sets `b` from `a`, after one that
+/// sets `c` from `b`, leaves `b` on the device and `c` on the server.
+/// Dropping an automation only shrinks the fields set, so one pass keeps
+/// the rest safe. The server still runs every automation on push.
 pub(crate) fn replay_safe(compiled: &[&Compiled]) -> Vec<bool> {
-    let written: BTreeSet<&str> = compiled
+    let sets = |automation: &Compiled| -> BTreeSet<String> {
+        automation
+            .assignments()
+            .map(|(field, _)| field.to_owned())
+            .collect()
+    };
+    let written: BTreeSet<String> = compiled
         .iter()
-        .flat_map(|automation| automation.assignments().map(|(field, _)| field))
+        .flat_map(|automation| sets(automation))
         .collect();
     compiled
         .iter()
-        .map(|automation| {
-            automation.assignments().all(|(_, formula)| {
+        .enumerate()
+        .map(|(index, automation)| {
+            let by_others: BTreeSet<String> = compiled
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .flat_map(|(_, other)| sets(other))
+                .collect();
+            // The guarded time stamp, `IF(ISBLANK(f), NOW(), f)`, reads
+            // only the field it sets and keeps it once set, so it gives
+            // the same value again; unless another automation sets `f`.
+            let values_safe = automation.assignments().all(|(field, formula)| {
+                (formula.sets_once(field) && !by_others.contains(field))
+                    || formula
+                        .own_fields()
+                        .iter()
+                        .all(|read| !written.contains(read))
+            });
+            let guards_safe = automation.guards().all(|formula| {
                 formula
                     .own_fields()
                     .iter()
-                    .all(|read| !written.contains(read.as_str()))
-            })
+                    .all(|read| !by_others.contains(read))
+            });
+            values_safe && guards_safe
         })
         .collect()
 }

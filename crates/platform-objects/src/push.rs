@@ -100,6 +100,26 @@ pub struct PushReport {
     pub unanswered: Vec<String>,
 }
 
+/// What a fetched server copy meant for a record whose changes go step by
+/// step ([`ObjectService::take_step_fetch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepFetch {
+    /// The record has no step waiting: it merges as any record does.
+    NoStep,
+    /// The copy holds the first step: its answer was lost on the way, and
+    /// the step counts as taken.
+    Answered,
+    /// The server changed only fields the member did not: the steps carry
+    /// on against the server's version.
+    Rebased,
+    /// The server changed what the member changed: it merges as any record
+    /// does.
+    Overlaps,
+}
+
+/// The code of a version conflict, which a step waits out.
+const VERSION_CONFLICT: &str = "records.version_conflict";
+
 /// What a replica record still has to send.
 enum Pending {
     Create(Map<String, Value>),
@@ -135,6 +155,9 @@ impl ObjectService {
         let mut operations = Vec::new();
         // Records this batch creates on the server, before the one at hand.
         let mut arriving = BTreeSet::new();
+        // Each object's clock and step fields, read once a batch.
+        let mut clocks: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
+        let mut stepped: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
         for (record_id, fields, changes) in candidates {
             if operations.len() == COMPOSITE_MAX {
                 break;
@@ -146,23 +169,54 @@ impl ObjectService {
             };
             let reference = format!("r{}", operations.len());
             let object_name = object.api_name.clone();
-            // A change the device's assistant bridge made says so (ADR 0034
-            // §6), so the server re-checks it against its own assistant
-            // policy. Any assistant change among the record's unsent ones
-            // marks the whole operation: the marker only adds checks.
             let taken = tx
                 .remote_version(record.id)
                 .await?
                 .map_or(0, |taken| taken.through);
-            let assistant = tx.assistant_mark(record.id, taken).await?;
             // What each unsent change wrote, and the device's trusted
             // elapsed time as it made it.
             let written = tx.change_values(record.id, taken).await?;
+            if !clocks.contains_key(&object.id) {
+                let found = crate::device_clock::clock_fields(tx.as_mut(), &object).await?;
+                clocks.insert(object.id, found);
+            }
+            if !stepped.contains_key(&object.id) {
+                let found = step_fields(tx.as_mut(), &object).await?;
+                stepped.insert(object.id, found);
+            }
+            let no_fields = BTreeSet::new();
+            let clock_fields = clocks.get(&object.id).unwrap_or(&no_fields);
+            let steps = stepped.get(&object.id).unwrap_or(&no_fields);
+            // A record whose changes move a step field more than once goes
+            // one step at a time, in order (`plan_step`); one whose step
+            // cannot go whole goes as one update.
+            let step = match &pending {
+                Pending::Update(..) => {
+                    plan_step(
+                        tx.as_mut(),
+                        &security,
+                        &object,
+                        &record,
+                        &changes,
+                        &written,
+                        steps,
+                        &arriving,
+                    )
+                    .await?
+                }
+                _ => None,
+            };
+            let step_through = step.as_ref().map(|step| step.through);
+            // A change the device's assistant bridge made says so (ADR 0034
+            // §6), so the server re-checks it against its own assistant
+            // policy. Any assistant change among the changes the operation
+            // sends marks it, and only those: the marker only adds checks,
+            // and a member's own earlier step is never the assistant's.
+            let assistant = tx.assistant_mark(record.id, taken, step_through).await?;
             // Date-time values the device's own clock set, through a
             // before-save automation's NOW() run here (ADR 0041 §8): the
             // server records them as asserted by the device, each with the
             // trusted reading of the change that set it.
-            let clock_fields = crate::device_clock::clock_fields(tx.as_mut(), &object).await?;
             let device_clock = |values: &Map<String, Value>, through: Option<i64>| {
                 let fields: Vec<String> = clock_fields
                     .iter()
@@ -189,37 +243,8 @@ impl ObjectService {
                 (!fields.is_empty())
                     .then(|| crate::DeviceClock::now(fields, self.trusted_now().as_ref(), changed))
             };
-            // A record whose changes move a step field more than once goes
-            // one step at a time, in order (`first_step`). A step's values are what its
-            // changes wrote; a step whose values are not all kept, or that
-            // sends nothing, goes with the rest as one update.
-            let steps = step_fields(tx.as_mut(), &object).await?;
-            let step = match (&pending, first_step(&changes, &steps)) {
-                (Pending::Update(..), Some((through, step_fields))) => {
-                    let allowed = record_values(&security, &object, &record, Some(&step_fields));
-                    let mut values = Map::new();
-                    let mut complete = true;
-                    for change in changes.iter().filter(|change| change.position <= through) {
-                        match written.get(&change.position) {
-                            Some(found) => values.extend(
-                                found
-                                    .values
-                                    .iter()
-                                    .filter(|(field, _)| allowed.contains_key(*field))
-                                    .map(|(field, value)| (field.clone(), value.clone())),
-                            ),
-                            None => complete = false,
-                        }
-                    }
-                    (complete && !values.is_empty()).then_some((through, values))
-                }
-                _ => None,
-            };
-            let step_through = step.as_ref().map(|(through, _)| *through);
             let pending = match (pending, step) {
-                (Pending::Update(version, _), Some((_, values))) => {
-                    Pending::Update(version, values)
-                }
+                (Pending::Update(version, _), Some(step)) => Pending::Update(version, step.values),
                 (pending, _) => pending,
             };
             let id = record.public_id.clone();
@@ -383,6 +408,14 @@ impl ObjectService {
                     }
                 }
                 PushAnswer::Failed { code, .. } => {
+                    // A step the server refuses for anything but a version
+                    // conflict would be refused again as it stands, and the
+                    // member could never fix it: the record's changes go as
+                    // one update with its current values from now on, which
+                    // the member's later edits change (ADR 0041 §8).
+                    if pushed.step_through.is_some() && code != VERSION_CONFLICT {
+                        self.unstep(object, &pushed.public_id).await?;
+                    }
                     report
                         .failed
                         .push((object.to_owned(), pushed.public_id.clone(), code.clone()))
@@ -397,6 +430,113 @@ impl ObjectService {
         tx.prune_change_values(positions.pushed).await?;
         tx.commit().await?;
         Ok(report)
+    }
+
+    /// Makes a record's changes push as one update with its current values
+    /// rather than step by step: what each change wrote is forgotten.
+    pub(crate) async fn unstep(&self, object: &str, public_id: &str) -> Result<(), ObjectError> {
+        let mut tx = self.begin().await?;
+        let object = self.active_object(tx.as_mut(), object).await?;
+        if let Some(record) = tx.record(object.id, public_id).await? {
+            tx.drop_change_values(record.id).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// What a server copy of a record fetched after a version conflict, or
+    /// pulled while the record has changes to send, means for a record
+    /// whose changes go step by step (ADR 0041 §8). A copy that holds the
+    /// first step's values is the step's answer, lost on the way: the step
+    /// counts as taken. One where the server changed only fields the member
+    /// did not change moves the server version the steps build on, and
+    /// they carry on. Anything else is merged as any record is.
+    pub async fn take_step_fetch(
+        &self,
+        api_name: &str,
+        remote: &RemoteRecord,
+    ) -> Result<StepFetch, ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let fetched = self.step_fetch_in(tx.as_mut(), api_name, remote).await?;
+        tx.commit().await?;
+        Ok(fetched)
+    }
+
+    async fn step_fetch_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        api_name: &str,
+        remote: &RemoteRecord,
+    ) -> Result<StepFetch, ObjectError> {
+        let object = self.active_object(tx, api_name).await?;
+        let Some(record) = tx.record(object.id, &remote.public_id).await? else {
+            return Ok(StepFetch::NoStep);
+        };
+        let Some(taken) = tx.remote_version(record.id).await? else {
+            return Ok(StepFetch::NoStep);
+        };
+        if remote.version <= taken.version
+            || remote.deleted_at.is_some()
+            || record.deleted_at.is_some()
+        {
+            return Ok(StepFetch::NoStep);
+        }
+        let (entries, whole) = scan(tx, taken.through).await?;
+        if !whole {
+            return Ok(StepFetch::NoStep);
+        }
+        let changes: Vec<RecordChange> = entries
+            .into_iter()
+            .filter(|change| change.record_id == record.id)
+            .collect();
+        let written = tx.change_values(record.id, taken.through).await?;
+        let steps = step_fields(tx, &object).await?;
+        let security = FieldSecurity::for_caller(self.caller());
+        let Some(step) = plan_step(
+            tx,
+            &security,
+            &object,
+            &record,
+            &changes,
+            &written,
+            &steps,
+            &BTreeSet::new(),
+        )
+        .await?
+        else {
+            return Ok(StepFetch::NoStep);
+        };
+        let answered = step
+            .values
+            .iter()
+            .all(|(field, value)| same_value(&remote_value(remote, field), value));
+        if answered {
+            crate::replica::take_step_in(tx, record.id, remote, step.through, &step.values).await?;
+            return Ok(StepFetch::Answered);
+        }
+        let plan = self.plan_merge(tx, api_name, remote).await?;
+        let overlaps = !plan.merge.conflicts.is_empty()
+            || plan.merge.deletion.is_some()
+            || plan
+                .local_changed
+                .iter()
+                .any(|(field, base)| plan.server_values.get(field).unwrap_or(&Value::Null) != base);
+        if overlaps {
+            return Ok(StepFetch::Overlaps);
+        }
+        tx.set_remote_version(
+            record.id,
+            RemoteVersion {
+                version: remote.version,
+                deleted: false,
+                through: taken.through,
+            },
+        )
+        .await?;
+        Ok(StepFetch::Rebased)
     }
 
     /// Makes the changes a pushed operation held back again on the device,
@@ -660,18 +800,16 @@ async fn step_fields(
     Ok(fields)
 }
 
-/// The first step of a record's unsent changes, when they hold more than
-/// one (ADR 0041 §8): a record's changes merge into one update until one
-/// changes again a step field (`step_fields`) that an earlier change in the
-/// update already changed, which starts the next. So each change of a step
-/// field reaches the server as its own update, in the order made, and every
-/// other change goes with the step it was made in or after; repeated edits
-/// to any other field still merge. Returns the position the step runs
-/// through and the fields it changed; `None` when everything goes as one.
-fn first_step(
-    changes: &[RecordChange],
-    steps: &BTreeSet<String>,
-) -> Option<(i64, BTreeSet<String>)> {
+/// How many of a record's unsent changes its first step holds, when they
+/// hold more than one step (ADR 0041 §8): a record's changes merge into one
+/// update until one changes again a step field (`step_fields`) that an
+/// earlier change in the update already changed, which starts the next. So
+/// each change of a step field reaches the server as its own update, in the
+/// order made, and every other change goes with the step it was made in or
+/// after; repeated edits to any other field still merge. An owner change
+/// ends the step before it, since it goes as an operation of its own with
+/// the record's last update. `None` when everything goes as one.
+fn first_step(changes: &[RecordChange], steps: &BTreeSet<String>) -> Option<usize> {
     if steps.is_empty()
         || changes
             .iter()
@@ -679,20 +817,120 @@ fn first_step(
     {
         return None;
     }
-    let mut fields: BTreeSet<String> = BTreeSet::new();
-    let mut through = None;
-    for change in changes {
+    let mut fields: BTreeSet<&str> = BTreeSet::new();
+    let mut end = None;
+    for (index, change) in changes.iter().enumerate() {
         let repeats = change
             .fields
             .iter()
-            .any(|field| steps.contains(field) && fields.contains(field));
+            .any(|field| steps.contains(field) && fields.contains(field.as_str()));
         if repeats {
-            return through.map(|through| (through, fields));
+            end = Some(index);
+            break;
         }
-        fields.extend(change.fields.iter().cloned());
-        through = Some(change.position);
+        fields.extend(change.fields.iter().map(String::as_str));
     }
-    None
+    let end = end?;
+    let end = changes[..end]
+        .iter()
+        .position(|change| owner_changed(&change.fields.iter().cloned().collect()))
+        .unwrap_or(end);
+    (end > 0).then_some(end)
+}
+
+/// One step of a record's changes, ready to send.
+struct Step {
+    /// The change-log position it runs through.
+    through: i64,
+    /// What its changes wrote, as the member may send it.
+    values: Map<String, Value>,
+}
+
+/// The record's first step (`first_step`), as it can go whole: every value
+/// its changes wrote, and none held back. A step whose changes set a lookup
+/// to a record that reaches the server only later ends before that change,
+/// so the lookup goes with a later update rather than being passed over.
+/// `None`, so the record's changes go as one update with its current
+/// values, when there is no step, when a change's values were not kept (a
+/// queue from before they were), or when nothing in it can be sent.
+#[allow(clippy::too_many_arguments)]
+async fn plan_step(
+    tx: &mut dyn ObjectTx,
+    security: &FieldSecurity,
+    object: &ObjectDefinition,
+    record: &Record,
+    changes: &[RecordChange],
+    written: &BTreeMap<i64, ChangeValues>,
+    steps: &BTreeSet<String>,
+    arriving: &BTreeSet<String>,
+) -> Result<Option<Step>, ObjectError> {
+    let Some(mut count) = first_step(changes, steps) else {
+        return Ok(None);
+    };
+    loop {
+        let held = &changes[..count];
+        let mut values = Map::new();
+        for change in held {
+            let Some(found) = written.get(&change.position) else {
+                return Ok(None);
+            };
+            values.extend(found.values.clone());
+        }
+        let fields: BTreeSet<String> = held
+            .iter()
+            .flat_map(|change| change.fields.iter().cloned())
+            .collect();
+        let allowed = record_values(security, object, record, Some(&fields));
+        values.retain(|field, _| allowed.contains_key(field));
+        if values.is_empty() {
+            return Ok(None);
+        }
+        let (_, held_back) = hold_back(tx, object, values.clone(), arriving).await?;
+        if held_back.is_empty() {
+            return Ok(held.last().map(|last| Step {
+                through: last.position,
+                values,
+            }));
+        }
+        let Some(cut) = held.iter().position(|change| {
+            written.get(&change.position).is_some_and(|found| {
+                found
+                    .values
+                    .keys()
+                    .any(|field| held_back.contains_key(field))
+            })
+        }) else {
+            return Ok(None);
+        };
+        if cut == 0 {
+            return Ok(None);
+        }
+        count = cut;
+    }
+}
+
+/// A field's value in a server copy, as a step sends it.
+fn remote_value(remote: &RemoteRecord, field: &str) -> Value {
+    match field {
+        "name" => Value::String(remote.name.clone()),
+        crate::values::NOTES => remote.notes.clone().map_or(Value::Null, Value::String),
+        _ => remote.values.get(field).cloned().unwrap_or(Value::Null),
+    }
+}
+
+/// Whether two values are the same, numbers by their value (`1` and `1.0`).
+pub(crate) fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| same_value(left, right))
+        }
+        _ => left == right,
+    }
 }
 
 /// What one of the member's changes on a device wrote, with the device's
@@ -756,7 +994,9 @@ async fn pending_for(
         None => Some(Pending::Create(record_values(
             security, &object, &record, None,
         ))),
-        Some(RemoteVersion { version, .. }) if version == record.version => None,
+        // The record has changes after the copy it took (the callers pass
+        // only those), so a server version that happens to match the local
+        // one, as after a step, still leaves them to send.
         Some(RemoteVersion {
             version,
             deleted: false,

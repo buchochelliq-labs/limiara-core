@@ -366,6 +366,33 @@ impl Formula {
         walk(&self.node, function)
     }
 
+    /// Whether the formula is the guarded time stamp of `field`, set once
+    /// and then kept: `IF(ISBLANK(field), NOW(), field)` or
+    /// `BLANKVALUE(field, NOW())`, however spelled or spaced, reading the
+    /// record's own `field` and nothing else. Running it again gives the
+    /// same value, so a synced device may run it (ADR 0041 §8).
+    pub fn sets_once(&self, field: &str) -> bool {
+        let is_field = |node: &Node| {
+            matches!(node, Node::Field(FieldRef { hops, leaf: Leaf::Field { api_name, .. }, .. })
+                if hops.is_empty() && api_name == field)
+        };
+        let is_now = |node: &Node| matches!(node, Node::Call(Function::Now, arguments) if arguments.is_empty());
+        match &self.node {
+            Node::Call(Function::If, arguments) => match arguments.as_slice() {
+                [Node::Call(Function::IsBlank, guard), then, otherwise] => {
+                    matches!(guard.as_slice(), [read] if is_field(read))
+                        && is_now(then)
+                        && is_field(otherwise)
+                }
+                _ => false,
+            },
+            Node::Call(Function::BlankValue, arguments) => {
+                matches!(arguments.as_slice(), [read, then] if is_field(read) && is_now(then))
+            }
+            _ => false,
+        }
+    }
+
     /// The record's own fields the formula reads, by API name, directly or
     /// through a formula field it uses: a field it reads on the record, its
     /// prior value or whether it changed, and each lookup it follows

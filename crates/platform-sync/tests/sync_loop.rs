@@ -187,6 +187,9 @@ struct LocalTransport {
     no_pins: AtomicBool,
     /// Every composite operation sent, as JSON, in order.
     sent: std::sync::Mutex<Vec<Value>>,
+    /// The next composite request reaches the server, but its answer is
+    /// lost on the way back.
+    lose_answer: AtomicBool,
 }
 
 impl LocalTransport {
@@ -368,6 +371,9 @@ impl SyncTransport for LocalTransport {
             )
             .await
             .map_err(server_error)?;
+        if self.lose_answer.swap(false, Ordering::Relaxed) {
+            return Err(SyncError::Transport("connection reset".into()));
+        }
         let during = self.define_during_push.lock().expect("hook").take();
         if let Some((admin, id)) = during {
             admin
@@ -641,6 +647,8 @@ struct World {
     databases: Arc<SqliteTenantDatabases>,
     store: Arc<dyn ObjectStore>,
     tenant: Uuid,
+    /// The device replica's own workspace file.
+    device_tenant: Uuid,
     admin: ObjectService,
     member_id: Uuid,
     role: Uuid,
@@ -729,9 +737,10 @@ impl World {
 
         let member_id = Uuid::now_v7();
         let member = ObjectService::new(store.clone(), caller(tenant, member_id, &[], &[role]));
+        let device_tenant = Uuid::now_v7();
         let device = ObjectService::new(
             store.clone(),
-            caller(Uuid::now_v7(), member_id, &[], &[Uuid::now_v7()]),
+            caller(device_tenant, member_id, &[], &[Uuid::now_v7()]),
         )
         .with_replica()
         .with_client_ids();
@@ -760,6 +769,7 @@ impl World {
                 settings_during_sync: std::sync::Mutex::new(None),
                 no_pins: AtomicBool::new(false),
                 sent: std::sync::Mutex::new(Vec::new()),
+                lose_answer: AtomicBool::new(false),
             },
         ));
         Self {
@@ -767,6 +777,7 @@ impl World {
             databases: databases.clone(),
             store,
             tenant,
+            device_tenant,
             admin,
             member_id,
             role,
@@ -3386,13 +3397,13 @@ async fn automations_reading_a_hidden_field_stay_off_the_members_device() {
     // The member cannot read the margin: only the automation that never
     // names it reaches their device.
     assert_eq!(listed(world.member.clone()).await, vec!["plain"]);
-    // One who reads it gets those that do not apply twice.
+    // One who reads it gets those that do not apply twice: the others read
+    // what another of them sets, the margin or the band.
     let reader = ObjectService::new(
         world.store.clone(),
         caller(world.tenant, Uuid::now_v7(), &[secret], &[world.role]),
     );
-    let names = listed(reader).await;
-    assert!(names.contains(&"hidden_condition".to_owned()), "{names:?}");
+    assert_eq!(listed(reader).await, vec!["sets_hidden"]);
 }
 
 #[tokio::test]
@@ -3726,4 +3737,729 @@ async fn failing_pins_never_stop_the_push_of_merged_edits() {
     let server = world.on_server(ACCOUNT, &account.public_id).await;
     assert_eq!(server.values.get("custom:notes"), Some(&json!("Called")));
     assert_eq!(server.values.get("custom:tier"), Some(&json!("gold")));
+}
+
+// --- Steps that cannot go as they are (ADR 0041 §8, after #488 review) -----
+
+fn offline(world: &World) {
+    world.client.transport().down.store(true, Ordering::Relaxed);
+}
+
+fn online(world: &World) {
+    world
+        .client
+        .transport()
+        .down
+        .store(false, Ordering::Relaxed);
+}
+
+/// Moves a visit's status on the device, one change per status.
+async fn move_on_device(world: &World, visit: &str, statuses: &[&str]) {
+    for status in statuses {
+        world
+            .edit(world.device(), VISIT, visit, json!({fs("status"): status}))
+            .await;
+    }
+}
+
+/// No conflict for the member, and nothing refused but a version conflict
+/// the sync settled itself.
+fn clean(report: &SyncReport) {
+    assert!(report.conflicts.is_empty(), "{report:?}");
+    assert!(
+        report.pushed.iter().all(|pushed| pushed
+            .failed
+            .iter()
+            .all(|(_, _, code)| code == "records.version_conflict")),
+        "{report:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_lookup_set_between_steps_to_a_record_made_offline_reaches_the_server() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    world
+        .admin
+        .set_object_permission(
+            JOB,
+            world.role,
+            AccessFlags {
+                read: true,
+                create: true,
+                edit: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("jobs");
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    offline(&world);
+    move_on_device(&world, &visit.public_id, &["in_progress"]).await;
+    let job = world
+        .create(world.device(), JOB, json!({"name": "Follow-up"}))
+        .await;
+    world
+        .edit(
+            world.device(),
+            VISIT,
+            &visit.public_id,
+            json!({fs("job"): job.public_id}),
+        )
+        .await;
+    move_on_device(&world, &visit.public_id, &["done"]).await;
+    online(&world);
+    clean(&world.sync().await);
+
+    let server = world.on_server(VISIT, &visit.public_id).await;
+    assert_eq!(server.values.get(&fs("job")), Some(&json!(job.public_id)));
+    assert_eq!(server.values.get(&fs("status")), Some(&json!("done")));
+    assert_eq!(
+        history_of(&world, VISIT, &visit.public_id, &fs("status")).await,
+        vec![json!("in_progress"), json!("done")]
+    );
+}
+
+#[tokio::test]
+async fn an_owner_change_between_steps_reaches_the_server() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    // A lead technician who keeps working on visits they hand over.
+    world
+        .admin
+        .set_object_permission(
+            VISIT,
+            world.role,
+            AccessFlags {
+                read: true,
+                create: true,
+                edit: true,
+                view_all: true,
+                modify_all: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("lead");
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    offline(&world);
+    move_on_device(&world, &visit.public_id, &["on_the_way"]).await;
+    let office = world.admin.caller().user_id();
+    let current = world
+        .on_device(VISIT, &visit.public_id)
+        .await
+        .expect("visit");
+    world
+        .device()
+        .change_owner(VISIT, &visit.public_id, office, current.version, context())
+        .await
+        .expect("handed over");
+    move_on_device(&world, &visit.public_id, &["in_progress"]).await;
+    online(&world);
+    world.sync().await;
+
+    let server = world.on_server(VISIT, &visit.public_id).await;
+    assert_eq!(server.owner_id, Some(office), "the hand-over went");
+    assert_eq!(
+        server.values.get(&fs("status")),
+        Some(&json!("in_progress"))
+    );
+    assert_eq!(
+        history_of(&world, VISIT, &visit.public_id, &fs("status")).await,
+        vec![json!("on_the_way"), json!("in_progress")]
+    );
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_a_step_is_taken_from_the_servers_copy() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    offline(&world);
+    move_on_device(
+        &world,
+        &visit.public_id,
+        &["on_the_way", "in_progress", "done"],
+    )
+    .await;
+    online(&world);
+    // The first step reaches the server; its answer does not come back.
+    world
+        .client
+        .transport()
+        .lose_answer
+        .store(true, Ordering::Relaxed);
+    assert!(world.client.sync_once(context()).await.is_err());
+    assert_eq!(
+        history_of(&world, VISIT, &visit.public_id, &fs("status")).await,
+        vec![json!("on_the_way")]
+    );
+
+    clean(&world.sync().await);
+    assert_eq!(
+        history_of(&world, VISIT, &visit.public_id, &fs("status")).await,
+        vec![json!("on_the_way"), json!("in_progress"), json!("done")]
+    );
+}
+
+#[tokio::test]
+async fn an_office_edit_to_another_field_keeps_the_steps() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    offline(&world);
+    move_on_device(
+        &world,
+        &visit.public_id,
+        &["on_the_way", "in_progress", "done"],
+    )
+    .await;
+    world
+        .edit(
+            &world.admin,
+            VISIT,
+            &visit.public_id,
+            json!({"name": "Today, front door"}),
+        )
+        .await;
+    online(&world);
+    clean(&world.sync().await);
+
+    let server = world.on_server(VISIT, &visit.public_id).await;
+    assert_eq!(server.name, "Today, front door", "the office's edit stays");
+    assert_eq!(server.values.get(&fs("status")), Some(&json!("done")));
+    assert_eq!(
+        history_of(&world, VISIT, &visit.public_id, &fs("status")).await,
+        vec![json!("on_the_way"), json!("in_progress"), json!("done")],
+        "every step, though the server moved on"
+    );
+    // Each step kept its own device time.
+    let marks = device_clock_entries(&world, &visit.public_id).await;
+    let fields: Vec<&Value> = marks.iter().map(|mark| &mark["fields"]).collect();
+    assert_eq!(
+        fields,
+        vec![&json!([fs("started_at")]), &json!([fs("finished_at")])]
+    );
+    let after = world.sync().await;
+    assert!(after.pushed.is_empty(), "{after:?}");
+    assert_eq!(
+        world
+            .on_device(VISIT, &visit.public_id)
+            .await
+            .expect("visit")
+            .name,
+        "Today, front door"
+    );
+}
+
+#[tokio::test]
+async fn a_step_answer_another_record_moved_on_still_sends_the_next_steps() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, item) = visit_in(&world, 0, "Today").await;
+    // Ticking an item notes it on the visit, after the item is saved: the
+    // visit moves past the version its step's answer gave.
+    automation(
+        &world,
+        CHECKLIST_ITEM,
+        json!({
+            "name": "ticked",
+            "trigger": "update",
+            "timing": "after_save",
+            "condition": format!("ISCHANGED({})", fs("done")),
+            "actions": [{
+                "type": "update_related",
+                "lookup": fs("visit"),
+                "values": [{"field": fs("completion_notes"), "formula": "'Ticked'"}],
+            }],
+        }),
+    )
+    .await;
+    world.sync().await;
+
+    offline(&world);
+    move_on_device(&world, &visit.public_id, &["on_the_way"]).await;
+    world
+        .edit(
+            world.device(),
+            CHECKLIST_ITEM,
+            &item.public_id,
+            json!({fs("done"): true}),
+        )
+        .await;
+    move_on_device(&world, &visit.public_id, &["in_progress", "done"]).await;
+    online(&world);
+    clean(&world.sync().await);
+
+    let server = world.on_server(VISIT, &visit.public_id).await;
+    assert_eq!(server.values.get(&fs("status")), Some(&json!("done")));
+    assert_eq!(
+        server.values.get(&fs("completion_notes")),
+        Some(&json!("Ticked"))
+    );
+    assert_eq!(
+        history_of(&world, VISIT, &visit.public_id, &fs("status")).await,
+        vec![json!("on_the_way"), json!("in_progress"), json!("done")]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_step_goes_as_one_update_the_member_can_fix() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    offline(&world);
+    move_on_device(
+        &world,
+        &visit.public_id,
+        &["on_the_way", "in_progress", "done"],
+    )
+    .await;
+    // The office asks for notes on any visit under way, while the device
+    // is offline.
+    world
+        .admin
+        .create_validation_rule(
+            VISIT,
+            CreateValidationRule {
+                name: "notes_needed".into(),
+                description: None,
+                condition: format!(
+                    "ISBLANK({}) && NOT(ISPICKVAL({}, 'scheduled'))",
+                    fs("completion_notes"),
+                    fs("status")
+                ),
+                message: "Add notes".into(),
+                error_field: None,
+                active: Some(true),
+            },
+            context(),
+        )
+        .await
+        .expect("rule");
+    online(&world);
+    let report = world.sync().await;
+    assert!(
+        report.pushed.iter().any(|pushed| !pushed.failed.is_empty()),
+        "the first step is refused: {report:?}"
+    );
+    // The member fixes the visit as it stands.
+    world
+        .edit(
+            world.device(),
+            VISIT,
+            &visit.public_id,
+            json!({fs("completion_notes"): "Serviced"}),
+        )
+        .await;
+    clean(&world.sync().await);
+    let server = world.on_server(VISIT, &visit.public_id).await;
+    assert_eq!(server.values.get(&fs("status")), Some(&json!("done")));
+    assert_eq!(
+        server.values.get(&fs("completion_notes")),
+        Some(&json!("Serviced"))
+    );
+}
+
+#[tokio::test]
+async fn a_step_answered_with_an_unchanged_version_goes_as_one_update() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    offline(&world);
+    move_on_device(&world, &visit.public_id, &["on_the_way", "in_progress"]).await;
+    let batch = world.device().push_queue().await.expect("queue");
+    assert!(batch.operations[0].step_through.is_some());
+    // An answer that leaves the version where it was, without the step.
+    let server = world.on_server(VISIT, &visit.public_id).await;
+    let remote = RemoteRecord {
+        public_id: server.public_id.clone(),
+        name: server.name.clone(),
+        notes: server.notes.clone(),
+        owner_id: server.owner_id,
+        values: server.values.clone().into_iter().collect(),
+        version: server.version,
+        created_at: server.created_at,
+        created_by: server.created_by,
+        updated_at: server.updated_at,
+        updated_by: server.updated_by,
+        touched_at: server.touched_at,
+        archived_at: server.archived_at,
+        deleted_at: server.deleted_at,
+    };
+    let answers = BTreeMap::from([(
+        batch.operations[0].operation.reference().to_owned(),
+        PushAnswer::Done(remote),
+    )]);
+    world
+        .device()
+        .take_push_answers(&batch, &answers, context())
+        .await
+        .expect("answers");
+    // It is not sent again as it was: the changes go as one update.
+    let again = world.device().push_queue().await.expect("queue");
+    assert_eq!(again.operations.len(), 1);
+    assert_eq!(again.operations[0].step_through, None);
+    online(&world);
+    clean(&world.sync().await);
+    assert_eq!(
+        world
+            .on_server(VISIT, &visit.public_id)
+            .await
+            .values
+            .get(&fs("status")),
+        Some(&json!("in_progress"))
+    );
+}
+
+#[tokio::test]
+async fn a_marker_naming_a_hidden_field_answers_as_one_naming_no_field() {
+    let world = World::new().await;
+    let mut reviewed = field("reviewed_at", FieldType::DateTime);
+    reviewed.read_permission = Some("custom.accounts.review.read".into());
+    add_field(&world, ACCOUNT, reviewed).await;
+    let account = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    let mut answers = Vec::new();
+    for named in ["custom:reviewed_at", "custom:nothing_here"] {
+        let outcome = device_push(
+            &world,
+            json!({
+                "method": "update",
+                "reference": "r0",
+                "object": ACCOUNT,
+                "id": account.public_id,
+                "expected_version": account.version,
+                "values": {"custom:tier": "gold"},
+                "device_clock": {"fields": [named], "sent_at": "2026-12-22T10:00:00Z"},
+            }),
+        )
+        .await;
+        answers.push(format!("{outcome:?}"));
+    }
+    assert!(
+        answers[0].contains(device_clock::DEVICE_CLOCK_INVALID),
+        "{answers:?}"
+    );
+    assert_eq!(answers[0], answers[1], "a hidden field is not told apart");
+}
+
+#[tokio::test]
+async fn automations_chained_by_their_conditions_end_where_an_online_save_does() {
+    let world = World::new().await;
+    // Run by name: the first sets c from b, the second b from a.
+    automation(
+        &world,
+        ACCOUNT,
+        before_save("a_b_to_c", Some("custom:tier = 'b'"), "custom:tier", "'c'"),
+    )
+    .await;
+    automation(
+        &world,
+        ACCOUNT,
+        before_save("b_a_to_b", Some("custom:tier = 'a'"), "custom:tier", "'b'"),
+    )
+    .await;
+    let online_save = world
+        .create(&world.member, ACCOUNT, json!({"name": "Online"}))
+        .await;
+    let online_save = world
+        .edit(
+            &world.member,
+            ACCOUNT,
+            &online_save.public_id,
+            json!({"custom:tier": "a"}),
+        )
+        .await;
+    let account = world
+        .create(&world.member, ACCOUNT, json!({"name": "Offline"}))
+        .await;
+    world.sync().await;
+
+    offline(&world);
+    world
+        .edit(
+            world.device(),
+            ACCOUNT,
+            &account.public_id,
+            json!({"custom:tier": "a"}),
+        )
+        .await;
+    online(&world);
+    clean(&world.sync().await);
+    assert_eq!(
+        tier(&world.on_server(ACCOUNT, &account.public_id).await),
+        tier(&online_save),
+        "the server ends where an online save does"
+    );
+}
+
+#[tokio::test]
+async fn device_pins_count_their_interval_by_the_wall_clock() {
+    let now = Arc::new(std::sync::Mutex::new(std::time::SystemTime::now()));
+    let read = now.clone();
+    let world = World::build(move |client| {
+        client.with_wall_clock(Arc::new(move || *read.lock().expect("clock")))
+    })
+    .await;
+    install_field_service(&world).await;
+    assert!(world.sync().await.pins_checked);
+    assert!(!world.sync().await.pins_checked);
+    // The phone slept for sixteen minutes.
+    *now.lock().expect("clock") += std::time::Duration::from_secs(16 * 60);
+    assert!(world.sync().await.pins_checked);
+    assert!(!world.sync().await.pins_checked);
+    // A clock set back asks rather than waits.
+    *now.lock().expect("clock") -= std::time::Duration::from_secs(60 * 60);
+    assert!(world.sync().await.pins_checked);
+}
+
+#[tokio::test]
+async fn an_assistant_step_never_marks_the_members_earlier_step() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    offline(&world);
+    // The member starts the visit; the assistant finishes it.
+    move_on_device(&world, &visit.public_id, &["in_progress"]).await;
+    let assistant = world
+        .device()
+        .clone()
+        .with_assistant_marker(AssistantMarker {
+            assistant: Assistant::Siri,
+            quick_action: None,
+        });
+    world
+        .edit(
+            &assistant,
+            VISIT,
+            &visit.public_id,
+            json!({fs("status"): "done"}),
+        )
+        .await;
+    let batch = world.device().push_queue().await.expect("queue");
+    let first = &batch.operations[0];
+    assert!(first.step_through.is_some(), "{first:?}");
+    assert_eq!(
+        first.operation.assistant(),
+        None,
+        "the member's own step is not the assistant's"
+    );
+}
+
+#[tokio::test]
+async fn a_queue_without_each_changes_values_goes_as_one_update() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+
+    offline(&world);
+    move_on_device(
+        &world,
+        &visit.public_id,
+        &["on_the_way", "in_progress", "done"],
+    )
+    .await;
+    // A queue made before each change's values were kept.
+    let pool = world
+        .databases
+        .pool(world.device_tenant)
+        .await
+        .expect("pool");
+    sqlx::query("DELETE FROM replica_change_values")
+        .execute(&pool)
+        .await
+        .expect("cleared");
+    online(&world);
+    clean(&world.sync().await);
+    let server = world.on_server(VISIT, &visit.public_id).await;
+    assert_eq!(server.values.get(&fs("status")), Some(&json!("done")));
+    assert!(server.values.get(&fs("started_at")).is_some());
+    assert_eq!(
+        history_of(&world, VISIT, &visit.public_id, &fs("status")).await,
+        vec![json!("done")],
+        "nothing lost: the record goes as one update"
+    );
+}
+
+// --- A time set once: `IF(ISBLANK(f), NOW(), f)` (ADR 0041 §8) -------------
+
+const GUARDED_START: &str = "IF(ISBLANK(custom:started_at), NOW(), custom:started_at)";
+
+/// Accounts with a start time their automation sets once, when the tier
+/// says it started, written in the guarded form.
+async fn guarded_start(world: &World) {
+    add_field(world, ACCOUNT, field("started_at", FieldType::DateTime)).await;
+    automation(
+        world,
+        ACCOUNT,
+        before_save(
+            "stamp_start",
+            Some("custom:tier = 'started'"),
+            "custom:started_at",
+            GUARDED_START,
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_time_set_once_offline_is_the_devices_and_stays() {
+    let world = World::new().await;
+    guarded_start(&world).await;
+    let account = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    let report = world.sync().await;
+    assert!(
+        report
+            .definitions
+            .expect("definitions")
+            .automations
+            .contains(&format!("{ACCOUNT}.stamp_start")),
+        "the device runs the guarded stamp"
+    );
+
+    offline(&world);
+    let started = world
+        .edit(
+            world.device(),
+            ACCOUNT,
+            &account.public_id,
+            json!({"custom:tier": "started"}),
+        )
+        .await;
+    let tapped = started
+        .values
+        .get("custom:started_at")
+        .cloned()
+        .expect("the device sets the time when the member taps");
+    // A later change on the device leaves it where it was.
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    let later = world
+        .edit(
+            world.device(),
+            ACCOUNT,
+            &account.public_id,
+            json!({"name": "Acme Ltd"}),
+        )
+        .await;
+    assert_eq!(later.values.get("custom:started_at"), Some(&tapped));
+
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    online(&world);
+    clean(&world.sync().await);
+    let server = world.on_server(ACCOUNT, &account.public_id).await;
+    assert_eq!(
+        server.values.get("custom:started_at"),
+        Some(&tapped),
+        "the server keeps the time the member tapped"
+    );
+    let marks = device_clock_entries(&world, &account.public_id).await;
+    assert!(
+        marks
+            .iter()
+            .any(|mark| mark["fields"] == json!(["custom:started_at"])),
+        "labelled as the device's: {marks:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_time_set_once_already_on_the_server_stays_the_servers() {
+    let world = World::new().await;
+    guarded_start(&world).await;
+    let account = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:started_at": "2026-01-05T09:00:00Z"}),
+        )
+        .await;
+    world.sync().await;
+
+    offline(&world);
+    world
+        .edit(
+            world.device(),
+            ACCOUNT,
+            &account.public_id,
+            json!({"custom:tier": "started"}),
+        )
+        .await;
+    online(&world);
+    clean(&world.sync().await);
+    let server = world.on_server(ACCOUNT, &account.public_id).await;
+    assert_eq!(server.values.get("custom:tier"), Some(&json!("started")));
+    assert_eq!(
+        server.values.get("custom:started_at"),
+        account.values.get("custom:started_at"),
+        "the server's own time stays"
+    );
+    let marks = device_clock_entries(&world, &account.public_id).await;
+    assert!(
+        marks.iter().all(|mark| mark["fields"]
+            .as_array()
+            .is_none_or(|fields| !fields.contains(&json!("custom:started_at")))),
+        "nothing labelled: {marks:?}"
+    );
+}
+
+#[tokio::test]
+async fn only_the_exact_set_once_form_runs_on_the_device() {
+    let world = World::new().await;
+    add_field(&world, ACCOUNT, field("started_at", FieldType::DateTime)).await;
+    add_field(&world, ACCOUNT, field("other_at", FieldType::DateTime)).await;
+    add_field(&world, ACCOUNT, field("third_at", FieldType::DateTime)).await;
+    add_field(&world, ACCOUNT, field("fourth_at", FieldType::DateTime)).await;
+    for (name, field, formula) in [
+        // The exact form, and the same spelled differently.
+        ("exact", "custom:started_at", GUARDED_START),
+        (
+            "spelled",
+            "custom:fourth_at",
+            "if( isblank( custom:fourth_at ) , now() , custom:fourth_at )",
+        ),
+        // A different field in the guard.
+        (
+            "other_guard",
+            "custom:other_at",
+            "IF(ISBLANK(custom:third_at), NOW(), custom:other_at)",
+        ),
+        // Not NOW() itself.
+        (
+            "later",
+            "custom:third_at",
+            "IF(ISBLANK(custom:third_at), NOW() + 1, custom:third_at)",
+        ),
+    ] {
+        automation(&world, ACCOUNT, before_save(name, None, field, formula)).await;
+    }
+    let mut names: Vec<String> = world
+        .member
+        .replica_automations(ACCOUNT)
+        .await
+        .expect("listed")
+        .into_iter()
+        .map(|automation| automation.name)
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["exact", "spelled"]);
 }

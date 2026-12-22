@@ -140,10 +140,14 @@ parents: when the cap cuts them off, the earliest records keep all theirs.
 ### Offline changes and automations
 
 A synced device runs an object's before-save automations that are safe to
-run twice: those whose values read no field that any of them sets. The
+run twice: those whose values read no field that any of them sets, and
+whose condition and `when` read no field that another of them sets. The
 server runs every before-save automation again on push. Guard a timestamp
-in the condition, `ISBLANK(finished_at)`, and set it with `NOW()`: the
-device's time is then kept and recorded as asserted by the device. An
+in the condition, `ISBLANK(finished_at)`, and set it with `NOW()`, or set
+it with `IF(ISBLANK(finished_at), NOW(), finished_at)`: the device's time
+is then kept and recorded as asserted by the device. Only that exact
+shape of a self-reading value runs on the device; any other value that
+reads a field an automation sets stays on the server. An
 automation that reads a field hidden from a member is not sent to their
 device.
 
@@ -152,8 +156,14 @@ merge into one update until one writes again a step field (the object's
 path field, or a field its update quick actions preset) that an earlier one
 in the update wrote, which starts the next. A status changed three times
 offline arrives as three updates, in order, and after-save automations and
-history see each; repeated edits to other fields still merge. A field the member may not write is never pushed, so a time an
-automation sets in it offline is set again by the server at push.
+history see each; repeated edits to other fields still merge. An office
+edit to other fields in the meantime does not stop the steps. When a step
+cannot go whole, such as one the server refuses for a rule added since, the
+record's remaining changes go as one update with its current values, so
+nothing the member did is lost and their later fix takes effect. A record
+made offline goes as one create with its final values. A field the member
+may not write is never pushed, so a time an automation sets in it offline
+is set again by the server at push.
 
 ## Related-to fields the workspace points
 

@@ -1350,7 +1350,9 @@ ALTER TABLE validation_rules ADD COLUMN owner_plugin TEXT;
     // What each of the member's changes on a device wrote, and the device's
     // trusted elapsed time as it made it (ADR 0041 §8), until it is pushed:
     // a record's steps go to the server one by one, in order, each with its
-    // own values and readings. Replicas only.
+    // own values and readings. Replicas only. A replica made before takes
+    // the definitions again once at its next sync, so it drops the
+    // before-save automations the server no longer serves to devices.
     TenantMigration {
         owner: ENGINE_CONTEXT,
         id: "0068_replica_change_values",
@@ -1364,6 +1366,7 @@ CREATE TABLE replica_change_values (
 );
 CREATE INDEX replica_change_values_record_idx
   ON replica_change_values (tenant_id, record_id, position);
+UPDATE replica_sync SET metadata_version = NULL;
 "#,
     },
 ];
@@ -3346,6 +3349,12 @@ impl ObjectTx for SqliteObjectTx {
                 .execute(&mut *self.tx)
                 .await?
                 .rows_affected();
+        // What the expired changes of a replica wrote goes with them.
+        sqlx::query("DELETE FROM replica_change_values WHERE tenant_id = ?1 AND position <= ?2")
+            .bind(&self.tenant)
+            .bind(through)
+            .execute(&mut *self.tx)
+            .await?;
         sqlx::query(
             "UPDATE change_counters SET expired_through = max(expired_through, ?2) WHERE tenant_id = ?1",
         )
@@ -5366,6 +5375,8 @@ impl ObjectTx for SqliteObjectTx {
                 "DELETE FROM replica_versions WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_pending_references WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2",
+                "DELETE FROM replica_change_values WHERE tenant_id = ?1 AND record_id = ?2",
+                "DELETE FROM replica_assistant_marks WHERE tenant_id = ?1 AND record_id = ?2",
             ] {
                 sqlx::query(statement)
                     .bind(&self.tenant)
@@ -5909,15 +5920,18 @@ impl ObjectTx for SqliteObjectTx {
         &mut self,
         record_id: Uuid,
         after: i64,
+        through: Option<i64>,
     ) -> Result<Option<crate::AssistantMarker>, ObjectError> {
         let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT assistant, action_object, action_name FROM replica_assistant_marks \
              WHERE tenant_id = ?1 AND record_id = ?2 AND position > ?3 \
+             AND (?4 IS NULL OR position <= ?4) \
              ORDER BY position DESC LIMIT 1",
         )
         .bind(&self.tenant)
         .bind(record_id.to_string())
         .bind(after)
+        .bind(through)
         .fetch_optional(&mut *self.tx)
         .await?;
         let Some((assistant, action_object, action_name)) = row else {
@@ -5996,6 +6010,15 @@ impl ObjectTx for SqliteObjectTx {
         sqlx::query("DELETE FROM replica_change_values WHERE tenant_id = ?1 AND position <= ?2")
             .bind(&self.tenant)
             .bind(through)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    async fn drop_change_values(&mut self, record_id: Uuid) -> Result<(), ObjectError> {
+        sqlx::query("DELETE FROM replica_change_values WHERE tenant_id = ?1 AND record_id = ?2")
+            .bind(&self.tenant)
+            .bind(record_id.to_string())
             .execute(&mut *self.tx)
             .await?;
         Ok(())

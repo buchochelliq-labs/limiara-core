@@ -1045,8 +1045,8 @@ compile against its definitions is left to the server, which runs every
 automation again on push.
 
 A device asks `GET /sync/pins` after new definitions, after a reconnect,
-and otherwise at most every fifteen minutes; a failure there never stops
-its sync. It answers the ids of the records the caller's device pins
+and otherwise at most every fifteen minutes by the wall clock; a failure
+there never stops its sync. It answers the ids of the records the caller's device pins
 keep, by object, with their lookups and children:
 `{"pinned": {"platform.fieldservice:visit": ["a0V…"], …}}`. It runs each
 pin's query as the caller, up to the pin's cap, so it never names a record
@@ -1067,14 +1067,20 @@ boot, `elapsed_before_send_ms`. A kept value later than the receive time
 is listed under `after_received`. Only a synced device's push may send it;
 any other request has that operation refused (`400 validation.failed`,
 issue code `sync.device_clock_not_accepted`). A malformed marker, or one
-naming a field that is not a date-and-time field of the object, is refused
-with issue code `sync.device_clock_invalid` (ADR 0041 §8).
+naming anything but a date-and-time field of the object that the caller
+may read, is refused with issue code `sync.device_clock_invalid`; a field
+hidden from the caller is answered exactly as one the object does not have
+(ADR 0041 §8).
 
 A device pushes a record's offline changes one step at a time: they merge
 into one update until a change writes again a step field (the object's
 path field, or a field its update quick actions preset) that an earlier
 one in the update wrote, which starts the next update, sent in the next
-composite request.
+composite request. An owner change, or a lookup to a record that reaches
+the server only later, ends a step before it. A step that cannot go whole,
+or that the server refuses for anything but a version conflict, leaves the
+record's remaining changes to go as one update with its current values. A
+record made offline goes as one create with its final values.
 
 ## Query
 

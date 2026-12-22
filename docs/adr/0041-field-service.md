@@ -606,11 +606,26 @@ in order of start, with a `next` card on top.
     on the member's save and pushes what they set, and the server runs
     every before-save automation again over the pushed values; one such as
     `count = count + 1` would otherwise count twice, so it stays on the
-    server. A guarded timestamp (`ISBLANK(finished_at)` in the condition,
-    `NOW()` as the value) sets nothing the second time and runs on both.
-    The same timestamp written as `IF(ISBLANK(finished_at), NOW(),
-    finished_at)` reads what it sets and stays on the server, so the
-    server's time is kept. The list also leaves out, for each member, any
+    server. A condition or `when` may read the fields its own automation
+    sets, but not one another device automation sets: automations run in
+    order, so one setting `b` from `a` after one setting `c` from `b`
+    would leave `b` on the device and `c` on the server. A guarded
+    timestamp (`ISBLANK(finished_at)` in the condition, `NOW()` as the
+    value) sets nothing the second time and runs on both. A device made
+    before this rule takes the definitions again once at its next sync,
+    so it drops the automations the server no longer serves it.
+    The same timestamp written as a value, `IF(ISBLANK(finished_at), NOW(),
+    finished_at)` (or `BLANKVALUE(finished_at, NOW())`), also runs on the
+    device (decided 2026-12-22), so an offline Start records when the
+    member tapped it: it reads only the field it sets and, once set, keeps
+    it, so running it again changes nothing, as long as no other device
+    automation sets that field. The server stores the device's time for a
+    field that was blank, and labels it as the device's under the same
+    conditions as a plain `NOW()` stamp; a field the server already holds
+    keeps the server's time, and nothing is labelled. Only that exact
+    shape, however spelled or spaced, counts: a different field in the
+    guard, or `NOW() + 1`, reads what an automation sets and stays on the
+    server. The list also leaves out, for each member, any
     automation whose condition, `when`, values or targets name a field
     hidden from them (field-level security), so its text never reveals
     one; the server still runs it on push.
@@ -620,8 +635,8 @@ in order of start, with a `next` card on top.
     sent a value for it, the change wrote it, the server's own before-save
     automations set it from `NOW()`, and the record kept the value sent:
     a time the server's automations set again is the server's. A marker
-    naming a field that is not one of the object's date-and-time fields,
-    or malformed, is refused with its own code,
+    naming a field that is not one of the object's date-and-time fields
+    the caller may read, or malformed, is refused with its own code,
     `sync.device_clock_invalid`; `sync.device_clock_not_accepted` stays
     for a marker from anything but a synced device's push. A stamped value
     later than the server's receive time is kept and listed under
@@ -632,8 +647,13 @@ in order of start, with a `next` card on top.
     the reading of the change that set it (`changed`), beside the reading
     at send time; the audit entry keeps both and, from the same boot, the
     time between the change and the push on a clock the member cannot set
-    (`elapsed_before_send_ms`). Without the app's trusted clock, only the
-    wall-clock times are recorded.
+    (`elapsed_before_send_ms`). The shipped app has no trusted clock yet
+    (`with_trusted_clock` is not wired in the device's replica engine,
+    since neither iOS nor Android exposes its monotonic clock to it so
+    far), so today a push sends no `changed` and only the wall-clock times
+    are recorded; the readings start once the app supplies the clock
+    (roadmap). Until then a device never sends `changed`, so a server
+    that predates it sees the same marker as before.
   - *One update per step.* A record's offline changes merge into one
     update until a change writes again a *step field* that an earlier
     change in the update already wrote; that change starts the next
@@ -649,8 +669,32 @@ in order of start, with a `next` card on top.
     moves the version the record builds on, and the next step pushes in
     the next round of the same sync. If a step conflicts, the later steps
     of that record wait behind it, and once the member settles the
-    conflict what they keep goes as one update. A record whose unsent
-    changes run past what one push reads goes as one update, as before.
+    conflict what they keep goes as one update.
+  - *Never losing a change.* A step goes only when it can go whole; when
+    it cannot, the record's remaining changes go as one update with its
+    current values, as before steps. So:
+    - an owner change ends the step before it, since it goes as an
+      operation of its own with the record's last update;
+    - a step that sets a lookup to a record made offline that reaches the
+      server only later ends before that change, and the lookup goes with
+      a later update;
+    - a step whose answer is lost is recognised when the server's copy
+      holds the step's values, and counts as taken, rather than standing
+      as a conflict against the member's own change;
+    - a server edit to other fields than the member's, by the office or
+      by an automation or roll-up after the step's answer, moves the
+      version the steps build on, and the steps carry on, each with its
+      own reading;
+    - a step the server refuses for anything but a version conflict, or
+      answers without moving the version or keeping its values, would
+      come back the same, so the record's changes go as one update with
+      its current values, which the member's later edits change;
+    - a change queued before the values of each change were kept, or a
+      record whose unsent changes run past what one push reads, goes as
+      one update;
+    - a record made offline goes as one create with its final values,
+      such as a visit made and marked Done offline arriving Done: there
+      is no earlier server copy for a step to update.
   - *Read-only times.* A device never pushes a value its member may not
     write. So a timestamp field the member may read but not write (a
     write permission they lack) keeps the server's time: the device sets
@@ -671,8 +715,10 @@ in order of start, with a `next` card on top.
     what limits what the pin keeps.
   - *How often pins run.* A sync asks `GET /sync/pins` after new
     definitions, after a reconnect, and otherwise at most every fifteen
-    minutes. A failing pins request never stops the sync, and the push of
-    merged edits that follows still goes.
+    minutes by the wall clock, which keeps counting while the phone sleeps;
+    a clock set back before the last time asks at once. A failing pins
+    request never stops the sync, and the push of merged edits that
+    follows still goes.
 
 ### 9. "On my way" texts
 

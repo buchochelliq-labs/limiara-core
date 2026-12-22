@@ -855,6 +855,74 @@ async fn sqlite_store_passes_the_push_conformance_suite() {
     conformance::push::run(store).await;
 }
 
+#[tokio::test]
+async fn sqlite_replica_forgets_change_values_with_their_record_and_change() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::change_values::run(store).await;
+}
+
+#[tokio::test]
+async fn a_replica_made_before_step_pushes_takes_definitions_again_once() {
+    use platform_objects::ObjectTx;
+    // The migration that keeps each change's values (ADR 0041 §8) makes a
+    // replica take the server's definitions again at its next sync, so it
+    // drops before-save automations the server no longer serves to devices.
+    let index = SQLITE_MIGRATIONS
+        .iter()
+        .position(|migration| migration.id == "0068_replica_change_values")
+        .expect("migration");
+    let directory = tempfile::tempdir().expect("temp dir");
+    let tenant = uuid::Uuid::now_v7();
+    let taken = platform_objects::SyncPositions {
+        pushed: 3,
+        pulled: Some(40),
+        metadata_version: Some(7),
+    };
+    {
+        let before = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            &SQLITE_MIGRATIONS[..index],
+        ));
+        let store = SqliteObjectStore::new(before.clone());
+        let mut tx = store.begin(tenant).await.expect("tx");
+        tx.set_sync_positions(taken).await.expect("positions");
+        tx.commit().await.expect("commit");
+        before.close_all().await;
+    }
+    let after = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store = SqliteObjectStore::new(after.clone());
+    let mut tx = store.begin(tenant).await.expect("tx");
+    let positions = tx.sync_positions().await.expect("positions");
+    assert_eq!(
+        positions,
+        platform_objects::SyncPositions {
+            metadata_version: None,
+            ..taken
+        },
+        "the definitions are taken again; the positions stay"
+    );
+    tx.set_sync_positions(taken).await.expect("positions");
+    tx.commit().await.expect("commit");
+    after.close_all().await;
+    // Once only.
+    let again = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store = SqliteObjectStore::new(again);
+    let mut tx = store.begin(tenant).await.expect("tx");
+    assert_eq!(tx.sync_positions().await.expect("positions"), taken);
+    tx.commit().await.expect("commit");
+}
+
 #[test]
 fn sqlite_store_passes_the_conflict_conformance_suite() {
     conformance::on_large_stack(conflict_suite);

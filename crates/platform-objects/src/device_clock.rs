@@ -142,12 +142,19 @@ pub(crate) struct DeviceClockStamp {
 
 impl DeviceClockStamp {
     /// Refuses a marker naming a field that is not one of `object`'s
-    /// active date-time fields.
-    pub(crate) fn check_fields(&self, object: &ObjectDefinition) -> Result<(), ObjectError> {
+    /// active date-time fields the caller may read. A field in `hidden`
+    /// answers exactly as one the object does not have, so the answer never
+    /// tells a caller a hidden field exists.
+    pub(crate) fn check_fields(
+        &self,
+        object: &ObjectDefinition,
+        hidden: &BTreeSet<String>,
+    ) -> Result<(), ObjectError> {
         let date_time = |name: &String| {
-            object
-                .field(name)
-                .is_some_and(|field| field.field_type == FieldType::DateTime)
+            !hidden.contains(name)
+                && object.field(name).is_some_and(|field| {
+                    field.is_active() && field.field_type == FieldType::DateTime
+                })
         };
         if self.clock.fields.iter().all(date_time) {
             return Ok(());

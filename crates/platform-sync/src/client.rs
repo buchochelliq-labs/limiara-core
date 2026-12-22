@@ -7,7 +7,7 @@ use crate::SyncError;
 use futures_util::StreamExt;
 use platform_objects::{
     Applied, Choices, DefinitionsApplied, Merge, MutationContext, ObjectError, ObjectService,
-    PushAnswer, PushBatch, PushReport, Record, RemoteRecord,
+    PushAnswer, PushBatch, PushReport, Record, RemoteRecord, StepFetch,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -117,11 +117,16 @@ pub struct SyncClient<T: SyncTransport> {
     step: tokio::sync::Mutex<()>,
     /// Told when each step starts and ends ([`SyncClient::with_marks`]).
     marks: Option<Arc<dyn StepMarks>>,
-    /// When the device pins were last taken in full, so a sync asks for
-    /// them only now and then (`PINS_EVERY`).
-    pins_at: std::sync::Mutex<Option<tokio::time::Instant>>,
+    /// When the device pins were last taken in full, by the wall clock, so
+    /// a sync asks for them only now and then (`PINS_EVERY`).
+    pins_at: std::sync::Mutex<Option<std::time::SystemTime>>,
     pins_every: Duration,
+    /// The wall clock ([`SyncClient::with_wall_clock`]).
+    wall_clock: WallClock,
 }
+
+/// Reads the wall clock.
+pub type WallClock = Arc<dyn Fn() -> std::time::SystemTime + Send + Sync>;
 
 impl<T: SyncTransport> SyncClient<T> {
     /// `engine` is the device's replica engine (`with_replica`, and
@@ -140,6 +145,7 @@ impl<T: SyncTransport> SyncClient<T> {
             marks: None,
             pins_at: std::sync::Mutex::new(None),
             pins_every: PINS_EVERY,
+            wall_clock: Arc::new(std::time::SystemTime::now),
         }
     }
 
@@ -147,6 +153,14 @@ impl<T: SyncTransport> SyncClient<T> {
     /// definitions nor a reconnect call for it; fifteen minutes by default.
     pub fn with_pins_every(mut self, every: Duration) -> Self {
         self.pins_every = every;
+        self
+    }
+
+    /// Where the client reads the wall clock; the system's by default.
+    /// The pins' interval counts by it, not by a monotonic clock, which
+    /// stops while a phone sleeps.
+    pub fn with_wall_clock(mut self, clock: WallClock) -> Self {
+        self.wall_clock = clock;
         self
     }
 
@@ -258,7 +272,7 @@ impl<T: SyncTransport> SyncClient<T> {
             // Pins only keep more on the device: one that fails never
             // stops the sync or the push of merged edits below.
             match self.keep_pinned(&mut report, context).await {
-                Ok(()) => self.set_pins_at(Some(tokio::time::Instant::now())),
+                Ok(()) => self.set_pins_at(Some((self.wall_clock)())),
                 // A wipe, a refused token or the end of a wake's budget
                 // stop the sync as anywhere else.
                 Err(
@@ -660,16 +674,23 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     /// Whether this sync asks for the device pins: when `asked`, the first
-    /// time, or once `pins_every` has passed since they were last taken.
+    /// time, or once `pins_every` has passed since they were last taken by
+    /// the wall clock, which keeps counting while the phone sleeps. A clock
+    /// set back before the last time asks too, rather than wait.
     fn pins_due(&self, asked: bool) -> bool {
         let last = *self
             .pins_at
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        asked || last.is_none_or(|at| at.elapsed() >= self.pins_every)
+        let now = (self.wall_clock)();
+        asked
+            || last.is_none_or(|at| {
+                now.duration_since(at)
+                    .map_or(true, |passed| passed >= self.pins_every)
+            })
     }
 
-    fn set_pins_at(&self, at: Option<tokio::time::Instant>) {
+    fn set_pins_at(&self, at: Option<std::time::SystemTime>) {
         *self
             .pins_at
             .lock()
@@ -772,6 +793,28 @@ impl<T: SyncTransport> SyncClient<T> {
         report: &mut SyncReport,
         context: MutationContext,
     ) -> Result<bool, SyncError> {
+        // A record whose changes go step by step (ADR 0041 §8) takes a copy
+        // holding its first step as that step's lost answer, and carries
+        // its steps on over a server edit to other fields, rather than
+        // merging them into one update.
+        match self.engine.take_step_fetch(object, remote).await? {
+            StepFetch::Answered => {
+                report
+                    .conflicts
+                    .retain(|pending| pending.public_id != remote.public_id);
+                return Ok(true);
+            }
+            StepFetch::Rebased => {
+                report
+                    .merged
+                    .push((object.to_owned(), remote.public_id.clone()));
+                report
+                    .conflicts
+                    .retain(|pending| pending.public_id != remote.public_id);
+                return Ok(true);
+            }
+            StepFetch::NoStep | StepFetch::Overlaps => {}
+        }
         let merge = self.engine.merge_remote(object, remote).await?;
         if merge.is_automatic() {
             self.engine

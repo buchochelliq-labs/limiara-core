@@ -376,7 +376,9 @@ impl ObjectService {
             change.record_change(),
         ) {
             if record.public_id == stamp.record {
-                stamp.check_fields(object)?;
+                let access = self.access(tx).await?;
+                let hidden = self.hidden_fields(tx, &access, object).await?;
+                stamp.check_fields(object, &hidden)?;
                 let written: Vec<String> = match kind {
                     crate::ChangeKind::Created => record.values.keys().cloned().collect(),
                     _ => fields,
