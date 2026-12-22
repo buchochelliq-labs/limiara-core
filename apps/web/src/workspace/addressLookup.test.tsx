@@ -17,7 +17,7 @@ const offState: AddressLookupState = {available: true, on: false, provider: 'App
 /** A workspace's settings, which can be made to conflict or refuse a change. */
 function workspace(addressLookup: AddressLookupSetting = {}) {
   const state = {
-    settings: {timeZone: null, effectiveTimeZone: 'UTC', defaultTheme: null, addressLookup, version: 3} as WorkspaceSettings,
+    settings: {timeZone: null, effectiveTimeZone: 'UTC', defaultTheme: null, addressLookup, contactsExportIos: false, version: 3} as WorkspaceSettings,
     // Changes another member makes just before this one's next save.
     before: null as ((settings: WorkspaceSettings) => WorkspaceSettings) | null,
     refuse: null as WorkspaceSettingsError | null,
@@ -26,6 +26,7 @@ function workspace(addressLookup: AddressLookupSetting = {}) {
     get: vi.fn(async () => state.settings),
     update: async () => { throw new Error('the time zone is not changed here'); },
     setDefaultTheme: async () => { throw new Error('the theme is not changed here'); },
+    setContactsExportIos: async () => { throw new Error('Add to Contacts is not changed here'); },
     setAddressLookup: vi.fn(async (change: AddressLookupChange, version: number) => {
       if (state.before) { state.settings = state.before(state.settings); state.before = null; }
       if (state.refuse) throw state.refuse;

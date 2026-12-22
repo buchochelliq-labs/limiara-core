@@ -42,6 +42,163 @@ fn lookup(change: Value, expected_version: i64) -> UpdateWorkspaceSettings {
     }
 }
 
+fn contacts_export(change: Value, expected_version: i64) -> UpdateWorkspaceSettings {
+    UpdateWorkspaceSettings {
+        contacts_export_ios: Some(Some(change).filter(|change| !change.is_null())),
+        expected_version,
+        ..UpdateWorkspaceSettings::default()
+    }
+}
+
+/// Allow Add to Contacts (ADR 0052 §2): off by default, turned on and off
+/// only by a holder of `contacts.export.manage`, refused with its own code
+/// when malformed, and kept apart from the other settings. Returns how
+/// many changes succeeded.
+async fn add_to_contacts(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &ObjectService) -> i64 {
+    let member = service(
+        store,
+        caller(tenant, Uuid::now_v7(), &[], &[Uuid::now_v7()]),
+    );
+    let exporter_id = Uuid::now_v7();
+    let exporter = service(
+        store,
+        caller(
+            tenant,
+            exporter_id,
+            &[CONTACTS_EXPORT_MANAGE_PERMISSION],
+            &[],
+        ),
+    );
+    let others = service(
+        store,
+        caller(
+            tenant,
+            Uuid::now_v7(),
+            &[
+                WORKSPACE_SETTINGS_MANAGE_PERMISSION,
+                MAPS_SETTINGS_MANAGE_PERMISSION,
+            ],
+            &[],
+        ),
+    );
+    let before = admin.workspace_settings().await.expect("read");
+    // Off by default.
+    assert!(!before.contacts_export_ios);
+
+    // Only `contacts.export.manage` decides: not a member, not
+    // `objects.manage`, not the other settings' permissions; and it does
+    // not change the others.
+    for refused in [
+        member
+            .update_workspace_settings(contacts_export(json!(true), before.version), context())
+            .await,
+        admin
+            .update_workspace_settings(contacts_export(json!(true), before.version), context())
+            .await,
+        others
+            .update_workspace_settings(contacts_export(json!(true), before.version), context())
+            .await,
+        exporter
+            .update_workspace_settings(lookup(json!({"ios": false}), before.version), context())
+            .await,
+        exporter
+            .update_workspace_settings(
+                theme(Some("platform.themes:tuga"), before.version),
+                context(),
+            )
+            .await,
+    ] {
+        assert!(
+            matches!(refused, Err(ObjectError::PermissionDenied)),
+            "{refused:?}"
+        );
+    }
+    // A holder is told what is missing from an empty change.
+    match exporter
+        .update_workspace_settings(
+            UpdateWorkspaceSettings {
+                expected_version: before.version,
+                ..UpdateWorkspaceSettings::default()
+            },
+            context(),
+        )
+        .await
+    {
+        Err(error) => assert_eq!(codes(&error), ["settings.nothing_given"]),
+        Ok(settings) => panic!("{settings:?}"),
+    }
+    for bad in [json!("true"), json!(1), json!({"ios": true}), json!([true])] {
+        match exporter
+            .update_workspace_settings(contacts_export(bad.clone(), before.version), context())
+            .await
+        {
+            Err(ObjectError::Validation(issues)) => {
+                assert_eq!(issues.len(), 1, "{bad}");
+                assert_eq!(issues[0].field, "contacts_export_ios");
+                assert_eq!(issues[0].code, "settings.contacts_export_ios_invalid");
+            }
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    assert!(
+        !admin
+            .workspace_settings()
+            .await
+            .expect("read")
+            .contacts_export_ios
+    );
+
+    // Turned on; every member reads it, and the other settings stay.
+    let on = exporter
+        .update_workspace_settings(contacts_export(json!(true), before.version), context())
+        .await
+        .expect("on");
+    assert!(on.contacts_export_ios);
+    assert_eq!(on.time_zone, before.time_zone);
+    assert_eq!(on.default_theme, before.default_theme);
+    assert_eq!(on.address_lookup, before.address_lookup);
+    assert_eq!(on.version, before.version + 1);
+    assert_eq!(on.updated_by, Some(exporter_id));
+    assert_eq!(member.workspace_settings().await.expect("read"), on);
+    // Other settings changing keep it.
+    let zoned = admin
+        .update_workspace_settings(change(Some(AHEAD), on.version), context())
+        .await
+        .expect("zone");
+    assert!(zoned.contacts_export_ios);
+    // Off again, and null is the default, which is off too.
+    let off = exporter
+        .update_workspace_settings(contacts_export(json!(false), zoned.version), context())
+        .await
+        .expect("off");
+    assert!(!off.contacts_export_ios);
+    let on = exporter
+        .update_workspace_settings(contacts_export(json!(true), off.version), context())
+        .await
+        .expect("on again");
+    let reset = exporter
+        .update_workspace_settings(contacts_export(Value::Null, on.version), context())
+        .await
+        .expect("default");
+    assert!(!reset.contacts_export_ios);
+    assert!(
+        !member
+            .workspace_settings()
+            .await
+            .expect("read")
+            .contacts_export_ios
+    );
+    // Leave the zone as the suite found it.
+    admin
+        .update_workspace_settings(
+            change(before.time_zone.as_deref(), reset.version),
+            context(),
+        )
+        .await
+        .expect("zone back");
+    6
+}
+
 /// Address lookup per platform (ADR 0046 §4.3): undecided until a holder
 /// of `maps.settings.manage` decides, each platform apart, and kept apart
 /// from the other settings. Returns how many changes succeeded.
@@ -579,6 +736,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> i64 {
     changes += 1;
     changes += default_theme(&store, tenant, &admin).await;
     changes += address_lookup(&store, tenant, &admin).await;
+    changes += add_to_contacts(&store, tenant, &admin).await;
     let cleared = admin.workspace_settings().await.expect("read");
     assert_eq!(cleared.time_zone, None);
     assert_eq!(cleared.zone(), system_time_zone());

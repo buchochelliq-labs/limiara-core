@@ -149,7 +149,8 @@ async fn postgres_store_passes_the_workspace_settings_conformance_suite() {
         "SELECT count(*) FROM outbox WHERE tenant_id = $1 \
          AND event_type = 'platform.objects.workspace-settings-updated.v1' \
          AND envelope->'payload' ? 'time_zone' AND envelope->'payload' ? 'previous_time_zone' \
-         AND envelope->'payload' ? 'previous_address_lookup'",
+         AND envelope->'payload' ? 'previous_address_lookup' \
+         AND envelope->'payload' ? 'previous_contacts_export_ios'",
     )
     .bind(tenant)
     .fetch_one(&migrator)
@@ -165,6 +166,23 @@ async fn postgres_store_passes_the_workspace_settings_conformance_suite() {
     .await
     .expect("audit");
     assert_eq!(audited, changes);
+    // Allow Add to Contacts turned on and off again (ADR 0052 §2), each
+    // audited with the value before.
+    let turned: Vec<(bool, bool)> = sqlx::query_as(
+        "SELECT (metadata->>'previous_contacts_export_ios')::boolean, \
+         (metadata->>'contacts_export_ios')::boolean FROM audit_log \
+         WHERE tenant_id = $1 AND action = 'objects.workspace_settings.updated' \
+         AND metadata->'previous_contacts_export_ios' <> metadata->'contacts_export_ios' \
+         ORDER BY occurred_at, id",
+    )
+    .bind(tenant)
+    .fetch_all(&migrator)
+    .await
+    .expect("audited changes");
+    assert_eq!(
+        turned,
+        [(false, true), (true, false), (false, true), (true, false)]
+    );
 
     // Forced RLS with both policies: no rows without a workspace context,
     // only its own inside one, and no writes into another workspace.

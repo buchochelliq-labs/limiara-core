@@ -1,7 +1,9 @@
 //! Workspace settings the engine keeps: the workspace's time zone
 //! (ADR 0045 E2), in which `TODAY` and the other relative dates of queries,
 //! lookup filters and formulas are worked out; its default theme (ADR 0047
-//! §8); and whether address lookup is on, per platform (ADR 0046 §4.3).
+//! §8); whether address lookup is on, per platform (ADR 0046 §4.3); and
+//! whether members may save a record's person to the iPhone's Contacts
+//! (ADR 0052 §2).
 //!
 //! A workspace that has chosen none uses the system's time zone: the
 //! server's on the server, the device's on a device replica.
@@ -31,6 +33,10 @@ pub struct WorkspaceSettings {
     pub default_theme: Option<String>,
     /// Whether address lookup is on, per platform (ADR 0046 §4.3).
     pub address_lookup: AddressLookup,
+    /// Whether members may save a record's person to their iPhone's own
+    /// Contacts, **Allow Add to Contacts** (ADR 0052 §2). Off by default:
+    /// a saved contact leaves Limiara and cannot be removed by it.
+    pub contacts_export_ios: bool,
     pub version: i64,
     pub updated_at: Option<DateTime<Utc>>,
     pub updated_by: Option<Uuid>,
@@ -156,7 +162,28 @@ pub struct UpdateWorkspaceSettings {
     /// refused with its own code, `settings.address_lookup_invalid`.
     #[serde(default, deserialize_with = "given")]
     pub address_lookup: Option<Option<Value>>,
+    /// Allow Add to Contacts on the iPhone (ADR 0052 §2): `true` or
+    /// `false`; `null` goes back to the default, which is off. Needs
+    /// `contacts.export.manage`. Kept as JSON so that anything else is
+    /// refused with its own code, `settings.contacts_export_ios_invalid`.
+    #[serde(default, deserialize_with = "given")]
+    pub contacts_export_ios: Option<Option<Value>>,
     pub expected_version: i64,
+}
+
+/// The decision a change to `contacts_export_ios` makes: `true` or `false`,
+/// and `null` the default, off. Anything else is refused with
+/// `settings.contacts_export_ios_invalid`.
+fn contacts_export_change(change: Option<&Value>) -> Result<bool, ObjectError> {
+    match change {
+        None => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(ObjectError::invalid(
+            "contacts_export_ios",
+            "settings.contacts_export_ios_invalid",
+            "turn Add to Contacts on or off with true or false",
+        )),
+    }
 }
 
 /// A field that is present, even as `null`, is `Some`.
@@ -253,6 +280,9 @@ impl ObjectService {
     ///   platform other than `ios`, `android` or `web`, or a decision
     ///   other than `true`, `false` or `null`, is refused with
     ///   `settings.address_lookup_invalid`.
+    /// - Allow Add to Contacts needs `contacts.export.manage` (ADR 0052
+    ///   §2); anything but `true`, `false` or `null` is refused with
+    ///   `settings.contacts_export_ios_invalid`.
     /// - A change that gives no setting is refused with
     ///   `settings.nothing_given`, and a stale version with
     ///   `records.version_conflict`.
@@ -276,9 +306,15 @@ impl ObjectService {
         {
             return Err(ObjectError::PermissionDenied);
         }
+        if input.contacts_export_ios.is_some()
+            && !self.caller().has(crate::CONTACTS_EXPORT_MANAGE_PERMISSION)
+        {
+            return Err(ObjectError::PermissionDenied);
+        }
         if input.time_zone.is_none()
             && input.default_theme.is_none()
             && input.address_lookup.is_none()
+            && input.contacts_export_ios.is_none()
         {
             // Nothing to permit or refuse yet, so say what is missing only
             // to someone who could change a setting.
@@ -287,6 +323,7 @@ impl ObjectService {
                     .caller()
                     .has(crate::WORKSPACE_SETTINGS_MANAGE_PERMISSION)
                 && !self.caller().has(crate::MAPS_SETTINGS_MANAGE_PERMISSION)
+                && !self.caller().has(crate::CONTACTS_EXPORT_MANAGE_PERMISSION)
             {
                 return Err(ObjectError::PermissionDenied);
             }
@@ -335,6 +372,11 @@ impl ObjectService {
         if let Some(change) = &input.address_lookup {
             AddressLookup::changed(AddressLookup::default(), change.as_ref())?;
         }
+        let contacts_export_ios = input
+            .contacts_export_ios
+            .as_ref()
+            .map(|change| contacts_export_change(change.as_ref()))
+            .transpose()?;
         let mut tx = self.begin().await?;
         let previous = tx.workspace_settings().await?.unwrap_or_default();
         if previous.version != input.expected_version {
@@ -348,6 +390,7 @@ impl ObjectService {
             time_zone: time_zone.unwrap_or_else(|| previous.time_zone.clone()),
             default_theme: default_theme.unwrap_or_else(|| previous.default_theme.clone()),
             address_lookup,
+            contacts_export_ios: contacts_export_ios.unwrap_or(previous.contacts_export_ios),
             version: previous.version + 1,
             // Microseconds, as both stores keep them.
             updated_at: Some(Utc::now().trunc_subsecs(6)),
@@ -494,6 +537,45 @@ mod tests {
         assert_eq!(AddressLookup::changed(both, None).expect("reset"), none);
         // A platform the setting does not know is never on.
         assert!(!both.on("windows"));
+    }
+
+    #[test]
+    fn add_to_contacts_is_off_until_turned_on() {
+        assert!(!WorkspaceSettings::default().contacts_export_ios);
+        let read = |body: &str| serde_json::from_str::<UpdateWorkspaceSettings>(body).expect(body);
+        let left_out = read(r#"{"expected_version": 1}"#);
+        assert_eq!(left_out.contacts_export_ios, None);
+        let on = read(r#"{"contacts_export_ios": true, "expected_version": 1}"#);
+        assert_eq!(
+            on.contacts_export_ios,
+            Some(Some(serde_json::Value::Bool(true)))
+        );
+        let reset = read(r#"{"contacts_export_ios": null, "expected_version": 1}"#);
+        assert_eq!(reset.contacts_export_ios, Some(None));
+        assert!(contacts_export_change(Some(&serde_json::json!(true))).expect("on"));
+        assert!(!contacts_export_change(Some(&serde_json::json!(false))).expect("off"));
+        // Null is the default, which is off.
+        assert!(!contacts_export_change(None).expect("default"));
+    }
+
+    #[test]
+    fn a_malformed_add_to_contacts_change_is_refused() {
+        for bad in [
+            serde_json::json!("true"),
+            serde_json::json!(1),
+            serde_json::json!(0),
+            serde_json::json!({"ios": true}),
+            serde_json::json!([true]),
+        ] {
+            match contacts_export_change(Some(&bad)) {
+                Err(ObjectError::Validation(issues)) => {
+                    assert_eq!(issues.len(), 1, "{bad}");
+                    assert_eq!(issues[0].field, "contacts_export_ios");
+                    assert_eq!(issues[0].code, "settings.contacts_export_ios_invalid");
+                }
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
     }
 
     #[test]
