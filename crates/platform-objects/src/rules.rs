@@ -60,12 +60,62 @@ pub(crate) async fn formula_objects(
     Ok(objects)
 }
 
+/// The objects a rule on `base` may reach: those its lookups lead to
+/// ([`formula_objects`]), and those whose lookups point at it, whose
+/// records `RELATEDCOUNT` counts.
+pub(crate) async fn rule_objects(
+    tx: &mut dyn ObjectTx,
+    base: &ObjectDefinition,
+) -> Result<BTreeMap<Uuid, ObjectDefinition>, ObjectError> {
+    let mut objects = formula_objects(tx, base).await?;
+    // Objects whose lookups in service point here, and the base's own
+    // plugin's objects, suspended ones included: as for lookups, a rule
+    // counting a disabled plugin's records keeps compiling, and so does one
+    // checked while the plugin is installed, before it is in service.
+    let mut candidates: Vec<Uuid> = tx
+        .fields_referencing_object(base.id)
+        .await?
+        .into_iter()
+        .map(|field| field.object_id)
+        .collect();
+    if let Some(plugin) = &base.owner_plugin {
+        candidates.extend(
+            tx.objects_owned_by(plugin)
+                .await?
+                .into_iter()
+                .map(|object| object.id),
+        );
+    }
+    for id in candidates {
+        if objects.contains_key(&id) {
+            continue;
+        }
+        let Some(object) = tx
+            .object_by_id(id)
+            .await?
+            .filter(|object| object.status == crate::DefinitionStatus::Active)
+        else {
+            continue;
+        };
+        let points_here = object.fields.iter().any(|field| {
+            field.status == crate::DefinitionStatus::Active
+                && field.field_type.is_reference()
+                && field.field_type != FieldType::RelatedTo
+                && field.reference_object_id == Some(base.id)
+        });
+        if points_here {
+            objects.insert(id, object);
+        }
+    }
+    Ok(objects)
+}
+
 fn compile_rule(
     condition: &str,
     base: &ObjectDefinition,
     objects: &BTreeMap<Uuid, ObjectDefinition>,
 ) -> Result<Formula, formula::parse::FormulaError> {
-    let catalog = Catalog::new(base, objects, Purpose::Save);
+    let catalog = Catalog::new(base, objects, Purpose::Save).counting_related();
     formula::compile(condition, &catalog, Some(Type::Boolean))
 }
 
@@ -170,7 +220,7 @@ pub(crate) async fn compiling_dependents(
                 .await?
                 .filter(ObjectDefinition::is_active)
             {
-                Some(object) => Some(formula_objects(tx, &object).await?),
+                Some(object) => Some(rule_objects(tx, &object).await?),
                 None => None,
             };
             entry.insert(catalog);
@@ -219,6 +269,8 @@ pub(crate) struct RuleEnv<'a> {
     pub(crate) prior: Option<&'a Record>,
     pub(crate) related: &'a BTreeMap<Vec<String>, Option<Record>>,
     pub(crate) clock: crate::Clock,
+    /// What each `RELATEDCOUNT` counted for the record.
+    pub(crate) counts: &'a [(formula::Related, f64)],
 }
 
 impl Env for RuleEnv<'_> {
@@ -250,6 +302,66 @@ impl Env for RuleEnv<'_> {
     fn today(&self) -> chrono::NaiveDate {
         self.clock.today()
     }
+
+    fn related_count(&self, related: &formula::Related) -> Option<f64> {
+        self.counts
+            .iter()
+            .find(|(counted, _)| counted == related)
+            .map(|(_, count)| *count)
+    }
+}
+
+/// Counts, in system context, the records `related` names for `record`:
+/// those of its object whose field points at the record, outside the
+/// recycle bin, that meet its condition. A rule counts every such record,
+/// as it checks every field, whoever saves.
+pub(crate) async fn count_related(
+    tx: &mut dyn ObjectTx,
+    objects: &BTreeMap<Uuid, ObjectDefinition>,
+    record: &Record,
+    related: &formula::Related,
+    clock: crate::Clock,
+) -> Result<Option<f64>, ObjectError> {
+    let Some(field_id) = objects
+        .get(&related.object)
+        .and_then(|object| object.field(&related.field))
+        .map(|field| field.id)
+    else {
+        return Ok(None);
+    };
+    let mut count = 0_u32;
+    let none = BTreeMap::new();
+    for (field, id) in tx.referencing(record.id).await? {
+        if field != field_id {
+            continue;
+        }
+        let Some(detail) = tx.record_by_id(id).await? else {
+            continue;
+        };
+        if detail.deleted_at.is_some() || detail.object_id != related.object {
+            continue;
+        }
+        let counts = match &related.condition {
+            None => true,
+            Some(condition) => {
+                let env = RuleEnv {
+                    record: &detail,
+                    prior: None,
+                    related: &none,
+                    clock,
+                    counts: &[],
+                };
+                match formula::evaluate(condition, &env) {
+                    Ok(value) => value == Value::Bool(true),
+                    Err(_) => return Ok(None),
+                }
+            }
+        };
+        if counts {
+            count += 1;
+        }
+    }
+    Ok(Some(f64::from(count)))
 }
 
 /// Loads, in system context, the active records a formula's lookup chains
@@ -321,7 +433,7 @@ impl ObjectService {
         if rules.is_empty() {
             return Ok(());
         }
-        let objects = formula_objects(tx, object).await?;
+        let objects = rule_objects(tx, object).await?;
         let mut related = BTreeMap::new();
         let clock = self.clock(&mut *tx).await?;
         let mut issues = Vec::new();
@@ -350,11 +462,18 @@ impl ObjectService {
                 &mut related,
             )
             .await?;
+            let mut counts = Vec::new();
+            for wanted in formula.related() {
+                if let Some(count) = count_related(tx, &objects, record, wanted, clock).await? {
+                    counts.push((wanted.clone(), count));
+                }
+            }
             let env = RuleEnv {
                 record,
                 prior,
                 related: &related,
                 clock,
+                counts: &counts,
             };
             match formula::evaluate(&formula, &env) {
                 Ok(Value::Bool(true)) => issues.push(issue(
@@ -527,7 +646,7 @@ impl ObjectService {
         rule.active = active;
         // Checked against the fields the author reads (G5): the rule runs
         // with every field, and its outcome would reveal a hidden one.
-        let all = formula_objects(tx, object).await?;
+        let all = rule_objects(tx, object).await?;
         let objects = self.authored_objects(tx, all).await?;
         let base = objects
             .get(&object.id)
@@ -643,6 +762,7 @@ impl ObjectService {
             message: input.message.trim().to_owned(),
             error_field: input.error_field.filter(|field| !field.is_empty()),
             active: input.active.unwrap_or(true),
+            owner_plugin: None,
             version: 1,
             created_at: now,
             created_by: actor,
@@ -651,7 +771,7 @@ impl ObjectService {
         };
         // Checked against the fields the author reads (G5): the rule runs
         // with every field, and its outcome would reveal a hidden one.
-        let all = formula_objects(tx, object).await?;
+        let all = rule_objects(tx, object).await?;
         let objects = self.authored_objects(tx, all).await?;
         let base = objects
             .get(&object.id)
@@ -687,6 +807,16 @@ impl ObjectService {
         if rule.version != input.expected_version {
             return Err(ObjectError::VersionConflict);
         }
+        // A plugin's rule follows its manifest: the workspace may only
+        // turn it off and on.
+        if rule.owner_plugin.is_some()
+            && (input.description.is_some()
+                || input.condition.is_some()
+                || input.message.is_some()
+                || input.error_field.is_some())
+        {
+            return Err(ObjectError::Conflict(crate::service::PLUGIN_OWNED));
+        }
         if let Some(description) = input.description {
             rule.description = description
                 .map(|text| text.trim().to_owned())
@@ -705,7 +835,7 @@ impl ObjectService {
             rule.active = active;
         }
         // Checked against the fields the author reads (G5).
-        let all = formula_objects(tx.as_mut(), &object).await?;
+        let all = rule_objects(tx.as_mut(), &object).await?;
         let objects = self.authored_objects(tx.as_mut(), all).await?;
         let base = objects
             .get(&object.id)
@@ -745,6 +875,9 @@ impl ObjectService {
             .into_iter()
             .find(|rule| rule.name == rule_name)
             .ok_or(ObjectError::NotFound)?;
+        if rule.owner_plugin.is_some() {
+            return Err(ObjectError::Conflict(crate::service::PLUGIN_OWNED));
+        }
         if rule.version != expected_version
             || !tx.delete_validation_rule(rule.id, expected_version).await?
         {
@@ -754,6 +887,134 @@ impl ObjectService {
             .await?;
         tx.commit().await?;
         Ok(rule)
+    }
+}
+
+impl ObjectService {
+    /// Brings the validation rules a plugin keeps on `object` in line with
+    /// its declaration, in the installation's transaction: declared rules
+    /// are added or changed to match, keeping whether the workspace turned
+    /// them off, and the plugin's rules it no longer declares are deleted.
+    /// A rule of the same name the workspace made itself is left alone, and
+    /// so is a declaration past the object's limit. A condition that does
+    /// not compile against the installed objects refuses the installation.
+    pub(crate) async fn put_plugin_validation_rules(
+        &self,
+        tx: &mut dyn ObjectTx,
+        plugin_id: &str,
+        object: &ObjectDefinition,
+        declared: &plugin_contract::ObjectDecl,
+        context: MutationContext,
+    ) -> Result<(), ObjectError> {
+        let existing = tx.validation_rules(object.id).await?;
+        for stale in existing.iter().filter(|rule| {
+            rule.owner_plugin.as_deref() == Some(plugin_id)
+                && !declared
+                    .validation_rules
+                    .iter()
+                    .any(|decl| decl.name == rule.name)
+        }) {
+            if !tx.delete_validation_rule(stale.id, stale.version).await? {
+                return Err(ObjectError::VersionConflict);
+            }
+            self.record_change(tx, context, Change::RuleDeleted(object, stale))
+                .await?;
+        }
+        if declared.validation_rules.is_empty() {
+            return Ok(());
+        }
+        let mut count = existing
+            .iter()
+            .filter(|rule| {
+                rule.owner_plugin.as_deref() != Some(plugin_id)
+                    || declared
+                        .validation_rules
+                        .iter()
+                        .any(|decl| decl.name == rule.name)
+            })
+            .count();
+        let objects = rule_objects(tx, object).await?;
+        let base = objects
+            .get(&object.id)
+            .ok_or(ObjectError::Invariant)?
+            .clone();
+        let now = Utc::now();
+        let actor = Some(self.caller().user_id());
+        for decl in &declared.validation_rules {
+            let current = existing.iter().find(|rule| rule.name == decl.name);
+            if current.is_some_and(|rule| rule.owner_plugin.as_deref() != Some(plugin_id)) {
+                continue;
+            }
+            if current.is_none() && count >= RULES_PER_OBJECT_MAX {
+                continue;
+            }
+            let mut rule = ValidationRule {
+                id: current.map_or_else(Uuid::now_v7, |rule| rule.id),
+                object_id: object.id,
+                name: decl.name.clone(),
+                description: decl
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned),
+                condition: decl.condition.clone(),
+                message: decl.message.trim().to_owned(),
+                error_field: decl.error_field.as_deref().map(|field| {
+                    if field == "name" {
+                        field.to_owned()
+                    } else {
+                        format!("{plugin_id}:{field}")
+                    }
+                }),
+                active: current.is_none_or(|rule| rule.active),
+                owner_plugin: Some(plugin_id.to_owned()),
+                version: current.map_or(1, |rule| rule.version),
+                created_at: current.map_or(now, |rule| rule.created_at),
+                created_by: current.map_or(actor, |rule| rule.created_by),
+                updated_at: now,
+                updated_by: actor,
+            };
+            let issues = check_rule(&rule, &base, &objects);
+            if !issues.is_empty() {
+                return Err(ObjectError::Validation(
+                    issues
+                        .into_iter()
+                        .map(|issue| ValidationIssue {
+                            field: format!(
+                                "{}/validation_rules/{}/{}",
+                                declared.name, decl.name, issue.field
+                            ),
+                            ..issue
+                        })
+                        .collect(),
+                ));
+            }
+            match current {
+                None => {
+                    tx.insert_validation_rule(&rule).await?;
+                    count += 1;
+                    self.record_change(tx, context, Change::RuleCreated(object, &rule))
+                        .await?;
+                }
+                Some(current) => {
+                    let unchanged = current.description == rule.description
+                        && current.condition == rule.condition
+                        && current.message == rule.message
+                        && current.error_field == rule.error_field;
+                    if unchanged {
+                        continue;
+                    }
+                    rule.version = current.version + 1;
+                    if !tx.update_validation_rule(&rule, current.version).await? {
+                        return Err(ObjectError::VersionConflict);
+                    }
+                    self.record_change(tx, context, Change::RuleUpdated(object, &rule))
+                        .await?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 

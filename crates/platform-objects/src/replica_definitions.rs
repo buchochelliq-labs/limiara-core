@@ -211,6 +211,7 @@ impl RemoteObject {
                     target_field: action.target_field.clone(),
                     fields: action.fields.clone(),
                     presets: action.presets.clone(),
+                    offered_when: action.offered_when.clone(),
                     version: action.version,
                 })
                 .collect(),
@@ -293,6 +294,8 @@ pub struct RemoteQuickAction {
     pub target_field: Option<String>,
     pub fields: Vec<String>,
     pub presets: BTreeMap<String, Value>,
+    /// When an update action is offered on a record.
+    pub offered_when: Option<crate::OfferedWhen>,
     pub version: i64,
 }
 
@@ -887,7 +890,7 @@ async fn put_rules(
         .object_by_id(object.id)
         .await?
         .ok_or(ObjectError::Invariant)?;
-    let reachable = crate::rules::formula_objects(tx, &current).await?;
+    let reachable = crate::rules::rule_objects(tx, &current).await?;
     let mut kept = Vec::new();
     for rule in remote {
         if crate::rules::compiles(&rule.condition, &current, &reachable) {
@@ -910,6 +913,7 @@ async fn put_rules(
                     message: rule.message.clone(),
                     error_field: rule.error_field.clone(),
                     active: rule.active,
+                    owner_plugin: None,
                     version: rule.version.max(1),
                     created_at: now,
                     created_by: Some(actor),
@@ -1010,6 +1014,8 @@ async fn put_quick_actions(
             target_field: action.target_field.clone(),
             fields: action.fields.clone(),
             presets: action.presets.clone(),
+            offered_when: action.offered_when.clone(),
+            owner_plugin: None,
             version: action.version.max(1),
             created_at: existing.map_or(now, |existing| existing.created_at),
             created_by: existing.map_or(Some(actor), |existing| existing.created_by),
@@ -1055,6 +1061,7 @@ async fn put_quick_actions(
                     && existing.position == action.position
                     && existing.fields == action.fields
                     && existing.presets == action.presets
+                    && existing.offered_when == action.offered_when
                     && existing.version == action.version;
                 if unchanged {
                     continue;

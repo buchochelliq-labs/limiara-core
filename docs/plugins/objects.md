@@ -327,6 +327,111 @@ What the engine does with them:
   the result and field history records it. It cannot update other records,
   create records or publish events.
 
+## Quick actions
+
+An object may declare quick actions (ADR 0032): a named change a member
+runs in one step, such as Start on a visit. An action sets some fields to
+fixed values (`presets`) and asks for others (`fields`):
+
+```toml
+[[objects.quick_actions]]
+name = "start"
+label = "Start"
+presets = { status = "in_progress" }
+offered_when = { field = "status", values = ["scheduled", "on_the_way"] }
+
+[[objects.quick_actions]]
+name = "done"
+label = "Done"
+fields = ["completion_notes"]          # asked of the member when they run it
+presets = { status = "done" }
+offered_when = { field = "status", values = ["in_progress"] }
+```
+
+| Setting | Rule |
+| --- | --- |
+| `name` | Unique per object: a lowercase letter, then lowercase letters, digits or single underscores. |
+| `label` | 1 to 80 printable characters. |
+| `fields` | Up to 20 of the object's own fields (short names, or `name`), each once, that the member fills in. |
+| `presets` | Up to 20 of the object's own fields set to fixed values, checked against each field's type as a related action's are. An action asks for a field or sets a preset, or both. |
+| `offered_when` | Optional: `{ field = "…", values = ["…"] }`, one of the object's single-value picklists and 1 to 50 of its values, each once. The action is offered, and runs, only while the record's value is one of them. |
+
+An object declares at most 10. Unknown keys are refused, and a broken one
+refuses the manifest when it is read, naming `quick_actions/<name>`.
+
+What the engine does with them:
+
+- **The plugin's.** Every install and upgrade puts the object's quick
+  actions in line with the manifest: new ones are added, changed ones
+  changed and ones no longer declared deleted. They are marked with the
+  plugin (`"plugin"` in `GET .../quick-actions`), and administrators may
+  neither change nor delete them (`409 objects.plugin_owned`). A workspace
+  action of the same name is left alone, and the plugin's is then not
+  added.
+- **Run as the member.**
+  `POST /api/v1/workspaces/{id}/objects/{object}/records/{record}/quick-actions/{name}`
+  with `{ "expected_version": 3, "values": { … } }` applies the presets
+  over the values the member gave, then saves the record through the normal
+  update: object and record permissions, field-level security, validation
+  rules, automations, field history and audit, with the change recorded as
+  the quick action's. A member who may not edit the record gets
+  `403 permission.denied`; an action not offered on the record now,
+  `409 quick_actions.not_offered`; a value for a field the action does not
+  ask for, `400 quick_actions.field_not_in_action`; a stale version,
+  `409 records.version_conflict`. The device bridge serves the same route
+  on a standalone workspace and sends it to the server otherwise.
+- **On cards.** A `next` card offers the quick actions of its record that
+  the member may run there and then (see [Dashboard cards](#dashboard-cards)).
+
+## Validation rules
+
+An object may declare validation rules (ADR 0022): conditions under which
+a save is refused, with a message for the member.
+
+```toml
+[[objects.validation_rules]]
+name = "finished_after_started"
+description = "A visit finishes after it starts"
+condition = "NOT(ISBLANK(platform.fieldservice:finished_at)) && platform.fieldservice:finished_at < platform.fieldservice:started_at"
+message = "Finished at must be after Started at."
+error_field = "finished_at"
+```
+
+| Setting | Rule |
+| --- | --- |
+| `name` | Unique per object, as for quick actions. |
+| `description` | Optional, for administrators. |
+| `condition` | A boolean formula of at most 3,900 characters; the save is refused when it is true. |
+| `message` | 1 to 255 printable characters, shown to the member. |
+| `error_field` | Optional: the short name of one of the object's own fields the message belongs to. |
+
+An object declares at most 20. Like quick actions, they are put in line
+with the manifest on every install and upgrade and marked with the plugin.
+Administrators may turn one off and on again (`active`), which upgrades
+keep, and change nothing else (`409 objects.plugin_owned`). A rule runs on
+every save, whoever makes it, over every field, so a field the member
+cannot see still counts.
+
+A rule's condition may count related records with
+`RELATEDCOUNT('<object>', '<lookup field>', '<condition>')`: the number of
+records of `<object>` whose `<lookup field>` points at the record being
+saved and, when the condition is given, for which it is true. The
+condition is a formula over that object's own fields. The object must be
+in the engine and the field one of its lookups to the saved record's
+object. Field Service refuses a visit marked done while a required
+checklist item is not:
+
+```text
+ISPICKVAL(platform.fieldservice:status, 'done') && ISCHANGED(platform.fieldservice:status)
+  && RELATEDCOUNT('platform.fieldservice:checklist_item', 'platform.fieldservice:visit',
+                  'platform.fieldservice:required && NOT(platform.fieldservice:done)') > 0
+```
+
+`RELATEDCOUNT` counts every matching record, whoever may see it, and only
+validation rules take it: a formula field using it is refused
+(`objects.formula_invalid`), and so is a rule whose counting is broken
+(`rules.condition_invalid`).
+
 ## Reports
 
 A plugin may declare saved reports (ADR 0037 §5, ADR 0027) at the top level
@@ -484,6 +589,7 @@ report = "open_pipeline_by_stage"
 | `fields` | For `list` and `next`, and only for them: up to 3 fields to show beside the record's name, each selected by the query exactly as written, and each a field of the `FROM` object itself (its API name, or a standard field such as `owner` or `created_at`), with no alias or relationship path. |
 | `report` | For `report`, and only for it: the name of one of the plugin's `[[reports]]`. |
 | `compare` | For `count`, and only for it: an optional comparison period, `{ query = "…", label = "…" }`. The `query` is another `SELECT COUNT() … FROM …` without `GROUP BY` over the card's own `FROM` object, under the same parameters; usually the card's conditions over an earlier date literal (`YESTERDAY`, `LAST_WEEK`, `LAST_MONTH`). The `label` (1 to 40 characters) says what it counts, as the shell shows it under the number: "2 yesterday". Both keys are required, and no other. |
+| `checklist` | For `next`, and only for it: an optional checklist of records under the card's record, `{ object, field, done, required, order, shown_when }`. `object` is one of the plugin's own objects; `field` its lookup to the card's `FROM` object; `done` and the optional `required` its boolean fields; the optional `order` a number field to sort by; the optional `shown_when = { field, values }` a picklist of the card's object and some of its values, outside which the checklist is not shown. |
 | `target` | Optional: where the card's heading links, `{ object = "…" }` (with an optional `view`) or `{ report = "…" }`, named as app items name them. By default, the list of the query's `FROM` object, or the card's report. |
 
 A plugin declares at most 12 cards. Unknown keys are refused, and a broken
@@ -552,6 +658,37 @@ The answers, by presentation:
   "columns": [{ "key": "platform.sales:stage", "type": "picklist" }, { "key": "amount", "type": "number" }],
   "rows": [{ "platform.sales:stage": "proposal", "amount": 12000, "opportunities": 2 }] }
 ```
+
+A `next` card's record carries its `version`. Its answer also carries:
+
+- `actions`: up to three of the record object's quick actions the member
+  may run now, in the object's order: offered on the record
+  (`offered_when`), on a record the member may edit, and asking only for
+  fields the member may edit. Each has its `name`, `label` and the
+  `fields` it asks for, with their `key`, `label` and `type`. The shell
+  runs them through the quick action route, as the member.
+- `checklist`, when the card declares one and its `shown_when` holds: the
+  `object` and `done` field, and up to 50 `items` under the record, each
+  with its `id`, `name`, `done`, `required`, `version` and whether the
+  member may tick it (`editable`: they may edit the item and its done
+  field). Items are read as the member, so only those they may open are
+  listed; ticking one is a normal update of that record.
+
+```json
+{ "id": "platform.fieldservice:next_visit", "presentation": "next", "…": "…",
+  "record": { "id": "vis…", "version": 4, "…": "…" },
+  "actions": [{ "name": "done", "label": "Done",
+                "fields": [{ "key": "platform.fieldservice:completion_notes", "label": "Completion notes", "type": "long_text" }] }],
+  "checklist": { "object": "platform.fieldservice:checklist_item", "done": "platform.fieldservice:done",
+                 "items": [{ "id": "chk…", "name": "Close the stopcock", "done": false, "required": true, "version": 1, "editable": true }] } }
+```
+
+On the web, the `next` card shows its record's first two date-time fields
+as its period, then **Navigate** (the Directions handoff to the member's
+maps, ADR 0041 §3) across the card, with the actions side by side under
+it; an action that asks for fields opens them on the card first. A
+refusal is shown on the card in the member's language, with the rule's
+message, and the card is read again after every change.
 
 A `next` card with no record answers `"record": null`; a `count` card
 without `compare` answers no `compare`. User fields such as `owner` are

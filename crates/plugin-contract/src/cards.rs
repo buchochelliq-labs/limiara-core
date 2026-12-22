@@ -16,8 +16,11 @@
 //!   counts, without `GROUP BY`, optionally beside a comparison period
 //!   (`compare`): a second count over the same object, under the same
 //!   rules, with a short label such as "yesterday";
-//! - `next`: the first record of a record query, with up to three fields
-//!   and its address, for "what to do now";
+//! - `next`: the first record of a record query, with up to three fields,
+//!   its address and up to three of its object's update quick actions
+//!   offered on it, for "what to do now"; optionally with a checklist
+//!   (`checklist`): the records of another of the plugin's objects that
+//!   point at it, ticked through one of their boolean fields;
 //! - `report`: one of the plugin's `[[reports]]`.
 //!
 //! The query's `FROM` names one of the plugin's own objects or a
@@ -29,7 +32,7 @@
 //! engine, for each member, every time the card is offered or answered.
 
 use crate::apps::{check_item, AppItemDecl, AppScope, AppViewDecl};
-use crate::objects::valid_object_name;
+use crate::objects::{valid_object_name, ObjectFieldType, OfferedWhenDecl};
 use serde::{Deserialize, Serialize};
 
 /// Cards per plugin.
@@ -46,6 +49,10 @@ pub const MAX_CARD_FIELDS: usize = 3;
 pub const MAX_CARD_RECORDS: u16 = 10;
 /// Characters in a count card's comparison label.
 pub const MAX_COMPARE_LABEL: usize = 40;
+/// Quick actions a `next` card offers.
+pub const MAX_CARD_ACTIONS: usize = 3;
+/// Items a `next` card's checklist shows.
+pub const MAX_CHECKLIST_ITEMS: u16 = 50;
 
 /// Standard fields (ADR 0014) a card may show beside the record's name.
 /// `id` and `name` are always part of a card's record.
@@ -89,6 +96,35 @@ pub struct DashboardCardDecl {
     /// For `count` only: a comparison period shown under the number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compare: Option<CardCompareDecl>,
+    /// For `next` only: the record's checklist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checklist: Option<CardChecklistDecl>,
+}
+
+/// A `next` card's checklist: the records of `object`, one of the plugin's
+/// own objects, whose lookup `field` points at the card's record, ordered
+/// by `order` and ticked through the boolean `done`. Fields are named by
+/// short name. The engine reads the items as the member, so they see only
+/// those they may read, and may tick only those they may edit.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CardChecklistDecl {
+    pub object: String,
+    /// Its lookup to the card's `FROM` object.
+    pub field: String,
+    /// Its boolean field an item is ticked through.
+    pub done: String,
+    /// Its boolean field that marks an item as required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<String>,
+    /// Its number field the items are ordered by, then by when they were
+    /// made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<String>,
+    /// Shown only while one of the card object's single-value picklists
+    /// holds one of some values, such as a visit in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_when: Option<OfferedWhenDecl>,
 }
 
 /// A count card's comparison period: a second `SELECT COUNT() … FROM …`
@@ -385,9 +421,19 @@ pub fn validate_cards(
                     if let Some(compare) = &card.compare {
                         check_compare(compare, &outline).map_err(issue)?;
                     }
+                    if card.checklist.is_some() {
+                        return Err(issue("only a next card has a checklist"));
+                    }
                 } else {
                     if card.compare.is_some() {
                         return Err(issue("only a count card has a comparison"));
+                    }
+                    match (&card.checklist, presentation) {
+                        (None, _) => {}
+                        (Some(checklist), CardPresentation::Next) => {
+                            check_checklist(checklist, &outline, scope).map_err(issue)?;
+                        }
+                        (Some(_), _) => return Err(issue("only a next card has a checklist")),
                     }
                     if outline.grouped || outline.select.iter().any(|item| item.contains('(')) {
                         return Err(issue(
@@ -397,6 +443,72 @@ pub fn validate_cards(
                     check_fields(card, &outline, scope).map_err(issue)?;
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// A `next` card's checklist: of the plugin's own objects, pointing at the
+/// card's own `FROM` object, which is the plugin's too.
+fn check_checklist(
+    checklist: &CardChecklistDecl,
+    card: &QueryOutline,
+    scope: &AppScope<'_>,
+) -> Result<(), &'static str> {
+    let own = |api_name: &str| {
+        api_name
+            .split_once(':')
+            .filter(|(plugin, _)| *plugin == scope.plugin_id)
+            .and_then(|(_, name)| scope.objects.iter().find(|object| object.name == name))
+    };
+    let Some(record_object) = own(&card.from) else {
+        return Err("a checklist's card reads one of the plugin's own objects");
+    };
+    let Some(object) = scope
+        .objects
+        .iter()
+        .find(|object| object.name == checklist.object)
+    else {
+        return Err("a checklist's object is one of the plugin's own objects");
+    };
+    let field = |name: &str| object.fields.iter().find(|field| field.name == name);
+    let points_here = field(&checklist.field).is_some_and(|field| {
+        field.field_type == ObjectFieldType::Lookup
+            && field.reference_object.as_deref() == Some(card.from.as_str())
+    });
+    if !points_here {
+        return Err("a checklist's field is a lookup on its object to the card's object");
+    }
+    let boolean =
+        |name: &str| field(name).is_some_and(|field| field.field_type == ObjectFieldType::Boolean);
+    if !boolean(&checklist.done) {
+        return Err("a checklist's done field is one of its object's boolean fields");
+    }
+    if checklist
+        .required
+        .as_deref()
+        .is_some_and(|name| !boolean(name))
+    {
+        return Err("a checklist's required field is one of its object's boolean fields");
+    }
+    if checklist.order.as_deref().is_some_and(|name| {
+        !field(name).is_some_and(|field| field.field_type == ObjectFieldType::Number)
+    }) {
+        return Err("a checklist's order field is one of its object's number fields");
+    }
+    if let Some(shown_when) = &checklist.shown_when {
+        let picklist = record_object.fields.iter().find(|field| {
+            field.name == shown_when.field && field.field_type == ObjectFieldType::Picklist
+        });
+        let Some(picklist) = picklist else {
+            return Err("a checklist's shown_when names one of the card object's picklists");
+        };
+        let known = shown_when
+            .values
+            .iter()
+            .all(|value| picklist.options.iter().any(|option| &option.value == value));
+        if shown_when.values.is_empty() || shown_when.values.len() > 50 || !known {
+            return Err("a checklist's shown_when names 1 to 50 of the picklist's values");
         }
     }
     Ok(())

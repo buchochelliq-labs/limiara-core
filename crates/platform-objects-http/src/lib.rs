@@ -213,6 +213,10 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
             patch(handlers::update_quick_action::<H>).delete(handlers::delete_quick_action::<H>),
         )
         .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/quick-actions/:action",
+            post(handlers::run_quick_action::<H>),
+        )
+        .route(
             "/api/v1/workspaces/:workspace_id/objects/assistant-policy",
             get(handlers::workspace_assistant_policy::<H>)
                 .patch(handlers::update_assistant_settings::<H>),

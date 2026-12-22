@@ -155,6 +155,36 @@
 .today-action { text-decoration: none; }
 .today-action > span > svg { width: 1.1rem; height: 1.1rem; }
 
+/* My day (ADR 0041 §8): the next card leads with its label and period,
+   then Navigate across the card and the record's quick actions side by
+   side; once started, its checklist to tick. Everything on the hero keeps
+   the hero's text colour. */
+.today-card--next .today-card__title { font-family: inherit; font-size: var(--text-xs, .75rem); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.today-next__period { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.today-card--next .today-next__name { font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
+.today-next__actions--quick { display: grid; gap: var(--space-2); }
+.today-next__actions--quick .today-action--navigate { width: 100%; min-height: 3rem; justify-content: center; }
+.today-next__quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(7.5rem, 100%), 1fr)); gap: var(--space-2); }
+.today-next__quick .today-action { width: 100%; min-height: 3rem; justify-content: center; }
+.today-next__form { display: grid; gap: var(--space-2); }
+.today-next__notes { min-height: 5rem; resize: vertical; font: inherit; }
+.today-card--next .ui-field__label, .today-card--next .ui-button--quiet { color: var(--theme-on-hero); }
+.today-checklist { display: grid; gap: var(--space-1); min-width: 0; margin: 0; padding: var(--space-3); border: 0; border-radius: var(--radius-md); background: color-mix(in srgb, var(--theme-on-hero) 12%, transparent); }
+.today-checklist__title { margin: 0; font-weight: 700; font-size: var(--text-sm); }
+.today-checklist__items { display: grid; margin: 0; padding: 0; list-style: none; }
+.today-checklist__tick { display: flex; align-items: center; gap: var(--space-3); min-height: 2.75rem; cursor: pointer; }
+.today-checklist__tick--read-only { cursor: default; }
+.today-checklist__tick input { flex: 0 0 auto; width: 1.375rem; height: 1.375rem; margin: 0; accent-color: var(--theme-on-hero); }
+.today-checklist__tick > svg { flex: 0 0 auto; width: 1.375rem; height: 1.375rem; }
+.today-checklist__label { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-2); }
+.today-checklist__name { overflow-wrap: anywhere; }
+.today-checklist__item--done .today-checklist__name { text-decoration: line-through; }
+.today-checklist__required { font-size: var(--text-xs, .75rem); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.today-next__failure { padding: var(--space-2) var(--space-3); border-inline-start: 3px solid currentColor; font-size: var(--text-sm); }
+.today-next__failure p, .today-next__failure ul { margin: 0; }
+.today-next__failure ul { padding-inline-start: var(--space-5); }
+@media (forced-colors: active) { .today-checklist { border: 1px solid CanvasText; } }
+
 .today-report .report-chart, .today-report .report-metric { margin: 0; }
 .today-report__table { font-size: var(--text-sm); }
 

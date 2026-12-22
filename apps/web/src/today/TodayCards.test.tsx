@@ -2,6 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, describe, expect, it, vi} from 'vitest';
+import {LanguageProvider} from '../i18n';
 import {ObjectsApiError, type ObjectDescription, type ObjectField, type Report} from '../objects/api';
 import type {AppCardContribution} from '../shell/types';
 import {DashboardCardsError, WorkspaceCardError, type CardBody, type DashboardCardsClient, type WorkspaceCardsClient} from './api';
@@ -772,5 +773,153 @@ describe('reports added for everyone (ADR 0041 §5)', () => {
     await mountWith(plugin(), manage);
     expect(select()?.options[0]?.textContent).toBe('<img src=x onerror=alert(1)>');
     expect(section()?.querySelector('img')).toBeNull();
+  });
+});
+
+describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
+  const now = new Date();
+  const at = (hours: number, minutes: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes).toISOString();
+  const record = (status: string, version: number) => ({
+    id: 'vis1', name: 'Leak under the sink', route: `/o/${visit}/vis1`, version, address: lisbon,
+    fields: [
+      {key: 'platform.fieldservice:scheduled_start', label: 'Start', value: at(10, 30)},
+      {key: 'platform.fieldservice:scheduled_end', label: 'End', value: at(11, 30)},
+      {key: 'platform.fieldservice:status', label: 'Status', value: status},
+    ],
+  });
+  const before: CardBody = {presentation: 'next', record: record('scheduled', 3), actions: [
+    {name: 'on_my_way', label: 'On my way', fields: []},
+    {name: 'start', label: 'Start', fields: []},
+  ]};
+  const checklist = (done: boolean, version = 1) => ({object: 'platform.fieldservice:checklist_item', done: 'platform.fieldservice:done', items: [
+    {id: 'chk1', name: 'Close the stopcock', done, required: true, version, editable: true},
+    {id: 'chk2', name: 'Photo of the meter', done: false, required: false, version: 1, editable: false},
+  ]});
+  const started = (done = false, version = 1): CardBody => ({presentation: 'next', record: record('in_progress', 4), actions: [
+    {name: 'done', label: 'Done', fields: [{key: 'platform.fieldservice:completion_notes', label: 'Completion notes', type: 'long_text'}]},
+  ], checklist: checklist(done, version)});
+
+  /** A host whose next card answers `answers` in turn, the last one from then on. */
+  function host(answers: CardBody[], overrides: Partial<DashboardCardsClient> = {}) {
+    let index = 0;
+    const next = () => answers[Math.min(index, answers.length - 1)] as CardBody;
+    return {
+      card: vi.fn(async () => next()),
+      runAction: vi.fn(async () => { index += 1; }),
+      tick: vi.fn(async () => { index += 1; }),
+      ...overrides,
+    };
+  }
+  const settle = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); }); };
+  const plain = (text: string | null | undefined) => (text ?? '').replace(/[\u2068\u2069]/g, '');
+  const next = () => section('next_visit');
+  const buttons = () => Array.from(next()?.querySelectorAll<HTMLElement>('.today-next__actions a, .today-next__actions button') ?? []).map(element => element.textContent);
+
+  it('offers Navigate, On my way and Start on a scheduled visit, under its period', async () => {
+    await mount([card('next_visit', 'next', {label: 'Next visit'})], host([before]));
+    expect(buttons()).toEqual(['Navigate', 'On my way', 'Start']);
+    const navigate = next()?.querySelector<HTMLAnchorElement>('a.today-action--navigate');
+    expect(new URL(navigate?.href ?? '').searchParams.get('daddr')).toBe('Rua Augusta 100, Lisboa, 1100-053, PT');
+    expect(navigate?.target).toBe('_blank');
+    // The start and end read as one period, in the member's locale; the rest stay fields.
+    expect(next()?.querySelector('.today-next__period')?.textContent).toMatch(/^10:30\s?(AM)? \u2013 11:30\s?(AM)?$/);
+    expect(next()?.querySelector('.today-fields')?.textContent).toContain('Scheduled');
+    expect(next()?.querySelector('.today-fields')?.textContent).not.toContain('Start');
+    expect(next()?.querySelector('.today-checklist')).toBeNull();
+  });
+
+  it('runs Start as the member, then shows the checklist and Done', async () => {
+    const client = host([before, started()]);
+    await mount([card('next_visit', 'next')], client);
+    const start = Array.from(next()?.querySelectorAll('button') ?? []).find(button => button.textContent === 'Start');
+    await act(async () => { start?.click(); });
+    await settle();
+    expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'start', 3, {});
+    expect(client.card).toHaveBeenCalledTimes(2);
+    expect(buttons()).toEqual(['Navigate', 'Done']);
+    const items = Array.from(next()?.querySelectorAll('.today-checklist__item') ?? []);
+    expect(items.map(item => item.textContent)).toEqual(['Close the stopcockRequired', 'Photo of the meterNot done yet']);
+    expect(plain(next()?.querySelector('.today-checklist__title')?.textContent)).toBe('Checklist: 0 of 2 done');
+    // An item the member may not edit has no checkbox to press.
+    expect(items[0]?.querySelector('input[type="checkbox"]')).not.toBeNull();
+    expect(items[1]?.querySelector('input')).toBeNull();
+    expect(plain(next()?.querySelector('[aria-live="polite"]')?.textContent)).toBe('Start: saved.');
+  });
+
+  it('ticks an item as the member, at the version it read', async () => {
+    const client = host([started(false), started(true, 2)]);
+    await mount([card('next_visit', 'next')], client);
+    const box = next()?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(box?.checked).toBe(false);
+    await act(async () => { box?.click(); });
+    await settle();
+    expect(client.tick).toHaveBeenCalledWith('platform.fieldservice:checklist_item', 'chk1', 'platform.fieldservice:done', true, 1);
+    expect(next()?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
+    expect(plain(next()?.querySelector('.today-checklist__title')?.textContent)).toBe('Checklist: 1 of 2 done');
+  });
+
+  it('asks Done\'s notes, and shows a refusal in the member\'s language with the rule\'s message', async () => {
+    const refusal = new ObjectsApiError('invalid', 'validation.failed', [{field: 'platform.fieldservice:status', code: 'records.validation_rule', detail: 'Tick every required checklist item before marking the visit done.'}]);
+    const client = host([started()], {runAction: vi.fn(async () => { throw refusal; })});
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(<LanguageProvider preferred={['pt-PT']}><TodayCards cards={[card('next_visit', 'next')]} client={client} describe={describeVisit} userName={userName} onNavigate={vi.fn()} layouts={unserved()} /></LanguageProvider>);
+    });
+    for (let index = 0; index < 400 && !container.textContent?.includes('Navegar'); index += 1) await settle();
+    const done = () => Array.from(next()?.querySelectorAll('button') ?? []).find(button => ['Done', 'Confirmar Done'].includes(plain(button.textContent)));
+    await act(async () => { done()?.click(); });
+    // The notes come first: nothing is run until the member confirms.
+    expect(client.runAction).not.toHaveBeenCalled();
+    const notes = next()?.querySelector<HTMLTextAreaElement>('textarea');
+    expect(next()?.querySelector(`label[for="${notes?.id}"]`)?.textContent).toBe('Completion notes');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      setter?.call(notes, 'Replaced the trap');
+      notes?.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+    expect(plain(done()?.textContent)).toBe('Confirmar Done');
+    await act(async () => { done()?.click(); });
+    await settle();
+    expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'done', 4, {'platform.fieldservice:completion_notes': 'Replaced the trap'});
+    const alert = next()?.querySelector('[role="alert"]');
+    expect(alert?.querySelector('p')?.textContent).toBe('Não foi guardado:');
+    expect(alert?.querySelector('li')?.textContent).toBe('Tick every required checklist item before marking the visit done.');
+    expect(done()?.getAttribute('aria-describedby')).toBe(alert?.id);
+  });
+
+  it('reads the card again when the record changed or the action is no longer offered', async () => {
+    const client = host([before], {runAction: vi.fn(async () => { throw new ObjectsApiError('conflict', 'quick_actions.not_offered'); })});
+    await mount([card('next_visit', 'next')], client);
+    await act(async () => { Array.from(next()?.querySelectorAll('button') ?? [])[0]?.click(); });
+    await settle();
+    expect(next()?.querySelector('[role="alert"]')?.textContent).toBe('That is no longer offered on this record. The card now shows it as it is.');
+    expect(client.card).toHaveBeenCalledTimes(2);
+    client.runAction = vi.fn(async () => { throw new ObjectsApiError('denied'); });
+  });
+
+  it('offers no action the host cannot run, nor one without the version it needs', async () => {
+    await mount([card('next_visit', 'next')], {card: vi.fn(async () => before)});
+    expect(buttons()).toEqual(['Directions', 'Open in Maps']);
+    act(() => root?.unmount());
+    container?.remove();
+    const {version: _version, ...unversioned} = record('scheduled', 3);
+    await mount([card('next_visit', 'next')], host([{...before, record: unversioned}]));
+    expect(buttons()).toEqual(['Directions', 'Open in Maps']);
+  });
+
+  it('keeps the card while an action runs, and says when it could not be saved', async () => {
+    let fail: (error: unknown) => void = () => undefined;
+    const client = host([before], {runAction: vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; }))});
+    await mount([card('next_visit', 'next')], client);
+    const [onMyWay, start] = Array.from(next()?.querySelectorAll<HTMLButtonElement>('.today-next__quick button') ?? []);
+    await act(async () => { onMyWay?.click(); });
+    expect(onMyWay?.getAttribute('aria-busy')).toBe('true');
+    expect(start?.disabled).toBe(true);
+    await act(async () => { fail(new ObjectsApiError('unavailable')); });
+    await settle();
+    expect(next()?.querySelector('[role="alert"]')?.textContent).toBe('That could not be saved. Try again in a moment.');
+    expect(start?.disabled).toBe(false);
   });
 });

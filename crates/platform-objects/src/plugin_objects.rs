@@ -287,6 +287,22 @@ impl ObjectService {
             self.put_plugin_automations(tx.as_mut(), plugin_id, &object, declared, context)
                 .await?;
         }
+        // Quick actions and validation rules stay the plugin's own (ADR 0041
+        // §7): every installation and upgrade keeps them in line with the
+        // manifest. They are checked once every object's fields are
+        // installed, so a rule may count the records of an object declared
+        // later in the manifest.
+        for declared in &manifest.objects {
+            let api_name = format!("{plugin_id}:{}", declared.name);
+            let object = tx
+                .object_by_api_name(&api_name)
+                .await?
+                .ok_or(ObjectError::Invariant)?;
+            self.put_plugin_quick_actions(tx.as_mut(), plugin_id, &object, declared, context)
+                .await?;
+            self.put_plugin_validation_rules(tx.as_mut(), plugin_id, &object, declared, context)
+                .await?;
+        }
         // Waiting entries whose objects are already in service join now.
         self.offer_waiting_allowlists(tx.as_mut(), context).await?;
         // The plugin's fields on other plugins' objects (ADR 0035 G6), and

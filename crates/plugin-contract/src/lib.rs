@@ -17,8 +17,8 @@ pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
     ObjectDecl, ObjectDeleteBehaviour, ObjectFieldDecl, ObjectFieldOption, ObjectFieldType,
-    ObjectSharingDecl, ObjectShownForDecl, RelatedActionDecl, TimelineDecl, TimelineOpenDecl,
-    TimelineOpenKeyword,
+    ObjectSharingDecl, ObjectShownForDecl, OfferedWhenDecl, QuickActionDecl, RelatedActionDecl,
+    TimelineDecl, TimelineOpenDecl, TimelineOpenKeyword, ValidationRuleDecl,
 };
 
 use regex::Regex;
@@ -3209,6 +3209,195 @@ set = [{{ field = "hours", formula = "2" }}]
             ),
         );
         assert!(object_reason(twice).contains("duplicate"));
+    }
+
+    const VISIT_WORK: &str = r#"
+[[objects]]
+name = "visit"
+label = "Visit"
+plural_label = "Visits"
+key_prefix = "vis"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+options = [
+  { value = "planned", label = "Planned", default = true },
+  { value = "going", label = "Going" },
+  { value = "done", label = "Done" },
+]
+
+[[objects.fields]]
+name = "tags"
+label = "Tags"
+field_type = "multi_picklist"
+options = [{ value = "a", label = "A" }]
+
+[[objects.fields]]
+name = "notes"
+label = "Notes"
+field_type = "long_text"
+"#;
+
+    #[test]
+    fn quick_actions_and_rules_are_validated_when_the_manifest_is_read() {
+        let manifest =
+            |extra: &str| objects_manifest("example.work", &format!("{VISIT_WORK}{extra}"));
+        let valid = r#"
+[[objects.quick_actions]]
+name = "finish"
+label = "Finish"
+fields = ["notes"]
+presets = { status = "done" }
+offered_when = { field = "status", values = ["planned", "going"] }
+
+[[objects.validation_rules]]
+name = "notes_when_done"
+description = "Done visits say what was done"
+condition = "ISPICKVAL(example.work:status, 'done') && ISBLANK(example.work:notes)"
+message = "Say what was done."
+error_field = "notes"
+"#;
+        let parsed = manifest(valid).expect("valid actions and rules");
+        let action = &parsed.objects[0].quick_actions[0];
+        assert_eq!(action.fields, ["notes"]);
+        assert_eq!(
+            action.offered_when.as_ref().map(|when| when.values.len()),
+            Some(2)
+        );
+        assert_eq!(
+            parsed.objects[0].validation_rules[0].name,
+            "notes_when_done"
+        );
+        // Stored as declared, and left out when an object has none.
+        let json = serde_json::to_value(&parsed).expect("json");
+        assert_eq!(json["objects"][0]["quick_actions"][0]["name"], "finish");
+        let bare = manifest("").expect("no actions");
+        let json = serde_json::to_value(&bare).expect("json");
+        assert!(json["objects"][0].get("quick_actions").is_none());
+        assert!(json["objects"][0].get("validation_rules").is_none());
+
+        let refused = |from: &str, to: &str| {
+            assert!(valid.contains(from), "{from}");
+            object_reason(manifest(&valid.replacen(from, to, 1)))
+        };
+        assert!(refused("name = \"finish\"", "name = \"Finish\"").contains("name"));
+        assert!(refused("label = \"Finish\"", "label = \" \"").contains("label"));
+        assert!(refused("fields = [\"notes\"]", "fields = [\"nope\"]").contains("own fields"));
+        assert!(
+            refused("fields = [\"notes\"]", "fields = [\"notes\", \"notes\"]").contains("once")
+        );
+        assert!(
+            refused("presets = { status = \"done\" }", "presets = { nope = 1 }")
+                .contains("presets only")
+        );
+        assert!(refused(
+            "fields = [\"notes\"]\npresets = { status = \"done\" }",
+            "fields = []\npresets = {}"
+        )
+        .contains("asks for a field or sets a preset"));
+        // Offered by one of the object's single-value picklists and its values.
+        assert!(refused("field = \"status\"", "field = \"tags\"").contains("single-value"));
+        assert!(refused("field = \"status\"", "field = \"notes\"").contains("single-value"));
+        assert!(refused("\"planned\", \"going\"", "\"planned\", \"gone\"")
+            .contains("picklist's values"));
+        assert!(refused("\"planned\", \"going\"", "\"planned\", \"planned\"").contains("once"));
+        assert!(refused("values = [\"planned\", \"going\"]", "values = []").contains("1 to 50"));
+        // Rules: a name, a condition, a one-line message and the object's field.
+        assert!(refused("name = \"notes_when_done\"", "name = \"Notes\"").contains("name"));
+        assert!(refused(
+            "condition = \"ISPICKVAL(example.work:status, 'done') && ISBLANK(example.work:notes)\"",
+            "condition = \" \""
+        )
+        .contains("condition"));
+        assert!(refused("message = \"Say what was done.\"", "message = \"\"").contains("message"));
+        assert!(
+            refused("error_field = \"notes\"", "error_field = \"nope\"").contains("error field")
+        );
+        assert!(manifest(&format!("{valid}colour = \"red\"\n")).is_err());
+        // Names are unique per object.
+        let twice = format!(
+            "{valid}\n[[objects.quick_actions]]\nname = \"finish\"\nlabel = \"Again\"\npresets = {{ status = \"going\" }}\n"
+        );
+        assert!(object_reason(manifest(&twice)).contains("duplicate"));
+        let twice = format!(
+            "{valid}\n[[objects.validation_rules]]\nname = \"notes_when_done\"\ncondition = \"true\"\nmessage = \"No\"\n"
+        );
+        assert!(object_reason(manifest(&twice)).contains("duplicate"));
+    }
+
+    #[test]
+    fn next_card_checklists_are_validated_when_the_manifest_is_read() {
+        const ITEMS: &str = r#"
+[[objects]]
+name = "item"
+label = "Item"
+plural_label = "Items"
+key_prefix = "itm"
+
+[[objects.fields]]
+name = "visit"
+label = "Visit"
+field_type = "lookup"
+reference_object = "example.work:visit"
+
+[[objects.fields]]
+name = "done"
+label = "Done"
+field_type = "boolean"
+
+[[objects.fields]]
+name = "required"
+label = "Required"
+field_type = "boolean"
+
+[[objects.fields]]
+name = "position"
+label = "Position"
+field_type = "number"
+scale = 0
+
+[[dashboard_cards]]
+name = "next_visit"
+label = "Next visit"
+presentation = "next"
+query = "SELECT name, example.work:status FROM example.work:visit WHERE owner = $me"
+fields = ["example.work:status"]
+checklist = { object = "item", field = "visit", done = "done", required = "required", order = "position", shown_when = { field = "status", values = ["going"] } }
+"#;
+        let manifest =
+            |cards: &str| objects_manifest("example.work", &format!("{VISIT_WORK}{cards}"));
+        let parsed = manifest(ITEMS).expect("a valid checklist");
+        let checklist = parsed.dashboard_cards[0]
+            .checklist
+            .as_ref()
+            .expect("the checklist");
+        assert_eq!(checklist.object, "item");
+        assert_eq!(checklist.required.as_deref(), Some("required"));
+        let refused = |from: &str, to: &str| {
+            assert!(ITEMS.contains(from), "{from}");
+            match manifest(&ITEMS.replacen(from, to, 1)) {
+                Err(ManifestError::InvalidDashboardCard { reason, .. }) => reason,
+                other => panic!("expected a card error, got {other:?}"),
+            }
+        };
+        assert!(
+            refused("presentation = \"next\"", "presentation = \"list\"")
+                .contains("only a next card")
+        );
+        assert!(refused("object = \"item\"", "object = \"nope\"").contains("own objects"));
+        assert!(refused("field = \"visit\", done", "field = \"done\", done").contains("lookup"));
+        assert!(refused("done = \"done\"", "done = \"position\"").contains("done field"));
+        assert!(
+            refused("required = \"required\"", "required = \"visit\"").contains("required field")
+        );
+        assert!(refused("order = \"position\"", "order = \"done\"").contains("order field"));
+        assert!(refused("values = [\"going\"]", "values = [\"gone\"]").contains("shown_when"));
+        assert!(
+            refused("field = \"status\", values", "field = \"tags\", values")
+                .contains("shown_when")
+        );
     }
 
     #[test]

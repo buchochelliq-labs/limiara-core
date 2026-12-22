@@ -47,7 +47,7 @@ answered as them; the Next visit card always comes first:
 
 | Card | Shows |
 | --- | --- |
-| Next visit | Your first visit today that is not done or cancelled, with its start, status and address, for Open in Maps and Directions. |
+| Next visit | Your first visit today that is not done or cancelled, with its time, status and address, **Navigate**, and the visit's quick actions you may use now; once started, its checklist and **Done**. |
 | Done today | How many of your visits today are Done, with yesterday's number under it. |
 | Today's visits | Up to ten of your visits today, in order. |
 | Requests to assess | How many requests are New or Assessing. |
@@ -60,9 +60,19 @@ answers all five over its own data, without the report link.
 
 Each card loads on its own. A card you may not use is simply not there; a
 card that fails to load says so, with **Try again**; a card with nothing
-to show says that too. On the Next visit card, **Directions** and **Open
-in Maps** open Apple Maps in a new tab on the web; on a phone the cards
-stack in one column with those actions as full-width buttons.
+to show says that too. On the Next visit card, **Navigate** opens
+directions to the visit in Apple Maps in a new tab on the web; on a phone
+the cards stack in one column with full-width buttons.
+
+Under Navigate, the Next visit card offers the visit's quick actions you
+may use now, at most three, as you: **On my way** and **Start** on a
+scheduled visit, **Start** once you are on the way. Once the visit is in
+progress, the card shows its checklist, with the required items marked, so
+you can tick items off there, and **Done**, which asks for the completion
+notes before marking the visit done. A visit with a required item not yet
+ticked is not marked done: the card says why, in your language, with the
+plugin's message. A member who may not edit the visit is offered no
+actions, and one who may not edit an item sees it without a box to tick.
 
 Under Done today's number you see yesterday's, with an arrow and how many
 more or fewer, for example "+3, 2 yesterday"; a screen reader hears "3
@@ -176,6 +186,29 @@ all visits, such as the office's, sees every one.
 | Started at, Finished at | When the work began and ended. |
 | Completion notes | What was done, as long text; personal data. |
 
+### Quick actions and rules
+
+Visits come with three quick actions, each offered only while the visit is
+at a status before it, and run as the member who presses it, under their
+permissions, with the change in the visit's history as the action's:
+
+| Quick action | Offered while | Does |
+| --- | --- | --- |
+| On my way | Scheduled | Sets the status to On the way. |
+| Start | Scheduled or On the way | Sets the status to In progress; Started at is noted. |
+| Done | In progress | Asks for the completion notes and sets the status to Done; Finished at is noted. |
+
+They belong to the plugin: administrators see them in the Object Manager
+but cannot change or delete them. The plugin also checks every save of a
+visit, whoever makes it:
+
+- the scheduled end must be after the scheduled start;
+- Finished at must not be before Started at;
+- a visit is marked Done only once every **required** checklist item on
+  it is done, counting every item, including ones the member cannot see.
+
+Administrators may turn a rule off and on again, and nothing else.
+
 ### New visit, step by step
 
 **New** on Visits opens New visit:
@@ -197,7 +230,8 @@ A member who cannot read the scheduled start is offered no Reschedule.
 ## Checklist items
 
 A checklist item is a step to do on a visit: its label, the visit, a
-position to order the steps, whether it is done and a note. Checklist
+position to order the steps, whether it is done, whether it is
+**required** before the visit can be marked Done, and a note. Checklist
 items are private like visits: a technician sees the items they own.
 Until checklist items follow their visit's sharing (a master-detail
 link, in the roadmap), reassigning a visit does not move its items:

@@ -17,9 +17,9 @@ use platform_objects::{
     AccessFlags, AssistantPolicy, AssistantSettings, Automation, CreateAutomation, CreateField,
     CreateObject, CreateQuickAction, CreateValidationRule, FieldDefinition, FieldType, GranteeKind,
     MutationContext, ObjectDefinition, ObjectError, ObjectService, QuickAction, Record, RecordSort,
-    RecordStatus, ShareAccess, SortDirection, UpdateAssistantPolicy, UpdateAssistantSettings,
-    UpdateAutomation, UpdateField, UpdateObject, UpdateQuickAction, UpdateValidationRule,
-    ValidationIssue, ValidationRule,
+    RecordStatus, RunQuickAction, ShareAccess, SortDirection, UpdateAssistantPolicy,
+    UpdateAssistantSettings, UpdateAutomation, UpdateField, UpdateObject, UpdateQuickAction,
+    UpdateValidationRule, ValidationIssue, ValidationRule,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1119,6 +1119,7 @@ fn rule_json(rule: &ValidationRule) -> Value {
         "message": rule.message,
         "error_field": rule.error_field,
         "active": rule.active,
+        "plugin": rule.owner_plugin,
         "version": rule.version,
         "created_at": rule.created_at,
         "created_by": crate::user_reference(rule.created_by),
@@ -1339,6 +1340,8 @@ fn quick_action_json(action: &QuickAction) -> Value {
         "target_field": action.target_field,
         "fields": action.fields,
         "presets": action.presets,
+        "offered_when": action.offered_when,
+        "plugin": action.owner_plugin,
         "version": action.version,
         "created_at": action.created_at,
         "created_by": crate::user_reference(action.created_by),
@@ -1435,6 +1438,46 @@ pub async fn delete_quick_action<H: ObjectsHost>(
         .await
     {
         Ok(action) => Json(quick_action_json(&action)).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `POST .../records/{id}/quick-actions/{action}`: runs an update action on
+/// a record as the member (ADR 0032, ADR 0041 §7), answering the record as
+/// an update does.
+pub async fn run_quick_action<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, record, action)): Path<(Uuid, String, String, String)>,
+    Extension(caller): Extension<Caller>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<Json<RunQuickAction>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(input)) = body else {
+        return invalid_body();
+    };
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .run_quick_action(
+            &object,
+            &record,
+            &action,
+            input,
+            context(&request_id, &caller),
+        )
+        .await
+    {
+        Ok(updated) => {
+            respond_records(
+                &state,
+                &caller,
+                StatusCode::OK,
+                one_record_json(&service, &object, &updated).await,
+            )
+            .await
+        }
         Err(error) => error_response(error),
     }
 }
@@ -3645,6 +3688,8 @@ mod tests {
             presets: [("custom:role".to_owned(), json!("buyer"))]
                 .into_iter()
                 .collect(),
+            offered_when: None,
+            owner_plugin: None,
             version: 1,
             created_at: now,
             created_by: Some(Uuid::from_u128(1)),

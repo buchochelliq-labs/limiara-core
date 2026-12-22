@@ -226,3 +226,68 @@ describe('reports added for everyone (ADR 0041 §5)', () => {
     await expect(createWorkspaceCardsApiClient('ws', offline).remove('a:b', report)).rejects.toMatchObject({reason: 'unavailable'});
   });
 });
+
+describe('a next card\'s quick actions and checklist (ADR 0041 §8)', () => {
+  const actions = [
+    {name: 'on_my_way', label: 'On my way', fields: []},
+    {name: 'done', label: 'Done', fields: [{key: 'platform.fieldservice:completion_notes', label: 'Completion notes', type: 'long_text'}]},
+  ];
+  const checklist = {object: 'platform.fieldservice:checklist_item', done: 'platform.fieldservice:done', items: [
+    {id: 'chk1', name: 'Close the stopcock', done: false, required: true, version: 2, editable: true},
+    {id: 'chk2', name: 7, done: true, version: 1},
+    {id: '', name: 'No id', done: false, version: 1},
+  ]};
+
+  it('keeps the record\'s version, its actions and its checklist, as inert data', () => {
+    const body = cardBodyFromApi({presentation: 'next', record: record('vis1', {version: 3}), actions, checklist}, 'next');
+    expect(body).toEqual({presentation: 'next', record: {...record('vis1'), version: 3}, actions, checklist: {...checklist, items: [
+      {id: 'chk1', name: 'Close the stopcock', done: false, required: true, version: 2, editable: true},
+      {id: 'chk2', name: '7', done: true, required: false, version: 1, editable: false},
+    ]}});
+  });
+
+  it('offers no action without the version, nor one of another shape, and at most three', () => {
+    const unversioned = cardBodyFromApi({presentation: 'next', record: record('vis1'), actions}, 'next');
+    expect(unversioned).toEqual({presentation: 'next', record: record('vis1')});
+    const odd = cardBodyFromApi({presentation: 'next', record: record('vis1', {version: 1}), actions: [
+      {name: 'a', label: '', fields: []},
+      {name: 'b', label: 'B', fields: [{key: 'x', label: 'X'}]},
+      {name: 'c', label: 'C'},
+      ...['d', 'e', 'f', 'g'].map(name => ({name, label: name.toUpperCase(), fields: []})),
+    ]}, 'next');
+    expect(odd.presentation === 'next' && odd.actions?.map(action => action.name)).toEqual(['c', 'd', 'e']);
+  });
+
+  it('runs an action and ticks an item through the record routes, with the ids encoded', async () => {
+    const fetcher = respond(200, {id: 'vis1'});
+    const client = createDashboardCardsApiClient('ws 1', fetcher);
+    await client.runAction?.('platform.fieldservice:visit', 'vis/1', 'on_my_way', 3, {});
+    const [url, init] = fetcher.mock.calls[0] ?? [];
+    expect(url).toBe('/api/v1/workspaces/ws%201/objects/platform.fieldservice%3Avisit/records/vis%2F1/quick-actions/on_my_way');
+    expect(init?.method).toBe('POST');
+    expect(init?.credentials).toBe('same-origin');
+    expect(JSON.parse(String(init?.body))).toEqual({expected_version: 3, values: {}});
+    await client.tick?.('platform.fieldservice:checklist_item', 'chk1', 'platform.fieldservice:done', true, 2);
+    const [tickUrl, tickInit] = fetcher.mock.calls[1] ?? [];
+    expect(tickUrl).toBe('/api/v1/workspaces/ws%201/objects/platform.fieldservice%3Achecklist_item/records/chk1');
+    expect(tickInit?.method).toBe('PATCH');
+    expect(JSON.parse(String(tickInit?.body))).toEqual({'platform.fieldservice:done': true, expected_version: 2});
+  });
+
+  it('answers a refusal as the objects API does, with its code and issues', async () => {
+    const issue = {field: 'platform.fieldservice:status', code: 'records.validation_rule', detail: 'Tick every required item.'};
+    const refused = async (status: number, body: unknown) => {
+      try {
+        await createDashboardCardsApiClient('ws', respond(status, body)).runAction?.('a:b', 'r', 'done', 1, {});
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    };
+    expect(await refused(400, {code: 'validation.failed', errors: [issue]})).toMatchObject({reason: 'invalid', issues: [issue]});
+    expect(await refused(409, {code: 'quick_actions.not_offered'})).toMatchObject({reason: 'conflict', code: 'quick_actions.not_offered'});
+    expect(await refused(403, {code: 'permission.denied'})).toMatchObject({reason: 'denied'});
+    const offline = vi.fn<typeof fetch>(async () => { throw new TypeError('offline'); });
+    await expect(createDashboardCardsApiClient('ws', offline).tick?.('a:b', 'r', 'a:done', true, 1)).rejects.toMatchObject({reason: 'unavailable'});
+  });
+});
