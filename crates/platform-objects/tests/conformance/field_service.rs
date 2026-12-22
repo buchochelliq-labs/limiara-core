@@ -902,6 +902,36 @@ async fn my_day(
         .install_plugin_objects(&field_service(), context())
         .await
         .expect("unguarded");
+    // The card asks only for text: an action asking for a date-time, or any
+    // other field it has no control for, is not offered on it (the record
+    // page has it).
+    for asked in ["finished_at", "address"] {
+        let mut typed = field_service();
+        let visit = typed
+            .objects
+            .iter_mut()
+            .find(|object| object.name == "visit")
+            .expect("visit");
+        visit
+            .quick_actions
+            .iter_mut()
+            .find(|action| action.name == "done")
+            .expect("done")
+            .fields
+            .push(asked.into());
+        installer
+            .install_plugin_objects(&typed, context())
+            .await
+            .expect("done asks for more");
+        assert!(
+            next_card_detail(ana, plugins).await.0.is_empty(),
+            "done asking for {asked} is not on the card"
+        );
+    }
+    installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("as shipped");
     let done = run_action(
         ana,
         &started,
