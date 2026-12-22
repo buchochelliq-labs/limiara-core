@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.6"
+version = "0.1.7"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:41b4cfbaffe1d001194b1f456590b59b771819e91bd8a8142bbc14a9324c5588"
+artifact_digest = "sha256:b856d05ebf7bd298ff8c2b1aec58b3ef9f85222ab6b82adba2eef659b7b6ea4e"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.6/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.6/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.7/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.7/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -539,11 +539,15 @@ label = "Next visit"
 description = "Your next visit today that is not done"
 presentation = "next"
 query = "SELECT name, platform.fieldservice:scheduled_start, platform.fieldservice:scheduled_end, platform.fieldservice:status FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status NOT IN ('done', 'cancelled') ORDER BY platform.fieldservice:scheduled_start"
-fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:scheduled_end", "platform.fieldservice:status"]
+fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:scheduled_end"]
 target = { object = "visit", view = "calendar" }
-# Once the visit is in progress, the card shows its checklist to tick; its
-# quick actions (On my way, Start, Done) are offered from the statuses
-# before them.
+# The client and the job's instructions, read through the visit's job as
+# the member (ADR 0041 §8).
+through = { lookup = "job", fields = ["client_name", "instructions"] }
+# The card's quick actions (On my way, Start, Done), each shown while it is
+# offered from the statuses before it; once the visit is in progress, the
+# card shows its checklist to tick.
+actions = ["on_my_way", "start", "done"]
 checklist = { object = "checklist_item", field = "visit", done = "done", required = "required", order = "position", shown_when = { field = "status", values = ["in_progress"] } }
 
 [[dashboard_cards]]

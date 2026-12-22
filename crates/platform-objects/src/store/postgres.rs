@@ -1454,6 +1454,27 @@ impl ObjectTx for PostgresObjectTx {
         .await?)
     }
 
+    async fn referencing_through(
+        &mut self,
+        target_id: Uuid,
+        field_id: Uuid,
+        limit: i64,
+    ) -> Result<Vec<Uuid>, ObjectError> {
+        Ok(sqlx::query_scalar(
+            "SELECT rr.record_id FROM record_references rr \
+             JOIN records r ON r.tenant_id = rr.tenant_id AND r.id = rr.record_id \
+             WHERE rr.tenant_id = $1 AND rr.target_id = $2 AND rr.field_id = $3 \
+               AND r.deleted_at IS NULL \
+             ORDER BY rr.record_id LIMIT $4",
+        )
+        .bind(self.tenant_id)
+        .bind(target_id)
+        .bind(field_id)
+        .bind(limit)
+        .fetch_all(&mut *self.tx)
+        .await?)
+    }
+
     async fn referencing_object_records(
         &mut self,
         field_id: Uuid,

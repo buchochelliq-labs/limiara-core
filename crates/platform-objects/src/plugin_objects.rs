@@ -83,6 +83,11 @@ pub struct PluginObjectsInstalled {
     /// Fields as `object/field`.
     pub created_fields: Vec<String>,
     pub updated_fields: Vec<String>,
+    /// Quick actions and validation rules the manifest declares that the
+    /// workspace keeps out, as `object/quick_actions/name` or
+    /// `object/validation_rules/name`: a workspace action or rule of the
+    /// same name holds it, or the object has as many as it may.
+    pub skipped: Vec<String>,
 }
 
 impl PluginObjectsInstalled {
@@ -91,6 +96,7 @@ impl PluginObjectsInstalled {
             && self.updated_objects.is_empty()
             && self.created_fields.is_empty()
             && self.updated_fields.is_empty()
+            && self.skipped.is_empty()
     }
 }
 
@@ -305,17 +311,38 @@ impl ObjectService {
         // §7): every installation and upgrade keeps them in line with the
         // manifest. They are checked once every object's fields are
         // installed, so a rule may count the records of an object declared
-        // later in the manifest.
+        // later in the manifest. A rule counts records of the plugin's own
+        // objects or a dependency's only.
+        let dependencies: Vec<&str> = manifest
+            .dependencies
+            .keys()
+            .chain(manifest.optional_dependencies.keys())
+            .map(String::as_str)
+            .collect();
         for declared in &manifest.objects {
             let api_name = format!("{plugin_id}:{}", declared.name);
             let object = tx
                 .object_by_api_name(&api_name)
                 .await?
                 .ok_or(ObjectError::Invariant)?;
-            self.put_plugin_quick_actions(tx.as_mut(), plugin_id, &object, declared, context)
-                .await?;
-            self.put_plugin_validation_rules(tx.as_mut(), plugin_id, &object, declared, context)
-                .await?;
+            self.put_plugin_quick_actions(
+                tx.as_mut(),
+                plugin_id,
+                &object,
+                declared,
+                context,
+                &mut installed.skipped,
+            )
+            .await?;
+            self.put_plugin_validation_rules(
+                tx.as_mut(),
+                (plugin_id, &dependencies),
+                &object,
+                declared,
+                context,
+                &mut installed.skipped,
+            )
+            .await?;
         }
         // Waiting entries whose objects are already in service join now.
         self.offer_waiting_allowlists(tx.as_mut(), context).await?;

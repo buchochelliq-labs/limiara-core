@@ -145,6 +145,68 @@ async fn next_card(
     )
 }
 
+/// The Next visit card's actions with the fields each asks for, and the
+/// fields it shows through the visit's job, as (key, value).
+async fn next_card_detail(
+    member: &ObjectService,
+    plugins: &[&Manifest],
+) -> (Vec<(String, Vec<String>)>, Vec<(String, Value)>) {
+    let answer = member
+        .answer_dashboard_card(plugins, "platform.fieldservice:next_visit", true)
+        .await
+        .expect("the next visit card");
+    let CardBody::Next {
+        record, actions, ..
+    } = answer.body
+    else {
+        panic!("a next card: {answer:?}")
+    };
+    (
+        actions
+            .into_iter()
+            .map(|action| {
+                (
+                    action.name,
+                    action.fields.into_iter().map(|field| field.key).collect(),
+                )
+            })
+            .collect(),
+        record
+            .map(|record| {
+                record
+                    .through
+                    .into_iter()
+                    .map(|field| (field.key, field.value))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
+}
+
+/// Field Service with a write permission on some of Visit's fields, as a
+/// workspace that guards them would have it.
+fn field_service_guarding(fields: &[(&str, &str)]) -> Manifest {
+    let mut manifest = field_service();
+    for (name, permission) in fields {
+        manifest.permissions.push(plugin_contract::PermissionDecl {
+            id: (*permission).to_owned(),
+            description: format!("Change a visit's {name}"),
+        });
+        let visit = manifest
+            .objects
+            .iter_mut()
+            .find(|object| object.name == "visit")
+            .expect("visit");
+        let declared = visit
+            .fields
+            .iter_mut()
+            .find(|field| field.name == *name)
+            .expect("field");
+        declared.write_permission = Some((*permission).to_owned());
+    }
+    manifest
+}
+
 /// The codes a refused save answers.
 fn refusals(result: Result<Record, ObjectError>) -> Vec<&'static str> {
     result.err().map(|error| codes(&error)).unwrap_or_default()
@@ -178,7 +240,8 @@ async fn my_day(
     store: &Arc<dyn ObjectStore>,
     tenant: Uuid,
     office: &ObjectService,
-    ana: &ObjectService,
+    (ana, ana_id, ana_role): (&ObjectService, Uuid, Uuid),
+    dispatcher: &ObjectService,
     plugins: &[&Manifest],
     job: &Record,
 ) {
@@ -227,6 +290,9 @@ async fn my_day(
             ),
         ]
     );
+    // On my way and Start ask for nothing: one press sets the status.
+    assert!(actions[0].fields.is_empty(), "{:?}", actions[0].fields);
+    assert!(actions[1].fields.is_empty(), "{:?}", actions[1].fields);
     assert_eq!(actions[2].fields, [field("completion_notes")]);
     assert_eq!(actions[2].presets.get(STATUS), Some(&json!("done")));
     // They follow the manifest: the workspace changes and deletes neither.
@@ -372,6 +438,191 @@ async fn my_day(
             .collect::<Vec<_>>()
     );
 
+    // A workspace action of the same name keeps the plugin's out, and the
+    // installer says so rather than skipping it silently.
+    let mut without_done = field_service();
+    without_done
+        .objects
+        .iter_mut()
+        .find(|object| object.name == "visit")
+        .expect("visit")
+        .quick_actions
+        .retain(|action| action.name != "done");
+    installer
+        .install_plugin_objects(&without_done, context())
+        .await
+        .expect("without done");
+    let workspace_done = office
+        .create_quick_action(
+            VISIT,
+            serde_json::from_value(json!({
+                "name": "done", "label": "Finish", "kind": "update",
+                "fields": [field("completion_notes")],
+            }))
+            .expect("input"),
+            context(),
+        )
+        .await
+        .expect("the workspace's own done");
+    let installed = installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("reinstall");
+    assert_eq!(installed.skipped, ["visit/quick_actions/done"]);
+    office
+        .delete_quick_action(VISIT, "done", workspace_done.version, context())
+        .await
+        .expect("the workspace's done deleted");
+    let installed = installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("reinstall");
+    assert!(installed.skipped.is_empty(), "{:?}", installed.skipped);
+    assert_eq!(
+        office
+            .quick_actions(VISIT)
+            .await
+            .expect("actions")
+            .iter()
+            .map(|action| (action.name.as_str(), action.owner_plugin.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("on_my_way", Some(PLUGIN)),
+            ("start", Some(PLUGIN)),
+            ("done", Some(PLUGIN))
+        ]
+    );
+
+    // A plugin's rule counts only its own objects' records, or a
+    // dependency's: not those of an object the workspace made.
+    office
+        .create_object(super::object("visit_note", "Visit note"), context())
+        .await
+        .expect("a workspace object");
+    let mut points = super::field("visit", FieldType::Lookup);
+    points.reference_object = Some(VISIT.into());
+    office
+        .create_field("custom:visit_note", points, context())
+        .await
+        .expect("its lookup to visits");
+    let mut counting_outside = field_service();
+    counting_outside
+        .objects
+        .iter_mut()
+        .find(|object| object.name == "visit")
+        .expect("visit")
+        .validation_rules
+        .push(plugin_contract::ValidationRuleDecl {
+            name: "no_notes".into(),
+            description: None,
+            condition: "RELATEDCOUNT('custom:visit_note', 'custom:visit') > 0".into(),
+            message: "No notes".into(),
+            error_field: None,
+        });
+    let refused = installer
+        .install_plugin_objects(&counting_outside, context())
+        .await
+        .expect_err("counts a workspace object");
+    assert!(
+        codes(&refused).contains(&"rules.counting_outside_plugin"),
+        "{refused:?}"
+    );
+    // A workspace rule's author counts only records they may all read: a
+    // member who customises visits but may not view every checklist item
+    // cannot count them; once they may, they can.
+    let customisers = Uuid::now_v7();
+    for (object, flags) in [
+        (
+            VISIT,
+            AccessFlags {
+                read: true,
+                customise: true,
+                ..AccessFlags::default()
+            },
+        ),
+        (
+            CHECKLIST_ITEM,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+        ),
+    ] {
+        office
+            .set_object_permission(object, customisers, flags, context())
+            .await
+            .expect("customisers");
+    }
+    let customiser = service(store, caller(tenant, Uuid::now_v7(), &[], &[customisers]));
+    let counting = || {
+        CreateValidationRule {
+        name: "open_items".into(),
+        description: None,
+        condition: "RELATEDCOUNT('platform.fieldservice:checklist_item', 'platform.fieldservice:visit') > 99".into(),
+        message: "Too many items".into(),
+        error_field: None,
+        active: None,
+    }
+    };
+    let refused = customiser
+        .create_validation_rule(VISIT, counting(), context())
+        .await
+        .expect_err("may not count every item");
+    assert_eq!(codes(&refused), ["rules.counting_not_allowed"]);
+    office
+        .set_object_permission(
+            CHECKLIST_ITEM,
+            customisers,
+            AccessFlags {
+                read: true,
+                view_all: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("customisers view all");
+    let counted = customiser
+        .create_validation_rule(VISIT, counting(), context())
+        .await
+        .expect("may count them now");
+    office
+        .delete_validation_rule(VISIT, &counted.name, counted.version, context())
+        .await
+        .expect("deleted");
+
+    // Workspace actions on visits never crowd out the card's own.
+    let mut extras = Vec::new();
+    for name in ["note_one", "note_two", "note_three"] {
+        extras.push(
+            office
+                .create_quick_action(
+                    VISIT,
+                    serde_json::from_value(json!({
+                        "name": name, "label": name, "kind": "update", "position": 0,
+                        "fields": [field("completion_notes")],
+                    }))
+                    .expect("input"),
+                    context(),
+                )
+                .await
+                .expect("a workspace action"),
+        );
+    }
+
+    // The job's client and instructions, which the card shows.
+    let job = office
+        .update_record(
+            JOB,
+            &job.public_id,
+            job.version,
+            &body(json!({field("instructions"): "Key under the mat"})),
+            context(),
+        )
+        .await
+        .expect("instructions");
+    let job = &job;
+
     // --- A visit today, scheduled to end after it starts --------------------
     let now = chrono::Utc::now();
     let start = now.to_rfc3339();
@@ -424,6 +675,25 @@ async fn my_day(
     assert_eq!(record, Some((visit.public_id.clone(), Some(visit.version))));
     assert_eq!(offered, ["on_my_way", "start"]);
     assert_eq!(checklist, None, "no checklist before the visit starts");
+    // With the client and the job's instructions, read through the job.
+    let (_, through) = next_card_detail(ana, plugins).await;
+    assert_eq!(
+        through,
+        [
+            (field("client_name"), json!("Maria Silva")),
+            (field("instructions"), json!("Key under the mat")),
+        ]
+    );
+    // Start sets the status, whatever the member sends for it.
+    assert_eq!(
+        refusals(run_action(ana, &visit, "start", json!({STATUS: "done"})).await),
+        ["quick_actions.field_not_in_action"]
+    );
+    let unchanged = ana
+        .get_record(VISIT, &visit.public_id, false)
+        .await
+        .expect("visit");
+    assert_eq!(value(&unchanged, "status"), Some(&json!("scheduled")));
     // Each action only from the statuses before it.
     assert!(matches!(
         run_action(ana, &visit, "done", json!({})).await,
@@ -479,6 +749,11 @@ async fn my_day(
         .await
         .expect("on my way");
     assert_eq!(value(&on_the_way, "status"), Some(&json!("on_the_way")));
+    // The same action again at the version already used is a conflict.
+    assert!(matches!(
+        run_action(ana, &visit, "on_my_way", json!({})).await,
+        Err(ObjectError::VersionConflict)
+    ));
     let (_, offered, _) = next_card(ana, plugins).await;
     assert_eq!(offered, ["start"]);
     assert!(matches!(
@@ -507,6 +782,31 @@ async fn my_day(
             ("Check the boiler".to_owned(), false, true, true),
             ("Tidy up".to_owned(), false, false, true),
         ])
+    );
+    // The workspace's own actions do not crowd Done out.
+    assert_eq!(
+        next_card_detail(ana, plugins).await.0,
+        [("done".to_owned(), vec![field("completion_notes")])]
+    );
+    // A required item someone else keeps, which Ana cannot see, holds the
+    // visit open too: the rule counts every item.
+    let hidden = dispatcher
+        .create_record(
+            CHECKLIST_ITEM,
+            &body(json!({
+                "name": "Office sign-off",
+                field("visit"): visit.public_id,
+                field("position"): 3,
+                field("required"): true,
+            })),
+            context(),
+        )
+        .await
+        .expect("the office's item");
+    assert_eq!(
+        next_card(ana, plugins).await.2.map(|items| items.len()),
+        Some(2),
+        "Ana's card lists only the items she can read"
     );
     // Not done while a required item is not.
     let refused = run_action(
@@ -541,6 +841,67 @@ async fn my_day(
         Some(true),
         "the card shows the tick"
     );
+    assert_eq!(
+        refusals(
+            run_action(
+                ana,
+                &started,
+                "done",
+                json!({field("completion_notes"): "All good"}),
+            )
+            .await
+        ),
+        ["records.validation_rule"],
+        "the item Ana cannot see still holds the visit open"
+    );
+    dispatcher
+        .update_record(
+            CHECKLIST_ITEM,
+            &hidden.public_id,
+            hidden.version,
+            &body(json!({field("done"): true})),
+            context(),
+        )
+        .await
+        .expect("the office ticks theirs");
+
+    // A member who may not change the status is offered none of the actions
+    // and runs none; one who may change it but not the notes runs Done
+    // without them.
+    let guarded = field_service_guarding(&[
+        ("status", "platform.fieldservice.visit_status.write"),
+        (
+            "completion_notes",
+            "platform.fieldservice.visit_notes.write",
+        ),
+    ]);
+    installer
+        .install_plugin_objects(&guarded, context())
+        .await
+        .expect("guarded");
+    assert!(next_card_detail(ana, plugins).await.0.is_empty());
+    assert!(
+        run_action(ana, &started, "done", json!({})).await.is_err(),
+        "the status is guarded"
+    );
+    let ana_status = service(
+        store,
+        caller(
+            tenant,
+            ana_id,
+            &["platform.fieldservice.visit_status.write"],
+            &[ana_role],
+        ),
+    );
+    assert_eq!(
+        next_card_detail(&ana_status, plugins).await.0,
+        [("done".to_owned(), Vec::<String>::new())],
+        "Done stays, without the notes Ana may not write"
+    );
+    installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("unguarded");
     let done = run_action(
         ana,
         &started,
@@ -559,6 +920,102 @@ async fn my_day(
     let (record, offered, _) = next_card(ana, plugins).await;
     assert_eq!(record, None);
     assert!(offered.is_empty());
+    // Unticking a required item, or adding one, after Done does not reopen
+    // the visit: the rule checks the moment it is marked done.
+    let ticked = ana
+        .get_record(CHECKLIST_ITEM, &items[0].public_id, false)
+        .await
+        .expect("item");
+    ana.update_record(
+        CHECKLIST_ITEM,
+        &ticked.public_id,
+        ticked.version,
+        &body(json!({field("done"): false})),
+        context(),
+    )
+    .await
+    .expect("unticked after done");
+    ana.create_record(
+        CHECKLIST_ITEM,
+        &body(json!({
+            "name": "Late addition",
+            field("visit"): visit.public_id,
+            field("required"): true,
+        })),
+        context(),
+    )
+    .await
+    .expect("added after done");
+    let still = ana
+        .get_record(VISIT, &visit.public_id, false)
+        .await
+        .expect("visit");
+    assert_eq!(value(&still, "status"), Some(&json!("done")));
+    for extra in extras {
+        office
+            .delete_quick_action(VISIT, &extra.name, extra.version, context())
+            .await
+            .expect("workspace action deleted");
+    }
+
+    // --- A visit with more items than one save counts -----------------------
+    let busy = ana
+        .create_record(
+            VISIT,
+            &body(json!({
+                "name": "Busy visit",
+                field("job"): job.public_id,
+                SCHEDULED_START: now.to_rfc3339(),
+                SCHEDULED_END: (now + chrono::Duration::hours(2)).to_rfc3339(),
+            })),
+            context(),
+        )
+        .await
+        .expect("busy visit");
+    let busy = run_action(ana, &busy, "start", json!({}))
+        .await
+        .expect("started");
+    for position in 0..=rules::RELATED_COUNT_MAX {
+        dispatcher
+            .create_record(
+                CHECKLIST_ITEM,
+                &body(json!({
+                    "name": format!("Step {position}"),
+                    field("visit"): busy.public_id,
+                    field("done"): true,
+                })),
+                context(),
+            )
+            .await
+            .expect("an item");
+    }
+    // A save that leaves the status alone never reaches the count, so it
+    // reads none of them and goes through.
+    let noted = ana
+        .update_record(
+            VISIT,
+            &busy.public_id,
+            busy.version,
+            &body(json!({field("completion_notes"): "Halfway"})),
+            context(),
+        )
+        .await
+        .expect("a note, with no count");
+    // Done reaches it, and the rule cannot be checked past the cap.
+    let refused = run_action(ana, &noted, "done", json!({})).await;
+    assert_eq!(refusals(refused), [rules::RULE_COUNTS_TOO_MANY]);
+
+    // --- An archived visit ---------------------------------------------------
+    // Archiving changes no values and does not stop the work: an archived
+    // visit's actions run as on any other, from the statuses before them.
+    let archived = office
+        .archive_record(VISIT, &noted.public_id, noted.version, context())
+        .await
+        .expect("archived");
+    assert!(matches!(
+        run_action(ana, &archived, "on_my_way", json!({})).await,
+        Err(ObjectError::Conflict("quick_actions.not_offered"))
+    ));
 
     // Each step is in the visit's history, as Ana's, made by its action.
     let history = ana
@@ -1174,7 +1631,16 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("finished at");
     assert!(given_at.starts_with("2026-12-09T10:45:00"), "{given_at}");
 
-    my_day(&store, tenant, &office, &ana, &plugins, &job).await;
+    my_day(
+        &store,
+        tenant,
+        &office,
+        (&ana, ana_id, technician_role),
+        &dispatcher,
+        &plugins,
+        &job,
+    )
+    .await;
 
     // --- Reports, as their viewer ------------------------------------------
     let added = installer

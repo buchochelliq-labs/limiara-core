@@ -528,9 +528,11 @@ in order of start, with a `next` card on top.
   to My day opens Today in the Jobs app.
 
 - **The next visit card** shows the client, the time, the address and the
-  job's instructions, with three full-width actions: **Navigate** (§3),
-  **On my way** (§9) and **Start**. Once started, the card shows the
-  checklist and **Done**.
+  job's instructions, with **Navigate** (§3) across the card and
+  **On my way** (§9) and **Start** side by side under it. Once started,
+  the card shows the checklist and **Done**. (Amended with My day part A:
+  the three actions were first drawn full width, one under another; side
+  by side keeps the card within one phone screen.)
 - **Always on the device.** An object may declare a **device pin**: a
   query whose matching records the replica always keeps local, never
   moved to cold storage (ADR 0024, "Tiered storage"). Visit pins

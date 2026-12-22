@@ -17,8 +17,10 @@
 //!   (`compare`): a second count over the same object, under the same
 //!   rules, with a short label such as "yesterday";
 //! - `next`: the first record of a record query, with up to three fields,
-//!   its address and up to three of its object's update quick actions
-//!   offered on it, for "what to do now"; optionally with a checklist
+//!   its address and, for "what to do now", up to three of its object's
+//!   update quick actions the card names (`actions`), each shown while it
+//!   is offered on the record; optionally with up to three fields of the
+//!   record one of its lookups points at (`through`), and a checklist
 //!   (`checklist`): the records of another of the plugin's objects that
 //!   point at it, ticked through one of their boolean fields;
 //! - `report`: one of the plugin's `[[reports]]`.
@@ -51,6 +53,8 @@ pub const MAX_CARD_RECORDS: u16 = 10;
 pub const MAX_COMPARE_LABEL: usize = 40;
 /// Quick actions a `next` card offers.
 pub const MAX_CARD_ACTIONS: usize = 3;
+/// Fields a `next` card shows through one of its record's lookups.
+pub const MAX_THROUGH_FIELDS: usize = 3;
 /// Items a `next` card's checklist shows.
 pub const MAX_CHECKLIST_ITEMS: u16 = 50;
 
@@ -99,6 +103,25 @@ pub struct DashboardCardDecl {
     /// For `next` only: the record's checklist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checklist: Option<CardChecklistDecl>,
+    /// For `next` only: up to three of the `FROM` object's update quick
+    /// actions, by name, in the order the card offers them. A card offers
+    /// no other action, so actions a workspace adds never crowd these out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
+    /// For `next` only: fields of the record one of its lookups points at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<CardThroughDecl>,
+}
+
+/// Up to three `fields` of the record the card's record points at through
+/// its lookup `lookup`, both by short name. The engine reads that record as
+/// the member, so a field they may not read is left out, and a record they
+/// may not open shows nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CardThroughDecl {
+    pub lookup: String,
+    pub fields: Vec<String>,
 }
 
 /// A `next` card's checklist: the records of `object`, one of the plugin's
@@ -122,7 +145,7 @@ pub struct CardChecklistDecl {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<String>,
     /// Shown only while one of the card object's single-value picklists
-    /// holds one of some values, such as a visit in progress.
+    /// holds one of some values, such as a record in progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown_when: Option<OfferedWhenDecl>,
 }
@@ -435,6 +458,14 @@ pub fn validate_cards(
                         }
                         (Some(_), _) => return Err(issue("only a next card has a checklist")),
                     }
+                    if presentation == CardPresentation::Next {
+                        check_card_actions(&card.actions, &outline, scope).map_err(issue)?;
+                        if let Some(through) = &card.through {
+                            check_through(through, &outline, scope).map_err(issue)?;
+                        }
+                    } else if !card.actions.is_empty() || card.through.is_some() {
+                        return Err(issue("only a next card has actions or through fields"));
+                    }
                     if outline.grouped || outline.select.iter().any(|item| item.contains('(')) {
                         return Err(issue(
                             "a list or next card's query selects records, not aggregates",
@@ -509,6 +540,81 @@ fn check_checklist(
             .all(|value| picklist.options.iter().any(|option| &option.value == value));
         if shown_when.values.is_empty() || shown_when.values.len() > 50 || !known {
             return Err("a checklist's shown_when names 1 to 50 of the picklist's values");
+        }
+    }
+    Ok(())
+}
+
+/// The plugin's own object a card's query reads, if it is one.
+fn own_object<'a>(card: &QueryOutline, scope: &AppScope<'a>) -> Option<&'a crate::ObjectDecl> {
+    card.from
+        .split_once(':')
+        .filter(|(plugin, _)| *plugin == scope.plugin_id)
+        .and_then(|(_, name)| scope.objects.iter().find(|object| object.name == name))
+}
+
+/// A `next` card's actions: at most three, each once, each an update quick
+/// action the card's own `FROM` object declares.
+fn check_card_actions(
+    actions: &[String],
+    card: &QueryOutline,
+    scope: &AppScope<'_>,
+) -> Result<(), &'static str> {
+    if actions.is_empty() {
+        return Ok(());
+    }
+    if actions.len() > MAX_CARD_ACTIONS {
+        return Err("a next card offers at most 3 actions");
+    }
+    let Some(object) = own_object(card, scope) else {
+        return Err("a card with actions reads one of the plugin's own objects");
+    };
+    for (index, name) in actions.iter().enumerate() {
+        if actions[..index].contains(name) {
+            return Err("a next card names each action once");
+        }
+        if !object
+            .quick_actions
+            .iter()
+            .any(|action| &action.name == name)
+        {
+            return Err("a next card's actions are quick actions its object declares");
+        }
+    }
+    Ok(())
+}
+
+/// A `next` card's through fields: a lookup of the card's own object to
+/// another of the plugin's objects, and up to three of that object's fields.
+fn check_through(
+    through: &CardThroughDecl,
+    card: &QueryOutline,
+    scope: &AppScope<'_>,
+) -> Result<(), &'static str> {
+    let Some(object) = own_object(card, scope) else {
+        return Err("a card with through fields reads one of the plugin's own objects");
+    };
+    let target = object
+        .fields
+        .iter()
+        .find(|field| field.name == through.lookup && field.field_type == ObjectFieldType::Lookup)
+        .and_then(|field| field.reference_object.as_deref())
+        .and_then(|reference| reference.split_once(':'))
+        .filter(|(plugin, _)| *plugin == scope.plugin_id)
+        .and_then(|(_, name)| scope.objects.iter().find(|object| object.name == name));
+    let Some(target) = target else {
+        return Err(
+            "a card's through lookup is a lookup of its object to one of the plugin's objects",
+        );
+    };
+    if through.fields.is_empty() || through.fields.len() > MAX_THROUGH_FIELDS {
+        return Err("a card shows 1 to 3 fields through its lookup");
+    }
+    for (index, name) in through.fields.iter().enumerate() {
+        if through.fields[..index].contains(name)
+            || !target.fields.iter().any(|field| &field.name == name)
+        {
+            return Err("a card's through fields are fields of the looked-up object, each once");
         }
     }
     Ok(())

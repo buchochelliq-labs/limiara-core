@@ -494,8 +494,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     );
     assert_eq!(close.kind, QuickActionKind::Update);
     for (body, field, code) in [
+        // An update action may ask for nothing only while it sets presets.
         (
-            json!({"fields": []}),
+            json!({"fields": [], "presets": {}}),
             "fields",
             "quick_actions.fields_invalid",
         ),

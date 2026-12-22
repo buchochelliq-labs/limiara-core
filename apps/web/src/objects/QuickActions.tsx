@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {AddressInput} from './AddressField';
 import {Alert, Badge, Button, Select, Skeleton, TagInput, TextField} from '../components/ui';
+import {useT} from '../i18n';
 import {formatValue, holdsReference, quickActionsMax, referenceTargets, type ObjectDescription, type ObjectField, type ObjectsClient, type QuickAction, type QuickActionKind, type ValidationIssue} from './api';
 import {editableFields, inputTypes, toApiValue, toDraftValue, type DraftValue} from './ObjectPages';
 import {splitTextListDraft, TEXT_LIST_MAX_CHARS, TEXT_LIST_MAX_VALUES, textListDraft} from './formValues';
@@ -50,6 +51,7 @@ export function QuickActions({client, object, onNotice, onChanged}: {client: Cli
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState<QuickAction | 'new' | null>(null);
   const targets = useTargets(client, object.apiName);
+  const t = useT();
   useEffect(() => {
     const controller = new AbortController();
     setLoad({status: 'loading'});
@@ -90,14 +92,18 @@ export function QuickActions({client, object, onNotice, onChanged}: {client: Cli
         const form = formOf(action);
         const target = targetOf(action);
         return <tr key={action.name}>
-          <th scope="row">{action.label}<br /><code>{action.name}</code></th>
+          <th scope="row">{action.label}{action.ownerPlugin && <> <Badge title={t('objects.plugin.provided', {plugin: action.ownerPlugin})}>{t('objects.plugin.badge')}</Badge></>}<br /><code>{action.name}</code></th>
           <td>{action.kind === 'update' ? 'Updates fields' : `Creates ${target ? targetLabel(target) : `${action.targetObject ?? ''} (${action.targetField ?? ''})`}`}</td>
           <td>{action.position}</td>
           <td>{action.fields.map(apiName => fieldName(form, apiName)).join(', ')}</td>
           <td className="object-badges">{Object.entries(action.presets).map(([apiName, value]) => <Badge key={apiName}>{presetText(form, apiName, value)}</Badge>)}</td>
-          <td className="object-page__actions">
-            <Button size="small" variant="quiet" aria-label={`Edit ${action.label}`} onClick={() => setEditing(action)}>Edit</Button>
-            <Button size="small" variant="quiet" aria-label={`Delete ${action.label}`} onClick={() => void remove(action)}>Delete</Button>
+          {/* A plugin's action follows its manifest (ADR 0041 §7): the workspace changes and deletes it not. */}
+          <td className="object-page__actions">{action.ownerPlugin
+            ? <span className="object-form__meta">{t('objects.plugin.kept', {plugin: action.ownerPlugin})}</span>
+            : <>
+              <Button size="small" variant="quiet" aria-label={`Edit ${action.label}`} onClick={() => setEditing(action)}>Edit</Button>
+              <Button size="small" variant="quiet" aria-label={`Delete ${action.label}`} onClick={() => void remove(action)}>Delete</Button>
+            </>}
           </td>
         </tr>;
       })}</tbody>

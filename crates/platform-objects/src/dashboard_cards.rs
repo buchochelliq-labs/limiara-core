@@ -30,7 +30,7 @@ use crate::model::{FieldType, ObjectDefinition};
 use crate::query::parse::{self, Aggregate, Path, SelectItem};
 use crate::query::{PreparedQuery, QueryColumn, QueryRequest};
 use crate::service::ObjectService;
-use crate::{ObjectAccess, ObjectError, ObjectTx, Report, ReportVisibility};
+use crate::{ObjectAccess, ObjectError, ObjectTx, Record, Report, ReportVisibility};
 use plugin_contract::cards::{CARD_STANDARD_FIELDS, MAX_CARD_RECORDS};
 
 /// The most rows a report card answers: enough for its chart, where a
@@ -106,6 +106,20 @@ pub struct CardRecord {
     /// edit expect.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<i64>,
+    /// For `next`: the fields the card shows through one of the record's
+    /// lookups, read as the member; those they may not read are left out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub through: Vec<CardThroughField>,
+}
+
+/// A field of the record a `next` card's record points at.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardThroughField {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub field_type: &'static str,
+    pub value: Value,
 }
 
 /// An update quick action a `next` card offers on its record: offered on
@@ -160,6 +174,16 @@ pub(crate) struct ChecklistPlan {
     shown_when: Option<crate::OfferedWhen>,
 }
 
+/// What a `next` card adds to its record, by API names.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct NextPlan {
+    checklist: Option<ChecklistPlan>,
+    /// The quick actions the card names, in its order.
+    actions: Vec<String>,
+    /// A lookup of the record, and fields of the record it points at.
+    through: Option<(String, Vec<String>)>,
+}
+
 /// The report a `report` card shows.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CardReport {
@@ -175,6 +199,45 @@ pub struct CardReport {
 pub struct CardCompare {
     pub label: String,
     pub count: i64,
+}
+
+/// The fields a card asks for when it runs `action`, beyond what the action
+/// sets itself, if the card can draw and send them all: text and long text,
+/// and the record's name. A field the member may not edit is left out, so
+/// they run the action without it; an action asking for a field of another
+/// type is not offered on the card, and stays on the record page.
+fn card_action_fields(
+    access: &ObjectAccess,
+    object: &ObjectDefinition,
+    action: &crate::QuickAction,
+) -> Option<Vec<CardActionField>> {
+    let mut fields = Vec::new();
+    for key in &action.fields {
+        if action.presets.contains_key(key) {
+            continue;
+        }
+        if key == "name" {
+            fields.push(CardActionField {
+                key: key.clone(),
+                label: standard_label("name").to_owned(),
+                field_type: FieldType::Text.as_str(),
+            });
+            continue;
+        }
+        let field = object.field(key).filter(|field| field.is_active())?;
+        if !access.field(field).edit {
+            continue;
+        }
+        if !matches!(field.field_type, FieldType::Text | FieldType::LongText) {
+            return None;
+        }
+        fields.push(CardActionField {
+            key: key.clone(),
+            label: field.label.clone(),
+            field_type: field.field_type.as_str(),
+        });
+    }
+    Some(fields)
 }
 
 /// What a card shows, by presentation.
@@ -225,7 +288,7 @@ pub(crate) enum Usable {
         fields: Vec<(String, String)>,
         address: Option<String>,
         compare: Option<Box<Comparison>>,
-        checklist: Option<ChecklistPlan>,
+        next: NextPlan,
     },
     Report(Report),
 }
@@ -565,6 +628,22 @@ impl ObjectService {
             }
             _ => None,
         };
+        let next = if decl.presentation == CardPresentation::Next {
+            let plugin = namespace(&object);
+            let name = |short: &str| format!("{plugin}:{short}");
+            NextPlan {
+                checklist,
+                actions: decl.actions.clone(),
+                through: decl.through.as_ref().map(|through| {
+                    (
+                        name(&through.lookup),
+                        through.fields.iter().map(|field| name(field)).collect(),
+                    )
+                }),
+            }
+        } else {
+            NextPlan::default()
+        };
         Ok(Some(Usable::Query {
             prepared: Box::new(prepared),
             request,
@@ -573,7 +652,7 @@ impl ObjectService {
             fields,
             address,
             compare,
-            checklist,
+            next,
         }))
     }
 
@@ -896,7 +975,7 @@ impl ObjectService {
                 fields,
                 address,
                 compare,
-                checklist,
+                next,
             } => {
                 let result = match self
                     .run_prepared(tx.as_mut(), &context.access, &request, page_size, *prepared)
@@ -931,6 +1010,7 @@ impl ObjectService {
                             .filter(|value| !value.is_null())
                             .cloned(),
                         version: None,
+                        through: Vec::new(),
                     }
                 };
                 match presentation {
@@ -982,9 +1062,8 @@ impl ObjectService {
                             return Ok(CardAnswer { card, body });
                         };
                         tx.commit().await?;
-                        let (actions, checklist) = self
-                            .next_extras(&object, &mut record, checklist.as_ref())
-                            .await?;
+                        let (actions, checklist) =
+                            self.next_extras(&object, &mut record, &next).await?;
                         let body = CardBody::Next {
                             record: Some(record),
                             actions,
@@ -1007,16 +1086,17 @@ impl ObjectService {
         Ok(CardAnswer { card, body })
     }
 
-    /// What a `next` card offers on its record beyond its fields, read as
-    /// the member: the record's version, the update quick actions offered
-    /// on it that they may run (up to three), and its checklist while the
-    /// card shows one. Nothing when they may not edit the record, or it
-    /// is gone since the card's query ran.
+    /// What a `next` card adds to its record `record`, read as the member:
+    /// its version; the fields it shows through one of the record's
+    /// lookups, from the record that lookup points at, as the member reads
+    /// it; the actions the card names that are offered on the record and
+    /// that the member may run from the card; and its checklist while the
+    /// card shows one. A record the member cannot open adds nothing.
     async fn next_extras(
         &self,
         object_name: &str,
         record: &mut CardRecord,
-        checklist: Option<&ChecklistPlan>,
+        plan: &NextPlan,
     ) -> Result<(Vec<CardAction>, Option<CardChecklist>), ObjectError> {
         let (full, rights) = match self
             .get_record_with_rights(object_name, &record.id, false)
@@ -1029,67 +1109,112 @@ impl ObjectService {
             Err(error) => return Err(error),
         };
         record.version = Some(full.version);
+        if let Some((lookup, fields)) = &plan.through {
+            record.through = self
+                .through_fields(object_name, &full, lookup, fields)
+                .await?;
+        }
         let mut tx = self.begin().await?;
         let access = self.access(tx.as_mut()).await?;
         let object = self.active_object(tx.as_mut(), object_name).await?;
         let mut actions = Vec::new();
-        if rights.edit {
-            for action in tx.quick_actions(object.id).await? {
-                if actions.len() == plugin_contract::cards::MAX_CARD_ACTIONS {
-                    break;
-                }
-                if !crate::quick_actions::offered_on(&action, &full)
-                    || !crate::quick_actions::completable(&access, &object, &action)
+        if rights.edit && !plan.actions.is_empty() {
+            let declared = tx.quick_actions(object.id).await?;
+            for name in &plan.actions {
+                let Some(action) = declared.iter().find(|action| {
+                    &action.name == name && action.kind == crate::QuickActionKind::Update
+                }) else {
+                    continue;
+                };
+                if !crate::quick_actions::offered_on(action, &full)
+                    || !crate::quick_actions::completable(&access, &object, action)
                 {
                     continue;
                 }
-                let mut fields = Vec::new();
-                let mut usable = true;
-                for key in &action.fields {
-                    if action.presets.contains_key(key) {
-                        continue;
-                    }
-                    match object.field(key) {
-                        Some(field) if field.is_active() && access.field(field).edit => {
-                            fields.push(CardActionField {
-                                key: key.clone(),
-                                label: field.label.clone(),
-                                field_type: field.field_type.as_str(),
-                            });
-                        }
-                        // The record's name, which everyone who edits it
-                        // may change.
-                        None if key == "name" => fields.push(CardActionField {
-                            key: key.clone(),
-                            label: standard_label("name").to_owned(),
-                            field_type: FieldType::Text.as_str(),
-                        }),
-                        _ => usable = false,
-                    }
-                }
-                if usable {
+                if let Some(fields) = card_action_fields(&access, &object, action) {
                     actions.push(CardAction {
-                        name: action.name,
-                        label: action.label,
+                        name: action.name.clone(),
+                        label: action.label.clone(),
                         fields,
                     });
                 }
             }
         }
-        let checklist = match checklist {
-            Some(plan)
-                if plan
+        let checklist = match &plan.checklist {
+            Some(checklist)
+                if checklist
                     .shown_when
                     .as_ref()
                     .is_none_or(|shown| shown.holds(full.values.get(&shown.field))) =>
             {
-                self.checklist(tx.as_mut(), &access, plan, &record.id)
+                self.checklist(tx.as_mut(), &access, checklist, &record.id)
                     .await?
             }
             _ => None,
         };
         tx.commit().await?;
         Ok((actions, checklist))
+    }
+
+    /// The fields `fields` of the record `record`'s lookup `lookup` points
+    /// at, as the member reads it: a field they may not read is left out,
+    /// and a record they may not open, or no record, gives none.
+    async fn through_fields(
+        &self,
+        object_name: &str,
+        record: &Record,
+        lookup: &str,
+        fields: &[String],
+    ) -> Result<Vec<CardThroughField>, ObjectError> {
+        let Some(target_id) = record.values.get(lookup).and_then(Value::as_str) else {
+            return Ok(Vec::new());
+        };
+        let (target_object, hidden) = {
+            let mut tx = self.begin().await?;
+            let access = self.access(tx.as_mut()).await?;
+            let object = self.active_object(tx.as_mut(), object_name).await?;
+            let reference = object
+                .field(lookup)
+                .filter(|field| field.field_type == FieldType::Lookup)
+                .and_then(|field| field.reference_object_id);
+            let target = match reference {
+                Some(id) => tx
+                    .object_by_id(id)
+                    .await?
+                    .filter(|target| target.is_active()),
+                None => None,
+            };
+            let Some(target) = target else {
+                tx.commit().await?;
+                return Ok(Vec::new());
+            };
+            let hidden = self.hidden_fields(tx.as_mut(), &access, &target).await?;
+            tx.commit().await?;
+            (target, hidden)
+        };
+        let target = match self
+            .get_record(&target_object.api_name, target_id, false)
+            .await
+        {
+            Ok(target) => target,
+            Err(ObjectError::NotFound | ObjectError::PermissionDenied) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(fields
+            .iter()
+            .filter_map(|key| {
+                let field = target_object
+                    .field(key)
+                    .filter(|field| field.is_active() && !hidden.contains(key))?;
+                let value = target.values.get(key)?;
+                Some(CardThroughField {
+                    key: key.clone(),
+                    label: field.label.clone(),
+                    field_type: field.field_type.as_str(),
+                    value: value.clone(),
+                })
+            })
+            .collect())
     }
 
     /// A `next` card's checklist for the record `public_id`, as the member

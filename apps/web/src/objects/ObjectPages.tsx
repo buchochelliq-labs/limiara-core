@@ -2,7 +2,7 @@ import {Phone} from '@phosphor-icons/react';
 import React, {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Modal, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
-import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, canEditField, canReadField, canSetField, isShown, readableFields} from './api';
+import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, offeredOn, runsAsAction, canEditField, canReadField, canSetField, isShown, readableFields} from './api';
 import {SharingPanel} from './SharingPanel';
 import {HistoryPanel} from './HistoryPanel';
 import {ActivityTimeline} from './ActivityTimeline';
@@ -292,6 +292,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const [archiving, setArchiving] = useState(false);
   const [notice, setNotice] = useState('');
   const [running, setRunning] = useState<QuickAction | null>(null);
+  const [pressing, setPressing] = useState<string | null>(null);
   const [relatedRefresh, setRelatedRefresh] = useState(0);
   // The path (ADR 0037 §2): a move in flight, and a closing value whose form is open.
   const [moving, setMoving] = useState(false);
@@ -392,11 +393,29 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const canDelete = record.rights ? record.rights.delete : object.access.delete;
   // An action grants nothing (ADR 0032 §3): it shows only where the member could do the same through the full form.
   // Nor where a value it sets without asking is one the member may not change (G5).
+  // An action offered only from some statuses shows only while the record holds one (ADR 0041 §7).
   const available = actions.list.filter(action => {
     const form = action.kind === 'update' ? object : actionTarget(action, actions.targets);
     const allowed = action.kind === 'update' ? canEdit : form?.access.create === true;
-    return allowed && form !== undefined && canCompleteAction(action, form);
+    return allowed && form !== undefined && canCompleteAction(action, form) && offeredOn(action, record);
   });
+  // An action that asks for nothing runs on one press, through its own route.
+  const runNow = async (action: QuickAction) => {
+    setError('');
+    setPressing(action.name);
+    try {
+      const saved = await client.runQuickAction(object.apiName, record.id, action.name, record.version, {});
+      setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}});
+      setNotice(t('objects.action.ran', {action: action.label, record: saved.name}));
+    } catch (reason) {
+      setError(reason instanceof ObjectsApiError && reason.code === 'quick_actions.not_offered' ? t('objects.action.not_offered')
+        : reason instanceof ObjectsApiError && reason.code === 'records.version_conflict' ? 'Someone changed this record since you opened it. Reload it to see their changes.'
+        : reason instanceof ObjectsApiError && reason.issues.length ? reason.issues.map(issue => issue.detail).join(' ')
+        : reason instanceof Error ? reason.message : t('objects.action.failed'));
+    } finally {
+      setPressing(null);
+    }
+  };
   const runningTarget = running?.kind === 'create' ? actionTarget(running, actions.targets) : undefined;
   const editDraft = editDraftFor(drafts.drafts, object.apiName, record.id);
   const closeForm = () => { setResume(undefined); setDraftsSeen(value => value + 1); };
@@ -404,7 +423,9 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={record.name} headingRef={headingRef} badge={record.archivedAt && <Badge variant="warning">Archived</Badge>}>
       {call && <a className="ui-button ui-button--secondary ui-button--medium" href={call.href}><span><Phone aria-hidden="true" weight="bold" />{call.own ? t('objects.record.call') : t('objects.record.call_name', {name: call.name})}</span></a>}
-      {available.map(action => <Button key={action.name} variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setRunning(action); }}>{action.label}</Button>)}
+      {available.map(action => action.kind === 'update' && action.fields.length === 0
+        ? <Button key={action.name} variant="secondary" disabled={pressing !== null} aria-busy={pressing === action.name || undefined} onClick={() => void runNow(action)}>{action.label}</Button>
+        : <Button key={action.name} variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setRunning(action); }}>{action.label}</Button>)}
       {canEdit && <Button variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Edit</Button>}
       {canEdit && <Button variant="secondary" disabled={archiving} aria-busy={archiving || undefined} onClick={() => void toggleArchive()}>{record.archivedAt ? 'Unarchive' : 'Archive'}</Button>}
       {canDelete && <Button variant="danger" onClick={() => setConfirmDelete(true)}>Delete</Button>}
@@ -423,7 +444,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       else if (next === 'close') onNavigate(recordRoute(object.apiName, saved.id));
       if (next === 'close') { setEditing(false); closeForm(); }
     }} />}
-    {running?.kind === 'update' && <RecordModal client={client} object={object} record={record} title={running.label} only={running.fields} always={running.presets} offerNew={false} draftContext={{action: {name: running.name, label: running.label}}} resume={resume} onNavigate={onNavigate} onClose={() => { setRunning(null); closeForm(); }} onSaved={saved => {
+    {running?.kind === 'update' && <RecordModal client={client} object={object} record={record} title={running.label} only={running.fields} always={running.presets} offerNew={false} run={runsAsAction(running) ? running.name : undefined} draftContext={{action: {name: running.name, label: running.label}}} resume={resume} onNavigate={onNavigate} onClose={() => { setRunning(null); closeForm(); }} onSaved={saved => {
       setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}});
       setRunning(null);
       closeForm();
@@ -636,7 +657,7 @@ function useCreateChooser(object: ObjectDescription, creating: boolean, context:
  * (or, when editing, shows it updated); Save & New keeps the modal open on
  * a blank form for the next record.
  */
-export function RecordModal({client, object, record, presets, title, only, always, changes, offerNew, onClose, onSaved, onNavigate, draftContext = {}, resume}: {client: ObjectsClient; object: ObjectDescription; record?: ObjectRecord; presets?: Presets; title?: string; only?: readonly string[]; always?: Record<string, unknown>; changes?: Record<string, unknown>; offerNew?: boolean; onClose: () => void; onSaved: (record: ObjectRecord, next: AfterSave) => void; onNavigate: Navigate; draftContext?: DraftContext; resume?: StoredDraft}) {
+export function RecordModal({client, object, record, presets, title, only, always, changes, offerNew, run, onClose, onSaved, onNavigate, draftContext = {}, resume}: {client: ObjectsClient; object: ObjectDescription; record?: ObjectRecord; presets?: Presets; title?: string; only?: readonly string[]; always?: Record<string, unknown>; changes?: Record<string, unknown>; offerNew?: boolean; run?: string; onClose: () => void; onSaved: (record: ObjectRecord, next: AfterSave) => void; onNavigate: Navigate; draftContext?: DraftContext; resume?: StoredDraft}) {
   const sequence = useSaveAndNew();
   // After Save & New on an edit, the modal goes on to create a record.
   const [editing, setEditing] = useState(record);
@@ -653,7 +674,7 @@ export function RecordModal({client, object, record, presets, title, only, alway
     {sequence.created && <Created object={object} record={sequence.created} onNavigate={onNavigate} />}
     {chooser.offering && <CreateDraftChooser drafts={chooser.drafts} expiryDays={chooser.expiryDays} onContinue={chooser.choose} onStartNew={() => chooser.choose('new')} />}
     {/* Each form after Save & New takes focus, since the one that had it is gone. */}
-    {<RecordForm key={`${sequence.form}-${chooser.resume?.meta.id ?? ''}`} focusFirst={sequence.form > 0 || (chooser.resume !== undefined && !resume)} onSavingChange={setSaving} client={client} object={object} record={editing} presets={editing ? undefined : presets} only={only} always={always} changes={editing ? changes : undefined} offerNew={offerNew} cancelRef={cancel} draft={{key: formDraftKey(object, editing, context, chooser.resume ? (chooser.resume.document.key.kind === 'create' ? chooser.resume.document.key.draft : newDraft) : newDraft), resume: sequence.form === 0 ? chooser.resume : undefined, parentName: draftContext.parent?.name, action: context.action}} onCancel={onClose} onSaved={(saved, next) => {
+    {<RecordForm key={`${sequence.form}-${chooser.resume?.meta.id ?? ''}`} focusFirst={sequence.form > 0 || (chooser.resume !== undefined && !resume)} onSavingChange={setSaving} client={client} object={object} record={editing} presets={editing ? undefined : presets} only={only} always={always} changes={editing ? changes : undefined} offerNew={offerNew} run={editing ? run : undefined} cancelRef={cancel} draft={{key: formDraftKey(object, editing, context, chooser.resume ? (chooser.resume.document.key.kind === 'create' ? chooser.resume.document.key.draft : newDraft) : newDraft), resume: sequence.form === 0 ? chooser.resume : undefined, parentName: draftContext.parent?.name, action: context.action}} onCancel={onClose} onSaved={(saved, next) => {
         onSaved(saved, next);
         if (next === 'new') { setEditing(undefined); sequence.next(saved); }
       }} />}
@@ -845,7 +866,7 @@ export type AfterSave = 'close' | 'new';
 export type FormDraft = {key: DraftKey; resume?: StoredDraft; parentName?: string; action?: {name: string; label: string}};
 
 /** The create and edit form, built from field metadata, with Save, Save & New and Cancel. */
-export function RecordForm({client, object, record, presets = {}, only, always, changes, offerNew = true, onCancel, onSaved, onSavingChange, focusFirst = false, draft: drafting, cancelRef}: {client: ObjectsClient; object: ObjectDescription; record?: ObjectRecord; presets?: Presets; only?: readonly string[]; always?: Record<string, unknown>; changes?: Record<string, unknown>; offerNew?: boolean; onCancel: () => void; onSaved: (record: ObjectRecord, next: AfterSave) => void; onSavingChange?: (saving: boolean) => void; focusFirst?: boolean; draft?: FormDraft; cancelRef?: React.MutableRefObject<(() => void) | null>}) {
+export function RecordForm({client, object, record, presets = {}, only, always, changes, offerNew = true, run, onCancel, onSaved, onSavingChange, focusFirst = false, draft: drafting, cancelRef}: {client: ObjectsClient; object: ObjectDescription; record?: ObjectRecord; presets?: Presets; only?: readonly string[]; always?: Record<string, unknown>; changes?: Record<string, unknown>; offerNew?: boolean; run?: string; onCancel: () => void; onSaved: (record: ObjectRecord, next: AfterSave) => void; onSavingChange?: (saving: boolean) => void; focusFirst?: boolean; draft?: FormDraft; cancelRef?: React.MutableRefObject<(() => void) | null>}) {
   // The record the form edits: the one it opened with, or the current one a restored draft re-read (ADR 0036 §6).
   const [base, setBase] = useState(record);
   // Where the form started, with presets and defaults: a draft keeps only what differs from it.
@@ -936,7 +957,9 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
     try {
       // Field-level security (G5): only fields the member may change are sent, and a preset to a field they may not set is left out.
       const sent = valuesToSend({record: !!base, draft, initial, shown: visible.filter(canEditField), showsName, always, writable: apiName => canSetField(object, apiName)});
-      const saved = base ? await client.updateRecord(object.apiName, base.id, base.version, sent) : await client.createRecord(object.apiName, sent);
+      // An action that runs through its own route sends only the fields it asks for: the server sets its presets.
+      const asked = Object.fromEntries(Object.entries(sent).filter(([apiName]) => (only ?? []).includes(apiName) && !(always && Object.prototype.hasOwnProperty.call(always, apiName))));
+      const saved = base && run ? await client.runQuickAction(object.apiName, base.id, run, base.version, asked) : base ? await client.updateRecord(object.apiName, base.id, base.version, sent) : await client.createRecord(object.apiName, sent);
       // Saving is the normal create or update; the draft goes once it succeeds.
       await autosave.clear();
       onSaved(saved, next.current);
@@ -951,6 +974,8 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
         setError('Another record already uses one of these unique values.');
       } else if (reason instanceof ObjectsApiError && reason.code === 'records.version_conflict') {
         setError('Someone changed this record since you opened it. Reload it to see their changes.');
+      } else if (reason instanceof ObjectsApiError && reason.code === 'quick_actions.not_offered') {
+        setError(t('objects.action.not_offered'));
       } else {
         setError(reason instanceof Error ? reason.message : 'The record could not be saved.');
       }

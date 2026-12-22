@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
-import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, CheckCircle, Circle, Equals, LockSimple, MapPin, Minus, NavigationArrow, PencilSimple, Plus, PushPin, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
+import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, CheckCircle, Circle, Equals, LockSimple, MapPin, Minus, NavigationArrow, PencilSimple, Plus, PushPin, SpinnerGap, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
 import {Button, Modal, Select, Skeleton} from '../components/ui';
 import {quote, useT, type MessageId} from '../i18n';
 import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objects/address';
@@ -803,11 +803,16 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   if (missing) return null;
   // The next card is the hero: it carries the theme's ornament (ADR 0047 §4).
   const ornament = card.presentation === 'next' ? active.theme.ornament : 'none';
+  // Its record's period sits on the label's row; with actions to take, the
+  // card's description gives way to them (ADR 0041 §8).
+  const next = state.status === 'ready' && state.shown.presentation === 'next' ? state.shown : undefined;
+  const period = next?.record?.period;
+  const title = <h2 id={headingId} className="today-card__title">{card.route ? <ShellLink route={card.route} onNavigate={onNavigate}>{card.label}</ShellLink> : card.label}</h2>;
   return <section className={`today-card today-card--${card.presentation}${ornament === 'none' ? '' : ' today-card--ornament'}`} aria-labelledby={headingId} aria-busy={state.status === 'loading' || undefined} data-card={card.id}>
     <HeroOrnament name={ornament} />
     <header className="today-card__header">
-      <h2 id={headingId} className="today-card__title">{card.route ? <ShellLink route={card.route} onNavigate={onNavigate}>{card.label}</ShellLink> : card.label}</h2>
-      {card.description && <p className="today-card__description">{card.description}</p>}
+      {period ? <div className="today-card__row">{title}<p className="today-next__period">{periodText(period, t)}</p></div> : title}
+      {card.description && !(next?.record && next.actions.length > 0) && <p className="today-card__description">{card.description}</p>}
     </header>
     {state.status === 'loading' && <Skeleton label={t.accessibleName('today.card.loading', {card: card.label})} lines={card.presentation === 'count' ? 1 : 3} />}
     {state.status === 'error' && <div className="today-card__error">
@@ -899,8 +904,9 @@ function periodText(period: {start: string; end: string}, t: ReturnType<typeof u
 }
 
 /**
- * The `next` card's record (ADR 0041 §8): its period, name, fields and
- * address; Navigate, the handoff to the member's maps (ADR 0041 §3); the
+ * The `next` card's record (ADR 0041 §8): its name, the fields it shows
+ * through its lookup (a long text as a note), its fields and address on
+ * one line (its period is on the card's label row); Navigate, the handoff to the member's maps (ADR 0041 §3); the
  * quick actions its object declares and the engine offers the member on it
  * now; and, while the card shows one, its checklist to tick. Actions and
  * ticks run as the member through the engine, which refuses what they may
@@ -926,6 +932,9 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
   const offered = client.runAction && object && version !== undefined ? actions : [];
   const tickable = client.tick ? checklist : undefined;
   const opened = offered.find(action => action.name === open);
+  // A press stays busy until the card's new answer is in: the button keeps
+  // focus (aria-disabled, not disabled) and cannot be pressed twice.
+  useEffect(() => { setBusy(null); }, [record, checklist]);
   const fail = (error: unknown) => {
     setFailed(refusal(error, t));
     // A record that changed, or an action no longer offered: show it as it is now.
@@ -952,9 +961,8 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       setSaid(t('today.next.ran', {action: action.label}));
       onChanged();
     } catch (error) {
-      fail(error);
-    } finally {
       setBusy(null);
+      fail(error);
     }
   };
   const tick = async (item: CardChecklist['items'][number], done: boolean) => {
@@ -967,21 +975,21 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       setSaid(t(done ? 'today.next.ticked' : 'today.next.unticked', {item: item.name || t('today.card.unnamed')}));
       onChanged();
     } catch (error) {
-      fail(error);
-    } finally {
       setBusy(null);
+      fail(error);
     }
   };
   const setValue = (key: string, value: string) => setValues(current => ({...current, [key]: value}));
   const ticked = tickable?.items.filter(item => item.done).length ?? 0;
   return <div className="today-next">
-    {record.period && <p className="today-next__period">{periodText(record.period, t)}</p>}
     <p className="today-next__name"><RecordName record={record} onNavigate={onNavigate} /></p>
+    {record.through?.filter(field => !field.long).map(field => <p key={field.key} className="today-next__through" aria-label={`${field.label}: ${field.text}`}>{field.text}</p>)}
     {record.fields.length > 0 && <Fields record={record} />}
     {address && <address className="today-next__address" aria-label={t('today.card.address')}>
       <MapPin aria-hidden="true" weight="fill" />
-      <span>{addressLines(address).map((line, index) => <span key={index} className="today-next__line">{line}</span>)}</span>
+      <span className="today-next__line">{addressLines(address).join(', ')}</span>
     </address>}
+    {record.through?.filter(field => field.long).map(field => <p key={field.key} className="today-next__note" aria-label={`${field.label}: ${field.text}`}>{field.text}</p>)}
     {tickable && tickable.items.length > 0 && <div className="today-checklist" role="group" aria-labelledby={checklistId}>
       <p className="today-checklist__title" id={checklistId}>{t('today.next.checklist', {done: t.intl.formatNumber(ticked), total: t.intl.formatNumber(tickable.items.length)})}</p>
       <ul className="today-checklist__items">{tickable.items.map(item => {
@@ -989,7 +997,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
         return <li key={item.id} className={`today-checklist__item${item.done ? ' today-checklist__item--done' : ''}`}>
           {item.editable
             ? <label className="today-checklist__tick">
-              <input type="checkbox" checked={item.done} disabled={busy !== null} aria-busy={busy === `item:${item.id}` || undefined} onChange={event => void tick(item, event.currentTarget.checked)} />
+              <input type="checkbox" checked={item.done} aria-disabled={busy !== null || undefined} aria-busy={busy === `item:${item.id}` || undefined} onChange={event => { if (busy === null) void tick(item, event.currentTarget.checked); }} />
               {label}
             </label>
             : <span className="today-checklist__tick today-checklist__tick--read-only">
@@ -1016,8 +1024,8 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       {maps && offered.length === 0 && <a className="ui-button ui-button--secondary ui-button--medium today-action" href={maps} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><MapPin aria-hidden="true" />{t('today.card.open_in_maps')}</span></a>}
       {(directions || maps) && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}
       {offered.length > 0 && <div className="today-next__quick">
-        {offered.map(action => <Button key={action.name} variant="secondary" size="medium" className="today-action" loading={busy === action.name} disabled={busy !== null && busy !== action.name} aria-describedby={failed ? failureId : undefined} aria-controls={action.fields.length > 0 && open === action.name ? formId : undefined} aria-expanded={action.fields.length > 0 ? open === action.name : undefined} onClick={() => void run(action)}>{open === action.name ? t('today.next.confirm', {action: action.label}) : action.label}</Button>)}
-        {opened && <Button variant="quiet" size="medium" className="today-action today-action--cancel" disabled={busy !== null} onClick={() => { setOpen(null); setFailed(null); }}>{t('common.cancel')}</Button>}
+        {offered.map(action => <Button key={action.name} variant="secondary" size="medium" className="today-action" aria-busy={busy === action.name || undefined} aria-disabled={busy !== null || undefined} aria-describedby={failed ? failureId : undefined} aria-controls={action.fields.length > 0 && open === action.name ? formId : undefined} aria-expanded={action.fields.length > 0 ? open === action.name : undefined} onClick={() => { if (busy === null) void run(action); }}>{busy === action.name && <SpinnerGap aria-hidden="true" className="ui-spin" weight="bold" />}{open === action.name ? t('today.next.confirm') : action.label}</Button>)}
+        {opened && <Button variant="quiet" size="medium" className="today-action today-action--cancel" aria-disabled={busy !== null || undefined} onClick={() => { if (busy === null) { setOpen(null); setFailed(null); } }}>{t('common.cancel')}</Button>}
       </div>}
     </div>}
     {failed && <div className="today-next__failure" id={failureId} role="alert">

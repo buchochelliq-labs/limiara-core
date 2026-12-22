@@ -1347,6 +1347,54 @@ ALTER TABLE quick_actions ADD COLUMN owner_plugin TEXT;
 ALTER TABLE validation_rules ADD COLUMN owner_plugin TEXT;
 "#,
     },
+    // An update action that applies only its presets and asks for nothing,
+    // such as a one-press status change (ADR 0041 §7).
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0068_quick_actions_presets_only",
+        sql: r#"
+-- An update action may apply only its presets and ask for nothing. SQLite
+-- cannot change a column's check, so the table is made again.
+CREATE TABLE quick_actions_next (
+  tenant_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 63),
+  label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 80),
+  kind TEXT NOT NULL CHECK (kind IN ('update', 'create')),
+  position INTEGER NOT NULL CHECK (position >= 0),
+  target_object_id TEXT,
+  target_field TEXT,
+  fields TEXT NOT NULL CHECK (json_valid(fields) AND json_type(fields) = 'array'
+    AND json_array_length(fields) BETWEEN 0 AND 20),
+  presets TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(presets) AND json_type(presets) = 'object'),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at TEXT NOT NULL,
+  created_by TEXT,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT,
+  offered_when TEXT
+    CHECK (offered_when IS NULL OR (json_valid(offered_when) AND json_type(offered_when) = 'object')),
+  owner_plugin TEXT,
+  CHECK ((kind = 'create') = (target_object_id IS NOT NULL AND target_field IS NOT NULL)),
+  CHECK ((target_object_id IS NULL) = (target_field IS NULL)),
+  CHECK (json_array_length(fields) >= 1 OR (kind = 'update' AND presets <> '{}')),
+  PRIMARY KEY (tenant_id, id),
+  UNIQUE (tenant_id, object_id, name)
+);
+INSERT INTO quick_actions_next (tenant_id, id, object_id, name, label, kind, position,
+  target_object_id, target_field, fields, presets, version, created_at, created_by,
+  updated_at, updated_by, offered_when, owner_plugin)
+SELECT tenant_id, id, object_id, name, label, kind, position, target_object_id,
+  target_field, fields, presets, version, created_at, created_by, updated_at, updated_by,
+  offered_when, owner_plugin
+FROM quick_actions;
+DROP TABLE quick_actions;
+ALTER TABLE quick_actions_next RENAME TO quick_actions;
+CREATE INDEX quick_actions_target_idx ON quick_actions (tenant_id, target_object_id)
+  WHERE target_object_id IS NOT NULL;
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -2816,6 +2864,30 @@ impl ObjectTx for SqliteObjectTx {
                     Uuid::parse_str(&record).map_err(|_| ObjectError::Invariant)?,
                 ))
             })
+            .collect()
+    }
+
+    async fn referencing_through(
+        &mut self,
+        target_id: Uuid,
+        field_id: Uuid,
+        limit: i64,
+    ) -> Result<Vec<Uuid>, ObjectError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT rr.record_id FROM record_references rr \
+             JOIN records r ON r.tenant_id = rr.tenant_id AND r.id = rr.record_id \
+             WHERE rr.tenant_id = ?1 AND rr.target_id = ?2 AND rr.field_id = ?3 \
+               AND r.deleted_at IS NULL \
+             ORDER BY rr.record_id LIMIT ?4",
+        )
+        .bind(&self.tenant)
+        .bind(target_id.to_string())
+        .bind(field_id.to_string())
+        .bind(limit)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter()
+            .map(|id| Uuid::parse_str(id).map_err(|_| ObjectError::Invariant))
             .collect()
     }
 

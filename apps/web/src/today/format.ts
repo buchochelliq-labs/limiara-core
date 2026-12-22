@@ -26,7 +26,9 @@ export type ShownField = {key: string; label: string; text: string};
  * one period (ADR 0041 §8), kept as the engine answered them for the
  * component to write in the member's locale.
  */
-export type ShownRecord = Omit<CardRecord, 'fields'> & {fields: ShownField[]; period?: {start: string; end: string}};
+export type ShownRecord = Omit<CardRecord, 'fields' | 'through'> & {fields: ShownField[]; period?: {start: string; end: string}; through?: ShownThrough[]};
+/** A field shown through the record's lookup, written out; `long` for long text, shown as a note. */
+export type ShownThrough = {key: string; label: string; text: string; long: boolean};
 
 /** A card ready to draw. */
 export type ShownCard =
@@ -116,7 +118,9 @@ export async function prepareCard(body: CardBody, lookups: CardLookups): Promise
       const id = userId(field.key, field.value);
       return {key: field.key, label: field.label, text: formatCardValue(field.key, field.value, described, id ? nameOf.get(id) : undefined)};
     }).filter(field => field.text !== '');
-    return {...record, fields};
+    const {through: given, ...rest} = record;
+    const through = (given ?? []).map(field => ({key: field.key, label: field.label, text: formatCardValue(field.key, field.value, undefined, undefined), long: field.type === 'long_text'})).filter(field => field.text.trim() !== '');
+    return {...rest, fields, ...(through.length ? {through} : {})};
   };
   if (body.presentation === 'list') return {presentation: 'list', records: body.records.map(show)};
   const next = body.record ? withPeriod(body.record, show) : null;

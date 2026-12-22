@@ -195,6 +195,40 @@ fn check_rule(
     issues
 }
 
+/// A plugin's rule may count, with `RELATEDCOUNT`, only the records of the
+/// plugin's own objects or of a dependency's.
+fn counting_outside(
+    rule: &ValidationRule,
+    base: &ObjectDefinition,
+    objects: &BTreeMap<Uuid, ObjectDefinition>,
+    plugin_id: &str,
+    dependencies: &[&str],
+) -> Vec<ValidationIssue> {
+    let Ok(formula) = compile_rule(&rule.condition, base, objects) else {
+        return Vec::new();
+    };
+    formula
+        .related()
+        .into_iter()
+        .filter(|related| {
+            let owner = objects
+                .get(&related.object)
+                .and_then(|object| object.owner_plugin.as_deref());
+            !owner.is_some_and(|owner| owner == plugin_id || dependencies.contains(&owner))
+        })
+        .map(|related| {
+            issue(
+                "condition",
+                RULE_COUNTING_OUTSIDE_PLUGIN,
+                format!(
+                    "a plugin's rule counts only its own objects' records or a dependency's, not {}'s",
+                    related.object_api_name
+                ),
+            )
+        })
+        .collect()
+}
+
 /// The validation rules, formula fields and automations in the workspace
 /// whose formulas still compile, each with the object it belongs to, for
 /// refusing changes that would break them.
@@ -271,6 +305,10 @@ pub(crate) struct RuleEnv<'a> {
     pub(crate) clock: crate::Clock,
     /// What each `RELATEDCOUNT` counted for the record.
     pub(crate) counts: &'a [(formula::Related, f64)],
+    /// The `RELATEDCOUNT` evaluation reached and found uncounted, so the
+    /// rule counts it and evaluates again: records are counted only when
+    /// the rule's condition needs them.
+    pub(crate) asked: Option<&'a std::sync::Mutex<Option<formula::Related>>>,
 }
 
 impl Env for RuleEnv<'_> {
@@ -304,37 +342,69 @@ impl Env for RuleEnv<'_> {
     }
 
     fn related_count(&self, related: &formula::Related) -> Option<f64> {
-        self.counts
+        let count = self
+            .counts
             .iter()
             .find(|(counted, _)| counted == related)
-            .map(|(_, count)| *count)
+            .map(|(_, count)| *count);
+        if count.is_none() {
+            if let Some(Ok(mut asked)) = self.asked.map(std::sync::Mutex::lock) {
+                *asked = Some(related.clone());
+            }
+        }
+        count
     }
+}
+
+/// The most records one `RELATEDCOUNT` reads for one save. A rule that
+/// would count more cannot be checked, and the save is refused
+/// ([`RULE_COUNTS_TOO_MANY`]) rather than read without bound.
+pub const RELATED_COUNT_MAX: i64 = 2_000;
+/// A rule's author may not count the records its `RELATEDCOUNT` names.
+pub const RULE_COUNTING_NOT_ALLOWED: &str = "rules.counting_not_allowed";
+/// A plugin's rule counts records of an object outside the plugin and its
+/// dependencies.
+pub const RULE_COUNTING_OUTSIDE_PLUGIN: &str = "rules.counting_outside_plugin";
+/// A rule's `RELATEDCOUNT` reaches more records than one save reads.
+pub const RULE_COUNTS_TOO_MANY: &str = "records.validation_rule_too_many";
+
+/// What counting a rule's related records found.
+pub(crate) enum Counted {
+    Count(f64),
+    /// More records than [`RELATED_COUNT_MAX`] point at the record.
+    TooMany,
+    /// The count cannot be made: its field or condition is broken.
+    Broken,
 }
 
 /// Counts, in system context, the records `related` names for `record`:
 /// those of its object whose field points at the record, outside the
 /// recycle bin, that meet its condition. A rule counts every such record,
-/// as it checks every field, whoever saves.
+/// as it checks every field, whoever saves; at most
+/// [`RELATED_COUNT_MAX`] of them.
 pub(crate) async fn count_related(
     tx: &mut dyn ObjectTx,
     objects: &BTreeMap<Uuid, ObjectDefinition>,
     record: &Record,
     related: &formula::Related,
     clock: crate::Clock,
-) -> Result<Option<f64>, ObjectError> {
+) -> Result<Counted, ObjectError> {
     let Some(field_id) = objects
         .get(&related.object)
         .and_then(|object| object.field(&related.field))
         .map(|field| field.id)
     else {
-        return Ok(None);
+        return Ok(Counted::Broken);
     };
+    let ids = tx
+        .referencing_through(record.id, field_id, RELATED_COUNT_MAX + 1)
+        .await?;
+    if i64::try_from(ids.len()).unwrap_or(i64::MAX) > RELATED_COUNT_MAX {
+        return Ok(Counted::TooMany);
+    }
     let mut count = 0_u32;
     let none = BTreeMap::new();
-    for (field, id) in tx.referencing(record.id).await? {
-        if field != field_id {
-            continue;
-        }
+    for id in ids {
         let Some(detail) = tx.record_by_id(id).await? else {
             continue;
         };
@@ -350,10 +420,11 @@ pub(crate) async fn count_related(
                     related: &none,
                     clock,
                     counts: &[],
+                    asked: None,
                 };
                 match formula::evaluate(condition, &env) {
                     Ok(value) => value == Value::Bool(true),
-                    Err(_) => return Ok(None),
+                    Err(_) => return Ok(Counted::Broken),
                 }
             }
         };
@@ -361,7 +432,7 @@ pub(crate) async fn count_related(
             count += 1;
         }
     }
-    Ok(Some(f64::from(count)))
+    Ok(Counted::Count(f64::from(count)))
 }
 
 /// Loads, in system context, the active records a formula's lookup chains
@@ -462,27 +533,56 @@ impl ObjectService {
                 &mut related,
             )
             .await?;
+            // Evaluated first with nothing counted: a condition that does not
+            // reach its RELATEDCOUNT, such as one that only applies when a
+            // field changes, reads no related records. Each count the
+            // evaluation reaches is made, then the rule is evaluated again.
             let mut counts = Vec::new();
-            for wanted in formula.related() {
-                if let Some(count) = count_related(tx, &objects, record, wanted, clock).await? {
-                    counts.push((wanted.clone(), count));
+            let asked = std::sync::Mutex::new(None);
+            let outcome = loop {
+                if let Ok(mut asked) = asked.lock() {
+                    *asked = None;
                 }
-            }
-            let env = RuleEnv {
-                record,
-                prior,
-                related: &related,
-                clock,
-                counts: &counts,
+                let env = RuleEnv {
+                    record,
+                    prior,
+                    related: &related,
+                    clock,
+                    counts: &counts,
+                    asked: Some(&asked),
+                };
+                let result = formula::evaluate(&formula, &env);
+                let wanted = asked.lock().ok().and_then(|mut asked| asked.take());
+                match (result, wanted) {
+                    (Err(_), Some(wanted))
+                        if !counts.iter().any(|(counted, _)| counted == &wanted) =>
+                    {
+                        match count_related(tx, &objects, record, &wanted, clock).await? {
+                            Counted::Count(count) => counts.push((wanted, count)),
+                            Counted::TooMany => break Err(true),
+                            Counted::Broken => break Err(false),
+                        }
+                    }
+                    (Ok(value), _) => break Ok(value),
+                    (Err(_), _) => break Err(false),
+                }
             };
-            match formula::evaluate(&formula, &env) {
+            match outcome {
                 Ok(Value::Bool(true)) => issues.push(issue(
                     field,
                     "records.validation_rule",
                     rule.message.clone(),
                 )),
                 Ok(_) => {}
-                Err(_) => issues.push(broken()),
+                Err(true) => issues.push(issue(
+                    field,
+                    RULE_COUNTS_TOO_MANY,
+                    format!(
+                        "the validation rule {} cannot be checked: it would count more than {RELATED_COUNT_MAX} related records",
+                        rule.name
+                    ),
+                )),
+                Err(false) => issues.push(broken()),
             }
         }
         if issues.is_empty() {
@@ -490,6 +590,45 @@ impl ObjectService {
         } else {
             Err(ObjectError::Validation(issues))
         }
+    }
+
+    /// A workspace rule may count, with `RELATEDCOUNT`, only the records of
+    /// objects whose every record its author may read: a rule counts all of
+    /// them, whoever saves, and its outcome would reveal how many there are.
+    /// Administrators who manage objects may count any; anyone else needs
+    /// read and view all on the counted object.
+    async fn check_counting(
+        &self,
+        tx: &mut dyn ObjectTx,
+        rule: &ValidationRule,
+        base: &ObjectDefinition,
+        objects: &BTreeMap<Uuid, ObjectDefinition>,
+    ) -> Result<Vec<ValidationIssue>, ObjectError> {
+        if self.caller().can_manage() {
+            return Ok(Vec::new());
+        }
+        let Ok(formula) = compile_rule(&rule.condition, base, objects) else {
+            return Ok(Vec::new());
+        };
+        let access = self.access(tx).await?;
+        Ok(formula
+            .related()
+            .into_iter()
+            .filter(|related| {
+                let flags = access.for_object(related.object);
+                !(flags.read && flags.view_all)
+            })
+            .map(|related| {
+                issue(
+                    "condition",
+                    RULE_COUNTING_NOT_ALLOWED,
+                    format!(
+                        "RELATEDCOUNT counts every record of {}; only someone who may view all of them may count them",
+                        related.object_api_name
+                    ),
+                )
+            })
+            .collect())
     }
 
     /// An object's validation rules. Administrators (`objects.manage`) see
@@ -652,7 +791,10 @@ impl ObjectService {
             .get(&object.id)
             .ok_or(ObjectError::Invariant)?
             .clone();
-        let issues = check_rule(&rule, &base, &objects);
+        let mut issues = check_rule(&rule, &base, &objects);
+        if issues.is_empty() {
+            issues = self.check_counting(tx, &rule, &base, &objects).await?;
+        }
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
@@ -777,7 +919,10 @@ impl ObjectService {
             .get(&object.id)
             .ok_or(ObjectError::Invariant)?
             .clone();
-        let issues = check_rule(&rule, &base, &objects);
+        let mut issues = check_rule(&rule, &base, &objects);
+        if issues.is_empty() {
+            issues = self.check_counting(tx, &rule, &base, &objects).await?;
+        }
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
@@ -841,7 +986,12 @@ impl ObjectService {
             .get(&object.id)
             .ok_or(ObjectError::Invariant)?
             .clone();
-        let issues = check_rule(&rule, &base, &objects);
+        let mut issues = check_rule(&rule, &base, &objects);
+        if issues.is_empty() {
+            issues = self
+                .check_counting(tx.as_mut(), &rule, &base, &objects)
+                .await?;
+        }
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
@@ -901,10 +1051,11 @@ impl ObjectService {
     pub(crate) async fn put_plugin_validation_rules(
         &self,
         tx: &mut dyn ObjectTx,
-        plugin_id: &str,
+        (plugin_id, dependencies): (&str, &[&str]),
         object: &ObjectDefinition,
         declared: &plugin_contract::ObjectDecl,
         context: MutationContext,
+        skipped: &mut Vec<String>,
     ) -> Result<(), ObjectError> {
         let existing = tx.validation_rules(object.id).await?;
         for stale in existing.iter().filter(|rule| {
@@ -942,10 +1093,12 @@ impl ObjectService {
         let actor = Some(self.caller().user_id());
         for decl in &declared.validation_rules {
             let current = existing.iter().find(|rule| rule.name == decl.name);
-            if current.is_some_and(|rule| rule.owner_plugin.as_deref() != Some(plugin_id)) {
-                continue;
-            }
-            if current.is_none() && count >= RULES_PER_OBJECT_MAX {
+            // A workspace rule of the same name, or a full object, keeps
+            // the plugin's out; the installer reports it.
+            if current.is_some_and(|rule| rule.owner_plugin.as_deref() != Some(plugin_id))
+                || (current.is_none() && count >= RULES_PER_OBJECT_MAX)
+            {
+                skipped.push(format!("{}/validation_rules/{}", declared.name, decl.name));
                 continue;
             }
             let mut rule = ValidationRule {
@@ -975,7 +1128,10 @@ impl ObjectService {
                 updated_at: now,
                 updated_by: actor,
             };
-            let issues = check_rule(&rule, &base, &objects);
+            let mut issues = check_rule(&rule, &base, &objects);
+            if issues.is_empty() {
+                issues = counting_outside(&rule, &base, &objects, plugin_id, dependencies);
+            }
             if !issues.is_empty() {
                 return Err(ObjectError::Validation(
                     issues

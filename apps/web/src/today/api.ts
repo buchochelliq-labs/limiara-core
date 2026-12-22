@@ -35,7 +35,15 @@ export type CardRecord = {
   address?: unknown;
   /** For `next`: the record's version, which its quick actions expect. */
   version?: number;
+  /** For `next`: fields of the record one of its lookups points at, such as a job's client, as the member reads them. */
+  through?: CardThroughField[];
 };
+
+/** A field a `next` card shows through its record's lookup: its type says how to show it. */
+export type CardThroughField = {key: string; label: string; type: string; value: unknown};
+
+/** The most fields a `next` card shows through its lookup. */
+export const MAX_THROUGH_FIELDS = 3;
 
 /** A field a quick action asks for, beyond what it sets itself. */
 export type CardActionField = {key: string; label: string; type: string};
@@ -110,8 +118,16 @@ function fieldFromApi(value: unknown): CardField | undefined {
   return {key: value.key, label: value.label, value: value.value ?? null};
 }
 
+function throughFromApi(value: unknown): CardThroughField[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(field => isRecord(field) && isKey(field.key) && typeof field.label === 'string' && typeof field.type === 'string'
+    ? [{key: field.key, label: field.label, type: field.type, value: field.value ?? null}]
+    : []).slice(0, MAX_THROUGH_FIELDS);
+}
+
 function recordFromApi(value: unknown): CardRecord | undefined {
   if (!isRecord(value) || !isKey(value.id)) return undefined;
+  const through = throughFromApi(value.through);
   const fields = Array.isArray(value.fields) ? value.fields.map(fieldFromApi).filter((field): field is CardField => field !== undefined).slice(0, MAX_CARD_FIELDS) : [];
   return {
     id: value.id,
@@ -120,6 +136,7 @@ function recordFromApi(value: unknown): CardRecord | undefined {
     fields,
     ...(value.address !== undefined && value.address !== null ? {address: value.address} : {}),
     ...(Number.isSafeInteger(value.version) ? {version: value.version as number} : {}),
+    ...(through.length ? {through} : {}),
   };
 }
 

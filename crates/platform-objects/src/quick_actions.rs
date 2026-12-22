@@ -10,7 +10,7 @@
 //! updates or deletes the actions that depend on it in the same transaction.
 //!
 //! An update action may be offered only while one of the object's
-//! picklists holds some values ([`OfferedWhen`]), such as a visit's Start
+//! picklists holds some values ([`OfferedWhen`]), such as a case's Close
 //! from the statuses before it. Running one through
 //! [`ObjectService::run_quick_action`] checks that against the record the
 //! member read, then saves the action's fields and presets through the
@@ -149,11 +149,17 @@ pub(crate) fn check_action(
             ));
         }
     }
-    if action.fields.is_empty() || action.fields.len() > QUICK_ACTION_FIELDS_MAX {
+    // An update action may ask for nothing and only apply its presets, as
+    // a one-press action does; anything else asks for at least one field.
+    let presets_only = action.kind == QuickActionKind::Update && !action.presets.is_empty();
+    if (action.fields.is_empty() && !presets_only) || action.fields.len() > QUICK_ACTION_FIELDS_MAX
+    {
         issues.push(issue(
             "fields",
             "quick_actions.fields_invalid",
-            format!("choose 1 to {QUICK_ACTION_FIELDS_MAX} fields"),
+            format!(
+                "choose 1 to {QUICK_ACTION_FIELDS_MAX} fields, or none for an update action with presets"
+            ),
         ));
     }
     if action.presets.len() > QUICK_ACTION_PRESETS_MAX {
@@ -672,7 +678,9 @@ impl ObjectService {
             };
             action.fields.retain(|name| name != api_name);
             action.presets.remove(api_name);
-            if is_target || in_condition || action.fields.is_empty() {
+            let empty = action.fields.is_empty()
+                && (action.kind == QuickActionKind::Create || action.presets.is_empty());
+            if is_target || in_condition || empty {
                 if !tx.delete_quick_action(action.id, action.version).await? {
                     return Err(ObjectError::VersionConflict);
                 }
@@ -789,6 +797,7 @@ impl ObjectService {
         object: &ObjectDefinition,
         declared: &plugin_contract::ObjectDecl,
         context: MutationContext,
+        skipped: &mut Vec<String>,
     ) -> Result<(), ObjectError> {
         let existing = tx.quick_actions(object.id).await?;
         let country = crate::workspace_settings::workspace_country(tx).await?;
@@ -819,10 +828,12 @@ impl ObjectService {
             .count();
         for (index, decl) in declared.quick_actions.iter().enumerate() {
             let current = existing.iter().find(|action| action.name == decl.name);
-            if current.is_some_and(|action| action.owner_plugin.as_deref() != Some(plugin_id)) {
-                continue;
-            }
-            if current.is_none() && count >= QUICK_ACTIONS_PER_OBJECT_MAX {
+            // A workspace action of the same name, or a full object, keeps
+            // the plugin's out; the installer reports it.
+            if current.is_some_and(|action| action.owner_plugin.as_deref() != Some(plugin_id))
+                || (current.is_none() && count >= QUICK_ACTIONS_PER_OBJECT_MAX)
+            {
+                skipped.push(format!("{}/quick_actions/{}", declared.name, decl.name));
                 continue;
             }
             let mut action = QuickAction {
@@ -856,11 +867,6 @@ impl ObjectService {
                 updated_at: now,
                 updated_by: actor,
             };
-            // An action that asks for no field is still a form of one: the
-            // engine needs a field to show, so it asks for the first preset.
-            if action.fields.is_empty() {
-                action.fields = action.presets.keys().take(1).cloned().collect();
-            }
             let issues = check_action(&mut action, object, None, country);
             if !issues.is_empty() {
                 return Err(ObjectError::Validation(

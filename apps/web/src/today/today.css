@@ -160,11 +160,15 @@
    side; once started, its checklist to tick. Everything on the hero keeps
    the hero's text colour. */
 .today-card--next .today-card__title { font-family: inherit; font-size: var(--text-xs, .75rem); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.today-card__row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3); }
 .today-next__period { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.today-next__through { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.today-next__note { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--theme-on-hero) 12%, transparent); font-size: var(--text-sm); line-height: var(--leading-body); white-space: pre-line; overflow-wrap: anywhere; }
+.today-action[aria-disabled="true"] { opacity: .6; cursor: default; }
 .today-card--next .today-next__name { font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
 .today-next__actions--quick { display: grid; gap: var(--space-2); }
 .today-next__actions--quick .today-action--navigate { width: 100%; min-height: 3rem; justify-content: center; }
-.today-next__quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(7.5rem, 100%), 1fr)); gap: var(--space-2); }
+.today-next__quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
 .today-next__quick .today-action { width: 100%; min-height: 3rem; justify-content: center; }
 .today-next__form { display: grid; gap: var(--space-2); }
 .today-next__notes { min-height: 5rem; resize: vertical; font: inherit; }
