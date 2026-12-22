@@ -977,6 +977,8 @@
   "conflicts.dismissed": "Removido da lista.",
   "conflicts.unavailable.title": "Registo já não disponível",
   "conflicts.unavailable.body": "Este registo foi reatribuído ou já não é partilhado consigo, por isso não pode ser revisto aqui. As suas alterações a este registo não foram enviadas.",
+  "conflicts.unavailable.body_kept": "Este registo foi reatribuído ou já não é partilhado consigo, por isso não pode ser revisto aqui. As suas alterações a este registo não foram enviadas, mas foram guardadas nos seus rascunhos.",
+  "conflicts.unavailable.open_kept": "Abrir as alterações guardadas",
   "conflicts.unavailable.dismiss": "Remover da lista",
   "conflicts.notice.title": "{count, plural, one {# registo precisa da sua revisão} other {# registos precisam da sua revisão}}",
   "conflicts.notice.body": "O escritório alterou registos que também alterou enquanto estava sem ligação.",
@@ -994,6 +996,7 @@
   "conflicts.deletion_first": "Escolha primeiro o que acontece à eliminação.",
   "conflicts.describe_failed.title": "Não foi possível carregar os detalhes deste registo",
   "conflicts.unavailable.confirm": "Remover da lista? As suas alterações a este registo não foram enviadas e isto não pode ser anulado.",
+  "conflicts.unavailable.confirm_kept": "Remover da lista? As alterações guardadas ficam nos seus rascunhos.",
   "conflicts.unavailable.confirm_remove": "Remover",
   "conflicts.cancel": "Cancelar",
   "shell.title.conflicts": "Alterações a rever"

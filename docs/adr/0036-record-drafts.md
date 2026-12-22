@@ -41,19 +41,21 @@ changes to fields they may no longer read are counted and reported with
 changes, so it always settles. The web shell's Changes to review page,
 reached from Today and the record page, shows each field's start, office
 and member values with a choice per field. A record no longer available
-shows nothing of itself; the member's changes to it were not sent and are
-not kept by this part, and it can be removed from the list once the member
-confirms. Keeping those changes as a draft is slice 3's. The same review
-for an edit draft whose record changed (§6) remains.
+shows nothing of itself; the member's changes to it were not sent, and it
+can be removed from the list once the member confirms. With slice 3 the
+changes are kept as the member's `kept` draft as the record leaves, and
+the card says so and links to that draft, only when one was kept (a
+record purged on the device or whose object was deleted keeps none).
+The same review for an edit draft whose record changed (§6) remains.
 
 **Slice 3 delivered (2026-12-22):** drafts on the device, in the replica's
 `replica_drafts` table (SQLite migration 0070) with `replica_draft_notices`,
 both keyed by `tenant_id` and member; the bridge's draft routes as §10
-lists them, plus `POST .../drafts/sweep` and `POST .../drafts/notices`, and
+lists them, plus `POST .../drafts/sweep` and `GET|POST .../drafts/notices`, and
 its `drafts` contribution (`store: "host"`); the web shell's host store; the
 expiry taken at every sync and swept after it; and drafts left out of the
 push queue, the change feed, the assistant bridge and backup copies, which
-are made with the table emptied. It also delivers ADR 0041 §8's unsent
+are written with those tables emptied and then rebuilt. It also delivers ADR 0041 §8's unsent
 notes: a record that leaves the replica because the member lost access
 keeps their edits not yet sent as a draft of kind `kept`, holding only the
 fields they changed and may still read, with the values they typed and no
@@ -542,15 +544,42 @@ SQLCipher with the workspace key and follow the replica's lease and wipe:
   the limits of §7. The server does not answer these routes until §12, and
   its contributions say `drafts.store = "browser"`.
 - **Lease.** A locked replica answers `409 sync.lease_expired` for drafts
-  as for everything else: drafts are unavailable, not deleted, and return
-  after the next successful sync.
+  as for everything else, the sweep and the notices included: drafts are
+  unavailable, not deleted, and return after the next successful sync.
+- **Expiry on trusted time.** The sweep measures a draft's age against the
+  lease's time, never the wall clock alone: while the lease is locked (a
+  clock turned back, or run ahead past the limit) nothing is swept, and a
+  draft whose last change lies in the future is first moved back to now,
+  so a clock that ran ahead neither expires drafts early nor keeps one
+  for ever.
+- **Notices are read, then acknowledged.** `GET .../drafts/notices` reads
+  the counts of expired, dropped and kept drafts; `POST` acknowledges the
+  counts the shell showed, and only those. A form's prompt acknowledges
+  expired and dropped drafts only, so the notice of a kept draft waits for
+  the Drafts page.
+- **A record that leaves.** When a record leaves the replica (reassigned,
+  unshared, its object gone), `forget_remote`, in the one transaction that
+  removes it, keeps the member's unsent edits as a `kept` draft, with only
+  the fields the push would have sent: fields they may still read and
+  edit, never a composed or numbered name, a formula, a roll-up, the owner
+  or anything the server sent. Their open edit and action drafts of the
+  record lose `record.name` and every field's `start`, so nothing the
+  server sent stays behind. It is the one place a record hands the
+  member's work over as it leaves; the conflict review names the kept
+  draft for a record no longer available, and only when one was kept.
 - **Wipe and sign-out** delete the workspace file and its key, so drafts go
   with them. An interrupted wipe leaves nothing readable, because the key is
   destroyed first.
 - **Not record changes.** Draft writes enter neither the push queue nor the
   change log, nor the backup journal (ADR 0024, "Backup to the member's own
-  cloud"); a backup snapshot empties `replica_drafts` in its copy before
-  encrypting it.
+  cloud"). A backup copy is written encrypted (SQLCipher's export to a
+  new file under the backup key) and, in the same transaction, its
+  `replica_drafts` and `replica_draft_notices` are emptied with
+  `secure_delete` on; the copy is then rebuilt (`VACUUM`) so it has no
+  free pages. Drafts are therefore never in the copy in plaintext, and
+  nothing of them, freed or not, is left in it once it is written. This
+  is equivalent to emptying the tables before encrypting, which would
+  mean deleting them from the member's own file.
 - **The change feed ignores drafts.** Writing a draft emits no replica
   change feed event (ADR 0034 §9), because no record changed.
 - **Not for assistants.** The assistant bridge (ADR 0034) has no operation

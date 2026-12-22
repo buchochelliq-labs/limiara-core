@@ -1084,7 +1084,10 @@ web shell offers the review only there.
   values point at. A record the member can no longer read (reassigned,
   unshared, its object gone) is listed as `{"object", "record_id",
   "held_at", "available": false}` with nothing else: the replica empties
-  the held copy when the record leaves it.
+  the held copy when the record leaves it. When the member's unsent
+  changes to it were kept as their draft as it left (ADR 0036 §10), and
+  only then, the entry adds `"kept_draft"`, that draft's id; removing the
+  conflict leaves the draft.
 - `POST /sync/conflicts/{object}/{record_id}/settle` takes `{"choice":
   "mine"}`, `{"choice": "office"}` or `{"choice": "fields", "fields":
   {"<field>": "mine" | "office", …}}`, naming every listed field and no
@@ -1612,25 +1615,33 @@ routes as the signed-in member, over the workspace's encrypted replica:
 | `GET /drafts/{draft}` | One draft, or `404 drafts.not_found`. |
 | `PUT /drafts/{draft}` | Writes a form's whole draft (below). |
 | `DELETE /drafts/{draft}` | Discards one (`204`, also when it is not there). |
-| `POST /drafts/sweep` | Deletes drafts past the expiry now: `{"expired": 1}`. |
-| `POST /drafts/notices` | Reads and resets the counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1}`. |
+| `POST /drafts/sweep` | Deletes drafts past the expiry now, by the lease's trusted time: `{"expired": 1}`. |
+| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1}`. |
+| `POST /drafts/notices` | Acknowledges the counts shown, `{"expired", "kept", "dropped"}` (non-negative; each optional), and answers what is left. |
 
 A draft is `{"id", "key", "kind", "object", "changed_at", "revision",
 "writer", "size", "document"}`, with `changed_at` in milliseconds by the
 device's clock. `PUT` takes `{"key", "kind", "object", "document",
 "expected_revision", "writer"}`, where `expected_revision` is 0 for a new
-draft, and answers the stored draft. Refusals:
+draft, and answers the stored draft. The same write again from the same
+writer, as after a lost answer, answers the stored draft and changes
+nothing. Refusals:
 
 - `409 drafts.revision_conflict`: another tab or view wrote a newer
   revision;
+- `409 drafts.key_changed`: the draft exists with another `key`, `kind`
+  or `object`, which never change;
 - `422 drafts.limit`: a new draft past 50 form drafts (existing drafts keep
   saving; nothing is evicted);
-- `413 drafts.too_large`: a document over 1 MiB;
+- `413 drafts.too_large`: a document over 1 MiB, or a body over the
+  route's limit (1 MiB and 16 KiB), which is refused before it is read;
 - `422 drafts.invalid`: a malformed body, or a `kind` other than `edit`,
   `action` or `create`;
 - `409 drafts.kept_read_only`: the draft is a `kept` one (below);
 - `409 sync.lease_expired`: the replica is locked (ADR 0024 §4); drafts are
-  unavailable, not deleted, until the next sync. The sweep still runs.
+  unavailable, not deleted, until the next sync. The sweep and the
+  notices answer the same, so nothing expires on a clock the lease does
+  not trust.
 
 Requests for another workspace answer `404 workspace.not_found`, and every
 query names the signed-in member, so no route reads or changes another
