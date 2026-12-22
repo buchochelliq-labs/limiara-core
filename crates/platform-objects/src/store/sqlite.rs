@@ -5416,6 +5416,17 @@ impl ObjectTx for SqliteObjectTx {
             "UPDATE records SET data = json_remove(data, ?4) \
              WHERE tenant_id = ?1 AND object_id = ?2 AND json_type(data, ?4) IS NOT NULL"
                 .to_owned(),
+            // A lookup waiting for a record the device does not hold is
+            // remembered by that record's id, with no field: what no
+            // lookup the record still holds points at goes.
+            format!(
+                "DELETE FROM replica_pending_references WHERE tenant_id = ?1 \
+                 AND EXISTS ({OF_OBJECT}replica_pending_references.record_id) \
+                 AND NOT EXISTS (SELECT 1 FROM records AS source, json_each(source.data) AS kept \
+                   WHERE source.tenant_id = ?1 \
+                     AND source.id = replica_pending_references.record_id \
+                     AND kept.value = replica_pending_references.target_public_id)"
+            ),
             format!(
                 "{COUNTED} SELECT ?1, ?10, 0, 0, count(*) FROM replica_bases \
                  WHERE tenant_id = ?1 AND field = ?3 \

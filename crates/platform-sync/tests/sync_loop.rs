@@ -6880,3 +6880,95 @@ async fn a_lookup_that_leaves_takes_what_it_held_before_a_deletion() {
         .expect("count");
     assert_eq!(left, 0);
 }
+
+/// Notes turned back on and a field made readable again before the same
+/// sync: a record with notes takes both from the one copy the server
+/// sends at the version the device holds.
+#[tokio::test]
+async fn notes_turned_on_and_a_field_returned_arrive_together() {
+    let world = World::new().await;
+    set_notes(&world, true).await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire", "notes": "Ring twice"}),
+        )
+        .await;
+    world.sync().await;
+    set_notes(&world, false).await;
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    world.sync().await;
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!((held.notes.as_deref(), tier(&held)), (None, None));
+
+    set_notes(&world, true).await;
+    change_field(&world, "custom:tier", json!({"read_permission": null})).await;
+    world.sync().await;
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(
+        (held.notes.as_deref(), tier(&held)),
+        (Some("Ring twice"), Some("Sapphire"))
+    );
+    assert!(world
+        .device()
+        .pending_record_loads()
+        .await
+        .expect("marks")
+        .is_empty());
+}
+
+/// A lookup to a record the device does not hold is remembered by that
+/// record's id until it arrives. That goes with the lookup when it leaves.
+#[tokio::test]
+async fn a_lookup_that_leaves_takes_the_id_it_waited_for() {
+    let world = World::new().await;
+    // An account the member cannot read, and their contact pointing at it.
+    let hidden = world
+        .create(&world.admin, ACCOUNT, json!({"name": "Office only"}))
+        .await;
+    let ada = world
+        .create(&world.member, CONTACT, json!({"name": "Ada"}))
+        .await;
+    world
+        .edit(
+            &world.admin,
+            CONTACT,
+            &ada.public_id,
+            json!({"custom:employer": hidden.public_id}),
+        )
+        .await;
+    world.sync().await;
+    assert!(world.on_device(ACCOUNT, &hidden.public_id).await.is_none());
+    let cells = replica_cells_holding(&world, &hidden.public_id).await;
+    assert!(
+        cells.contains(&"replica_pending_references.target_public_id".to_owned()),
+        "{cells:?}"
+    );
+
+    let (object, _) = world.admin.describe(CONTACT).await.expect("describe");
+    let version = object.field("custom:employer").expect("field").version;
+    world
+        .admin
+        .update_field(
+            CONTACT,
+            "custom:employer",
+            serde_json::from_value(json!({
+                "read_permission": TIER_READ,
+                "expected_version": version,
+            }))
+            .expect("change"),
+            context(),
+        )
+        .await
+        .expect("field changed");
+    world.sync().await;
+    let cells = replica_cells_holding(&world, &hidden.public_id).await;
+    assert!(cells.is_empty(), "still held in {cells:?}");
+}
