@@ -1157,16 +1157,17 @@ async fn definitions_follow(
         .await
         .expect("loaded");
 
-    // A field the member's device never held, readable only now, brings the
-    // records too; one the server just made does not.
+    // A field the member's device never held brings the records too, with
+    // its version still 1: a role of the member's gained its read
+    // permission, which moves neither the field nor any record.
     let mut grade = field("grade", FieldType::Text);
     grade.read_permission = Some(READ.into());
-    admin
+    let grade = admin
         .create_field("custom:account", grade, context())
         .await
         .expect("grade");
+    assert_eq!(grade.version, 1);
     assert!(take(admin, device, &["custom:grade"]).await.is_empty());
-    server_change(admin, "custom:grade", json!({"read_permission": null})).await;
     assert_eq!(
         take(admin, device, &[]).await,
         ["custom:account.custom:grade"]
@@ -1179,21 +1180,53 @@ async fn definitions_follow(
         .finish_record_load("custom:account")
         .await
         .expect("loaded");
-    admin
-        .create_field(
-            "custom:account",
-            field("colour", FieldType::Text),
-            context(),
-        )
-        .await
-        .expect("colour");
+
+    // A record that goes whole, its queue past what a push reads, clears on
+    // the server only the fields the member cleared: a field whose values
+    // have not arrived yet is left as the server has it.
+    for name in ["colour", "shade"] {
+        admin
+            .create_field("custom:account", field(name, FieldType::Text), context())
+            .await
+            .expect("field");
+    }
+    take(admin, device, &[]).await;
     assert_eq!(
-        take(admin, device, &[]).await,
-        ["custom:account.custom:colour"]
+        device.pending_record_loads().await.expect("loads"),
+        ["custom:account"]
     );
-    assert!(device
-        .pending_record_loads()
+    let mut current = device
+        .get_record("custom:account", public_id, false)
         .await
-        .expect("loads")
-        .is_empty());
+        .expect("record");
+    let mut edit = |values: Value| {
+        let version = current.version;
+        current.version += 1;
+        (version, body(values))
+    };
+    let (version, values) = edit(json!({"custom:shade": "dusk"}));
+    device
+        .update_record("custom:account", public_id, version, &values, context())
+        .await
+        .expect("shade set");
+    let (version, values) = edit(json!({"custom:shade": null}));
+    device
+        .update_record("custom:account", public_id, version, &values, context())
+        .await
+        .expect("shade cleared");
+    for n in 0..1_001 {
+        let (version, values) = edit(json!({"custom:region": format!("region {n}")}));
+        device
+            .update_record("custom:account", public_id, version, &values, context())
+            .await
+            .expect("edit");
+    }
+    let batch = device.push_queue().await.expect("queue");
+    let pushed = serde_json::to_value(batch.request()).expect("request");
+    let sent = pushed["operations"][0]["values"]
+        .as_object()
+        .unwrap_or_else(|| panic!("an update: {pushed}"));
+    assert_eq!(sent.get("custom:region"), Some(&json!("region 1000")));
+    assert_eq!(sent.get("custom:shade"), Some(&Value::Null), "{pushed}");
+    assert!(!sent.contains_key("custom:colour"), "{pushed}");
 }

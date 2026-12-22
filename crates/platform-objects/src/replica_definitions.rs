@@ -468,6 +468,24 @@ impl ObjectService {
         // Fields that name no other field first, then roll-ups, which name
         // the detail object's master-detail field and summarised field.
         let mut changed_objects = BTreeSet::new();
+        // Nothing of a retired field's values stays (ADR 0024 §4). Asked of
+        // every retired field each time, so a device that retired one
+        // before its values were removed loses them now, and a field that
+        // returns below starts with none: its values are the server's to
+        // send.
+        for object_id in ids.values() {
+            let retired = tx.retired_fields(*object_id).await?;
+            if retired.is_empty() {
+                continue;
+            }
+            let object = tx
+                .object_by_id(*object_id)
+                .await?
+                .ok_or(ObjectError::Invariant)?;
+            for field in &retired {
+                tx.scrub_field_values(&object, &field.api_name).await?;
+            }
+        }
         for rollups in [false, true] {
             for remote in objects {
                 let object_id = ids
@@ -483,10 +501,11 @@ impl ObjectService {
                     if put == FieldPut::Unchanged {
                         continue;
                     }
-                    // A field the member may read only now already has
-                    // values on the server, and making it readable moved no
-                    // record's version: the object's records are read again,
-                    // as those of an object the device newly holds are.
+                    // A field the device holds only now may already have
+                    // values on the server, and making it readable to the
+                    // member moved no record's version, nor always the
+                    // field's: the object's records are read again, as
+                    // those of an object the device newly holds are.
                     if put == FieldPut::Arrived && !newly_held.contains(&object_id) {
                         tx.set_record_load(object_id, true).await?;
                     }
@@ -508,12 +527,10 @@ impl ObjectService {
                 .ok_or(ObjectError::Invariant)?;
             let described: BTreeSet<&str> =
                 remote.fields.iter().map(|f| f.api_name.as_str()).collect();
-            let mut retired_fields = Vec::new();
             for field in &local.fields {
                 if described.contains(field.api_name.as_str()) {
                     continue;
                 }
-                retired_fields.push(field.api_name.clone());
                 let mut retired = field.clone();
                 retired.status = DefinitionStatus::Deleted;
                 retired.version += 1;
@@ -523,29 +540,15 @@ impl ObjectService {
                     return Err(ObjectError::VersionConflict);
                 }
                 tx.drop_field_index(field.id).await?;
+                // Its values leave the device with it: the server deleted
+                // the field, or the member may no longer read it (ADR 0024
+                // §4). The member's unsent edits to it go too, with their
+                // merge bases, so nothing of it is pushed or merged later.
+                tx.scrub_field_values(&local, &field.api_name).await?;
                 changed_objects.insert(object_id);
                 applied
                     .fields
                     .push(format!("{}.{}", remote.api_name, field.api_name));
-            }
-            // A retired field's values leave the records: the server
-            // deleted the field, or the member may no longer read it
-            // (ADR 0024 §4).
-            if !retired_fields.is_empty() {
-                for id in tx.record_ids(object_id).await? {
-                    let Some(mut record) = tx.record_by_id(id).await? else {
-                        continue;
-                    };
-                    let held = record.values.len();
-                    record
-                        .values
-                        .retain(|name, _| !retired_fields.contains(name));
-                    if record.values.len() != held
-                        && !tx.update_record(&record, record.version).await?
-                    {
-                        return Err(ObjectError::VersionConflict);
-                    }
-                }
             }
             if let Some(rules) = &remote.rules {
                 put_rules(tx.as_mut(), &local, rules, actor, &mut applied).await?;
@@ -799,12 +802,9 @@ async fn put_object(
 enum FieldPut {
     Unchanged,
     Changed,
-    /// The replica holds the field from now on, and the server may already
-    /// hold values of it: one the replica had retired, or one the server
-    /// changed before the member's device first saw it.
+    /// The replica holds the field from now on: a new one, or one it had
+    /// retired. The server may already hold values of it.
     Arrived,
-    /// A field the server just made, which no record has a value of yet.
-    Added,
 }
 
 /// Adds or changes one field.
@@ -823,7 +823,11 @@ async fn put_field(
     // one the server describes again is brought back, not added.
     let retired = match object.field(&remote.api_name) {
         Some(_) => None,
-        None => tx.retired_field(object_id, &remote.api_name).await?,
+        None => tx
+            .retired_fields(object_id)
+            .await?
+            .into_iter()
+            .find(|field| field.api_name == remote.api_name),
     };
     let held = object.field(&remote.api_name).or(retired.as_ref());
     // A lookup to an object the member cannot read, or a roll-up of one,
@@ -910,12 +914,7 @@ async fn put_field(
                 plugin_settings: None,
             };
             tx.insert_field(&field).await?;
-            // Every change to a field moves its version from 1.
-            Ok(if remote.version > 1 {
-                FieldPut::Arrived
-            } else {
-                FieldPut::Added
-            })
+            Ok(FieldPut::Arrived)
         }
         Some(local) => {
             if local.field_type != remote.field_type {

@@ -242,8 +242,11 @@ its own fields in its manifest, and administrators cannot change those
 a read permission only. The settings are metadata: changing them moves the
 workspace metadata version, and device replicas take them with the rest of
 the definition. A field the member may no longer read leaves the replica
-with its values; one made readable again comes back, and the object's
-records are read again.
+with its values, the member's unsent edits to it included
+([ADR 0024](../adr/0024-limiara-on-device.md#fields-that-leave-and-return-2026-12-22)
+lists what is removed and what is not); one made readable again comes
+back, and the object's records are read again. A role gaining or losing a
+field's permission does not move the metadata version.
 
 A member without a field's read permission never sees the field:
 
@@ -1138,7 +1141,8 @@ web shell offers the review only there.
   office's copy is taken (its owner and sharing, and their field access
   now). Only fields the member may read now are listed; `hidden` counts
   the member's changes to fields they may no longer read, which are
-  dropped and never named. A `names` map names the members and records the
+  dropped and never named (a change to a field that has left the device
+  went with it and is not counted). A `names` map names the members and records the
   values point at. A record the member can no longer read (reassigned,
   unshared, its object gone) is listed as `{"object", "record_id",
   "held_at", "available": false}` with nothing else: the replica empties

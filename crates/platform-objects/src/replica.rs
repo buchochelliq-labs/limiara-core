@@ -124,12 +124,12 @@ impl ObjectService {
                 });
                 return Ok(Applied::Updated(present(record)));
             }
-            // Nor does making a field readable to the member: a copy the
-            // member has not edited takes the values the server now sends
-            // of stored fields it holds none of.
+            // Nor does making a field readable to the member: the copy
+            // takes the values the server now sends of stored fields it
+            // holds none of, merged with the member's unsent edits when it
+            // has any.
             let arrived = pushed.is_none()
                 && taken == Some(remote.version)
-                && taken == Some(current.version)
                 && remote.values.iter().any(|(name, value)| {
                     !value.is_null()
                         && !current.values.contains_key(name)

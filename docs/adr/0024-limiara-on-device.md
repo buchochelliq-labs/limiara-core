@@ -491,13 +491,7 @@ Built (2026-10-19):
      that page (`ObjectService::apply_remote_definitions`):
      - objects, fields and validation rules are matched by API name and
        keep the server's key prefixes, so device-assigned ids match;
-     - objects and fields the server no longer describes are retired, and
-       a retired field's values leave the records: the server leaves out a
-       field the member may no longer read (§4);
-     - a field the server describes again, or one it changed before the
-       device first saw it, may already have values, so the object's
-       records are read again and unedited copies take them, though no
-       version moved;
+     - objects and fields the server no longer describes are retired;
      - nothing is logged, and the server's version is stored with the
        pull;
      - the member's access to each object is granted to the replica
@@ -1568,6 +1562,32 @@ the phone, not a replacement for a server.
 - **A PWA only.** It is easy to ship, but browser storage can be evicted,
   it is weak for encryption keys, and it can't link the Rust engine without
   WebAssembly limits. A PWA can still serve the web on phones.
+
+## Fields that leave and return (2026-12-22)
+
+An amendment to §4 and to the sync loop above, for a field the server
+stops describing to the member (deleted, or one they may no longer read)
+and one it describes again.
+
+- **Leaving.** The replica retires the field and, in the same transaction,
+  removes its values from the object's records, their merge bases, held
+  conflicts, queued changes (values and field names), history entries,
+  index rows, search terms and the members' drafts. The member's unsent
+  edit to it goes too and is not kept as a draft. Formula fields over it
+  leave the same way, since the server hides them with it. Still held: the
+  retired definition, and the field's name, without values, in the audit
+  entries and events of the member's own edits.
+- **Returning, or first held.** The replica brings a retired field back
+  under its name, with no values, and marks the object's records to be
+  read again whenever a field arrives in an object it already held: making
+  a field readable moves no record's version. A copy at the server's
+  version takes the values it lacks, merged with the member's unsent
+  edits.
+- **Whole-record pushes** clear on the server only the fields the member
+  changed, so a field whose values have not arrived is left alone.
+- **Not covered:** a role gaining or losing a field's permission moves no
+  definition, so it reaches the device only with the profile and the next
+  change to the definitions or the record (roadmap, G5 follow-ups).
 
 ## Consequences
 

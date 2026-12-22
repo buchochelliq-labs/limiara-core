@@ -5368,22 +5368,83 @@ impl ObjectTx for SqliteObjectTx {
         row.as_ref().map(field_from_row).transpose()
     }
 
-    async fn retired_field(
+    async fn retired_fields(
         &mut self,
         object_id: Uuid,
-        api_name: &str,
-    ) -> Result<Option<FieldDefinition>, ObjectError> {
-        let row = sqlx::query(&format!(
+    ) -> Result<Vec<FieldDefinition>, ObjectError> {
+        let rows = sqlx::query(&format!(
             "SELECT {FIELD_COLUMNS} {FIELD_FROM} \
-             WHERE f.tenant_id = ?1 AND f.object_id = ?2 AND f.api_name = ?3 \
-               AND f.status = 'deleted'"
+             WHERE f.tenant_id = ?1 AND f.object_id = ?2 AND f.status = 'deleted' \
+             ORDER BY f.api_name"
         ))
         .bind(&self.tenant)
         .bind(object_id.to_string())
-        .bind(api_name)
-        .fetch_optional(&mut *self.tx)
+        .fetch_all(&mut *self.tx)
         .await?;
-        row.as_ref().map(field_from_row).transpose()
+        rows.iter().map(field_from_row).collect()
+    }
+
+    async fn scrub_field_values(
+        &mut self,
+        object: &ObjectDefinition,
+        field: &str,
+    ) -> Result<(), ObjectError> {
+        // The name goes into JSON paths as a quoted label.
+        if field.contains(['"', '\\']) {
+            return Err(ObjectError::Invariant);
+        }
+        // ?1 tenant, ?2 object id, ?3 the field, ?4 its path in a set of
+        // values, ?5 in a change's or a server copy's values, ?6 and ?7 in
+        // a draft, ?8 the object's API name.
+        const RECORDS: &str = "SELECT id FROM records WHERE tenant_id = ?1 AND object_id = ?2";
+        let statements = [
+            "UPDATE records SET data = json_remove(data, ?4) \
+             WHERE tenant_id = ?1 AND object_id = ?2 AND json_type(data, ?4) IS NOT NULL"
+                .to_owned(),
+            format!(
+                "DELETE FROM replica_bases WHERE tenant_id = ?1 AND field = ?3 \
+                 AND record_id IN ({RECORDS})"
+            ),
+            format!(
+                "UPDATE replica_change_values SET change = json_remove(change, ?5) \
+                 WHERE tenant_id = ?1 AND json_type(change, ?5) IS NOT NULL \
+                 AND record_id IN ({RECORDS})"
+            ),
+            "UPDATE record_changes SET fields = (SELECT json_group_array(named.value) \
+               FROM json_each(record_changes.fields) AS named WHERE named.value <> ?3) \
+             WHERE tenant_id = ?1 AND object_id = ?2 AND EXISTS (SELECT 1 \
+               FROM json_each(record_changes.fields) AS named WHERE named.value = ?3)"
+                .to_owned(),
+            format!(
+                "UPDATE replica_conflicts SET remote = json_remove(remote, ?5) \
+                 WHERE tenant_id = ?1 AND json_type(remote, ?5) IS NOT NULL \
+                 AND record_id IN ({RECORDS})"
+            ),
+            "DELETE FROM record_history WHERE tenant_id = ?1 AND object_id = ?2 AND field = ?3"
+                .to_owned(),
+            // A draft's size follows its document; its revision moves so a
+            // form holding the older one cannot write the field back.
+            "UPDATE replica_drafts SET document = json_remove(document, ?6, ?7), \
+               size = length(CAST(json_remove(document, ?6, ?7) AS BLOB)), \
+               revision = revision + 1, writer = 'replica' \
+             WHERE tenant_id = ?1 AND object = ?8 AND json_valid(document) \
+               AND (json_type(document, ?6) IS NOT NULL OR json_type(document, ?7) IS NOT NULL)"
+                .to_owned(),
+        ];
+        for statement in statements {
+            sqlx::query(&statement)
+                .bind(&self.tenant)
+                .bind(object.id.to_string())
+                .bind(field)
+                .bind(format!("$.\"{field}\""))
+                .bind(format!("$.values.\"{field}\""))
+                .bind(format!("$.fields.\"{field}\""))
+                .bind(format!("$.kept.values.\"{field}\""))
+                .bind(&object.api_name)
+                .execute(&mut *self.tx)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn set_extension_fields_suspended(
