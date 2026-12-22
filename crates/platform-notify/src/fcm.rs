@@ -254,19 +254,34 @@ mod tests {
         })
     }
 
-    /// Every string and number in a JSON body, wherever it sits.
-    fn leaves(value: &serde_json::Value, out: &mut Vec<String>) {
+    /// Every leaf of a JSON body with the dotted path of keys that leads
+    /// to it, so a test compares the keys sent as well as the values.
+    fn leaves(value: &serde_json::Value, path: &str, out: &mut Vec<(String, String)>) {
+        let at = |key: &str| {
+            if path.is_empty() {
+                key.to_owned()
+            } else {
+                format!("{path}.{key}")
+            }
+        };
         match value {
-            serde_json::Value::Object(map) => map.values().for_each(|value| leaves(value, out)),
-            serde_json::Value::Array(items) => items.iter().for_each(|value| leaves(value, out)),
-            serde_json::Value::String(text) => out.push(text.clone()),
-            other => out.push(other.to_string()),
+            serde_json::Value::Object(map) => map
+                .iter()
+                .for_each(|(key, value)| leaves(value, &at(key), out)),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .for_each(|(index, value)| leaves(value, &at(&index.to_string()), out)),
+            serde_json::Value::String(text) => out.push((path.to_owned(), text.clone())),
+            other => out.push((path.to_owned(), other.to_string())),
         }
     }
 
-    /// ADR 0041 §8: a visit added to or moved in a member's day only wakes
-    /// the device to sync. The message Firebase receives names the device
-    /// and the workspace and nothing else: no value of a record reaches it.
+    /// ADR 0041 §8, ADR 0030: a change to a member's records, such as one
+    /// added to their day or moved in it, only wakes the device to sync.
+    /// The message Firebase receives names the device and the workspace
+    /// and nothing else, under exactly these keys and headers: no value of
+    /// a record reaches it.
     #[tokio::test]
     async fn no_record_values_reach_the_wire() {
         let seen = Arc::new(Seen::default());
@@ -280,24 +295,40 @@ mod tests {
         let messages = seen.messages.lock().expect("lock");
         let (_, body) = messages.last().expect("sent");
         let mut values = Vec::new();
-        leaves(body, &mut values);
+        leaves(body, "", &mut values);
         values.sort();
         let id = workspace.to_string();
-        let mut expected = vec![
-            "device".to_owned(),
-            id.clone(),
-            "high".to_owned(),
-            id,
-            "3600s".to_owned(),
-        ];
+        let mut expected: Vec<(String, String)> = [
+            ("message.token", "device"),
+            ("message.data.workspace", id.as_str()),
+            ("message.android.priority", "high"),
+            ("message.android.collapse_key", id.as_str()),
+            ("message.android.ttl", "3600s"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
         expected.sort();
         assert_eq!(values, expected, "the body: {body}");
+        let headers = seen.headers.lock().expect("lock");
+        let headers = headers.last().expect("sent");
+        for (name, value) in headers {
+            let value = value.to_str().expect("header");
+            match name.as_str() {
+                "authorization" => assert!(value.starts_with("Bearer access-")),
+                "content-type" => assert_eq!(value, "application/json"),
+                "content-length" | "host" | "accept" => {}
+                other => panic!("an unexpected header {other}: {value}"),
+            }
+        }
     }
 
     #[derive(Default)]
     struct Seen {
         assertions: StdMutex<Vec<String>>,
         messages: StdMutex<Vec<(String, serde_json::Value)>>,
+        /// The headers of each message, in the same order.
+        headers: StdMutex<Vec<HeaderMap>>,
     }
 
     async fn token(
@@ -326,6 +357,7 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        seen.headers.lock().expect("lock").push(headers.clone());
         seen.messages
             .lock()
             .expect("lock")

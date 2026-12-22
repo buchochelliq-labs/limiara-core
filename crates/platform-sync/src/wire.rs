@@ -249,8 +249,8 @@ struct QuickActionBody {
     version: i64,
 }
 
-/// An object as `GET /objects/{api_name}` describes it, with its rules
-/// and quick actions when the server shows them.
+/// A before-save automation as `GET /objects/{api_name}/before-save-automations`
+/// lists it.
 #[derive(Deserialize)]
 struct AutomationBody {
     name: String,
@@ -285,6 +285,8 @@ pub fn remote_automations(
         .collect()
 }
 
+/// An object as `GET /objects/{api_name}` describes it, with its rules
+/// and quick actions when the server shows them.
 pub fn remote_object(
     described: &Value,
     rules: Option<&[Value]>,

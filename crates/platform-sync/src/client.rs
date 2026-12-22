@@ -7,7 +7,7 @@ use crate::SyncError;
 use futures_util::StreamExt;
 use platform_objects::{
     Applied, Choices, DefinitionsApplied, Merge, MutationContext, ObjectError, ObjectService,
-    PushAnswer, PushBatch, PushReport, Record, RemoteRecord,
+    PushAnswer, PushBatch, PushReport, Record, RemoteRecord, StepFetch,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -31,6 +31,12 @@ const PUSH_PAUSE: Duration = Duration::from_millis(750);
 /// the stream stays open, so a connected device's offline lease never runs
 /// out (ADR 0024 §4).
 const RENEW_EVERY: Duration = Duration::from_secs(5 * 60);
+/// How often a sync asks for the member's device pins when nothing else
+/// calls for it (ADR 0041 §8). A pin's window moves with the day and the
+/// change log brings most of what it keeps, so fifteen minutes keeps a
+/// device current without a query per sync; new definitions and a
+/// reconnect ask at once.
+const PINS_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// A record the member and the server both changed in ways that need the
 /// member's choice. The app shows `merge` and calls [`SyncClient::settle`].
@@ -71,6 +77,12 @@ pub struct SyncReport {
     /// Records the member's device pins keep that the replica did not hold,
     /// fetched in full by this sync (ADR 0041 §8).
     pub pinned: usize,
+    /// Whether this sync asked for the device pins: after new definitions,
+    /// a reconnect, or once [`SyncClient::with_pins_every`] has passed.
+    pub pins_checked: bool,
+    /// The error code that stopped this sync's device pins, which never
+    /// stops the sync: the next one asks again.
+    pub pins_failed: Option<String>,
 }
 
 /// Clears a background sync's deadline when dropped.
@@ -107,7 +119,16 @@ pub struct SyncClient<T: SyncTransport> {
     step: tokio::sync::Mutex<()>,
     /// Told when each step starts and ends ([`SyncClient::with_marks`]).
     marks: Option<Arc<dyn StepMarks>>,
+    /// When the device pins were last taken in full, by the wall clock, so
+    /// a sync asks for them only now and then (`PINS_EVERY`).
+    pins_at: std::sync::Mutex<Option<std::time::SystemTime>>,
+    pins_every: Duration,
+    /// The wall clock ([`SyncClient::with_wall_clock`]).
+    wall_clock: WallClock,
 }
+
+/// Reads the wall clock.
+pub type WallClock = Arc<dyn Fn() -> std::time::SystemTime + Send + Sync>;
 
 impl<T: SyncTransport> SyncClient<T> {
     /// `engine` is the device's replica engine (`with_replica`, and
@@ -124,7 +145,25 @@ impl<T: SyncTransport> SyncClient<T> {
             deadline: std::sync::Mutex::new(None),
             step: tokio::sync::Mutex::new(()),
             marks: None,
+            pins_at: std::sync::Mutex::new(None),
+            pins_every: PINS_EVERY,
+            wall_clock: Arc::new(std::time::SystemTime::now),
         }
+    }
+
+    /// How often a sync asks for the device pins when neither new
+    /// definitions nor a reconnect call for it; fifteen minutes by default.
+    pub fn with_pins_every(mut self, every: Duration) -> Self {
+        self.pins_every = every;
+        self
+    }
+
+    /// Where the client reads the wall clock; the system's by default.
+    /// The pins' interval counts by it, not by a monotonic clock, which
+    /// stops while a phone sleeps.
+    pub fn with_wall_clock(mut self, clock: WallClock) -> Self {
+        self.wall_clock = clock;
+        self
     }
 
     /// Marks each step while it runs, for the device's battery reports.
@@ -229,7 +268,8 @@ impl<T: SyncTransport> SyncClient<T> {
             Err(other) => return Err(other),
         }
         self.sync_appearance().await?;
-        if self.revoke.load(Ordering::Relaxed) {
+        let reconnected = self.revoke.load(Ordering::Relaxed);
+        if reconnected {
             report.revoked = self.revocations().await?;
             self.revoke.store(false, Ordering::Relaxed);
         }
@@ -248,7 +288,22 @@ impl<T: SyncTransport> SyncClient<T> {
         };
         self.pull(pulled, metadata_version, &mut report, context)
             .await?;
-        self.keep_pinned(&mut report, context).await?;
+        if self.pins_due(reconnected || report.definitions.is_some()) {
+            report.pins_checked = true;
+            // Pins only keep more on the device: one that fails never
+            // stops the sync or the push of merged edits below.
+            match self.keep_pinned(&mut report, context).await {
+                Ok(()) => self.set_pins_at(Some((self.wall_clock)())),
+                // A wipe, a refused token or the end of a wake's budget
+                // stop the sync as anywhere else.
+                Err(
+                    error @ (SyncError::OutOfTime
+                    | SyncError::WipeRequired
+                    | SyncError::Unauthorized),
+                ) => return Err(error),
+                Err(error) => report.pins_failed = Some(pins_error_code(&error)),
+            }
+        }
         if !report.merged.is_empty() {
             // Merged edits push against the server's version straight away.
             self.push(&mut report, context).await?;
@@ -650,6 +705,30 @@ impl<T: SyncTransport> SyncClient<T> {
         Ok(forgotten)
     }
 
+    /// Whether this sync asks for the device pins: when `asked`, the first
+    /// time, or once `pins_every` has passed since they were last taken by
+    /// the wall clock, which keeps counting while the phone sleeps. A clock
+    /// set back before the last time asks too, rather than wait.
+    fn pins_due(&self, asked: bool) -> bool {
+        let last = *self
+            .pins_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = (self.wall_clock)();
+        asked
+            || last.is_none_or(|at| {
+                now.duration_since(at)
+                    .map_or(true, |passed| passed >= self.pins_every)
+            })
+    }
+
+    fn set_pins_at(&self, at: Option<std::time::SystemTime>) {
+        *self
+            .pins_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+    }
+
     /// Fetches the records the member's device pins keep that the replica
     /// does not hold (ADR 0041 §8), through the record API as any pulled
     /// record is, so sharing decides as it always does. The server names
@@ -792,6 +871,28 @@ impl<T: SyncTransport> SyncClient<T> {
         report: &mut SyncReport,
         context: MutationContext,
     ) -> Result<bool, SyncError> {
+        // A record whose changes go step by step (ADR 0041 §8) takes a copy
+        // holding its first step as that step's lost answer, and carries
+        // its steps on over a server edit to other fields, rather than
+        // merging them into one update.
+        match self.engine.take_step_fetch(object, remote).await? {
+            StepFetch::Answered => {
+                report
+                    .conflicts
+                    .retain(|pending| pending.public_id != remote.public_id);
+                return Ok(true);
+            }
+            StepFetch::Rebased => {
+                report
+                    .merged
+                    .push((object.to_owned(), remote.public_id.clone()));
+                report
+                    .conflicts
+                    .retain(|pending| pending.public_id != remote.public_id);
+                return Ok(true);
+            }
+            StepFetch::NoStep | StepFetch::Overlaps => {}
+        }
         let merge = self.engine.merge_remote(object, remote).await?;
         if merge.is_automatic() {
             self.engine
@@ -972,5 +1073,19 @@ fn appearance_skipped(result: Result<(), SyncError>) -> Result<bool, SyncError> 
             Ok(false)
         }
         other => other.map(|()| true),
+    }
+}
+
+/// A stable code for why the device pins failed, for [`SyncReport`].
+fn pins_error_code(error: &SyncError) -> String {
+    match error {
+        SyncError::Server { code, .. } => code.clone(),
+        SyncError::Transport(_) => "sync.transport".to_owned(),
+        SyncError::Protocol(_) => "sync.protocol".to_owned(),
+        SyncError::PositionExpired => "changes.position_expired".to_owned(),
+        SyncError::Engine(_) => "sync.engine".to_owned(),
+        SyncError::WipeRequired => "auth.device_wipe_required".to_owned(),
+        SyncError::Unauthorized => "auth.unauthorized".to_owned(),
+        SyncError::OutOfTime => "sync.out_of_time".to_owned(),
     }
 }

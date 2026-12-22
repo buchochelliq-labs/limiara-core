@@ -1007,6 +1007,8 @@
   "conflicts.dismissed": "Removed from the list.",
   "conflicts.unavailable.title": "Record no longer available",
   "conflicts.unavailable.body": "This record was reassigned or is no longer shared with you, so it can’t be reviewed here. Your changes to it were not sent.",
+  "conflicts.unavailable.body_kept": "This record was reassigned or is no longer shared with you, so it can’t be reviewed here. Your changes to it were not sent, but they were kept in your drafts.",
+  "conflicts.unavailable.open_kept": "Open your kept changes",
   "conflicts.unavailable.dismiss": "Remove from the list",
   "conflicts.notice.title": "{count, plural, one {# record needs your review} other {# records need your review}}",
   "conflicts.notice.body": "The office changed records you also changed while offline.",
@@ -1024,6 +1026,7 @@
   "conflicts.deletion_first": "Choose what happens to the deletion first.",
   "conflicts.describe_failed.title": "This record’s details could not be loaded",
   "conflicts.unavailable.confirm": "Remove it from the list? Your changes to it were not sent, and this can’t be undone.",
+  "conflicts.unavailable.confirm_kept": "Remove it from the list? Your kept changes stay in your drafts.",
   "conflicts.unavailable.confirm_remove": "Remove",
   "conflicts.cancel": "Cancel",
   "shell.title.conflicts": "Changes to review"

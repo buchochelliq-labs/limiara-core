@@ -15,6 +15,7 @@ pub mod automations;
 pub mod bulk;
 pub mod calendar_fields;
 pub mod catch_up;
+pub mod change_values;
 pub mod client_ids;
 pub mod composed_text;
 pub mod composite;

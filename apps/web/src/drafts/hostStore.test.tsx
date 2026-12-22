@@ -194,12 +194,12 @@ describe('the Drafts page on a device', () => {
   const named = (name: string) => buttons().find(button => button.getAttribute('aria-label') === name);
   const labelled = (label: string) => buttons().find(button => button.textContent?.trim() === label);
 
-  async function renderPage(bridge: ReturnType<typeof fakeBridge>) {
+  async function renderPage(bridge: ReturnType<typeof fakeBridge>, focusDraft?: string) {
     const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
     const runtime: DraftRuntime = {status: 'ready', store, contribution, member, workspace};
     const client = createFixtureObjectsClient();
     const describe = vi.spyOn(client, 'describe');
-    await act(async () => root.render(<DraftsContext.Provider value={runtime}><DraftsPage client={client} onNavigate={() => undefined} /></DraftsContext.Provider>));
+    await act(async () => root.render(<DraftsContext.Provider value={runtime}><DraftsPage client={client} onNavigate={() => undefined} focusDraft={focusDraft} /></DraftsContext.Provider>));
     return {describe, runtime, client};
   }
 
@@ -237,6 +237,14 @@ describe('the Drafts page on a device', () => {
     await act(async () => { confirm?.click(); });
     await until(() => bridge.rows.length === 0);
     await until(() => !text().includes('Gate code'));
+  });
+
+  it('focuses the kept draft a link names, as the conflict review\'s does', async () => {
+    const row = keptRow();
+    const bridge = fakeBridge([row, editRow('AP-9')], {expired: 0, kept: 0});
+    await renderPage(bridge, row.id);
+    await until(() => document.activeElement?.id === `kept-draft-${row.id}`);
+    expect(plain(document.activeElement?.textContent)).toBe('Unsent changes to a record you no longer have (Visit)');
   });
 
   it('keeps a draft the device refused to discard, and says so', async () => {

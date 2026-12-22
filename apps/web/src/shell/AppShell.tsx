@@ -453,7 +453,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (route === batterySettingsRoute) return <BatterySettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === aboutRoute) return <AboutPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === appearanceSettingsRoute) return <AppearanceSettingsPage onNavigate={onNavigate} headingRef={headingRef} workspaceDefault={callerPermissions.has('workspace.settings.manage') ? {workspaceId: model.activeWorkspaceId, onChanged: readThemesAgain} : undefined} />;
-  if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
+  if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} focusDraft={draftId} />;
   if (route === conflictsRoute) return <ConflictsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === draftSettingsRoute) return <DraftSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;
   if (route === timeZoneSettingsRoute) return <TimeZoneSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;

@@ -406,10 +406,68 @@ async fn a_cleared_table_that_is_not_a_plain_name_refuses_the_copy() {
     let tenant = Uuid::now_v7();
     write_note(&source, tenant).await;
     let backup = directory.path().join("backup.sqlite");
-    assert!(source
-        .export_copy(tenant, &backup, &key, MANIFEST)
-        .await
-        .is_err());
+    let refused = source.export_copy(tenant, &backup, &key, MANIFEST).await;
+    assert!(
+        matches!(&refused, Err(SqliteStoreError::NotATableName(name)) if name == "notes; DROP TABLE notes"),
+        "{refused:?}"
+    );
     assert!(!backup.exists(), "a refused copy is removed");
     source.close_all().await;
+}
+
+/// A cleared table's rows leave nothing in the copy: opened with its key,
+/// it has no free pages that held them, nor the pages themselves.
+#[tokio::test]
+async fn a_copy_keeps_no_pages_of_the_tables_it_clears() {
+    let key = DatabaseKey::from_bytes([7; 32]);
+    let directory = tempfile::tempdir().expect("dir");
+    let source = SqliteTenantDatabases::new(directory.path().join("live"), &[NOTES, TAGS])
+        .with_keys(Arc::new(MemoryKeys::new()))
+        .clearing_in_copies(&["tags"]);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    // Large enough to take many pages.
+    let draft = "draft text 9931 ".repeat(20_000);
+    let mut tx = source.begin(tenant).await.expect("transaction");
+    sqlx::query("INSERT INTO tags (tenant_id, name) VALUES (?1, ?2)")
+        .bind(tenant.to_string())
+        .bind(&draft)
+        .execute(&mut *tx)
+        .await
+        .expect("tag");
+    tx.commit().await.expect("commit");
+    let backup = directory.path().join("backup.sqlite");
+    source
+        .export_copy(tenant, &backup, &key, MANIFEST)
+        .await
+        .expect("export");
+    source.close_all().await;
+
+    let hex: String = key
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&backup)
+        .pragma("key", format!("\"x'{hex}'\""));
+    let mut copy = sqlx::ConnectOptions::connect(&options)
+        .await
+        .expect("open the copy");
+    let free: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+        .fetch_one(&mut copy)
+        .await
+        .expect("freelist");
+    assert_eq!(free, 0, "no free pages are left in the copy");
+    let pages: i64 = sqlx::query_scalar("PRAGMA page_count")
+        .fetch_one(&mut copy)
+        .await
+        .expect("pages");
+    assert!(pages < 20, "{pages} pages: the rows' pages are gone");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM tags")
+        .fetch_one(&mut copy)
+        .await
+        .expect("count");
+    assert_eq!(left, 0);
+    sqlx::Connection::close(copy).await.expect("close");
 }

@@ -225,20 +225,35 @@ mod tests {
         );
     }
 
-    /// Every string and number in a JSON body, wherever it sits.
-    fn leaves(value: &serde_json::Value, out: &mut Vec<String>) {
+    /// Every leaf of a JSON body with the dotted path of keys that leads
+    /// to it, so a test compares the keys sent as well as the values.
+    fn leaves(value: &serde_json::Value, path: &str, out: &mut Vec<(String, String)>) {
+        let at = |key: &str| {
+            if path.is_empty() {
+                key.to_owned()
+            } else {
+                format!("{path}.{key}")
+            }
+        };
         match value {
-            serde_json::Value::Object(map) => map.values().for_each(|value| leaves(value, out)),
-            serde_json::Value::Array(items) => items.iter().for_each(|value| leaves(value, out)),
-            serde_json::Value::String(text) => out.push(text.clone()),
-            other => out.push(other.to_string()),
+            serde_json::Value::Object(map) => map
+                .iter()
+                .for_each(|(key, value)| leaves(value, &at(key), out)),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .for_each(|(index, value)| leaves(value, &at(&index.to_string()), out)),
+            serde_json::Value::String(text) => out.push((path.to_owned(), text.clone())),
+            other => out.push((path.to_owned(), other.to_string())),
         }
     }
 
-    /// ADR 0041 §8: a visit added to or moved in a member's day only wakes
-    /// the device to sync. Whatever the change, the request Apple receives
-    /// names the device and the workspace and nothing else: the notifier is
-    /// never given a record, and no value of one reaches the wire.
+    /// ADR 0041 §8, ADR 0030: a change to a member's records, such as one
+    /// added to their day or moved in it, only wakes the device to sync.
+    /// Whatever the change, the request Apple receives names the device and
+    /// the workspace and nothing else, under exactly these keys and
+    /// headers: the notifier is never given a record, and no value of one
+    /// reaches the wire.
     #[tokio::test]
     async fn no_record_values_reach_the_wire() {
         let seen = Arc::new(Seen::default());
@@ -261,9 +276,12 @@ mod tests {
         let (token, headers, body) = requests.last().expect("sent");
         assert_eq!(token, "abcd");
         let mut values = Vec::new();
-        leaves(body, &mut values);
+        leaves(body, "", &mut values);
         values.sort();
-        let mut expected = vec!["1".to_owned(), workspace.to_string()];
+        let mut expected = vec![
+            ("aps.content-available".to_owned(), "1".to_owned()),
+            ("workspace".to_owned(), workspace.to_string()),
+        ];
         expected.sort();
         assert_eq!(values, expected, "the body: {body}");
         for (name, value) in headers {

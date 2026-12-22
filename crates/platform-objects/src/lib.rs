@@ -108,8 +108,8 @@ pub use held_conflicts::{
     SettledConflict, CHOICE_INVALID, CONFLICT_AVAILABLE, CONFLICT_NOT_HELD, CONFLICT_UNAVAILABLE,
 };
 pub use local_drafts::{
-    LocalDraft, LocalDraftNotices, PutLocalDraft, KEPT_DRAFT_KIND, LOCAL_DRAFTS_MAX,
-    LOCAL_DRAFT_BYTES_MAX,
+    kept_draft_key, LocalDraft, LocalDraftNotices, PutLocalDraft, KEPT_DRAFT_KIND,
+    LOCAL_DRAFTS_MAX, LOCAL_DRAFT_BYTES_MAX,
 };
 pub use model::*;
 pub use personal_widgets::{
@@ -118,7 +118,7 @@ pub use personal_widgets::{
     PERSONAL_WIDGET_UNUSABLE,
 };
 pub use plugin_objects::{AllowlistJoined, ObjectsWoken, PluginObjectsInstalled};
-pub use push::{PushAnswer, PushBatch, PushOperation, PushReport};
+pub use push::{PushAnswer, PushBatch, PushOperation, PushReport, StepFetch};
 pub use query::{QueryColumn, QueryRequest, QueryResult};
 pub use recycle_bin::{
     purge_recycle_bin, ClearedLookup, LookupRestore, PurgeOutcome, SkipReason,

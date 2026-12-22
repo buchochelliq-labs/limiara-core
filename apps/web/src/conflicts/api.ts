@@ -40,8 +40,11 @@ export type AvailableConflict = {
   hidden: number;
 };
 
-/** A record no longer available to the member: nothing of it is shown, and the member's changes to it were not sent. */
-export type UnavailableConflict = {available: false; object: string; recordId: string; heldAt: string};
+/**
+ * A record no longer available to the member: nothing of it is shown, and the member's changes to it were not sent.
+ * `keptDraft` names the draft that keeps those changes, when the host kept one (ADR 0036 §10), and only then.
+ */
+export type UnavailableConflict = {available: false; object: string; recordId: string; heldAt: string; keptDraft?: string};
 
 export type HeldConflict = AvailableConflict | UnavailableConflict;
 
@@ -75,6 +78,7 @@ const MAX_TEXT = 2000;
 const isText = (value: unknown, max = MAX_TEXT): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
 const objectName = /^[a-z][a-z0-9_.-]*:[a-z][a-z0-9_]*$/;
 const recordId = /^[A-Za-z0-9]{1,64}$/;
+const draftId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const deletions: readonly DeletionConflict[] = ['deleted_here', 'deleted_on_server'];
 
 function fieldFromApi(value: unknown): ConflictField | undefined {
@@ -106,7 +110,8 @@ export function conflictsFromApi(value: unknown): ConflictList {
     if (!isText(item.object, 300) || !objectName.test(item.object) || !isText(item.record_id, 64) || !recordId.test(item.record_id)) continue;
     const heldAt = isText(item.held_at, 64) ? item.held_at : '';
     if (item.available !== true) {
-      conflicts.push({available: false, object: item.object, recordId: item.record_id, heldAt});
+      const keptDraft = typeof item.kept_draft === 'string' && draftId.test(item.kept_draft) ? item.kept_draft : undefined;
+      conflicts.push({available: false, object: item.object, recordId: item.record_id, heldAt, ...(keptDraft ? {keptDraft} : {})});
       continue;
     }
     const office = typeof item.office === 'object' && item.office !== null ? item.office as Record<string, unknown> : {};
