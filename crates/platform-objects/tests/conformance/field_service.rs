@@ -1213,6 +1213,32 @@ async fn my_day(
         ["records.validation_rule"],
         "the item Ana cannot see still holds the visit open"
     );
+    // So does it for a member who may not write the notes, whose Done asks
+    // for nothing: a confirmed Done with no fields is refused all the same.
+    installer
+        .install_plugin_objects(
+            &field_service_guarding(&[(
+                "completion_notes",
+                "platform.fieldservice.visit_notes.write",
+            )]),
+            context(),
+        )
+        .await
+        .expect("notes guarded");
+    assert_eq!(
+        next_card_detail(ana, plugins).await.0,
+        [("done".to_owned(), Vec::<String>::new())],
+        "Done asks Ana for nothing"
+    );
+    assert_eq!(
+        refusals(run_action(ana, &started, "done", json!({})).await),
+        ["records.validation_rule"],
+        "an open required item blocks a Done that asks for nothing"
+    );
+    installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("notes unguarded");
     dispatcher
         .update_record(
             CHECKLIST_ITEM,

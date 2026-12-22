@@ -933,6 +933,25 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'done', 4, {});
   });
 
+  it('shows the refusal of a confirmed Done that asks for nothing while a required item is open', async () => {
+    const refusal = new ObjectsApiError('invalid', 'validation.failed', [{field: 'platform.fieldservice:status', code: 'records.validation_rule', detail: 'Tick every required checklist item before marking the visit done.'}]);
+    const quiet: CardBody = {presentation: 'next', record: record('in_progress', 4), actions: [{name: 'done', label: 'Done', fields: [], confirm: true}], checklist: checklist(false, 1)};
+    const client = host([quiet], {runAction: vi.fn(async () => { throw refusal; })});
+    await mount([card('next_visit', 'next')], client);
+    const done = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    await act(async () => { done()?.click(); });
+    await act(async () => { done()?.click(); });
+    await settle();
+    expect(client.runAction).toHaveBeenCalledTimes(1);
+    const alert = next()?.querySelector('[role="alert"]');
+    expect(alert?.querySelector('li')?.textContent).toBe('Tick every required checklist item before marking the visit done.');
+    // The visit stays in progress with its item unticked; Confirm stays,
+    // described by the refusal, as it does for Done with notes.
+    expect(plain(next()?.querySelector('.today-checklist__title')?.textContent)).toBe('Checklist: 0 of 2 done');
+    expect(plain(done()?.textContent)).toBe('Confirm');
+    expect(done()?.getAttribute('aria-describedby')).toBe(alert?.id);
+  });
+
   it('runs an action that does not confirm and asks for nothing at one press', async () => {
     const client = host([before]);
     await mount([card('next_visit', 'next')], client);
