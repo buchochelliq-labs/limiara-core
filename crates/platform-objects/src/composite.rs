@@ -99,7 +99,7 @@ impl CompositeOperation {
 
     /// The device's clock marker a push put on the operation, if any, with
     /// the public ID of the record it writes.
-    pub fn device_clock(&self) -> Option<(&str, &DeviceClock)> {
+    pub fn device_clock(&self) -> Option<(&str, &DeviceClock, &Map<String, Value>)> {
         match self {
             Self::Create {
                 values,
@@ -108,12 +108,14 @@ impl CompositeOperation {
             } => Some((
                 values.get("id").and_then(Value::as_str).unwrap_or_default(),
                 clock,
+                values,
             )),
             Self::Update {
                 id,
+                values,
                 device_clock: Some(clock),
                 ..
-            } => Some((id, clock)),
+            } => Some((id, clock, values)),
             _ => None,
         }
     }
@@ -250,7 +252,9 @@ impl ObjectService {
         let mut outcomes = Vec::with_capacity(request.operations.len());
         for operation in &request.operations {
             let engine = match operation.device_clock() {
-                Some((record, clock)) => self.with_device_clock(record, Some(clock), context),
+                Some((record, clock, values)) => {
+                    self.with_device_clock(record, Some(clock), values, context)
+                }
                 None => Ok(self.clone()),
             };
             let engine = match engine {
@@ -375,14 +379,15 @@ impl ObjectService {
         let mut failure = None;
         for (index, operation) in request.operations.iter().enumerate() {
             let engine = match operation.device_clock() {
-                Some((record, clock)) => match self.with_device_clock(record, Some(clock), context)
-                {
-                    Ok(engine) => engine,
-                    Err(error) => {
-                        failure = Some((index, error));
-                        break;
+                Some((record, clock, values)) => {
+                    match self.with_device_clock(record, Some(clock), values, context) {
+                        Ok(engine) => engine,
+                        Err(error) => {
+                            failure = Some((index, error));
+                            break;
+                        }
                     }
-                },
+                }
                 None => self.clone(),
             };
             let result = match operation {

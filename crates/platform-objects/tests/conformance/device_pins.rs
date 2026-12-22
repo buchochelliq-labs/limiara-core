@@ -81,6 +81,10 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         "platform.fieldservice:scheduled_start >= YESTERDAY OR platform.fieldservice:scheduled_start <= TOMORROW",
         // A field that is not indexed cannot bound the pin either.
         "platform.fieldservice:started_at >= YESTERDAY AND platform.fieldservice:started_at <= TOMORROW",
+        // A bound under NOT does not count: NOT widens what it allows.
+        "NOT platform.fieldservice:scheduled_start < YESTERDAY AND platform.fieldservice:scheduled_start <= TOMORROW",
+        // Nor does a bound that is no date.
+        "platform.fieldservice:scheduled_start >= YESTERDAY AND platform.fieldservice:scheduled_start <= NULL",
     ] {
         let manifest = edited(|source| {
             source.replace(
@@ -276,4 +280,106 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("jobs only");
     let jobs_only = service(&store, caller(tenant, Uuid::now_v7(), &[], &[reader]));
     assert!(jobs_only.pinned_records().await.expect("pinned").is_empty());
+}
+
+/// The cap keeps the earliest records first, with all their children: a
+/// pin whose children run past the cap keeps today's in full and drops the
+/// later ones. The check of a pin's bounds is of its shape only: a bound
+/// years ahead installs, and the cap is what limits what it keeps.
+pub async fn run_cap(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    let office_id = Uuid::now_v7();
+    let office = service(&store, caller(tenant, office_id, &ADMIN_PERMISSIONS, &[]));
+    let installer = service(
+        &store,
+        ObjectCaller::plugin_installer(tenant, office_id, PLUGIN),
+    );
+    let manifest = edited(|source| {
+        source
+            .replace("cap = 500", "cap = 3")
+            .replace("NEXT_N_DAYS:7", "2999-12-31")
+    });
+    installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("a far-future bound installs: the check is of shape only");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("resume");
+    let technician = Uuid::now_v7();
+    let own = AccessFlags {
+        read: true,
+        create: true,
+        edit: true,
+        ..AccessFlags::default()
+    };
+    for (object, access) in [
+        (
+            JOB,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+        ),
+        (VISIT, own),
+        (CHECKLIST_ITEM, own),
+    ] {
+        office
+            .set_object_permission(object, technician, access, context())
+            .await
+            .expect("technician access");
+    }
+    let ana = service(&store, caller(tenant, Uuid::now_v7(), &[], &[technician]));
+    let job = office
+        .create_record(JOB, &body(json!({"name": "Boiler service"})), context())
+        .await
+        .expect("job");
+    let visit_on = |days: i64, name: &str| {
+        let ana = ana.clone();
+        let values = body(json!({
+            "name": name,
+            field("job"): job.public_id,
+            field("scheduled_start"): (Utc::now() + Duration::days(days)).to_rfc3339(),
+        }));
+        async move {
+            ana.create_record(VISIT, &values, context())
+                .await
+                .expect("visit")
+        }
+    };
+    // The later visit and its items are made first, so they come first by
+    // id: the cap must not keep them for that.
+    let later = visit_on(2, "In two days").await;
+    let today = visit_on(0, "Today").await;
+    let mut later_items = Vec::new();
+    for step in ["Later one", "Later two", "Later three"] {
+        later_items.push(
+            ana.create_record(
+                CHECKLIST_ITEM,
+                &body(json!({"name": step, field("visit"): later.public_id})),
+                context(),
+            )
+            .await
+            .expect("item")
+            .public_id,
+        );
+    }
+    let mut today_items = Vec::new();
+    for step in ["Isolate", "Bleed", "Refill"] {
+        today_items.push(
+            ana.create_record(
+                CHECKLIST_ITEM,
+                &body(json!({"name": step, field("visit"): today.public_id})),
+                context(),
+            )
+            .await
+            .expect("item")
+            .public_id,
+        );
+    }
+    let pinned = ana.pinned_records().await.expect("pinned");
+    let mut kept = pinned.get(CHECKLIST_ITEM).cloned().unwrap_or_default();
+    kept.sort();
+    today_items.sort();
+    assert_eq!(kept, today_items, "today's visit keeps all its items");
 }

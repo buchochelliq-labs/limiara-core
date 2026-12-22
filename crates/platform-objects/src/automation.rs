@@ -202,6 +202,103 @@ impl Compiled {
         chains.dedup();
         chains
     }
+
+    /// Every formula the automation evaluates: its condition, each
+    /// action's `when` and the values it sets.
+    pub(crate) fn formulas(&self) -> impl Iterator<Item = &Formula> {
+        self.condition
+            .iter()
+            .chain(self.actions.iter().flat_map(|action| {
+                action
+                    .when
+                    .iter()
+                    .chain(action.values.iter().map(|value| &value.formula))
+            }))
+    }
+
+    /// The automation's condition and each action's `when`.
+    pub(crate) fn guards(&self) -> impl Iterator<Item = &Formula> {
+        self.condition.iter().chain(
+            self.actions
+                .iter()
+                .filter_map(|action| action.when.as_ref()),
+        )
+    }
+
+    /// The fields the automation sets, each with the formula it sets it
+    /// from.
+    pub(crate) fn assignments(&self) -> impl Iterator<Item = (&str, &Formula)> {
+        self.actions.iter().flat_map(|action| {
+            action
+                .values
+                .iter()
+                .map(|value| (value.field.as_str(), &value.formula))
+        })
+    }
+}
+
+/// Of an object's before-save automations, compiled, which a synced device
+/// may run as well as the server (ADR 0024 §3, ADR 0041 §8): those whose
+/// values never read a field that any of them sets, and whose condition and
+/// `when` never read a field that another of them sets. A value that is the
+/// guarded time stamp of the field it sets, `IF(ISBLANK(f), NOW(), f)`,
+/// counts as reading nothing, while no other automation sets `f`: once set
+/// it keeps its value, so the server keeps the device's time.
+///
+/// The device runs them on the member's save and pushes what they set;
+/// the server applies the pushed values, then runs every before-save
+/// automation again over them. An automation whose value reads a field the
+/// device's automations set, such as `count = count + 1`, would then apply
+/// twice. One whose values read none of those fields gives the same value
+/// again, or the server's own reading of `NOW()`. A condition or `when`
+/// that reads only the fields its own automation sets decides whether it
+/// runs again, and the guarded timestamp, `ISBLANK(finished_at)` then
+/// `NOW()`, sets nothing the second time. One that reads a field another
+/// automation sets can fire on the server where it did not on the device:
+/// automations run in order, so one that sets `b` from `a`, after one that
+/// sets `c` from `b`, leaves `b` on the device and `c` on the server.
+/// Dropping an automation only shrinks the fields set, so one pass keeps
+/// the rest safe. The server still runs every automation on push.
+pub(crate) fn replay_safe(compiled: &[&Compiled]) -> Vec<bool> {
+    let sets = |automation: &Compiled| -> BTreeSet<String> {
+        automation
+            .assignments()
+            .map(|(field, _)| field.to_owned())
+            .collect()
+    };
+    let written: BTreeSet<String> = compiled
+        .iter()
+        .flat_map(|automation| sets(automation))
+        .collect();
+    compiled
+        .iter()
+        .enumerate()
+        .map(|(index, automation)| {
+            let by_others: BTreeSet<String> = compiled
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .flat_map(|(_, other)| sets(other))
+                .collect();
+            // The guarded time stamp, `IF(ISBLANK(f), NOW(), f)`, reads
+            // only the field it sets and keeps it once set, so it gives
+            // the same value again; unless another automation sets `f`.
+            let values_safe = automation.assignments().all(|(field, formula)| {
+                (formula.sets_once(field) && !by_others.contains(field))
+                    || formula
+                        .own_fields()
+                        .iter()
+                        .all(|read| !written.contains(read))
+            });
+            let guards_safe = automation.guards().all(|formula| {
+                formula
+                    .own_fields()
+                    .iter()
+                    .all(|read| !by_others.contains(read))
+            });
+            values_safe && guards_safe
+        })
+        .collect()
 }
 
 fn compile_save(
@@ -1979,30 +2076,79 @@ impl ObjectService {
     /// runs them too, so what they set offline comes from its own clock and
     /// data, and the server runs them again on push and decides. Every
     /// member who can read the object may read them, as they may its
-    /// validation rules (ADR 0021, "Reading rules").
+    /// validation rules (ADR 0021, "Reading rules"), except those that read
+    /// or set a field hidden from them, and only those that are safe to run
+    /// twice (`replay_safe`).
     pub async fn replica_automations(
         &self,
         api_name: &str,
     ) -> Result<Vec<Automation>, ObjectError> {
         let mut tx = self.begin().await?;
         let object = self.active_object(tx.as_mut(), api_name).await?;
-        if !self.caller().can_manage() {
-            let access = self.access(tx.as_mut()).await?;
-            if !access.for_object(object.id).read {
-                return Err(ObjectError::NotFound);
+        let access = self.access(tx.as_mut()).await?;
+        if !self.caller().can_manage() && !access.for_object(object.id).read {
+            return Err(ObjectError::NotFound);
+        }
+        let objects = formula_objects(tx.as_mut(), &object).await?;
+        let mut hidden = BTreeMap::new();
+        let mut candidates = Vec::new();
+        for automation in tx.automations(object.id).await? {
+            let own_fields = automation
+                .actions
+                .iter()
+                .all(|action| matches!(action, AutomationAction::UpdateRecord { .. }));
+            if !automation.active
+                || automation.timing != AutomationTiming::BeforeSave
+                || !own_fields
+            {
+                continue;
+            }
+            let targets = action_targets(tx.as_mut(), &object, &automation.actions).await?;
+            // One that does not compile runs nowhere; the server reports it.
+            let Ok(compiled) = compile_automation(&automation, &object, &objects, &targets) else {
+                continue;
+            };
+            // Field-level security (ADR 0035 G5): an automation that reads
+            // or sets a field the member cannot read would show it to them,
+            // in its text and in what it sets on the device. The server
+            // still runs it on push.
+            let mut reveals = false;
+            for (field, _) in compiled.assignments() {
+                if self
+                    .hides(tx.as_mut(), &access, &object, field, &mut hidden)
+                    .await?
+                {
+                    reveals = true;
+                }
+            }
+            for formula in compiled.formulas() {
+                if reveals {
+                    break;
+                }
+                reveals = self
+                    .formula_reads_hidden(
+                        tx.as_mut(),
+                        &access,
+                        &object,
+                        &objects,
+                        formula,
+                        &mut hidden,
+                    )
+                    .await?;
+            }
+            if !reveals {
+                candidates.push((automation, compiled));
             }
         }
-        let mut automations = tx.automations(object.id).await?;
         tx.commit().await?;
-        automations.retain(|automation| {
-            automation.active
-                && automation.timing == AutomationTiming::BeforeSave
-                && automation
-                    .actions
-                    .iter()
-                    .all(|action| matches!(action, AutomationAction::UpdateRecord { .. }))
-        });
-        Ok(automations)
+        // Only those the device can run again safely (`replay_safe`).
+        let compiled: Vec<&Compiled> = candidates.iter().map(|(_, compiled)| compiled).collect();
+        let safe = replay_safe(&compiled);
+        Ok(candidates
+            .into_iter()
+            .zip(safe)
+            .filter_map(|((automation, _), safe)| safe.then_some(automation))
+            .collect())
     }
 
     pub async fn automations(&self, api_name: &str) -> Result<Vec<Automation>, ObjectError> {

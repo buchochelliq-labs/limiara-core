@@ -467,6 +467,84 @@ impl ObjectService {
         Ok(hidden)
     }
 
+    /// Whether `formula`, compiled against `base`, reads a field the caller
+    /// may not read: on the record, on a record its lookups lead to, or
+    /// through a formula field it uses. A lookup or object it names that is
+    /// not in `objects` counts as hidden, so an unknown never passes.
+    /// `hidden` caches each object's hidden fields between calls.
+    pub(crate) async fn formula_reads_hidden(
+        &self,
+        tx: &mut dyn ObjectTx,
+        access: &ObjectAccess,
+        base: &ObjectDefinition,
+        objects: &BTreeMap<Uuid, ObjectDefinition>,
+        formula: &crate::formula::Formula,
+        hidden: &mut BTreeMap<Uuid, BTreeSet<String>>,
+    ) -> Result<bool, ObjectError> {
+        let mut refs = Vec::new();
+        references(&formula.node, &mut refs);
+        for reference in refs {
+            let mut current = base;
+            for hop in &reference.hops {
+                let Some(lookup) = current.field(hop) else {
+                    return Ok(true);
+                };
+                if self.hides(tx, access, current, hop, hidden).await? {
+                    return Ok(true);
+                }
+                let Some(next) = lookup
+                    .reference_object_id
+                    .and_then(|target| objects.get(&target))
+                else {
+                    return Ok(true);
+                };
+                current = next;
+            }
+            if let Leaf::Field { api_name, .. } = &reference.leaf {
+                if self.hides(tx, access, current, api_name, hidden).await? {
+                    return Ok(true);
+                }
+            }
+        }
+        for used in &formula.uses {
+            let owner = objects
+                .values()
+                .find(|object| object.fields.iter().any(|field| field.id == *used));
+            let Some((owner, field)) = owner.and_then(|owner| {
+                owner
+                    .fields
+                    .iter()
+                    .find(|field| field.id == *used)
+                    .map(|field| (owner, field.api_name.clone()))
+            }) else {
+                return Ok(true);
+            };
+            if self.hides(tx, access, owner, &field, hidden).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `field` of `object` is hidden from the caller, through the
+    /// cache of [`ObjectService::formula_reads_hidden`].
+    pub(crate) async fn hides(
+        &self,
+        tx: &mut dyn ObjectTx,
+        access: &ObjectAccess,
+        object: &ObjectDefinition,
+        field: &str,
+        hidden: &mut BTreeMap<Uuid, BTreeSet<String>>,
+    ) -> Result<bool, ObjectError> {
+        let fields = match hidden.entry(object.id) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(self.hidden_fields(tx, access, object).await?)
+            }
+        };
+        Ok(fields.contains(field))
+    }
+
     /// Refuses a write naming a field the caller cannot read exactly as one
     /// naming a field the object does not have, before any value is looked
     /// at, so a refusal never tells a hidden value apart.

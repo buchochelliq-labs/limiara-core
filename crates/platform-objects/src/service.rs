@@ -208,6 +208,7 @@ impl ObjectService {
         &self,
         record: &str,
         clock: Option<&crate::DeviceClock>,
+        submitted: &serde_json::Map<String, serde_json::Value>,
         context: MutationContext,
     ) -> Result<Self, ObjectError> {
         let Some(clock) = clock else {
@@ -228,6 +229,7 @@ impl ObjectService {
         engine.device_clock = Some(Arc::new(crate::device_clock::DeviceClockStamp {
             record: record.to_owned(),
             clock: clock.clone(),
+            submitted: submitted.clone(),
             received_at: Utc::now(),
         }));
         Ok(engine)
@@ -368,21 +370,26 @@ impl ObjectService {
         let (mut audit, mut event) = change.evidence(self.evidence(context));
         // Times a device's clock set (ADR 0041 §8), on the marked record's
         // own change only: the audit entry says the device asserted them.
-        if let (false, Some(stamp), Some((_, record, kind, fields))) = (
+        if let (false, Some(stamp), Some((object, record, kind, fields))) = (
             self.replica,
             self.device_clock.as_deref(),
             change.record_change(),
         ) {
-            let written: Vec<String> = match kind {
-                crate::ChangeKind::Created => record.values.keys().cloned().collect(),
-                _ => fields,
-            };
-            if let (true, Some(entry), Some(map)) = (
-                record.public_id == stamp.record,
-                stamp.audit_entry(&written),
-                audit.metadata.as_object_mut(),
-            ) {
-                map.insert("device_clock".into(), entry);
+            if record.public_id == stamp.record {
+                let access = self.access(tx).await?;
+                let hidden = self.hidden_fields(tx, &access, object).await?;
+                stamp.check_fields(object, &hidden)?;
+                let written: Vec<String> = match kind {
+                    crate::ChangeKind::Created => record.values.keys().cloned().collect(),
+                    _ => fields,
+                };
+                let clock_fields = crate::device_clock::clock_fields(tx, object).await?;
+                if let (Some(entry), Some(map)) = (
+                    stamp.audit_entry(&record.values, &written, &clock_fields),
+                    audit.metadata.as_object_mut(),
+                ) {
+                    map.insert("device_clock".into(), entry);
+                }
             }
         }
         // A plugin's installation names the plugin in its evidence, next to
@@ -403,6 +410,7 @@ impl ObjectService {
                 self.note_reference_writes(tx, object, record, &fields)
                     .await?;
             }
+            let written_fields = fields.clone();
             let position = tx
                 .append_change(&RecordChange {
                     position: 0,
@@ -423,6 +431,22 @@ impl ObjectService {
                 ) {
                     tx.put_assistant_mark(position, record.id, marker).await?;
                 }
+            }
+            // What the member's change wrote, and the device's trusted
+            // elapsed time as it made it (ADR 0041 §8): a record's changes
+            // to the same field push one by one, each with its own.
+            if self.replica
+                && matches!(
+                    kind,
+                    crate::ChangeKind::Created | crate::ChangeKind::Updated
+                )
+            {
+                let change = crate::push::ChangeValues::of(
+                    record,
+                    &written_fields,
+                    self.trusted_now().as_ref(),
+                );
+                tx.put_change_values(position, record.id, &change).await?;
             }
             // Expire the log as it grows rather than on a schedule.
             if position % CHANGE_EXPIRY_EVERY == 0 {
