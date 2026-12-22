@@ -241,6 +241,10 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
             post(handlers::revocations::<H>),
         )
         .route(
+            "/api/v1/workspaces/:workspace_id/sync/pins",
+            get(handlers::pinned_records::<H>),
+        )
+        .route(
             "/api/v1/workspaces/:workspace_id/bulk",
             post(handlers::submit_bulk_job::<H>).layer(DefaultBodyLimit::max(16 * 1_048_576)),
         )

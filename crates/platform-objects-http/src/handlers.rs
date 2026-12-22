@@ -696,6 +696,7 @@ fn object_json(object: &ObjectDefinition, access: Option<AccessFlags>, with_fiel
         "calendar_end": object.calendar_end,
         "name_from": object.name_from,
         "name_auto": object.name_auto,
+        "device_pin": object.device_pin,
         "version": object.version,
         "created_at": object.created_at,
         "updated_at": object.updated_at,
@@ -2161,6 +2162,23 @@ pub async fn revocations<H: ObjectsHost>(
     };
     match service.revocations(&request.records).await {
         Ok(revoked) => Json(json!({"revoked": revoked})).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `GET /sync/pins`: the records the member's device pins keep (ADR 0041
+/// §8), by object API name, read as the member. The device fetches any it
+/// does not hold, so they are on the phone before it goes offline.
+pub async fn pinned_records<H: ObjectsHost>(
+    State(state): State<H>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.pinned_records().await {
+        Ok(pinned) => Json(json!({"pinned": pinned})).into_response(),
         Err(error) => error_response(error),
     }
 }

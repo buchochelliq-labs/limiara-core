@@ -550,6 +550,7 @@ impl ObjectService {
             calendar_end: None,
             name_from: None,
             name_auto: None,
+            device_pin: None,
             status: DefinitionStatus::Active,
             suspended: false,
             dormant: false,

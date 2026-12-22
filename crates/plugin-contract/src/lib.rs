@@ -16,7 +16,7 @@ pub use guided::{
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
-    ObjectDecl, ObjectDeleteBehaviour, ObjectFieldDecl, ObjectFieldOption, ObjectFieldType,
+    DevicePinChildDecl, DevicePinDecl, ObjectDecl, ObjectDeleteBehaviour, ObjectFieldDecl, ObjectFieldOption, ObjectFieldType,
     ObjectSharingDecl, ObjectShownForDecl, RelatedActionDecl, TimelineDecl, TimelineOpenDecl,
     TimelineOpenKeyword,
 };

@@ -150,4 +150,11 @@ pub trait SyncTransport: Send + Sync {
         &self,
         records: &BTreeMap<String, Vec<String>>,
     ) -> Result<BTreeMap<String, Vec<String>>, SyncError>;
+
+    /// `GET /sync/pins`: the records the member's device pins keep (ADR
+    /// 0041 §8), by object, read as the member. `None` from a server that
+    /// has no pins to tell, which leaves the replica as it is.
+    async fn pinned(&self) -> Result<Option<BTreeMap<String, Vec<String>>>, SyncError> {
+        Ok(None)
+    }
 }

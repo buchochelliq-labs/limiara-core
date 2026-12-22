@@ -48,6 +48,9 @@ pub struct RemoteObject {
     /// How names are numbered (ADR 0045 E4), so the device gives offline
     /// records a provisional name and leaves the number to the server.
     pub name_auto: Option<crate::NameAuto>,
+    /// The records the device always keeps in full (ADR 0041 §8), kept
+    /// with the definition so storage tiers never move them off the phone.
+    pub device_pin: Option<crate::DevicePin>,
     pub version: i64,
     pub access: AccessFlags,
     /// Active fields in display order.
@@ -128,6 +131,7 @@ impl RemoteObject {
             calendar_end: object.calendar_end.clone(),
             name_from: object.name_from.clone(),
             name_auto: object.name_auto.clone(),
+            device_pin: object.device_pin.clone(),
             version: object.version,
             access,
             fields: object
@@ -642,6 +646,7 @@ async fn put_object(
                 calendar_end: remote.calendar_end.clone(),
                 name_from: remote.name_from.clone(),
                 name_auto: remote.name_auto.clone(),
+                device_pin: remote.device_pin.clone(),
                 status: DefinitionStatus::Active,
                 suspended: false,
                 dormant: false,
@@ -682,6 +687,7 @@ async fn put_object(
             // renamed records reach the device through sync.
             object.name_from = remote.name_from.clone();
             object.name_auto = remote.name_auto.clone();
+            object.device_pin = remote.device_pin.clone();
             object.status = DefinitionStatus::Active;
             object.version = remote.version.max(1);
             if object == local {

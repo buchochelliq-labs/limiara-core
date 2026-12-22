@@ -388,6 +388,7 @@ mod tests {
             calendar_end: None,
             name_from: None,
             name_auto: None,
+            device_pin: None,
             id: Uuid::nil(),
             api_name: "custom:account".into(),
             label: "Account".into(),

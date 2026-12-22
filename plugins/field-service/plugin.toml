@@ -296,6 +296,16 @@ path_field = "status"
 # end by as much as the start.
 calendar_start = "scheduled_start"
 calendar_end = "scheduled_end"
+# Always on the device (ADR 0041 §8): a member's visits from yesterday to a
+# week ahead, with their jobs and checklist items, stay on their phone in
+# full, so Today, the addresses and the checklists work with no network. The
+# pin only says where records are kept: sharing still decides what reaches
+# the phone, and the lease, wipe and revocations still apply.
+[objects.device_pin]
+filter = "owner = $me AND platform.fieldservice:scheduled_start >= YESTERDAY AND platform.fieldservice:scheduled_start <= NEXT_N_DAYS:7"
+cap = 500
+lookups = ["job"]
+children = [{ object = "checklist_item", field = "visit" }]
 
 [[objects.fields]]
 name = "job"

@@ -66,6 +66,9 @@ pub struct SyncReport {
     pub directory: Option<(usize, usize)>,
     /// The version of the workspace settings taken, when they changed.
     pub workspace_settings: Option<i64>,
+    /// Records the member's device pins keep that the replica did not hold,
+    /// fetched in full by this sync (ADR 0041 §8).
+    pub pinned: usize,
 }
 
 /// Clears a background sync's deadline when dropped.
@@ -224,6 +227,7 @@ impl<T: SyncTransport> SyncClient<T> {
         };
         self.pull(pulled, metadata_version, &mut report, context)
             .await?;
+        self.keep_pinned(&mut report, context).await?;
         if !report.merged.is_empty() {
             // Merged edits push against the server's version straight away.
             self.push(&mut report, context).await?;
@@ -608,6 +612,39 @@ impl<T: SyncTransport> SyncClient<T> {
             }
         }
         Ok(forgotten)
+    }
+
+    /// Fetches the records the member's device pins keep that the replica
+    /// does not hold (ADR 0041 §8), through the record API as any pulled
+    /// record is, so sharing decides as it always does. The server names
+    /// only records the member may read; one they lose leaves with the
+    /// revocation set like any other.
+    async fn keep_pinned(
+        &self,
+        report: &mut SyncReport,
+        context: MutationContext,
+    ) -> Result<(), SyncError> {
+        self.check_time()?;
+        let Some(pinned) = self.net(self.transport.pinned()).await? else {
+            return Ok(());
+        };
+        let held = self.engine.replica_manifest().await?;
+        for (object, ids) in pinned {
+            let known: BTreeSet<&str> = held
+                .get(&object)
+                .map(|ids| ids.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let missing: Vec<String> = ids
+                .into_iter()
+                .filter(|id| !known.contains(id.as_str()))
+                .collect();
+            for id in missing {
+                let before = report.pulled;
+                self.pull_record(&object, &id, report, context).await?;
+                report.pinned += report.pulled - before;
+            }
+        }
+        Ok(())
     }
 
     /// Sends the queue until it is empty, or until a request stores

@@ -145,6 +145,11 @@ struct ObjectBody {
     /// Servers before ADR 0045 E4 send none.
     #[serde(default)]
     name_auto: Option<platform_objects::NameAuto>,
+    /// Servers before ADR 0041 §8's device pins send none. Read leniently:
+    /// a pin this device cannot read keeps nothing more, and never stops a
+    /// sync.
+    #[serde(default)]
+    device_pin: Option<Value>,
     version: i64,
     #[serde(default)]
     access: Option<AccessFlags>,
@@ -313,6 +318,9 @@ pub fn remote_object(
         calendar_end: body.calendar_end,
         name_from: body.name_from,
         name_auto: body.name_auto,
+        device_pin: body
+            .device_pin
+            .and_then(|pin| serde_json::from_value(pin).ok()),
         version: body.version,
         access: body.access.unwrap_or_default(),
         fields: body

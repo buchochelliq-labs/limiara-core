@@ -197,6 +197,11 @@ struct Revoked {
 }
 
 #[derive(Deserialize)]
+struct Pinned {
+    pinned: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Deserialize)]
 struct Named {
     id: Uuid,
     name: String,
@@ -524,6 +529,20 @@ impl SyncTransport for HttpTransport {
             )
             .await?;
         Ok(parse::<Revoked>(body, "a revocation set")?.revoked)
+    }
+
+    async fn pinned(&self) -> Result<Option<BTreeMap<String, Vec<String>>>, SyncError> {
+        let (status, body) = self
+            .call_with(Method::GET, "/sync/pins", &[], None, None)
+            .await?;
+        match status {
+            // A server older than device pins.
+            StatusCode::NOT_FOUND => Ok(None),
+            status if status.is_success() => {
+                Ok(Some(parse::<Pinned>(body, "the pinned records")?.pinned))
+            }
+            status => Err(server(status, &body)),
+        }
     }
 }
 

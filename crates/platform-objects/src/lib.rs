@@ -32,6 +32,7 @@ pub mod bulk;
 pub mod composite;
 pub mod dashboard_cards;
 pub mod dashboard_layouts;
+pub mod device_pins;
 pub mod drafts;
 pub mod events;
 pub mod field_security;
@@ -86,6 +87,7 @@ pub use drafts::{
     DraftSettings, UpdateDraftSettings, DRAFT_EXPIRY_DAYS_DEFAULT, DRAFT_EXPIRY_DAYS_MAX,
     DRAFT_EXPIRY_DAYS_MIN,
 };
+pub use device_pins::{DevicePin, DevicePinChild};
 pub use field_security::{FieldAccess, FieldSecurity, FIELD_NOT_WRITABLE};
 pub use guided_creates::{
     PluginGuidedCreateIssue, ResolvedCreateOption, ResolvedCreateRecord, ResolvedGuidedCreate,

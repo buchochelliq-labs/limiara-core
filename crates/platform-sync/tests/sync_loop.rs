@@ -113,6 +113,10 @@ fn object_json(object: &ObjectDefinition, access: AccessFlags, with_fields: bool
         "searchable": object.searchable,
         "in_navigation": object.in_navigation,
         "notes_enabled": object.notes_enabled,
+        "path_field": object.path_field,
+        "calendar_start": object.calendar_start,
+        "calendar_end": object.calendar_end,
+        "device_pin": object.device_pin,
         "version": object.version,
         "created_at": object.created_at,
         "updated_at": object.updated_at,
@@ -569,6 +573,15 @@ impl SyncTransport for LocalTransport {
         self.check()?;
         assert!(records.values().map(Vec::len).sum::<usize>() <= 1_000);
         self.server.revocations(records).await.map_err(server_error)
+    }
+
+    async fn pinned(&self) -> Result<Option<BTreeMap<String, Vec<String>>>, SyncError> {
+        self.check()?;
+        self.server
+            .pinned_records()
+            .await
+            .map(Some)
+            .map_err(server_error)
     }
 }
 
@@ -2557,4 +2570,176 @@ async fn the_device_takes_an_older_version_of_the_settings_too() {
         (read.time_zone.as_deref(), read.version),
         (Some("Europe/Lisbon"), 3)
     );
+}
+
+// --- My day on the phone (ADR 0041 §8) ---------------------------------------
+
+const FS: &str = "platform.fieldservice";
+const JOB: &str = "platform.fieldservice:job";
+const VISIT: &str = "platform.fieldservice:visit";
+const CHECKLIST_ITEM: &str = "platform.fieldservice:checklist_item";
+
+fn fs(name: &str) -> String {
+    format!("{FS}:{name}")
+}
+
+fn days_from_now(days: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339()
+}
+
+/// Installs Field Service on the server and lets the member's role read
+/// jobs and work their own visits and checklist items, as the Technician
+/// template does (ADR 0041 §7).
+async fn install_field_service(world: &World) {
+    let manifest = plugin_contract::Manifest::parse_toml(include_str!(
+        "../../../plugins/field-service/plugin.toml"
+    ))
+    .expect("manifest");
+    let installer = ObjectService::new(
+        world.store.clone(),
+        ObjectCaller::plugin_installer(world.tenant, world.admin.caller().user_id(), FS),
+    );
+    installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("install");
+    installer
+        .resume_plugin_objects(FS, context())
+        .await
+        .expect("resume");
+    let own = AccessFlags {
+        read: true,
+        create: true,
+        edit: true,
+        ..AccessFlags::default()
+    };
+    for (object, access) in [
+        (
+            JOB,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+        ),
+        (VISIT, own),
+        (CHECKLIST_ITEM, own),
+    ] {
+        world
+            .admin
+            .set_object_permission(object, world.role, access, context())
+            .await
+            .expect("technician access");
+    }
+}
+
+/// A job the office made, and a visit to it `days` from now that the member
+/// owns, with one checklist item.
+async fn visit_in(world: &World, days: i64, name: &str) -> (Record, Record, Record) {
+    let job = world
+        .create(&world.admin, JOB, json!({"name": format!("Job for {name}")}))
+        .await;
+    let visit = world
+        .create(
+            &world.member,
+            VISIT,
+            json!({
+                "name": name,
+                fs("job"): job.public_id,
+                fs("scheduled_start"): days_from_now(days),
+            }),
+        )
+        .await;
+    let item = world
+        .create(
+            &world.member,
+            CHECKLIST_ITEM,
+            json!({"name": "Check the pressure", fs("visit"): visit.public_id}),
+        )
+        .await;
+    (job, visit, item)
+}
+
+#[tokio::test]
+async fn pinned_visits_with_their_jobs_and_checklists_are_kept_on_the_device() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (job, today, item) = visit_in(&world, 0, "Today").await;
+    let (later_job, later, later_item) = visit_in(&world, 20, "In three weeks").await;
+    world.sync().await;
+    for (object, id) in [
+        (VISIT, &today.public_id),
+        (JOB, &job.public_id),
+        (CHECKLIST_ITEM, &item.public_id),
+        (VISIT, &later.public_id),
+    ] {
+        assert!(world.on_device(object, id).await.is_some(), "{id} synced");
+    }
+    let definitions = world
+        .device()
+        .describe(VISIT)
+        .await
+        .expect("visit on the device")
+        .0;
+    assert!(
+        definitions.device_pin.is_some(),
+        "the pin travels with the definitions"
+    );
+
+    // The replica loses records the change log will not bring again, as a
+    // device whose storage dropped them would.
+    for (object, ids) in [
+        (VISIT, vec![today.public_id.clone(), later.public_id.clone()]),
+        (JOB, vec![job.public_id.clone(), later_job.public_id.clone()]),
+        (
+            CHECKLIST_ITEM,
+            vec![item.public_id.clone(), later_item.public_id.clone()],
+        ),
+    ] {
+        world
+            .device()
+            .forget_remote(object, &ids)
+            .await
+            .expect("forgotten");
+    }
+    let report = world.sync().await;
+    assert_eq!(report.pinned, 3, "{report:?}");
+    let kept = world
+        .on_device(VISIT, &today.public_id)
+        .await
+        .expect("the pinned visit is back");
+    assert_eq!(kept.version, today.version, "in full, at the server's version");
+    assert!(kept.values.contains_key(&fs("scheduled_start")));
+    assert!(world.on_device(JOB, &job.public_id).await.is_some());
+    assert!(world.on_device(CHECKLIST_ITEM, &item.public_id).await.is_some());
+    // Outside the pin, nothing is fetched back.
+    assert!(world.on_device(VISIT, &later.public_id).await.is_none());
+    assert!(world.on_device(JOB, &later_job.public_id).await.is_none());
+    assert!(world
+        .on_device(CHECKLIST_ITEM, &later_item.public_id)
+        .await
+        .is_none());
+    // Nothing missing: the next sync fetches nothing.
+    assert_eq!(world.sync().await.pinned, 0);
+}
+
+#[tokio::test]
+async fn a_pinned_visit_the_member_loses_still_leaves_the_device() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, today, _) = visit_in(&world, 0, "Today").await;
+    world.sync().await;
+    assert!(world.on_device(VISIT, &today.public_id).await.is_some());
+
+    // The office reassigns it: visits are private to their owner.
+    let office = world.admin.caller().user_id();
+    world
+        .admin
+        .change_owner(VISIT, &today.public_id, office, today.version, context())
+        .await
+        .expect("reassigned");
+    world.client.reconnected();
+    let report = world.sync().await;
+    assert!(report.revoked >= 1, "{report:?}");
+    assert_eq!(report.pinned, 0, "the pin never brings it back");
+    assert!(world.on_device(VISIT, &today.public_id).await.is_none());
 }

@@ -554,6 +554,10 @@ pub struct ObjectDefinition {
     /// every new record's name itself.
     #[serde(default)]
     pub name_auto: Option<NameAuto>,
+    /// The records a synced device always keeps in full (ADR 0041 §8);
+    /// only a plugin's manifest declares one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_pin: Option<crate::device_pins::DevicePin>,
     pub status: DefinitionStatus,
     /// Whether the object is out of service because its owning plugin is
     /// not enabled in the workspace (ADR 0033 §2). A suspended object is
