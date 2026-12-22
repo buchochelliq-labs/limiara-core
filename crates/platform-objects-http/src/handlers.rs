@@ -1611,6 +1611,48 @@ pub async fn update_action_message<H: ObjectsHost>(
     }
 }
 
+/// A text to preview as an action's message.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewActionMessage {
+    body: String,
+}
+
+/// `POST .../objects/{object}/action-messages/{action}/preview`: what a
+/// text would write, with sample details, for whoever may change it. It
+/// is refused as a save of that text would be, and saves nothing.
+pub async fn preview_action_message<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, action)): Path<(Uuid, String, String)>,
+    Extension(caller): Extension<Caller>,
+    body: Result<Json<PreviewActionMessage>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(input)) = body else {
+        return invalid_body();
+    };
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    let sender = platform_objects::MessageSender {
+        member_name: state
+            .message_sender_name(caller.tenant_id, caller.user_id)
+            .await,
+        workspace_name: state.workspace_name(caller.tenant_id).await,
+    };
+    match service
+        .preview_action_message(&object, &action, &input.body, &sender)
+        .await
+    {
+        Ok(text) => (
+            [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+            Json(json!({"text": text})),
+        )
+            .into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 /// The language the message is wanted in: a short tag, used only to choose
 /// among the plugin's starting templates.
 #[derive(Debug, Deserialize)]
@@ -1652,7 +1694,7 @@ pub async fn prepare_action_message<H: ObjectsHost>(
         Ok(prepared) => prepared,
         Err(error) => return error_response(error),
     };
-    // A client's number and a text written for them: never cached.
+    // A recipient's number and a text written for them: never cached.
     (
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],
         Json(prepared_message_json(

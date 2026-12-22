@@ -32,8 +32,68 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Engine tables in every workspace file.
-pub const SQLITE_MIGRATIONS: &[TenantMigration] = &[
+// `FILE_SQLITE_MIGRATIONS`: one entry per file in `migrations/sqlite/`, in
+// file-name order, listed by the build script.
+include!(concat!(env!("OUT_DIR"), "/sqlite_migrations.rs"));
+
+const SQLITE_MIGRATION_COUNT: usize = FROZEN_SQLITE_MIGRATIONS.len() + FILE_SQLITE_MIGRATIONS.len();
+
+/// The frozen steps, then the steps from `migrations/sqlite/`.
+const ALL_SQLITE_MIGRATIONS: [TenantMigration; SQLITE_MIGRATION_COUNT] = {
+    // Every slot is overwritten below; the first frozen step only gives
+    // the array a value to start from.
+    let mut all = [FROZEN_SQLITE_MIGRATIONS[0]; SQLITE_MIGRATION_COUNT];
+    let mut index = 0;
+    while index < FROZEN_SQLITE_MIGRATIONS.len() {
+        all[index] = FROZEN_SQLITE_MIGRATIONS[index];
+        index += 1;
+    }
+    let mut file = 0;
+    while file < FILE_SQLITE_MIGRATIONS.len() {
+        all[index + file] = FILE_SQLITE_MIGRATIONS[file];
+        file += 1;
+    }
+    all
+};
+
+/// The number an id starts with (`NNNN_name`), at compile time.
+const fn step_number(id: &str) -> u32 {
+    let bytes = id.as_bytes();
+    let mut number = 0;
+    let mut index = 0;
+    while index < 4 {
+        assert!(
+            bytes[index].is_ascii_digit(),
+            "an id starts with four digits"
+        );
+        number = number * 10 + (bytes[index] - b'0') as u32;
+        index += 1;
+    }
+    number
+}
+
+// The build script refuses a file in `migrations/sqlite/` numbered at or
+// below the last frozen step, by a number it holds. This stops the build
+// when that number and the frozen list disagree.
+const _: () = assert!(
+    step_number(FROZEN_SQLITE_MIGRATIONS[FROZEN_SQLITE_MIGRATIONS.len() - 1].id)
+        == FILE_SQLITE_MIGRATIONS_ABOVE,
+    "LAST_FROZEN_STEP in build.rs is the number of the last frozen step"
+);
+
+/// Engine tables in every workspace file: the steps written before
+/// migrations moved to files ([`FROZEN_SQLITE_MIGRATIONS`]), then one step
+/// per file in `migrations/sqlite/`, in file-name order. A new step is a new
+/// file there (`migrations/sqlite/README.md`); nothing in this file is
+/// edited to add one.
+pub const SQLITE_MIGRATIONS: &[TenantMigration] = &ALL_SQLITE_MIGRATIONS;
+
+/// The steps written before migrations moved to one file each. This list
+/// is closed: nothing is added to it, and no step in it is edited, because
+/// every workspace file records a checksum of each step's SQL and refuses
+/// to open when one differs. `the_frozen_sqlite_migrations_are_unchanged`
+/// fails on any change here.
+const FROZEN_SQLITE_MIGRATIONS: &[TenantMigration] = &[
     TenantMigration {
         owner: ENGINE_CONTEXT,
         id: "0001_object_engine",
@@ -6657,26 +6717,456 @@ fn sqlite_personal_widget(
 
 #[cfg(test)]
 mod tests {
-    use super::SQLITE_MIGRATIONS;
+    use super::{FILE_SQLITE_MIGRATIONS, FROZEN_SQLITE_MIGRATIONS, SQLITE_MIGRATIONS};
+    use platform_storage::sqlite::{SqliteTenantDatabases, TenantMigration};
+    use sha2::{Digest, Sha256};
+    use std::path::{Path, PathBuf};
+
+    // `FIXTURE_SQLITE_MIGRATIONS`: the files in
+    // `tests/fixtures/sqlite_migrations/`, listed by the same build script
+    // code that lists `migrations/sqlite/`.
+    include!(concat!(env!("OUT_DIR"), "/sqlite_migration_fixtures.rs"));
+
+    fn number(id: &str) -> u32 {
+        id.split_once('_')
+            .and_then(|(number, _)| number.parse().ok())
+            .unwrap_or_else(|| panic!("{id} starts with its number"))
+    }
 
     /// Each tenant step's id starts with its number, and the numbers are
-    /// unique and increase in the order the steps run: two branches that
-    /// took the same number fail here once both are merged.
+    /// unique and increase in the order the steps run, across the frozen
+    /// steps and the files after them: two branches that took the same
+    /// number fail here once both are merged.
     #[test]
     fn sqlite_migration_ids_are_unique_and_increasing() {
+        assert_eq!(
+            SQLITE_MIGRATIONS.len(),
+            FROZEN_SQLITE_MIGRATIONS.len() + FILE_SQLITE_MIGRATIONS.len()
+        );
+        let combined = FROZEN_SQLITE_MIGRATIONS
+            .iter()
+            .chain(FILE_SQLITE_MIGRATIONS);
         let mut last = 0_u32;
-        for migration in SQLITE_MIGRATIONS {
-            let number: u32 = migration
-                .id
-                .split_once('_')
-                .and_then(|(number, _)| number.parse().ok())
-                .unwrap_or_else(|| panic!("{} starts with its number", migration.id));
+        for (migration, expected) in SQLITE_MIGRATIONS.iter().zip(combined) {
+            assert_eq!(
+                migration, expected,
+                "the frozen steps run first, then the files"
+            );
+            assert_eq!(migration.owner, crate::ENGINE_CONTEXT);
+            let number = number(migration.id);
             assert!(
                 number > last,
                 "{} comes after {last:04} and must be numbered above it",
                 migration.id
             );
             last = number;
+        }
+    }
+
+    /// One digest over every frozen step's id and SQL checksum.
+    fn digest(migrations: &[TenantMigration]) -> String {
+        let mut all = Sha256::new();
+        for migration in migrations {
+            all.update(migration.id.as_bytes());
+            all.update([0]);
+            all.update(format!("{:x}", Sha256::digest(migration.sql.as_bytes())).as_bytes());
+            all.update([b'\n']);
+        }
+        format!("{:x}", all.finalize())
+    }
+
+    /// The steps written before migrations moved to files never change: a
+    /// workspace file that applied one refuses to open when its SQL
+    /// differs by a byte. A step added to the frozen list, or an edit to
+    /// one, fails here; a new step is a file in `migrations/sqlite/`.
+    ///
+    /// The list runs from 0001 to 0074 and holds 73 steps: 0072 was never
+    /// used. The last three steps (0071, 0073 and 0074) merged while the
+    /// one-file layout was being built and workspace files already hold
+    /// their checksums, so they stay here, and files start at 0075.
+    #[test]
+    fn the_frozen_sqlite_migrations_are_unchanged() {
+        assert_eq!(FROZEN_SQLITE_MIGRATIONS.len(), 73);
+        assert_eq!(
+            FROZEN_SQLITE_MIGRATIONS
+                .last()
+                .map(|migration| migration.id),
+            Some("0074_quick_actions_presets_only")
+        );
+        assert_eq!(
+            digest(FROZEN_SQLITE_MIGRATIONS),
+            "dba9fa9a1c1fe48925b4e055d852c2df6ead8ca70d38d1a75e927b4b46ba2c76",
+            "the frozen list is closed: add `migrations/sqlite/NNNN_name.sql` instead \
+             (crates/platform-objects/migrations/sqlite/README.md)"
+        );
+    }
+
+    fn sql_files(relative: &str) -> Vec<(String, PathBuf)> {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+        let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(&directory)
+            .expect("the migrations directory")
+            .map(|entry| entry.expect("entry"))
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+            .filter(|(name, _)| name.ends_with(".sql"))
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// What the runner cannot run exactly as written. It splits a step on
+    /// every semicolon and runs each piece, so a semicolon in a comment or
+    /// a literal cuts a statement in two, and a piece holding only a
+    /// comment is not a statement.
+    fn problems(sql: &str) -> Vec<String> {
+        let mut problems = Vec::new();
+        if sql.starts_with('\u{feff}') {
+            problems.push("starts with a byte-order mark".to_owned());
+        }
+        if sql.contains('\r') {
+            problems.push("has a carriage return; migrations use LF line endings".to_owned());
+        }
+        if sql.contains("/*") {
+            problems.push("has a block comment; use `--` comments".to_owned());
+        }
+        let mut code = String::new();
+        for (index, line) in sql.lines().enumerate() {
+            let (before, comment) = line.split_once("--").unwrap_or((line, ""));
+            if comment.contains(';') {
+                problems.push(format!("line {}: a semicolon in a comment", index + 1));
+            }
+            code.push_str(before);
+            code.push('\n');
+        }
+        // A trigger's body holds statements of its own, each ended by a
+        // semicolon, so the runner would cut it apart. `BEGIN` is refused
+        // as a word anywhere outside a comment, which also keeps
+        // transaction control out: the runner owns the transaction.
+        if code
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .any(|word| word.eq_ignore_ascii_case("begin"))
+        {
+            problems.push(
+                "has the word BEGIN; triggers and other BEGIN ... END bodies cannot be split"
+                    .to_owned(),
+            );
+        }
+        let mut pieces: Vec<&str> = code.split(';').collect();
+        let after_last = pieces.pop().unwrap_or_default();
+        if !after_last.trim().is_empty() {
+            problems.push("the last statement does not end with a semicolon".to_owned());
+        }
+        if pieces.is_empty() {
+            problems.push("holds no statement".to_owned());
+        }
+        for (index, piece) in pieces.iter().enumerate() {
+            if piece.trim().is_empty() {
+                problems.push(format!("statement {} is empty", index + 1));
+            }
+            if piece.matches('\'').count() % 2 != 0
+                || piece.matches('"').count() % 2 != 0
+                || piece.matches('`').count() % 2 != 0
+                || piece.matches('[').count() != piece.matches(']').count()
+            {
+                problems.push(format!(
+                    "statement {}: a semicolon inside a literal or a quoted name",
+                    index + 1
+                ));
+            }
+        }
+        // After the last semicolon there is nothing, not even a comment: a
+        // comment explains the statement after it, so every piece the
+        // runner sends is a statement.
+        if sql
+            .rsplit_once(';')
+            .is_some_and(|(_, rest)| !rest.trim().is_empty())
+        {
+            problems.push("text after the last semicolon".to_owned());
+        }
+        problems
+    }
+
+    #[test]
+    fn the_migration_file_check_refuses_what_the_runner_cannot_split() {
+        assert!(
+            problems("-- why\nCREATE TABLE a (b TEXT);\n-- next\nCREATE INDEX c ON a (b);\n")
+                .is_empty()
+        );
+        assert!(problems("CREATE TABLE a (b TEXT DEFAULT 'it''s');\n").is_empty());
+        assert!(problems("CREATE TABLE [a] (`b` TEXT, beginning TEXT);\n").is_empty());
+        for refused in [
+            "-- first; then second\nCREATE TABLE a (b TEXT);\n",
+            "CREATE TABLE a (b TEXT); -- one; two\n",
+            "CREATE TABLE a (b TEXT DEFAULT 'x;y');\n",
+            "CREATE TABLE \"a;b\" (c TEXT);\n",
+            "CREATE TABLE a (b TEXT);\n-- trailing\n",
+            "CREATE TABLE a (b TEXT);;\n",
+            "CREATE TABLE a (b TEXT)\n",
+            "/* why */ CREATE TABLE a (b TEXT);\n",
+            "CREATE TABLE [a;b] (c TEXT);\n",
+            "CREATE TABLE `a;b` (c TEXT);\n",
+            "\u{feff}CREATE TABLE a (b TEXT);\n",
+            "CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE a SET b = 1; END;\n",
+            "CREATE TRIGGER t AFTER INSERT ON a begin\n  UPDATE a SET b = 1;\nEND;\n",
+            "BEGIN;\nCREATE TABLE a (b TEXT);\n",
+            "CREATE TABLE a (b TEXT);\r\n",
+            "-- only a comment\n",
+            "",
+        ] {
+            assert!(!problems(refused).is_empty(), "{refused:?} is refused");
+        }
+    }
+
+    /// Every file in `migrations/sqlite/` (and the test fixture beside it)
+    /// is named `NNNN_name.sql`, is numbered above the frozen steps, is
+    /// the step the build listed under that name, and holds only what the
+    /// runner splits exactly.
+    #[test]
+    fn sqlite_migration_files_are_named_and_written_for_the_runner() {
+        let name = regex::Regex::new(r"^\d{4}_[a-z0-9_]+\.sql$").expect("pattern");
+        let frozen = FROZEN_SQLITE_MIGRATIONS
+            .last()
+            .map_or(0, |last| number(last.id));
+        for (relative, listed) in [
+            ("migrations/sqlite", FILE_SQLITE_MIGRATIONS),
+            (
+                "tests/fixtures/sqlite_migrations",
+                FIXTURE_SQLITE_MIGRATIONS,
+            ),
+        ] {
+            let files = sql_files(relative);
+            assert_eq!(
+                files.len(),
+                listed.len(),
+                "the build lists every file in {relative}"
+            );
+            for ((file, path), migration) in files.iter().zip(listed) {
+                assert!(
+                    name.is_match(file),
+                    "{relative}/{file} is named NNNN_name.sql"
+                );
+                assert_eq!(file.strip_suffix(".sql"), Some(migration.id));
+                assert!(
+                    number(migration.id) > frozen,
+                    "{relative}/{file} is numbered above the frozen steps ({frozen:04})"
+                );
+                assert!(
+                    number(migration.id) > super::FILE_SQLITE_MIGRATIONS_ABOVE,
+                    "the build refuses a file at or below the last frozen step"
+                );
+                let sql = std::fs::read_to_string(path).expect("the migration file");
+                assert_eq!(
+                    sql, migration.sql,
+                    "{relative}/{file} is what was compiled in"
+                );
+                assert!(
+                    sql.starts_with("-- "),
+                    "{relative}/{file} starts with a `--` comment saying what it is for"
+                );
+                let problems = problems(&sql);
+                assert!(problems.is_empty(), "{relative}/{file}: {problems:?}");
+            }
+        }
+        assert!(
+            !FIXTURE_SQLITE_MIGRATIONS.is_empty(),
+            "the fixture directory holds a migration"
+        );
+    }
+
+    /// A step that lives in a file is applied by a real workspace file,
+    /// after the frozen steps, with its header comment, and is recorded
+    /// under the file's name with the checksum of the file's bytes.
+    #[tokio::test]
+    async fn a_migration_from_a_file_is_applied_and_recorded() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let tenant = uuid::Uuid::now_v7();
+        let mut migrations = SQLITE_MIGRATIONS.to_vec();
+        migrations.extend_from_slice(FIXTURE_SQLITE_MIGRATIONS);
+        let fixture = FIXTURE_SQLITE_MIGRATIONS[0];
+        assert!(
+            fixture.sql.starts_with("--"),
+            "the fixture starts with a comment"
+        );
+
+        // A file made before the step existed gets it on its next open.
+        let before = SqliteTenantDatabases::new(directory.path(), SQLITE_MIGRATIONS);
+        let pool = before.pool(tenant).await.expect("pool");
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'migration_fixture'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("tables");
+        assert_eq!(tables, 0);
+        before.close_all().await;
+
+        for _ in 0..2 {
+            // The second pass finds the step recorded and runs nothing.
+            let databases = SqliteTenantDatabases::new(directory.path(), &migrations);
+            let pool = databases.pool(tenant).await.expect("pool");
+            let objects: Vec<String> = sqlx::query_scalar(
+                "SELECT name FROM sqlite_master WHERE tbl_name = 'migration_fixture' \
+                 AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("objects");
+            assert_eq!(
+                objects,
+                ["migration_fixture", "migration_fixture_tenant_idx"]
+            );
+            let recorded: Vec<(String, String)> = sqlx::query_as(
+                "SELECT id, checksum FROM migration_ledger WHERE owner = ?1 ORDER BY id",
+            )
+            .bind(crate::ENGINE_CONTEXT)
+            .fetch_all(&pool)
+            .await
+            .expect("ledger");
+            let expected: Vec<(String, String)> = migrations
+                .iter()
+                .map(|migration| {
+                    (
+                        migration.id.to_owned(),
+                        format!("{:x}", Sha256::digest(migration.sql.as_bytes())),
+                    )
+                })
+                .collect();
+            assert_eq!(recorded, expected, "every step is recorded once, in order");
+            assert_eq!(recorded.last().map(|(id, _)| id.as_str()), Some(fixture.id));
+            databases.close_all().await;
+        }
+    }
+
+    /// The listing both build scripts use, compiled here to test it.
+    mod migration_files {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../platform-db/migration_files.rs"
+        ));
+    }
+
+    fn rules(above: Option<u32>, may_be_missing: bool) -> migration_files::Rules<'static> {
+        migration_files::Rules {
+            label: "migrations",
+            above,
+            may_be_missing,
+        }
+    }
+
+    fn directory_of(files: &[&str]) -> tempfile::TempDir {
+        let directory = tempfile::tempdir().expect("temp dir");
+        for file in files {
+            std::fs::write(directory.path().join(file), "-- A step.\nSELECT 1;\n").expect("file");
+        }
+        directory
+    }
+
+    #[test]
+    fn the_build_lists_migration_files_in_order_and_ignores_other_files() {
+        let directory = directory_of(&[
+            "0003_c.sql",
+            "0001_a.sql",
+            "0010_b2.sql",
+            "README.md",
+            ".gitkeep",
+        ]);
+        assert_eq!(
+            migration_files::list(directory.path(), &rules(None, false)),
+            Ok(vec![
+                "0001_a.sql".to_owned(),
+                "0003_c.sql".to_owned(),
+                "0010_b2.sql".to_owned()
+            ])
+        );
+        // An empty directory lists as empty.
+        let empty = directory_of(&["README.md"]);
+        assert_eq!(
+            migration_files::list(empty.path(), &rules(Some(74), false)),
+            Ok(vec![])
+        );
+        assert_eq!(migration_files::number("0075_a.sql"), Some(75));
+    }
+
+    #[test]
+    fn the_build_refuses_a_file_it_would_skip_or_run_out_of_order() {
+        let refused = |directory: &tempfile::TempDir, above: Option<u32>, part: &str| {
+            let error = migration_files::list(directory.path(), &rules(above, false))
+                .expect_err("the listing is refused");
+            assert!(error.contains(part), "{error:?} says {part:?}");
+        };
+        // Two files with one number.
+        refused(
+            &directory_of(&["0075_a.sql", "0075_b.sql"]),
+            None,
+            "have the same number",
+        );
+        // Names that are not `NNNN_name.sql`.
+        for name in [
+            "75_a.sql",
+            "0075.sql",
+            "0075_.sql",
+            "0075-a.sql",
+            "0075_A.sql",
+            "00075_a.sql",
+            "a.sql",
+            ".sql",
+        ] {
+            refused(&directory_of(&[name]), None, "is not named NNNN_name.sql");
+        }
+        // A directory named like a migration.
+        let directory = directory_of(&[]);
+        std::fs::create_dir(directory.path().join("0075_a.sql")).expect("directory");
+        refused(&directory, None, "is not a plain file");
+        // A number at or below the frozen steps, and one above them.
+        refused(
+            &directory_of(&["0074_a.sql"]),
+            Some(74),
+            "must be numbered above 0074",
+        );
+        refused(
+            &directory_of(&["0001_a.sql", "0075_b.sql"]),
+            Some(74),
+            "0001_a.sql",
+        );
+        assert!(migration_files::list(
+            directory_of(&["0075_a.sql"]).path(),
+            &rules(Some(74), false)
+        )
+        .is_ok());
+        // A directory that is not there, unless it may be missing.
+        let parent = directory_of(&[]);
+        let missing = parent.path().join("missing");
+        assert!(migration_files::list(&missing, &rules(None, false))
+            .is_err_and(|error| error.starts_with("cannot list migrations/")));
+        assert_eq!(
+            migration_files::list(&missing, &rules(None, true)),
+            Ok(vec![])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_build_refuses_a_link_and_a_name_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        // A link, even to a real migration beside it.
+        let directory = directory_of(&["0075_a.sql"]);
+        std::os::unix::fs::symlink(
+            directory.path().join("0075_a.sql"),
+            directory.path().join("0076_b.sql"),
+        )
+        .expect("link");
+        assert!(migration_files::list(directory.path(), &rules(None, false))
+            .is_err_and(|error| error.contains("0076_b.sql is not a plain file")));
+        // A name that is not UTF-8.
+        let directory = directory_of(&[]);
+        let name = std::ffi::OsStr::from_bytes(b"0075_\xff.sql");
+        if std::fs::write(directory.path().join(name), "SELECT 1;\n").is_ok() {
+            assert!(migration_files::list(directory.path(), &rules(None, false))
+                .is_err_and(|error| error.contains("is not a UTF-8 file name")));
         }
     }
 }

@@ -404,6 +404,38 @@ async fn path_known(
         .is_some_and(|target| known(&target, second)))
 }
 
+/// The label of the field `path` names on `object`, or on the object one
+/// of its references points at; the record name's label for `name`.
+async fn path_label(
+    tx: &mut dyn ObjectTx,
+    object: &ObjectDefinition,
+    path: &str,
+) -> Result<Option<String>, ObjectError> {
+    let label = |object: &ObjectDefinition, field: &str| {
+        if field == "name" {
+            Some(object.name_label.clone())
+        } else {
+            object
+                .field(&api_name(object, field))
+                .map(|field| field.label.clone())
+        }
+    };
+    let (first, second) = split_path(object, path);
+    let Some(second) = second else {
+        return Ok(label(object, first));
+    };
+    let Some(target) = object
+        .field(&api_name(object, first))
+        .and_then(|field| field.reference_object_id)
+    else {
+        return Ok(None);
+    };
+    Ok(tx
+        .object_by_id(target)
+        .await?
+        .and_then(|target| label(&target, second)))
+}
+
 /// What is wrong with a template for `object`'s action: its syntax, the
 /// characters it holds and the merge fields it names.
 async fn template_issues(
@@ -854,6 +886,68 @@ impl ObjectService {
             .ok_or(ObjectError::NotFound)
     }
 
+    /// What `text` would write as `api_name`'s action's message, for the
+    /// editor's preview: checked as a save checks it, merged and cut as a
+    /// message is, with the sender's own name and workspace and, for each
+    /// detail of a record, its label between ‹ ›. Only who manages objects
+    /// may, as only they change the text. Nothing is saved.
+    pub async fn preview_action_message(
+        &self,
+        api_name: &str,
+        action_name: &str,
+        text: &str,
+        sender: &MessageSender,
+    ) -> Result<String, ObjectError> {
+        self.caller().require_manage()?;
+        let mut tx = self.begin().await?;
+        let object = self.customisable_object(tx.as_mut(), api_name).await?;
+        let prepares = tx
+            .quick_actions(object.id)
+            .await?
+            .into_iter()
+            .any(|action| action.name == action_name && action.message.is_some());
+        if !prepares {
+            return Err(ObjectError::NotFound);
+        }
+        let text = text.trim();
+        let issues = template_issues(tx.as_mut(), &object, "body", text).await?;
+        if !issues.is_empty() {
+            return Err(ObjectError::Validation(issues));
+        }
+        let parts = parse_message_template(text).map_err(|problem| {
+            ObjectError::Validation(vec![ValidationIssue::new(
+                "body",
+                MESSAGE_TEMPLATE_INVALID,
+                problem.detail(),
+            )])
+        })?;
+        let member = sender_name(sender.member_name.as_deref());
+        let mut values: BTreeMap<String, String> = BTreeMap::new();
+        for path in template_fields(&parts) {
+            if values.contains_key(path) {
+                continue;
+            }
+            let value = match path {
+                "member.name" => member.clone(),
+                "member.first_name" => member
+                    .as_deref()
+                    .and_then(|name| name.split(' ').next())
+                    .map(str::to_owned),
+                "workspace.name" => sender.workspace_name.as_deref().map(plain),
+                other => match other.strip_prefix("record.") {
+                    // One word, so `first_word` keeps the whole sample.
+                    Some(rest) => path_label(tx.as_mut(), &object, rest)
+                        .await?
+                        .map(|label| format!("‹{}›", plain(&label).replace(' ', "\u{a0}"))),
+                    None => None,
+                },
+            };
+            values.insert(path.to_owned(), value.unwrap_or_default());
+        }
+        tx.commit().await?;
+        Ok(finish(&merged(&parts, &values).0))
+    }
+
     /// Replaces an action's message template with the workspace's own
     /// text, or goes back to the plugin's. Only who manages objects may;
     /// the text is checked as [`message_issues`] checks it, and the change
@@ -865,7 +959,7 @@ impl ObjectService {
         input: UpdateActionMessage,
         context: MutationContext,
     ) -> Result<QuickAction, ObjectError> {
-        // The text goes to the workspace's clients: only who manages
+        // The text goes to people outside the workspace: only who manages
         // objects changes it, not whoever may customise this one object.
         self.caller().require_manage()?;
         let mut tx = self.begin().await?;

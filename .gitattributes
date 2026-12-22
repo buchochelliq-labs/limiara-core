@@ -1,2 +1,7 @@
 *.sh text eol=lf
 plugins/*/artifact/* text eol=lf
+# A migration's checksum covers every byte, so its line endings never vary.
+crates/platform-objects/migrations/sqlite/*.sql text eol=lf
+crates/platform-db/migrations/*.sql text eol=lf
+plugins/*/migrations/**/*.sql text eol=lf
+crates/platform-objects/tests/fixtures/sqlite_migrations/*.sql text eol=lf

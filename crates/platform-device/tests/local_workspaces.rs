@@ -2951,6 +2951,34 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     );
     let put = format!("{templates}/on_my_way");
     let version = template["action"]["version"].clone();
+    // The preview is written by the same engine, with the owner's own name
+    // and workspace and each record detail as its label; a text a save
+    // would refuse is refused the same way.
+    let (status, previewed) = call(
+        &controller,
+        "POST",
+        &format!("{put}/preview"),
+        Some(json!({"body": "Hi[[ {{record.job.client_name|first_word}}]], {{member.first_name}} from {{workspace.name}}."})),
+    )
+    .await;
+    assert_eq!(status, 200, "{previewed}");
+    let text = previewed["text"].as_str().expect("a preview");
+    assert!(
+        text.starts_with("Hi ‹") && text.ends_with("›, Ada from Tuga."),
+        "{text}"
+    );
+    let (status, refused) = call(
+        &controller,
+        "POST",
+        &format!("{put}/preview"),
+        Some(json!({"body": "Line one\nLine two"})),
+    )
+    .await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(
+        refused["errors"][0]["code"], "quick_actions.message_template_invalid",
+        "{refused}"
+    );
     for (text, code) in [
         (
             "Hi {{member.password}}",

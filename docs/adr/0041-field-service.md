@@ -758,38 +758,115 @@ changes and sends it; Limiara sends nothing.
 - **A messaging connector** that sends texts through a provider, with
   delivery status and replies, is deferred to its own ADR.
 
-**As built** (Field Service 0.1.8, iOS). The engine knows nothing of
-visits: any plugin's update quick action may declare a `message`, the
-phone fields to try in order and a default text per language (see
-[Plugin objects](../plugins/objects.md#messages)).
+**As built** (Field Service 0.1.10, iOS; not yet checked on an iPhone).
+The engine knows nothing of visits: any plugin's update quick action may
+declare a `message`, the phone fields to try in order and a default text
+per language (see [Plugin objects](../plugins/objects.md#messages)).
 
-- **Who writes it.** The server, or the device bridge in a standalone
-  workspace, writes the message as the member through the ordinary record
-  read, and answers only a number and the finished text, or that there is
-  no number. The web shell never merges anything: it builds the `sms:`
-  link from those two validated parts, the number as `+` and digits and
-  the text percent-encoded, and opens it only inside the phone shell.
-- **The template** is kept with the action. A member who may customise the
-  object may replace the plugin's text with the workspace's own, in the
-  Object Manager; it is checked when saved (plain text, at most 500
-  characters, at most 12 merge fields, only fields that exist and are
-  text, email or phone), survives the plugin's upgrades, and can be put
-  back. The change is audited and published without the text.
+- **Who writes it.** The engine writes the message as the member through
+  the ordinary record read, wherever the member's records are: on the
+  server, in a standalone workspace on the phone, and on a synced phone
+  from its replica, offline included, with nothing asked of the server.
+  It answers a number and the finished text, or one of three reasons
+  there is none: no number the member may use (`no_number`); on a synced
+  phone, a record the message needs is not on the device (`not_here`); or
+  the text cannot be written (`unprepared`), which is a stored template
+  that no longer reads or a text that comes out empty. Messages is never
+  opened blank. The answer is never cached (`Cache-Control: no-store`).
+  The web shell never merges anything.
+- **The number** is the first of the action's phone fields the member can
+  read that holds one: an optional `+` and 7 to 15 digits. Reading stops
+  at the first character that is not a digit, a space, `-`, `.`, `(` or
+  `)`, and at a second `+`, so two numbers typed in one field are never
+  joined.
+- **The template** is kept with the action. Only a member who manages
+  objects (`objects.manage`) may replace the plugin's text with the
+  workspace's own or put it back, in the Object Manager; the per-object
+  customise right alone reads the text and is refused its change with the
+  usual permission error. In a standalone workspace the one member is the
+  administrator. The text is checked when saved (plain text, at most 500
+  characters, at most 12 merge fields, only active fields that are text,
+  email or phone) and survives the plugin's upgrades. If an upgrade
+  leaves the workspace's text naming a field that no longer exists, the
+  workspace goes back to the plugin's text and the change is audited with
+  the reason `upgrade`. A field deleted or hidden meanwhile leaves the
+  text as it is: that merge field reads as empty, and the editor flags
+  it.
 - **Merge fields** are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
   <span v-pre>`{{workspace.name}}`</span>, <span v-pre>`{{record.<field>}}`</span> and, one reference away,
-  <span v-pre>`{{record.<reference>.<field>}}`</span>, each optionally `|first_word`. The
-  engine has no masked field level yet: a field is readable or absent.
-  When it gains one, a masked field must read as absent here.
-- **Language.** The workspace's own text if there is one; otherwise the
-  plugin's in the member's language, then the same language of another
-  region, then English.
-- **Nothing is recorded** when a message is prepared: no audit entry, no
-  event, no history. Preparing is a read.
-- **Opening Messages.** The shell follows the link itself after the
-  status is saved, and the card keeps an **Open Messages** link for when
-  the OS does not follow a link that no tap started. This has not been
-  checked on an iPhone from here; Android's `?body=` form follows with
-  Android.
+  <span v-pre>`{{record.<reference>.<field>}}`</span>, each optionally `|first_word`. A
+  namespaced field on a referenced record
+  (<span v-pre>`{{record.client.example.loyalty:tier}}`</span>) is read by the
+  definitions, not by its dots. The engine has no masked field level yet:
+  a field is readable or absent. When it gains one, a masked field must
+  read as absent here.
+- **Optional parts.** A part of the text between `[[` and `]]` holds at
+  least one merge field and is left out whole when any merge field in it
+  is empty, so a missing name never leaves "from" or "()" behind:
+  <span v-pre>`Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way.`</span>
+  This is the one mechanism for a missing workspace or member name; no
+  punctuation is tidied behind the writer's back.
+- **The member's name** is never an e-mail address or a sign-in
+  identifier. Sign-in keeps the identity provider's `name` (or
+  `given_name`) claim as the display name when it gives one; a display
+  name that holds `@`, equals the member's address or sign-in subject,
+  looks like an identifier or has no letters reads as absent in a
+  message. There is no profile to edit yet.
+- **Plain text.** The finished text is one paragraph of at most 300
+  characters, cut at a word where one is near and never between a
+  character and its combining marks. Control and bidirectional
+  formatting characters are removed; a zero-width joiner or non-joiner
+  stays where it joins two characters, as emoji and several scripts need.
+- **Language.** The workspace's own text, when there is one, serves every
+  member whatever their language, and the editor says so; otherwise the
+  plugin's text in the member's language, then the same language of
+  another region, then English. A workspace text per language is on the
+  roadmap.
+- **Audit.** Preparing a message records nothing: no audit entry, no
+  event, no history; it is a read. Changing the text is audited as
+  `objects.quick_action.message_changed` with the reason (`edited`,
+  `reset` or `upgrade`) and, for the text before and after, its SHA-256
+  digest and length, never the text. The event carries the reason and
+  whether the text is the workspace's own, and neither text nor digest.
+- **Opening Messages.** Only the iPhone app opens Messages. The web asks
+  the shell (`GET /api/device/message`), which says it can only there: a
+  browser and the Android and desktop shells have no such command, and
+  the action there only saves. The web builds no link: it hands the shell
+  the number and the text (`POST /api/device/message`). The shell, in
+  Rust, checks the number again, refuses a text that is not plain as the
+  engine writes one (control, hidden, direction and private-use
+  characters and line separators; the two joiners stay) or is over 300
+  characters, percent-encodes the whole text and builds
+  `sms:<number>&body=<text>`. That link must pass the system plugin's
+  check of the one shape (the scheme, one number, `&body=`, only
+  unreserved characters and whole percent-escapes, a length cap) to
+  become the type its native call takes, and the Swift half checks the
+  same shape again before it opens anything.
+- **Where the action lives.** My day's next card and the record page run
+  the same step after the action is saved, so they behave alike, in a
+  standalone workspace as on a server. The notice says the message is
+  ready in Messages only when the phone took the link; otherwise it says
+  the message is written. Its **Open Messages** button asks the shell
+  again with the same number and text. When the message could not be
+  prepared, **Prepare message** tries again without running the action
+  again. Android's `?body=` form follows with Android.
+- **The preview** in the editor is the engine's own writing
+  (`POST …/action-messages/{name}/preview`): the text is checked as a
+  save checks it, merged and cut as a message is, with the
+  administrator's own name and workspace and each record detail's label
+  between ‹ ›. A text a save would refuse is refused the same way, and
+  the editor says why before anything is saved. A workspace with its own
+  text sees the app's current text beneath it.
+- **Why 0.1.10.** Main carried two different manifests under 0.1.9 (the
+  Confirm step, then the review's new default texts with optional
+  parts). An install keeps its copy of a version, so only a new version
+  makes existing workspaces pick up the new defaults.
+- **Not yet checked on an iPhone.** The check to make: in the iPhone app,
+  on a visit with a client phone number, tap **On my way**; Messages
+  should open by itself to that number with the text written and nothing
+  sent, and going back should show "Your message is ready in Messages".
+  Then repeat with no phone number (no Messages; the card says so), and
+  in aeroplane mode on a synced workspace (the text is still prepared).
 
 ### 10. Maps on the phone
 
