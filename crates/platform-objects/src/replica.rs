@@ -103,31 +103,10 @@ impl ObjectService {
             let taken = remembered.map(|taken| taken.version);
             let stale = taken.is_some_and(|taken| remote.version <= taken);
             let unchanged = |current: &Record| Applied::Unchanged(present(current.clone()));
-            // Turning notes on or off changes no record's version, so the
-            // copy the replica holds takes the notes the server now sends
-            // when the member has not edited it since (ADR 0051 §4).
-            let notes = remote.notes.clone().filter(|_| object.notes_enabled);
-            if pushed.is_none()
-                && taken == Some(remote.version)
-                && taken == Some(current.version)
-                && current.notes != notes
-            {
-                let mut record = current.clone();
-                record.notes = notes;
-                // Boxed: replica saves nest deep enough as it is.
-                Box::pin(take_notes(tx.as_mut(), &object, &record)).await?;
-                tx.commit().await?;
-                self.observe(crate::ReplicaEvent::RecordStored {
-                    object: object.api_name.clone(),
-                    record: record.public_id.clone(),
-                    deleted: record.deleted_at.is_some(),
-                });
-                return Ok(Applied::Updated(present(record)));
-            }
-            // Nor does making a field readable to the member: the copy
-            // takes the values the server now sends of stored fields it
-            // holds none of, merged with the member's unsent edits when it
-            // has any. A field the member emptied and has not sent holds
+            // Making a field readable to the member changes no record's
+            // version: the copy takes the values the server now sends of
+            // stored fields it holds none of, merged with the member's
+            // unsent edits when it has any. A field the member emptied and has not sent holds
             // none either, but has a base: it is theirs, not an arrival.
             // A roll-up's value is the server's, taken only by a copy with
             // no unsent edits, since a merge never writes one.
@@ -159,6 +138,30 @@ impl ObjectService {
             } else {
                 false
             };
+            // Turning notes on or off changes no record's version, so the
+            // copy the replica holds takes the notes the server now sends
+            // when the member has not edited it since (ADR 0051 §4). A copy
+            // that also lacks a field that arrived takes the server's whole
+            // copy below instead, notes and values together.
+            let notes = remote.notes.clone().filter(|_| object.notes_enabled);
+            if pushed.is_none()
+                && taken == Some(remote.version)
+                && taken == Some(current.version)
+                && current.notes != notes
+                && !arrived
+            {
+                let mut record = current.clone();
+                record.notes = notes;
+                // Boxed: replica saves nest deep enough as it is.
+                Box::pin(take_notes(tx.as_mut(), &object, &record)).await?;
+                tx.commit().await?;
+                self.observe(crate::ReplicaEvent::RecordStored {
+                    object: object.api_name.clone(),
+                    record: record.public_id.clone(),
+                    deleted: record.deleted_at.is_some(),
+                });
+                return Ok(Applied::Updated(present(record)));
+            }
             let decision = match pushed {
                 // The member edited again after the push: keep the edit, and
                 // remember the server version it now builds on.
