@@ -125,7 +125,8 @@ fn sqlite_store_installs_the_field_service_plugin() {
         ));
         let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
         let tenant = uuid::Uuid::now_v7();
-        let report = conformance::field_service::run(store, tenant).await;
+        let report = conformance::field_service::run(store.clone(), tenant).await;
+        conformance::field_service::replica_keeps_visit_actions(store, tenant).await;
         // Each renamed and skipped declaration is audited once, in its
         // installation.
         let pool = databases.pool(tenant).await.expect("pool");

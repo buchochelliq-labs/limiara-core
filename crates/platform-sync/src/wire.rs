@@ -675,6 +675,69 @@ mod tests {
     }
 
     #[test]
+    fn an_action_that_confirms_and_prepares_a_message_reaches_the_device_whole() {
+        let described = json!({
+            "api_name": "platform.fieldservice:visit",
+            "label": "Visit",
+            "plural_label": "Visits",
+            "origin": "plugin",
+            "key_prefix": "vis",
+            "name_label": "Title",
+            "sharing_model": "private",
+            "grant_hierarchy": true,
+            "track_history": true,
+            "searchable": true,
+            "in_navigation": true,
+            "version": 1,
+            "fields": []
+        });
+        // Presets only, with a message, a declaring plugin and confirm.
+        let both = json!({
+            "name": "on_my_way",
+            "label": "On my way",
+            "kind": "update",
+            "position": 0,
+            "fields": [],
+            "presets": {"platform.fieldservice:status": "on_the_way"},
+            "plugin": "platform.fieldservice",
+            "confirm": true,
+            "message": {
+                "to": ["platform.fieldservice:job.platform.fieldservice:client_phone"],
+                "defaults": {"en": "On the way"},
+                "body": "Coming"
+            },
+            "version": 3
+        });
+        // As a server from before either answers: none of the three.
+        let neither = json!({
+            "name": "start",
+            "label": "Start",
+            "kind": "update",
+            "position": 1,
+            "fields": [],
+            "presets": {"platform.fieldservice:status": "in_progress"},
+            "version": 1
+        });
+        let object = remote_object(&described, None, Some(&[both, neither])).expect("object");
+        let actions = object.quick_actions.expect("actions");
+        assert!(actions[0].confirm);
+        assert_eq!(
+            actions[0].owner_plugin.as_deref(),
+            Some("platform.fieldservice")
+        );
+        let message = actions[0].message.as_ref().expect("the message");
+        assert_eq!(message.body.as_deref(), Some("Coming"));
+        assert_eq!(
+            message.defaults.get("en").map(String::as_str),
+            Some("On the way")
+        );
+        assert!(actions[0].fields.is_empty());
+        assert!(!actions[1].confirm);
+        assert_eq!(actions[1].owner_plugin, None);
+        assert!(actions[1].message.is_none());
+    }
+
+    #[test]
     fn paths_and_option_outcomes_reach_the_device() {
         let mut described = json!({
             "api_name": "custom:deal",

@@ -971,6 +971,24 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
     });
 
+    it('keeps the card busy while the message is prepared, through a background refresh', async () => {
+      phone(true);
+      let ready: (value: {status: 'no_number'}) => void = () => undefined;
+      const client = host([withMessage], {prepareMessage: vi.fn(() => new Promise<{status: 'no_number'}>(resolve => { ready = resolve; }))});
+      await mount([card('next_visit', 'next')], client);
+      await press('On my way');
+      expect(client.prepareMessage).toHaveBeenCalledTimes(1);
+      // The card is read again while the message is still being prepared.
+      await act(async () => {
+        root?.render(<TodayCards cards={[card('next_visit', 'next')]} client={client} describe={(apiName: string) => describeVisit(apiName)} userName={userName} onNavigate={vi.fn()} layouts={unserved()} />);
+      });
+      await settle();
+      expect(next()?.querySelector('.today-next__quick button[aria-busy="true"]')).not.toBeNull();
+      await act(async () => { ready({status: 'no_number'}); });
+      await settle();
+      expect(next()?.querySelector('.today-next__quick button[aria-busy="true"]')).toBeNull();
+    });
+
     it('on the web, only saves the status', async () => {
       const opened = phone(false);
       const client = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'ready' as const, to: '+351912345678', body: 'Hi'}))});
