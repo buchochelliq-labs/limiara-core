@@ -1755,7 +1755,7 @@ async fn a_save_to_contacts_goes_through_the_bridge_and_the_next_sync() {
     world.client.sync_once(context()).await.expect("sync");
     let pool = world.files[0].pool(world.workspace).await.expect("pool");
     let audited: Vec<(String,)> = sqlx::query_as(
-        "SELECT target FROM audit_log WHERE action = 'record.exported_to_device_contacts'",
+        "SELECT target FROM audit_log WHERE action = 'records.record.exported_to_device_contacts'",
     )
     .fetch_all(&pool)
     .await

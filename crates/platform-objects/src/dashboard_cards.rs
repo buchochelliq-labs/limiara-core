@@ -102,6 +102,62 @@ pub struct CardRecord {
     /// it has one, so the shell can offer Open in Maps and Directions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<Value>,
+    /// For `next`: the record's version, which its quick actions and an
+    /// edit expect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+}
+
+/// An update quick action a `next` card offers on its record: offered on
+/// it now, and one the member may run.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardAction {
+    pub name: String,
+    pub label: String,
+    /// The fields its form asks for, beyond what it sets itself.
+    pub fields: Vec<CardActionField>,
+}
+
+/// A field a card's quick action asks for.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardActionField {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub field_type: &'static str,
+}
+
+/// A `next` card's checklist: the items the member can read, in order.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardChecklist {
+    /// The items' object, which a tick updates.
+    pub object: String,
+    /// The boolean field a tick sets.
+    pub done: String,
+    pub items: Vec<CardChecklistItem>,
+}
+
+/// One item of a `next` card's checklist.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardChecklistItem {
+    pub id: String,
+    pub name: Value,
+    pub done: bool,
+    pub required: bool,
+    pub version: i64,
+    /// Whether the member may tick it.
+    pub editable: bool,
+}
+
+/// A `next` card's checklist, by API names.
+#[derive(Debug, Clone)]
+pub(crate) struct ChecklistPlan {
+    object: String,
+    field: String,
+    done: String,
+    required: Option<String>,
+    order: Option<String>,
+    shown_when: Option<crate::OfferedWhen>,
 }
 
 /// The report a `report` card shows.
@@ -136,6 +192,12 @@ pub enum CardBody {
     },
     Next {
         record: Option<CardRecord>,
+        /// Up to three quick actions offered on the record.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<CardAction>,
+        /// The record's checklist, while the card shows one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        checklist: Option<CardChecklist>,
     },
     Report {
         report: CardReport,
@@ -163,6 +225,7 @@ pub(crate) enum Usable {
         fields: Vec<(String, String)>,
         address: Option<String>,
         compare: Option<Box<Comparison>>,
+        checklist: Option<ChecklistPlan>,
     },
     Report(Report),
 }
@@ -481,6 +544,27 @@ impl ObjectService {
             // Only a count card compares; the manifest refuses the rest.
             (Some(_), _) => return Ok(None),
         };
+        let checklist = match (&decl.checklist, decl.presentation) {
+            (Some(checklist), CardPresentation::Next) => {
+                let plugin = namespace(&object);
+                let name = |short: &str| format!("{plugin}:{short}");
+                Some(ChecklistPlan {
+                    object: name(&checklist.object),
+                    field: name(&checklist.field),
+                    done: name(&checklist.done),
+                    required: checklist.required.as_deref().map(name),
+                    order: checklist.order.as_deref().map(name),
+                    shown_when: checklist
+                        .shown_when
+                        .as_ref()
+                        .map(|shown| crate::OfferedWhen {
+                            field: name(&shown.field),
+                            values: shown.values.clone(),
+                        }),
+                })
+            }
+            _ => None,
+        };
         Ok(Some(Usable::Query {
             prepared: Box::new(prepared),
             request,
@@ -489,6 +573,7 @@ impl ObjectService {
             fields,
             address,
             compare,
+            checklist,
         }))
     }
 
@@ -811,6 +896,7 @@ impl ObjectService {
                 fields,
                 address,
                 compare,
+                checklist,
             } => {
                 let result = match self
                     .run_prepared(tx.as_mut(), &context.access, &request, page_size, *prepared)
@@ -844,6 +930,7 @@ impl ObjectService {
                             .and_then(|key| row.get(key))
                             .filter(|value| !value.is_null())
                             .cloned(),
+                        version: None,
                     }
                 };
                 match presentation {
@@ -882,9 +969,29 @@ impl ObjectService {
                             compare,
                         }
                     }
-                    CardPresentation::Next => CardBody::Next {
-                        record: result.rows.first().map(|row| record(row, address.as_ref())),
-                    },
+                    CardPresentation::Next => {
+                        let Some(mut record) =
+                            result.rows.first().map(|row| record(row, address.as_ref()))
+                        else {
+                            tx.commit().await?;
+                            let body = CardBody::Next {
+                                record: None,
+                                actions: Vec::new(),
+                                checklist: None,
+                            };
+                            return Ok(CardAnswer { card, body });
+                        };
+                        tx.commit().await?;
+                        let (actions, checklist) = self
+                            .next_extras(&object, &mut record, checklist.as_ref())
+                            .await?;
+                        let body = CardBody::Next {
+                            record: Some(record),
+                            actions,
+                            checklist,
+                        };
+                        return Ok(CardAnswer { card, body });
+                    }
                     _ => CardBody::List {
                         records: result
                             .rows
@@ -898,5 +1005,163 @@ impl ObjectService {
         };
         tx.commit().await?;
         Ok(CardAnswer { card, body })
+    }
+
+    /// What a `next` card offers on its record beyond its fields, read as
+    /// the member: the record's version, the update quick actions offered
+    /// on it that they may run (up to three), and its checklist while the
+    /// card shows one. Nothing when they may not edit the record, or it
+    /// is gone since the card's query ran.
+    async fn next_extras(
+        &self,
+        object_name: &str,
+        record: &mut CardRecord,
+        checklist: Option<&ChecklistPlan>,
+    ) -> Result<(Vec<CardAction>, Option<CardChecklist>), ObjectError> {
+        let (full, rights) = match self
+            .get_record_with_rights(object_name, &record.id, false)
+            .await
+        {
+            Ok(found) => found,
+            Err(ObjectError::NotFound | ObjectError::PermissionDenied) => {
+                return Ok((Vec::new(), None))
+            }
+            Err(error) => return Err(error),
+        };
+        record.version = Some(full.version);
+        let mut tx = self.begin().await?;
+        let access = self.access(tx.as_mut()).await?;
+        let object = self.active_object(tx.as_mut(), object_name).await?;
+        let mut actions = Vec::new();
+        if rights.edit {
+            for action in tx.quick_actions(object.id).await? {
+                if actions.len() == plugin_contract::cards::MAX_CARD_ACTIONS {
+                    break;
+                }
+                if !crate::quick_actions::offered_on(&action, &full)
+                    || !crate::quick_actions::completable(&access, &object, &action)
+                {
+                    continue;
+                }
+                let mut fields = Vec::new();
+                let mut usable = true;
+                for key in &action.fields {
+                    if action.presets.contains_key(key) {
+                        continue;
+                    }
+                    match object.field(key) {
+                        Some(field) if field.is_active() && access.field(field).edit => {
+                            fields.push(CardActionField {
+                                key: key.clone(),
+                                label: field.label.clone(),
+                                field_type: field.field_type.as_str(),
+                            });
+                        }
+                        // The record's name, which everyone who edits it
+                        // may change.
+                        None if key == "name" => fields.push(CardActionField {
+                            key: key.clone(),
+                            label: standard_label("name").to_owned(),
+                            field_type: FieldType::Text.as_str(),
+                        }),
+                        _ => usable = false,
+                    }
+                }
+                if usable {
+                    actions.push(CardAction {
+                        name: action.name,
+                        label: action.label,
+                        fields,
+                    });
+                }
+            }
+        }
+        let checklist = match checklist {
+            Some(plan)
+                if plan
+                    .shown_when
+                    .as_ref()
+                    .is_none_or(|shown| shown.holds(full.values.get(&shown.field))) =>
+            {
+                self.checklist(tx.as_mut(), &access, plan, &record.id)
+                    .await?
+            }
+            _ => None,
+        };
+        tx.commit().await?;
+        Ok((actions, checklist))
+    }
+
+    /// A `next` card's checklist for the record `public_id`, as the member
+    /// reads it; none when they cannot read its object or fields.
+    async fn checklist(
+        &self,
+        tx: &mut dyn ObjectTx,
+        access: &ObjectAccess,
+        plan: &ChecklistPlan,
+        public_id: &str,
+    ) -> Result<Option<CardChecklist>, ObjectError> {
+        let Some(object) = tx
+            .object_by_api_name(&plan.object)
+            .await?
+            .filter(|object| object.is_active() && access.for_object(object.id).read)
+        else {
+            return Ok(None);
+        };
+        let mut select = vec!["id", "name", "version", plan.done.as_str()];
+        if let Some(required) = &plan.required {
+            select.push(required);
+        }
+        let order = match &plan.order {
+            Some(order) => format!("{order}, created_at"),
+            None => "created_at".to_owned(),
+        };
+        let request = QueryRequest {
+            q: format!(
+                "SELECT {} FROM {} WHERE {} = {} ORDER BY {order}",
+                select.join(", "),
+                plan.object,
+                plan.field,
+                crate::related::literal(public_id),
+            ),
+            page_size: Some(plugin_contract::cards::MAX_CHECKLIST_ITEMS),
+            ..QueryRequest::default()
+        };
+        let result = match self.query_in(tx, access, &request).await {
+            Ok(result) => result,
+            Err(error) => return unusable(error),
+        };
+        let done_edit = object
+            .field(&plan.done)
+            .is_some_and(|field| access.field(field).edit);
+        let mut items = Vec::new();
+        for row in &result.rows {
+            let Some(id) = row.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let editable = done_edit
+                && match tx.record(object.id, id).await? {
+                    Some(item) => self.rights_on(tx, access, &object, &item).await?.edit,
+                    None => false,
+                };
+            let flag = |key: Option<&String>| {
+                key.and_then(|key| row.get(key))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            };
+            items.push(CardChecklistItem {
+                id: id.to_owned(),
+                name: row.get("name").cloned().unwrap_or(Value::Null),
+                done: flag(Some(&plan.done)),
+                required: flag(plan.required.as_ref()),
+                version: row.get("version").and_then(Value::as_i64).unwrap_or(0),
+                editable,
+            });
+        }
+        Ok(Some(CardChecklist {
+            object: plan.object.clone(),
+            done: plan.done.clone(),
+            items,
+        }))
     }
 }

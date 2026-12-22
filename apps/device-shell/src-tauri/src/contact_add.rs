@@ -35,7 +35,7 @@
 //! - **One screen at a time**: a second while one is open is
 //!   `409 contacts_add.busy`.
 //! - **Audited on Done only**: a save is recorded through the bridge as the
-//!   member (`record.exported_to_device_contacts`, ADR 0052 §4), naming the
+//!   member (`records.record.exported_to_device_contacts`, ADR 0052 §4), naming the
 //!   record and never a value, with an id of its own; a synced device keeps
 //!   it for the next sync, and a local workspace records it at once. A
 //!   failed attempt is tried again with the same id, so it is recorded

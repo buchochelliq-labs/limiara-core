@@ -88,7 +88,7 @@ administrator turns it on.
 ### 4. Audit
 
 - Each tap of **Done** is recorded as an audit event,
-  `record.exported_to_device_contacts`, with the record, the member and the
+  `records.record.exported_to_device_contacts`, with the record, the member and the
   time, and no values. It is sent like the phone's other queued changes, so
   it is recorded when the phone is next online. A **Cancel** is not
   recorded.
@@ -206,4 +206,4 @@ administrator turns it on.
 ## Open questions
 
 - Key names: `contacts_export_ios`, `contacts.export.manage` and
-  `record.exported_to_device_contacts`.
+  `records.record.exported_to_device_contacts`.

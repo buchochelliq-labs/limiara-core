@@ -1,5 +1,5 @@
 //! Add to Contacts' audit (ADR 0052 §4) on every backend: a save to the
-//! phone's Contacts is recorded as `record.exported_to_device_contacts`,
+//! phone's Contacts is recorded as `records.record.exported_to_device_contacts`,
 //! naming the record, the member and the time and never a value.
 //!
 //! - Refused while the workspace does not allow it, but for a save the
@@ -224,7 +224,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> (String, Uuid) {
 
     assert_eq!(
         RECORD_EXPORTED_TO_DEVICE_CONTACTS,
-        "record.exported_to_device_contacts"
+        "records.record.exported_to_device_contacts"
     );
     (ana.public_id, other_id)
 }

@@ -1025,7 +1025,10 @@ several requests.
 
 A synced device takes its definitions from the routes above: `GET
 /objects/assistant-policy`, `GET /objects`, then `GET /objects/{api_name}`,
-its validation rules and its quick actions for each object, whenever a change page's `metadata_version` is newer than the one it
+its validation rules, its quick actions and its before-save automations
+(`GET /objects/{api_name}/before-save-automations`: the active ones that
+set only the record's own fields, readable by every member who reads the
+object) for each object, whenever a change page's `metadata_version` is newer than the one it
 applied. It reads each changed record with `include_deleted=true`, and pushes
 its queued changes as composite requests (ADR 0024). A related-to field
 keeps, on the device, only the objects of its allowlist the device holds.
@@ -1035,6 +1038,27 @@ be chosen for it offline until an allowed object returns. Values to other
 objects are kept as the server sent them and new ones are refused
 offline, so the server decides them on push. Device clients ignore `related_objects` as
 they do `related`.
+
+The device runs the before-save automations offline; one that does not
+compile against its definitions is left to the server, which runs every
+automation again on push.
+
+`GET /sync/pins` answers the ids of the records the caller's device pins
+keep, by object, with their lookups and children:
+`{"pinned": {"platform.fieldservice:visit": ["a0V…"], …}}`. It runs each
+pin's query as the caller, up to the pin's cap, so it never names a record
+the caller cannot read. A device fetches in full each pinned record it
+does not hold, after the pull.
+
+A composite create or update from a device's push may carry
+`"device_clock": {"fields": [...], "sent_at": "…", "trusted": {"boot":
+"…", "since_boot_ms": n}}` (`trusted` optional): the date-and-time fields
+that a before-save `NOW()` set with the device's clock. The values are kept
+as sent, and the record's audit entry records `device_clock` with
+`asserted_by: "device"`, the fields the change wrote, the device's clocks
+and the server's receive time. Only a synced device's push may send it;
+any other request has that operation refused (`400 validation.failed`,
+issue code `sync.device_clock_not_accepted`; ADR 0041 §8).
 
 ## Query
 
@@ -1218,6 +1242,30 @@ nothing: running it uses the normal record create and update APIs.
   read-only, and sends its presets, shown or not, on create. A preset field
   the form also shows starts at the preset, and the member may change it.
   Administrators manage the actions in the Object Manager.
+- `offered_when` (optional, `null` by default) is `{"field": "…", "values":
+  ["…"]}`: one of the object's single-value picklists and 1 to 50 of its
+  values. An update action with one is offered, and runs, only while the
+  record's value is among them; problems are
+  `400 quick_actions.offered_when_invalid`. `PATCH` takes it too, and
+  `null` clears it.
+- `plugin` names the plugin that declared the action in its manifest
+  (`null` for a workspace's own). A plugin's actions are kept in line with
+  its manifest on every install and upgrade, and `PATCH` and `DELETE` on
+  them are `409 objects.plugin_owned`. Validation rules carry the same
+  `plugin`; on a plugin's rule, `PATCH` takes only `active`.
+- `POST /objects/{object}/records/{id}/quick-actions/{name}` runs an
+  update action on a record as the caller, with
+  `{"expected_version": 3, "values": {"custom:notes": "…"}}`: `values`
+  holds only fields in the action's `fields`
+  (`400 quick_actions.field_not_in_action` otherwise), the presets are
+  applied over them, and the record is saved through the normal update,
+  with its permissions, field-level security, validation rules,
+  automations, history and audit, recorded with the action as its source.
+  It answers the saved record. A caller who may not edit the record gets
+  `403 permission.denied`; an action not offered on the record now
+  `409 quick_actions.not_offered`; a stale version
+  `409 records.version_conflict`; an unknown or create action
+  `404 resource.unavailable`.
 - Deleting a field removes it from the `fields` and `presets` of the
   actions that use it; an action left with no fields is deleted. Deleting
   a create action's `target_field` or target object deletes the action,
@@ -1945,7 +1993,7 @@ succeed.
 | `PUT /objects/{api_name}/records/{id}/sharing/{user\|role}/{grantee_id}` | Grant or change `{"access": "read" \| "edit"}` |
 | `DELETE /objects/{api_name}/records/{id}/sharing/{user\|role}/{grantee_id}` | Revoke a share |
 | `POST /objects/{api_name}/records/{id}/owner` | Transfer with `{"owner_id", "expected_version"}`; removes manual shares |
-| `POST /objects/{api_name}/records/{id}/device-contacts-exports` | Add to Contacts (ADR 0052 §4): the member saved this record's person to the phone's Contacts, as `{"id", "exported_at"}` (both optional: the save's own id, new when left out, and the device's time, now when left out). Audited as `record.exported_to_device_contacts` on `record:<id>`, naming the object, the record, `export_id`, `exported_at`, the device's time as `exported_at_claimed` and the server's as `received_at`, and never a value; no event. The same `id` from the same member is recorded once, so a device that lost the answer can send it again. `403 device_exports.off` while the workspace does not allow Add to Contacts, except a save the device says it made before the settings last changed, which is recorded and flagged `setting_off`. A time older than 90 days (the longest offline lease) is `400 device_exports.time_invalid`; one more than a day ahead is recorded at the server's time and flagged `clock_ahead`. A member is limited to 300 saves an hour: past it, `429 device_exports.rate_limited`. Recorded for a record the member has lost access to since, as the save already happened. A record or object that does not exist is answered alike, `204`, with nothing recorded, so the answer never tells a member which records they cannot read exist. `204` once kept. A synced device's bridge keeps it, whatever the record's state now, and sends it after the records are pushed, once the server has the record it names; it forgets one the server answers `400`, `404` or `422`, and keeps the rest for the next sync on any other refusal, without holding back the sync. A local workspace records it at once, under the same rules |
+| `POST /objects/{api_name}/records/{id}/device-contacts-exports` | Add to Contacts (ADR 0052 §4): the member saved this record's person to the phone's Contacts, as `{"id", "exported_at"}` (both optional: the save's own id, new when left out, and the device's time, now when left out). Audited as `records.record.exported_to_device_contacts` on `record:<id>`, naming the object, the record, `export_id`, `exported_at`, the device's time as `exported_at_claimed` and the server's as `received_at`, and never a value; no event. The same `id` from the same member is recorded once, so a device that lost the answer can send it again. `403 device_exports.off` while the workspace does not allow Add to Contacts, except a save the device says it made before the settings last changed, which is recorded and flagged `setting_off`. A time older than 90 days (the longest offline lease) is `400 device_exports.time_invalid`; one more than a day ahead is recorded at the server's time and flagged `clock_ahead`. A member is limited to 300 saves an hour: past it, `429 device_exports.rate_limited`. Recorded for a record the member has lost access to since, as the save already happened. A record or object that does not exist is answered alike, `204`, with nothing recorded, so the answer never tells a member which records they cannot read exist. `204` once kept. A synced device's bridge keeps it, whatever the record's state now, and sends it after the records are pushed, once the server has the record it names; it forgets one the server answers `400`, `404` or `422`, and keeps the rest for the next sync on any other refusal, without holding back the sync. A local workspace records it at once, under the same rules |
 | `GET /users` | Workspace members with `manager_id`, plus `can_manage` |
 | `PUT /users/{id}/manager` | Set or clear `{"manager_id"}`; needs `members.manage`; cycles return `409 members.reporting_cycle` |
 | `GET /roles` | Workspace role names, for role shares |
@@ -2421,7 +2469,7 @@ only; plugins cannot reach it.
 - **One screen at a time:** `409 contacts_add.busy`.
 - **Audited on Done.** A save is recorded with
   `POST /objects/{api_name}/records/{id}/device-contacts-exports` as the
-  member, audited as `record.exported_to_device_contacts`; a Cancel
+  member, audited as `records.record.exported_to_device_contacts`; a Cancel
   records nothing. On a synced device the save is kept, with no values,
   and sent with the next push, so it is recorded when the phone is next
   online; a local workspace records it in its own audit trail at once. A

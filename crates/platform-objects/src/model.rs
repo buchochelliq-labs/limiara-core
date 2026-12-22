@@ -554,6 +554,10 @@ pub struct ObjectDefinition {
     /// every new record's name itself.
     #[serde(default)]
     pub name_auto: Option<NameAuto>,
+    /// The records a synced device always keeps in full (ADR 0041 §8);
+    /// only a plugin's manifest declares one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_pin: Option<crate::device_pins::DevicePin>,
     pub status: DefinitionStatus,
     /// Whether the object is out of service because its owning plugin is
     /// not enabled in the workspace (ADR 0033 §2). A suspended object is
@@ -1504,6 +1508,11 @@ pub struct ValidationRule {
     /// The field the message is shown on; `None` shows it on the record.
     pub error_field: Option<String>,
     pub active: bool,
+    /// The plugin that declared the rule (`[[objects.validation_rules]]`),
+    /// which keeps it in line with its manifest. Administrators may turn
+    /// such a rule off and on, and change nothing else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_plugin: Option<String>,
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub created_by: Option<Uuid>,
@@ -1593,11 +1602,39 @@ pub struct QuickAction {
     pub fields: Vec<String>,
     /// Constant values applied on save, by field API name.
     pub presets: BTreeMap<String, Value>,
+    /// When an update action is offered on a record: only while one of the
+    /// object's picklists holds one of some values, such as a status
+    /// before the one the action sets. `None` offers it on every record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offered_when: Option<OfferedWhen>,
+    /// The plugin that declared the action (`[[objects.quick_actions]]`),
+    /// which keeps it in line with its manifest; administrators cannot
+    /// change or delete it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_plugin: Option<String>,
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub created_by: Option<Uuid>,
     pub updated_at: DateTime<Utc>,
     pub updated_by: Option<Uuid>,
+}
+
+/// When an update quick action is offered on a record: while the picklist
+/// `field` (an API name of the action's object) holds one of `values`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfferedWhen {
+    pub field: String,
+    pub values: Vec<String>,
+}
+
+impl OfferedWhen {
+    /// Whether a record whose `field` holds `value` meets the condition.
+    pub fn holds(&self, value: Option<&Value>) -> bool {
+        value
+            .and_then(Value::as_str)
+            .is_some_and(|value| self.values.iter().any(|wanted| wanted == value))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1617,6 +1654,10 @@ pub struct CreateQuickAction {
     pub fields: Vec<String>,
     #[serde(default)]
     pub presets: BTreeMap<String, Value>,
+    /// For an update action: offered only while a picklist holds one of
+    /// some values.
+    #[serde(default)]
+    pub offered_when: Option<OfferedWhen>,
 }
 
 /// A create quick action a plugin declares on one of its objects for every
@@ -1687,6 +1728,20 @@ pub struct UpdateQuickAction {
     pub fields: Option<Vec<String>>,
     #[serde(default)]
     pub presets: Option<BTreeMap<String, Value>>,
+    /// `null` offers the action on every record again.
+    #[serde(default, deserialize_with = "crate::model::present")]
+    pub offered_when: Option<Option<OfferedWhen>>,
+}
+
+/// The values a member sends to run an update quick action on a record
+/// (ADR 0032): the record version they read and the fields the action's
+/// form asks for. Its presets are applied by the engine.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunQuickAction {
+    pub expected_version: i64,
+    #[serde(default)]
+    pub values: serde_json::Map<String, Value>,
 }
 
 /// When a record-triggered automation runs (ADR 0022).

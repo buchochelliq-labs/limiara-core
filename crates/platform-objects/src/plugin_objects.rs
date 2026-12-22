@@ -247,6 +247,20 @@ impl ObjectService {
             self.put_plugin_timeline(tx.as_mut(), plugin_id, &object, declared)
                 .await?;
         }
+        // Device pins (ADR 0041 §8) are checked once every object's fields
+        // exist: a child set names a lookup on another of the plugin's
+        // objects. A pin that cannot be bounded refuses the installation.
+        for declared in manifest
+            .objects
+            .iter()
+            .filter(|declared| declared.device_pin.is_some())
+        {
+            let object = tx
+                .object_by_api_name(&format!("{plugin_id}:{}", declared.name))
+                .await?
+                .ok_or(ObjectError::Invariant)?;
+            self.check_device_pin(tx.as_mut(), &object).await?;
+        }
         // Composed names (ADR 0035 G17) are checked once every field exists;
         // an upgrade that changes one renames the object's records.
         for declared in &manifest.objects {
@@ -285,6 +299,22 @@ impl ObjectService {
                 .await?
                 .ok_or(ObjectError::Invariant)?;
             self.put_plugin_automations(tx.as_mut(), plugin_id, &object, declared, context)
+                .await?;
+        }
+        // Quick actions and validation rules stay the plugin's own (ADR 0041
+        // §7): every installation and upgrade keeps them in line with the
+        // manifest. They are checked once every object's fields are
+        // installed, so a rule may count the records of an object declared
+        // later in the manifest.
+        for declared in &manifest.objects {
+            let api_name = format!("{plugin_id}:{}", declared.name);
+            let object = tx
+                .object_by_api_name(&api_name)
+                .await?
+                .ok_or(ObjectError::Invariant)?;
+            self.put_plugin_quick_actions(tx.as_mut(), plugin_id, &object, declared, context)
+                .await?;
+            self.put_plugin_validation_rules(tx.as_mut(), plugin_id, &object, declared, context)
                 .await?;
         }
         // Waiting entries whose objects are already in service join now.
@@ -529,6 +559,11 @@ impl ObjectService {
             prefix: decl.prefix.clone(),
             digits: decl.digits,
         });
+        // Checked once the object's fields are installed.
+        let device_pin = declared
+            .device_pin
+            .as_ref()
+            .map(|pin| crate::DevicePin::from_decl(plugin_id, pin));
         let now = Utc::now();
         match tx.object_by_api_name(&api_name).await? {
             None => {
@@ -564,6 +599,7 @@ impl ObjectService {
                     calendar_end,
                     name_from,
                     name_auto,
+                    device_pin,
                     status: DefinitionStatus::Active,
                     // Out of service until the plugin is enabled.
                     suspended: true,
@@ -609,6 +645,8 @@ impl ObjectService {
                 object.path_field = path_field;
                 object.calendar_start = calendar_start;
                 object.calendar_end = calendar_end;
+                // A pin is the plugin's: each upgrade brings its own.
+                object.device_pin = device_pin;
                 object.resource = declared.resource.clone();
                 // An upgrade changes how later records are numbered; those
                 // made before keep their names (ADR 0045 E4).

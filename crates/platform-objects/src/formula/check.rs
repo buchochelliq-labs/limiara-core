@@ -69,6 +69,10 @@ pub struct Catalog<'a> {
     /// Objects lookups may lead to, by id.
     pub objects: &'a BTreeMap<Uuid, ObjectDefinition>,
     pub purpose: Purpose,
+    /// Whether `RELATEDCOUNT` may count the records of `objects` that point
+    /// at the base object: validation rules only, whose environment counts
+    /// them when a record is saved.
+    related: bool,
     /// Formula fields being inlined, shared with the catalogs that check
     /// them.
     expansion: Rc<RefCell<Expansion>>,
@@ -114,6 +118,7 @@ fn count(node: &Node) -> usize {
         Node::Binary(_, left, right) => count(left) + count(right),
         Node::Call(_, arguments) => arguments.iter().map(count).sum(),
         Node::Matches(subject, _) => count(subject),
+        Node::Related(_) => 0,
     }
 }
 
@@ -149,6 +154,8 @@ fn rebase(node: Node, through: &[String]) -> Option<Node> {
         Node::Matches(subject, pattern) => {
             Node::Matches(Box::new(rebase(*subject, through)?), pattern)
         }
+        // Formula fields never count related records, so none is rebased.
+        Node::Related(related) => Node::Related(related),
     })
 }
 
@@ -185,12 +192,20 @@ impl<'a> Catalog<'a> {
             base,
             objects,
             purpose,
+            related: false,
             expansion: Rc::new(RefCell::new(Expansion {
                 stack: Vec::new(),
                 budget: INLINE_NODES,
                 used: BTreeSet::new(),
             })),
         }
+    }
+
+    /// The same catalog, where `RELATEDCOUNT` may count records of
+    /// `objects` that point at the base object (validation rules).
+    pub fn counting_related(mut self) -> Self {
+        self.related = true;
+        self
     }
 
     /// A catalog for the new formula of the formula field `field`, so a
@@ -243,6 +258,7 @@ impl<'a> Catalog<'a> {
             base: object,
             objects: self.objects,
             purpose: Purpose::Field,
+            related: false,
             expansion: Rc::clone(&self.expansion),
         };
         let checked = parse::parse(text).and_then(|expr| inner.check(&expr));
@@ -462,6 +478,104 @@ impl<'a> Catalog<'a> {
         Ok((Node::Call(Function::Case, arguments), ty))
     }
 
+    /// `RELATEDCOUNT('object', 'field')` or `RELATEDCOUNT('object',
+    /// 'field', 'condition')`: a number. `object` is the API name of an
+    /// object whose lookup or master-detail `field` points at the base
+    /// object; `condition`, a formula over that object's own fields and
+    /// current values, says which of its records count.
+    fn related_count(
+        &self,
+        arguments: &[Expr],
+        position: usize,
+    ) -> Result<(Node, Type), FormulaError> {
+        if !self.related {
+            return Err(FormulaError::new(
+                position,
+                "RELATEDCOUNT can only be used in validation rules",
+            ));
+        }
+        if !(2..=3).contains(&arguments.len()) {
+            return Err(FormulaError::new(
+                position,
+                format!(
+                    "RELATEDCOUNT takes 2 to 3 arguments, not {}",
+                    arguments.len()
+                ),
+            ));
+        }
+        let text = |index: usize, what: &str| match &arguments[index].kind {
+            ExprKind::Text(text) => Ok(text.as_str()),
+            _ => Err(FormulaError::new(
+                arguments[index].position,
+                format!("RELATEDCOUNT needs {what} written as text in quotes"),
+            )),
+        };
+        let object_name = text(0, "the object's API name")?;
+        let field_name = text(1, "the API name of its field that points here")?;
+        let object = self
+            .objects
+            .values()
+            .find(|object| object.api_name == object_name)
+            .ok_or_else(|| {
+                FormulaError::new(
+                    arguments[0].position,
+                    format!("there is no object {object_name} here"),
+                )
+            })?;
+        let points_here = object.field(field_name).is_some_and(|field| {
+            field.status == crate::DefinitionStatus::Active
+                && field.field_type.is_reference()
+                && field.field_type != FieldType::RelatedTo
+                && field.reference_object_id == Some(self.base.id)
+        });
+        if !points_here {
+            return Err(FormulaError::new(
+                arguments[1].position,
+                format!(
+                    "{field_name} is not a lookup on {object_name} that points to {}",
+                    self.base.api_name
+                ),
+            ));
+        }
+        let condition = match arguments.get(2) {
+            None => None,
+            Some(argument) => {
+                let ExprKind::Text(text) = &argument.kind else {
+                    return Err(FormulaError::new(
+                        argument.position,
+                        "RELATEDCOUNT needs its condition written as text in quotes",
+                    ));
+                };
+                let inner = Catalog::new(object, self.objects, Purpose::Field);
+                let fail = |error: FormulaError| {
+                    FormulaError::new(
+                        argument.position,
+                        format!("the condition cannot be used: {}", error.message),
+                    )
+                };
+                let formula = super::compile(text, &inner, Some(Type::Boolean)).map_err(fail)?;
+                if !formula.hop_chains().is_empty() || !formula.uses.is_empty() {
+                    return Err(FormulaError::new(
+                        argument.position,
+                        format!(
+                            "the condition can only read fields of {object_name} itself, not formula fields or related records"
+                        ),
+                    ));
+                }
+                Some(formula)
+            }
+        };
+        Ok((
+            Node::Related(Box::new(super::Related {
+                object: object.id,
+                object_api_name: object.api_name.clone(),
+                field: field_name.to_owned(),
+                condition,
+            })),
+            Type::Number,
+        ))
+    }
+
     fn call(
         &self,
         name: &str,
@@ -540,6 +654,9 @@ impl<'a> Catalog<'a> {
         ) {
             arity(1, Some(1))?;
             return self.picklist_attribute(function, name, &arguments[0]);
+        }
+        if function == Function::RelatedCount {
+            return self.related_count(arguments, position);
         }
         if function == Function::Regex {
             arity(2, Some(2))?;
@@ -765,7 +882,8 @@ impl<'a> Catalog<'a> {
             | Function::PriorValue
             | Function::Regex
             | Function::PicklistWeight
-            | Function::PicklistOutcome => return Err(FormulaError::new(position, "unreachable")),
+            | Function::PicklistOutcome
+            | Function::RelatedCount => return Err(FormulaError::new(position, "unreachable")),
             Function::IsNumber => {
                 arity(1, Some(1))?;
                 want(0, Type::Text)?;

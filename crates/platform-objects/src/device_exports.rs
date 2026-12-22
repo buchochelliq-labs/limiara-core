@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::{MutationContext, ObjectError, ObjectService};
 
 /// The audit action of one save to the phone's Contacts.
-pub const RECORD_EXPORTED_TO_DEVICE_CONTACTS: &str = "record.exported_to_device_contacts";
+pub const RECORD_EXPORTED_TO_DEVICE_CONTACTS: &str = "records.record.exported_to_device_contacts";
 
 /// The most saves a replica expects to keep waiting for a sync. Past it,
 /// the replica warns, and still keeps the new save: each one stands for a

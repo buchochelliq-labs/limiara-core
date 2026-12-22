@@ -7,7 +7,7 @@
 
 import {isLocalRoute} from '../shell/data';
 import type {AppCardPresentation} from '../shell/types';
-import {reportCharts, type QueryColumn, type ReportChart} from '../objects/api';
+import {ObjectsApiError, problemError, reportCharts, type QueryColumn, type ReportChart} from '../objects/api';
 
 /** The most records a `list` card shows. */
 export const MAX_CARD_RECORDS = 10;
@@ -15,6 +15,10 @@ export const MAX_CARD_RECORDS = 10;
 export const MAX_REPORT_CARD_ROWS = 50;
 /** The most fields shown beside a record's name. */
 export const MAX_CARD_FIELDS = 3;
+/** The most quick actions a `next` card offers. */
+export const MAX_CARD_ACTIONS = 3;
+/** The most checklist items a `next` card shows. */
+export const MAX_CHECKLIST_ITEMS = 50;
 
 /** One field beside a record's name: its API name, its label as it is now, and its value as the engine answers it. */
 export type CardField = {key: string; label: string; value: unknown};
@@ -29,7 +33,24 @@ export type CardRecord = {
   fields: CardField[];
   /** For `next`: the record's first address the member can read, as the engine answers it. */
   address?: unknown;
+  /** For `next`: the record's version, which its quick actions expect. */
+  version?: number;
 };
+
+/** A field a quick action asks for, beyond what it sets itself. */
+export type CardActionField = {key: string; label: string; type: string};
+
+/**
+ * An update quick action (ADR 0032) a `next` card offers on its record: the
+ * engine offers only those the member may run on it now.
+ */
+export type CardAction = {name: string; label: string; fields: CardActionField[]};
+
+/** One item of a `next` card's checklist, as the member reads it. */
+export type CardChecklistItem = {id: string; name: string; done: boolean; required: boolean; version: number; editable: boolean};
+
+/** A `next` card's checklist: the items' object and the boolean field a tick sets. */
+export type CardChecklist = {object: string; done: string; items: CardChecklistItem[]};
 
 /** A `count` card's comparison period: its declared label, such as "yesterday", and its count. */
 export type CardCompare = {label: string; count: number};
@@ -44,7 +65,7 @@ export type CardReport = {id: string; name: string; chart: ReportChart; labelCol
 export type CardBody =
   | {presentation: 'list'; records: CardRecord[]}
   | {presentation: 'count'; count: number; compare?: CardCompare}
-  | {presentation: 'next'; record: CardRecord | null}
+  | {presentation: 'next'; record: CardRecord | null; actions?: CardAction[]; checklist?: CardChecklist}
   | {presentation: 'report'; report: CardReport; columns: QueryColumn[]; rows: Record<string, unknown>[]};
 
 /**
@@ -64,6 +85,14 @@ export class DashboardCardsError extends Error {
 export type DashboardCardsClient = {
   /** Answers one card as the member; `presentation` is what the app offered it as. */
   card(id: string, presentation: AppCardPresentation, signal?: AbortSignal): Promise<CardBody>;
+  /**
+   * Runs a quick action on a `next` card's record as the member, at the
+   * version they read; fails with an {@link ObjectsApiError}. Without it,
+   * the card offers no actions.
+   */
+  runAction?(object: string, record: string, action: string, version: number, values: Record<string, unknown>): Promise<void>;
+  /** Ticks or unticks a checklist item as the member, through the normal record update. */
+  tick?(object: string, item: string, field: string, done: boolean, version: number): Promise<void>;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -90,7 +119,30 @@ function recordFromApi(value: unknown): CardRecord | undefined {
     route: isLocalRoute(value.route) ? value.route : null,
     fields,
     ...(value.address !== undefined && value.address !== null ? {address: value.address} : {}),
+    ...(Number.isSafeInteger(value.version) ? {version: value.version as number} : {}),
   };
+}
+
+const isLabel = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && [...value].length <= 80;
+
+/** The actions of a `next` card's answer of the documented shape; others are left out. */
+function actionsFromApi(value: unknown): CardAction[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(entry => {
+    if (!isRecord(entry) || !isKey(entry.name) || !isLabel(entry.label)) return [];
+    const fields = Array.isArray(entry.fields) ? entry.fields : [];
+    const asked = fields.flatMap(field => isRecord(field) && isKey(field.key) && typeof field.label === 'string' && typeof field.type === 'string' ? [{key: field.key, label: field.label, type: field.type}] : []);
+    if (asked.length !== fields.length) return [];
+    return [{name: entry.name, label: entry.label, fields: asked}];
+  }).slice(0, MAX_CARD_ACTIONS);
+}
+
+function checklistFromApi(value: unknown): CardChecklist | undefined {
+  if (!isRecord(value) || !isKey(value.object) || !isKey(value.done) || !Array.isArray(value.items)) return undefined;
+  const items = value.items.flatMap(item => isRecord(item) && isKey(item.id) && typeof item.done === 'boolean' && Number.isSafeInteger(item.version)
+    ? [{id: item.id, name: nameText(item.name), done: item.done, required: item.required === true, version: item.version as number, editable: item.editable === true}]
+    : []);
+  return {object: value.object, done: value.done, items: items.slice(0, MAX_CHECKLIST_ITEMS)};
 }
 
 /** A count card's comparison, or `undefined` when there is none or it is not of the documented shape: the count is still shown. */
@@ -138,7 +190,10 @@ export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation
       if (body.record === null) return {presentation, record: null};
       const record = recordFromApi(body.record);
       if (!record) throw invalid();
-      return {presentation, record};
+      // Actions need the version they are run at; without it none is offered.
+      const actions = record.version === undefined ? [] : actionsFromApi(body.actions);
+      const checklist = checklistFromApi(body.checklist);
+      return {presentation, record, ...(actions.length ? {actions} : {}), ...(checklist ? {checklist} : {})};
     }
     case 'report': {
       const report = reportFromApi(body.report);
@@ -153,7 +208,23 @@ export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation
 /** The card endpoint over HTTP: the server's, or the device bridge's, which answers the same paths. */
 export function createDashboardCardsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): DashboardCardsClient {
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/dashboard-cards`;
+  const records = (object: string) => `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/objects/${encodeURIComponent(object)}/records`;
+  /** A record write; refusals are the objects API's errors, with their codes and issues. */
+  async function write(url: string, method: 'POST' | 'PATCH', json: Record<string, unknown>): Promise<void> {
+    let response: Response;
+    try {
+      response = await fetcher(url, {method, headers: {accept: 'application/json', 'content-type': 'application/json'}, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify(json)});
+    } catch {
+      throw new ObjectsApiError('unavailable');
+    }
+    if (response.ok) return;
+    let body: unknown = {};
+    try { body = await response.json(); } catch { /* no problem body */ }
+    throw problemError(response.status, body);
+  }
   return {
+    runAction: (object, record, action, version, values) => write(`${records(object)}/${encodeURIComponent(record)}/quick-actions/${encodeURIComponent(action)}`, 'POST', {expected_version: version, values}),
+    tick: (object, item, field, done, version) => write(`${records(object)}/${encodeURIComponent(item)}`, 'PATCH', {[field]: done, expected_version: version}),
     async card(id, presentation, signal) {
       let response: Response;
       try {

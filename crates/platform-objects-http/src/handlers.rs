@@ -17,9 +17,9 @@ use platform_objects::{
     AccessFlags, AssistantPolicy, AssistantSettings, Automation, CreateAutomation, CreateField,
     CreateObject, CreateQuickAction, CreateValidationRule, FieldDefinition, FieldType, GranteeKind,
     MutationContext, ObjectDefinition, ObjectError, ObjectService, QuickAction, Record, RecordSort,
-    RecordStatus, ShareAccess, SortDirection, UpdateAssistantPolicy, UpdateAssistantSettings,
-    UpdateAutomation, UpdateField, UpdateObject, UpdateQuickAction, UpdateValidationRule,
-    ValidationIssue, ValidationRule,
+    RecordStatus, RunQuickAction, ShareAccess, SortDirection, UpdateAssistantPolicy,
+    UpdateAssistantSettings, UpdateAutomation, UpdateField, UpdateObject, UpdateQuickAction,
+    UpdateValidationRule, ValidationIssue, ValidationRule,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -708,6 +708,7 @@ fn object_json(object: &ObjectDefinition, access: Option<AccessFlags>, with_fiel
         "calendar_end": object.calendar_end,
         "name_from": object.name_from,
         "name_auto": object.name_auto,
+        "device_pin": object.device_pin,
         "version": object.version,
         "created_at": object.created_at,
         "updated_at": object.updated_at,
@@ -1132,6 +1133,7 @@ fn rule_json(rule: &ValidationRule) -> Value {
         "message": rule.message,
         "error_field": rule.error_field,
         "active": rule.active,
+        "plugin": rule.owner_plugin,
         "version": rule.version,
         "created_at": rule.created_at,
         "created_by": crate::user_reference(rule.created_by),
@@ -1153,6 +1155,38 @@ pub async fn list_validation_rules<H: ObjectsHost>(
         Ok(rules) => {
             Json(json!({"data": rules.iter().map(rule_json).collect::<Vec<_>>()})).into_response()
         }
+        Err(error) => error_response(error),
+    }
+}
+
+/// `GET /objects/{object}/before-save-automations`: the object's active
+/// before-save automations that set only its own fields, which a synced
+/// device runs too (ADR 0024 §3). Every member who can read the object may
+/// read them, as they may its validation rules.
+pub async fn list_replica_automations<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object)): Path<(Uuid, String)>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.replica_automations(&object).await {
+        Ok(automations) => Json(json!({
+            "data": automations
+                .iter()
+                .map(|automation| json!({
+                    "name": automation.name,
+                    "description": automation.description,
+                    "trigger": automation.trigger,
+                    "condition": automation.condition,
+                    "actions": automation.actions,
+                    "version": automation.version,
+                }))
+                .collect::<Vec<_>>()
+        }))
+        .into_response(),
         Err(error) => error_response(error),
     }
 }
@@ -1352,6 +1386,8 @@ fn quick_action_json(action: &QuickAction) -> Value {
         "target_field": action.target_field,
         "fields": action.fields,
         "presets": action.presets,
+        "offered_when": action.offered_when,
+        "plugin": action.owner_plugin,
         "version": action.version,
         "created_at": action.created_at,
         "created_by": crate::user_reference(action.created_by),
@@ -1448,6 +1484,46 @@ pub async fn delete_quick_action<H: ObjectsHost>(
         .await
     {
         Ok(action) => Json(quick_action_json(&action)).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `POST .../records/{id}/quick-actions/{action}`: runs an update action on
+/// a record as the member (ADR 0032, ADR 0041 §7), answering the record as
+/// an update does.
+pub async fn run_quick_action<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, record, action)): Path<(Uuid, String, String, String)>,
+    Extension(caller): Extension<Caller>,
+    Extension(request_id): Extension<RequestId>,
+    body: Result<Json<RunQuickAction>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(input)) = body else {
+        return invalid_body();
+    };
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service
+        .run_quick_action(
+            &object,
+            &record,
+            &action,
+            input,
+            context(&request_id, &caller),
+        )
+        .await
+    {
+        Ok(updated) => {
+            respond_records(
+                &state,
+                &caller,
+                StatusCode::OK,
+                one_record_json(&service, &object, &updated).await,
+            )
+            .await
+        }
         Err(error) => error_response(error),
     }
 }
@@ -2173,6 +2249,23 @@ pub async fn revocations<H: ObjectsHost>(
     };
     match service.revocations(&request.records).await {
         Ok(revoked) => Json(json!({"revoked": revoked})).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `GET /sync/pins`: the records the member's device pins keep (ADR 0041
+/// §8), by object API name, read as the member. The device fetches any it
+/// does not hold, so they are on the phone before it goes offline.
+pub async fn pinned_records<H: ObjectsHost>(
+    State(state): State<H>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.pinned_records().await {
+        Ok(pinned) => Json(json!({"pinned": pinned})).into_response(),
         Err(error) => error_response(error),
     }
 }
@@ -3316,7 +3409,7 @@ pub(crate) struct DeviceContactsExportBody {
 /// `POST .../records/{id}/device-contacts-exports` (ADR 0052 §4): the
 /// member saved this record's person to the phone's own Contacts, at
 /// `exported_at`, as save `id`. Audited as
-/// `record.exported_to_device_contacts`, with no values, once per `id`; a
+/// `records.record.exported_to_device_contacts`, with no values, once per `id`; a
 /// device's bridge keeps it for the next sync. `204` once kept; `403
 /// device_exports.off` while the workspace does not allow it; `429
 /// device_exports.rate_limited` past a member's limit.
@@ -3709,6 +3802,8 @@ mod tests {
             presets: [("custom:role".to_owned(), json!("buyer"))]
                 .into_iter()
                 .collect(),
+            offered_when: None,
+            owner_plugin: None,
             version: 1,
             created_at: now,
             created_by: Some(Uuid::from_u128(1)),

@@ -251,6 +251,8 @@ fn references<'a>(node: &'a Node, out: &mut Vec<&'a FieldRef>) {
             .iter()
             .for_each(|argument| references(argument, out)),
         Node::Matches(subject, _) => references(subject, out),
+        // Only validation rules count related records.
+        Node::Related(_) => {}
     }
 }
 

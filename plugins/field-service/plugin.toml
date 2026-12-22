@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.5"
+version = "0.1.6"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -15,10 +15,11 @@ description = "Requests, jobs, visits and their checklists, each on a path (ADR 
 # people or organisations, once a workspace's are in service (ADR 0035);
 # that link is interim, until ADR 0045's accounts and contacts replace them
 # (docs/roadmap/README.md). What the engine cannot yet take from a
-# manifest (the conversion into a job, quick actions, validation rules,
-# roll-ups, a checklist item's master-detail link, areas and role
-# templates) is listed in docs/roadmap/README.md and follows in later
-# slices.
+# manifest (the conversion into a job, roll-ups, a checklist item's
+# master-detail link, areas and role templates) is listed in
+# docs/roadmap/README.md and follows in later slices. Visits' quick actions
+# and validation rules (ADR 0041 §7, slice 7) are the plugin's own: every
+# installation and upgrade keeps them as declared here.
 runtime = "native"
 
 [compatibility]
@@ -39,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:57b132a2e58b9460ffa3f8f853b07001e67382881be2d76589edd3c1eddcfa5a"
+artifact_digest = "sha256:41b4cfbaffe1d001194b1f456590b59b771819e91bd8a8142bbc14a9324c5588"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.5/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.5/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.6/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.6/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -296,6 +297,16 @@ path_field = "status"
 # end by as much as the start.
 calendar_start = "scheduled_start"
 calendar_end = "scheduled_end"
+# Always on the device (ADR 0041 §8): a member's visits from yesterday to a
+# week ahead, with their jobs and checklist items, stay on their phone in
+# full, so Today, the addresses and the checklists work with no network. The
+# pin only says where records are kept: sharing still decides what reaches
+# the phone, and the lease, wipe and revocations still apply.
+[objects.device_pin]
+filter = "owner = $me AND platform.fieldservice:scheduled_start >= YESTERDAY AND platform.fieldservice:scheduled_start <= NEXT_N_DAYS:7"
+cap = 500
+lookups = ["job"]
+children = [{ object = "checklist_item", field = "visit" }]
 
 [[objects.fields]]
 name = "job"
@@ -380,6 +391,53 @@ trigger = "create_or_update"
 condition = "ISPICKVAL(platform.fieldservice:status, 'done') && ISBLANK(platform.fieldservice:finished_at)"
 set = [{ field = "finished_at", formula = "NOW()" }]
 
+# A visit's quick actions (ADR 0041 §7), offered on the Next visit card.
+# Each is offered only from the statuses before it, and runs as the member,
+# through the engine's permissions, validation and audit; the automations
+# above note when the visit started and finished.
+[[objects.quick_actions]]
+name = "on_my_way"
+label = "On my way"
+presets = { status = "on_the_way" }
+offered_when = { field = "status", values = ["scheduled"] }
+
+[[objects.quick_actions]]
+name = "start"
+label = "Start"
+presets = { status = "in_progress" }
+offered_when = { field = "status", values = ["scheduled", "on_the_way"] }
+
+# Done is offered once the visit has started, and asks for the notes.
+[[objects.quick_actions]]
+name = "done"
+label = "Done"
+fields = ["completion_notes"]
+presets = { status = "done" }
+offered_when = { field = "status", values = ["in_progress"] }
+
+[[objects.validation_rules]]
+name = "scheduled_end_after_start"
+description = "A visit ends after it starts"
+condition = "NOT(ISBLANK(platform.fieldservice:scheduled_end)) && platform.fieldservice:scheduled_end <= platform.fieldservice:scheduled_start"
+message = "The scheduled end must be after the scheduled start."
+error_field = "scheduled_end"
+
+[[objects.validation_rules]]
+name = "finished_after_started"
+description = "A visit finishes after it starts"
+condition = "NOT(ISBLANK(platform.fieldservice:finished_at)) && NOT(ISBLANK(platform.fieldservice:started_at)) && platform.fieldservice:finished_at < platform.fieldservice:started_at"
+message = "Finished at must be after Started at."
+error_field = "finished_at"
+
+# Counted whoever marks the visit done, over every item, as a rule reads
+# every field: one the member cannot see still holds the visit open.
+[[objects.validation_rules]]
+name = "required_checklist_done"
+description = "A visit is done only once its required checklist items are"
+condition = "ISPICKVAL(platform.fieldservice:status, 'done') && ISCHANGED(platform.fieldservice:status) && RELATEDCOUNT('platform.fieldservice:checklist_item', 'platform.fieldservice:visit', 'platform.fieldservice:required && NOT(platform.fieldservice:done)') > 0"
+message = "Tick every required checklist item before marking the visit done."
+error_field = "status"
+
 # --- Checklist item ---------------------------------------------------------
 
 [[objects]]
@@ -414,6 +472,14 @@ indexed = true
 [[objects.fields]]
 name = "done"
 label = "Done"
+field_type = "boolean"
+track_history = true
+
+# A required item must be done before its visit is (rule
+# required_checklist_done on Visit).
+[[objects.fields]]
+name = "required"
+label = "Required"
 field_type = "boolean"
 track_history = true
 
@@ -472,9 +538,13 @@ name = "next_visit"
 label = "Next visit"
 description = "Your next visit today that is not done"
 presentation = "next"
-query = "SELECT name, platform.fieldservice:scheduled_start, platform.fieldservice:status FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status NOT IN ('done', 'cancelled') ORDER BY platform.fieldservice:scheduled_start"
-fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:status"]
+query = "SELECT name, platform.fieldservice:scheduled_start, platform.fieldservice:scheduled_end, platform.fieldservice:status FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status NOT IN ('done', 'cancelled') ORDER BY platform.fieldservice:scheduled_start"
+fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:scheduled_end", "platform.fieldservice:status"]
 target = { object = "visit", view = "calendar" }
+# Once the visit is in progress, the card shows its checklist to tick; its
+# quick actions (On my way, Start, Done) are offered from the statuses
+# before them.
+checklist = { object = "checklist_item", field = "visit", done = "done", required = "required", order = "position", shown_when = { field = "status", values = ["in_progress"] } }
 
 [[dashboard_cards]]
 name = "done_today"

@@ -22,7 +22,7 @@ pub use devices::*;
 pub use draft_keys::*;
 
 /// Latest core migration required before runtime services can report ready.
-pub const CORE_MIGRATION_SENTINEL: &str = "0079_device_contacts_exports.sql";
+pub const CORE_MIGRATION_SENTINEL: &str = "0078_device_contacts_exports.sql";
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error(transparent)]

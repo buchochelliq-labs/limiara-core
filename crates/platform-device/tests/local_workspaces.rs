@@ -2607,3 +2607,188 @@ async fn closing_does_not_wait_for_a_slow_folder() {
     assert_eq!(backups_in(folder.path()).len(), 2);
     phone.shut_down().await;
 }
+
+/// My day on a phone with no server (ADR 0041 §8, #360): a standalone
+/// workspace runs Visit's quick actions, its automations and its rules
+/// through the bridge exactly as the server does, and the Next visit card
+/// offers them and the checklist.
+#[tokio::test]
+async fn my_day_runs_in_a_standalone_workspace() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local_with("Tuga", "Ada", &every_plugin())
+        .await
+        .expect("created");
+    let base = format!("/api/v1/workspaces/{}", created.id);
+    let visits = format!("{base}/objects/platform.fieldservice:visit/records");
+    let items = format!("{base}/objects/platform.fieldservice:checklist_item/records");
+    let card = format!("{base}/dashboard-cards/platform.fieldservice:next_visit");
+    let (status, job) = call(
+        &controller,
+        "POST",
+        &format!("{base}/objects/platform.fieldservice:job/records"),
+        Some(json!({"name": "Leak under the sink"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{job}");
+    let start = chrono::Utc::now();
+    let (status, visit) = call(
+        &controller,
+        "POST",
+        &visits,
+        Some(json!({
+            "name": "Leak under the sink",
+            "platform.fieldservice:job": job["id"],
+            "platform.fieldservice:scheduled_start": start.to_rfc3339(),
+            "platform.fieldservice:address": {"line1": "Rua Augusta 100", "locality": "Lisboa", "country": "PT"},
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{visit}");
+    let id = visit["id"].as_str().expect("visit id").to_owned();
+    let (status, item) = call(
+        &controller,
+        "POST",
+        &items,
+        Some(json!({
+            "name": "Close the stopcock",
+            "platform.fieldservice:visit": id,
+            "platform.fieldservice:required": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{item}");
+
+    let names = |answer: &Value| -> Vec<String> {
+        answer["actions"]
+            .as_array()
+            .map(|actions| {
+                actions
+                    .iter()
+                    .filter_map(|action| action["name"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let run = |action: &'static str, version: Value, values: Value| {
+        let path = format!("{visits}/{id}/quick-actions/{action}");
+        let controller = controller.clone();
+        async move {
+            call(
+                &controller,
+                "POST",
+                &path,
+                Some(json!({"expected_version": version, "values": values})),
+            )
+            .await
+        }
+    };
+
+    // Scheduled: the card offers On my way and Start, and no checklist yet.
+    let (status, answer) = call(&controller, "GET", &card, None).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["record"]["id"], id.as_str(), "{answer}");
+    assert_eq!(names(&answer), ["on_my_way", "start"], "{answer}");
+    assert!(answer["checklist"].is_null(), "{answer}");
+    let (status, refused) = run("done", answer["record"]["version"].clone(), json!({})).await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["code"], "quick_actions.not_offered", "{refused}");
+
+    let (status, visit) = run("on_my_way", answer["record"]["version"].clone(), json!({})).await;
+    assert_eq!(status, 200, "{visit}");
+    assert_eq!(visit["platform.fieldservice:status"], "on_the_way");
+    let (_, answer) = call(&controller, "GET", &card, None).await;
+    assert_eq!(names(&answer), ["start"], "{answer}");
+
+    // Start notes Started at, and the card shows the checklist and Done.
+    let (status, visit) = run("start", visit["version"].clone(), json!({})).await;
+    assert_eq!(status, 200, "{visit}");
+    assert_eq!(visit["platform.fieldservice:status"], "in_progress");
+    assert!(
+        visit["platform.fieldservice:started_at"].is_string(),
+        "{visit}"
+    );
+    let (_, answer) = call(&controller, "GET", &card, None).await;
+    assert_eq!(names(&answer), ["done"], "{answer}");
+    let listed = &answer["checklist"]["items"][0];
+    assert_eq!(listed["id"], item["id"], "{answer}");
+    assert_eq!(listed["required"], true, "{answer}");
+    assert_eq!(listed["done"], false, "{answer}");
+    assert_eq!(listed["editable"], true, "{answer}");
+
+    // Done is refused while the required item is not done.
+    let (status, refused) = run(
+        "done",
+        visit["version"].clone(),
+        json!({"platform.fieldservice:completion_notes": "Replaced the trap"}),
+    )
+    .await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains("Tick every required checklist item"),
+        "{refused}"
+    );
+
+    // Ticked as the owner, Done goes through and notes Finished at.
+    let (status, ticked) = call(
+        &controller,
+        "PATCH",
+        &format!("{items}/{}", item["id"].as_str().expect("item id")),
+        Some(json!({"expected_version": listed["version"], "platform.fieldservice:done": true})),
+    )
+    .await;
+    assert_eq!(status, 200, "{ticked}");
+    let (status, done) = run(
+        "done",
+        visit["version"].clone(),
+        json!({"platform.fieldservice:completion_notes": "Replaced the trap"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["platform.fieldservice:status"], "done");
+    assert!(
+        done["platform.fieldservice:finished_at"].is_string(),
+        "{done}"
+    );
+    assert_eq!(
+        done["platform.fieldservice:completion_notes"],
+        "Replaced the trap"
+    );
+
+    // Each step is in the visit's history, made by its quick action.
+    let (status, history) = call(&controller, "GET", &format!("{visits}/{id}/history"), None).await;
+    assert_eq!(status, 200, "{history}");
+    let entries = history["data"].as_array().expect("history");
+    for (action, status) in [
+        ("on_my_way", "on_the_way"),
+        ("start", "in_progress"),
+        ("done", "done"),
+    ] {
+        assert!(
+            entries.iter().any(|entry| {
+                entry["field"] == "platform.fieldservice:status"
+                    && entry["new_value"] == status
+                    && entry["source"] == json!({"kind": "quick_action", "detail": action})
+                    && entry["changed_by"]["name"] == "Ada"
+            }),
+            "{action} in {history}"
+        );
+    }
+    // The automations' times are recorded as part of the same actions.
+    for (field, action) in [("started_at", "start"), ("finished_at", "done")] {
+        assert!(
+            entries.iter().any(|entry| {
+                entry["field"] == format!("platform.fieldservice:{field}").as_str()
+                    && entry["source"]["detail"] == action
+            }),
+            "{field} in {history}"
+        );
+    }
+    // A done visit is not the next one.
+    let (_, answer) = call(&controller, "GET", &card, None).await;
+    assert!(answer["record"].is_null(), "{answer}");
+    phone.shut_down().await;
+}

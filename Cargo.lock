@@ -2733,6 +2733,7 @@ dependencies = [
  "futures-util",
  "platform-objects",
  "platform-storage",
+ "plugin-contract",
  "rand 0.9.5",
  "reqwest",
  "serde",

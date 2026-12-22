@@ -698,6 +698,12 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/sync/revocations",
         false,
     ),
+    ("GET", "/api/v1/workspaces/:workspace_id/sync/pins", false),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/objects/:object/before-save-automations",
+        false,
+    ),
     ("POST", "/api/v1/workspaces/:workspace_id/bulk", false),
     ("GET", "/api/v1/workspaces/:workspace_id/bulk/:job", false),
     (
@@ -788,6 +794,11 @@ const ROUTES: &[(&str, &str, bool)] = &[
     (
         "POST",
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/undelete",
+        true,
+    ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/quick-actions/:action",
         true,
     ),
     (
@@ -1233,7 +1244,7 @@ async fn contacts_exports_audited(world: &World) -> Vec<(String, String, Value)>
     let pool = world.files.pool(world.workspace).await.expect("pool");
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT target, actor_id, metadata FROM audit_log \
-         WHERE action = 'record.exported_to_device_contacts'",
+         WHERE action = 'records.record.exported_to_device_contacts'",
     )
     .fetch_all(&pool)
     .await

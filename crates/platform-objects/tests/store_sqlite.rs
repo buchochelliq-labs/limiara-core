@@ -80,6 +80,17 @@ async fn sqlite_store_passes_the_calendar_fields_conformance_suite() {
 }
 
 #[tokio::test]
+async fn sqlite_store_passes_the_device_pins_conformance_suite() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::device_pins::run(store, uuid::Uuid::now_v7()).await;
+}
+
+#[tokio::test]
 async fn sqlite_store_installs_contacts_objects_dormant() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(
@@ -1402,7 +1413,7 @@ async fn sqlite_store_audits_saves_to_device_contacts_without_values() {
     let pool = databases.pool(tenant).await.expect("pool");
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT target, actor_id, metadata FROM audit_log \
-         WHERE action = 'record.exported_to_device_contacts'",
+         WHERE action = 'records.record.exported_to_device_contacts'",
     )
     .fetch_all(&pool)
     .await

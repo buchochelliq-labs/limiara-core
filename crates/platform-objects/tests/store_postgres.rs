@@ -530,6 +530,21 @@ async fn postgres_store_passes_the_calendar_fields_conformance_suite() {
 
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_passes_the_device_pins_conformance_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Device pins conformance')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::device_pins::run(store, tenant).await;
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_store_installs_contacts_objects_dormant() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
@@ -2428,7 +2443,7 @@ async fn postgres_store_audits_saves_to_device_contacts_without_values() {
     let (record, actor) = conformance::device_exports::run(store, tenant).await;
     let rows: Vec<(String, Option<Uuid>, serde_json::Value)> = sqlx::query_as(
         "SELECT target, actor_id, metadata FROM audit_log \
-         WHERE tenant_id = $1 AND action = 'record.exported_to_device_contacts'",
+         WHERE tenant_id = $1 AND action = 'records.record.exported_to_device_contacts'",
     )
     .bind(tenant)
     .fetch_all(&migrator)
