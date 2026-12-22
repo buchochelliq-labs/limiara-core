@@ -379,7 +379,10 @@ What the engine does with them:
   `409 quick_actions.not_offered`; a value for a field the action does not
   ask for, `400 quick_actions.field_not_in_action`; a stale version,
   `409 records.version_conflict`. The device bridge serves the same route
-  on a standalone workspace and sends it to the server otherwise.
+  on a standalone workspace, through the same engine, automations, rules
+  and history over the phone's own file, and sends it to the server
+  otherwise; a standalone workspace's `next` cards offer the actions and
+  checklist the same way.
 - **On cards.** A `next` card offers the quick actions of its record that
   the member may run there and then (see [Dashboard cards](#dashboard-cards)).
 
