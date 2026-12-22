@@ -150,11 +150,11 @@ fn sqlite_store_installs_the_field_service_plugin() {
 /// fields: the actions a workspace file already holds keep every value, and
 /// do not confirm.
 #[tokio::test]
-async fn sqlite_0071_keeps_the_quick_actions_a_file_already_holds() {
+async fn sqlite_0072_keeps_the_quick_actions_a_file_already_holds() {
     let directory = tempfile::tempdir().expect("temp dir");
     let before = SQLITE_MIGRATIONS
         .iter()
-        .position(|migration| migration.id == "0071_quick_actions_presets_only")
+        .position(|migration| migration.id == "0072_quick_actions_presets_only")
         .expect("0068");
     let tenant = uuid::Uuid::now_v7();
     let earlier = Arc::new(SqliteTenantDatabases::new(

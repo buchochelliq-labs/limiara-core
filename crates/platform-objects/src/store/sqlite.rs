@@ -1439,7 +1439,7 @@ CREATE TABLE replica_draft_notices (
     // such as a one-press status change (ADR 0041 §7).
     TenantMigration {
         owner: ENGINE_CONTEXT,
-        id: "0071_quick_actions_presets_only",
+        id: "0072_quick_actions_presets_only",
         sql: r#"
 -- An update action may apply only its presets and ask for nothing, and a
 -- plugin's action may always ask for a second press (confirm). SQLite cannot
