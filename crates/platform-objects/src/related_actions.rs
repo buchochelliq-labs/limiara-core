@@ -196,6 +196,7 @@ impl ObjectService {
             presets: action.presets.clone(),
             offered_when: None,
             owner_plugin: None,
+            confirm: false,
             version: 1,
             created_at: now,
             created_by: actor,

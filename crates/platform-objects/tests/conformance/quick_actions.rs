@@ -653,6 +653,32 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         (close.fields.clone(), close.version),
         (vec!["custom:notes".to_owned()], 4)
     );
+    // An update action that asked for fields and sets values goes with its
+    // last asked field, rather than becoming one that runs at one press.
+    admin
+        .create_field("custom:account", field("memo", FieldType::Text), context())
+        .await
+        .expect("memo");
+    admin
+        .create_quick_action(
+            "custom:account",
+            action(json!({
+                "name": "flag", "label": "Flag", "kind": "update",
+                "fields": ["custom:memo"], "presets": {"name": "Flagged"}
+            })),
+            context(),
+        )
+        .await
+        .expect("flag");
+    let version = field_version(&admin, "custom:account", "custom:memo").await;
+    admin
+        .delete_field("custom:account", "custom:memo", version, context())
+        .await
+        .expect("delete memo");
+    assert!(
+        !names(&admin.quick_actions("custom:account").await.expect("after")).contains(&"flag"),
+        "flag lost the only field it asked for"
+    );
 
     // And out of the create actions whose child object it belongs to.
     admin

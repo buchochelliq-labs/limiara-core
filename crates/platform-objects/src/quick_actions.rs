@@ -493,6 +493,7 @@ impl ObjectService {
             presets: input.presets,
             offered_when: input.offered_when,
             owner_plugin: None,
+            confirm: false,
             version: 1,
             created_at: now,
             created_by: actor,
@@ -678,8 +679,12 @@ impl ObjectService {
             };
             action.fields.retain(|name| name != api_name);
             action.presets.remove(api_name);
+            // An action that asked for fields and loses the last one goes,
+            // rather than quietly becoming one that runs at one press.
             let empty = action.fields.is_empty()
-                && (action.kind == QuickActionKind::Create || action.presets.is_empty());
+                && (in_fields
+                    || action.kind == QuickActionKind::Create
+                    || action.presets.is_empty());
             if is_target || in_condition || empty {
                 if !tx.delete_quick_action(action.id, action.version).await? {
                     return Err(ObjectError::VersionConflict);
@@ -797,7 +802,7 @@ impl ObjectService {
         object: &ObjectDefinition,
         declared: &plugin_contract::ObjectDecl,
         context: MutationContext,
-        skipped: &mut Vec<String>,
+        installed: &mut crate::PluginObjectsInstalled,
     ) -> Result<(), ObjectError> {
         let existing = tx.quick_actions(object.id).await?;
         let country = crate::workspace_settings::workspace_country(tx).await?;
@@ -826,15 +831,58 @@ impl ObjectService {
                         .any(|decl| decl.name == action.name)
             })
             .count();
+        let mut names: BTreeSet<String> = existing
+            .iter()
+            .map(|action| action.name.clone())
+            .chain(declared.quick_actions.iter().map(|decl| decl.name.clone()))
+            .collect();
         for (index, decl) in declared.quick_actions.iter().enumerate() {
-            let current = existing.iter().find(|action| action.name == decl.name);
-            // A workspace action of the same name, or a full object, keeps
-            // the plugin's out; the installer reports it.
-            if current.is_some_and(|action| action.owner_plugin.as_deref() != Some(plugin_id))
-                || (current.is_none() && count >= QUICK_ACTIONS_PER_OBJECT_MAX)
-            {
-                skipped.push(format!("{}/quick_actions/{}", declared.name, decl.name));
+            let path = format!("{}/quick_actions/{}", declared.name, decl.name);
+            let mut current = existing.iter().find(|action| action.name == decl.name);
+            let theirs = current.filter(|action| action.owner_plugin.as_deref() != Some(plugin_id));
+            // A full object keeps a new action out: skipped, and audited.
+            if (current.is_none() || theirs.is_some()) && count >= QUICK_ACTIONS_PER_OBJECT_MAX {
+                self.audit_declaration(
+                    tx,
+                    crate::plugin_objects::QUICK_ACTION_DECLARATION_SKIPPED,
+                    object,
+                    ("action", &decl.name),
+                    serde_json::json!({"plugin": plugin_id, "reason": "quick_actions.limit_reached"}),
+                    context,
+                )
+                .await?;
+                installed.skipped.push(path);
                 continue;
+            }
+            // A workspace action of the plugin's name keeps working under a
+            // free one, so the plugin's is the one its cards and pages name.
+            if let Some(theirs) = theirs {
+                let Some(free) =
+                    crate::plugin_objects::free_name(&theirs.name, |name| names.contains(name))
+                else {
+                    return Err(ObjectError::Invariant);
+                };
+                let mut kept = theirs.clone();
+                kept.name = free.clone();
+                kept.version = theirs.version + 1;
+                kept.updated_at = Utc::now();
+                kept.updated_by = Some(self.caller().user_id());
+                if !tx.delete_quick_action(theirs.id, theirs.version).await? {
+                    return Err(ObjectError::VersionConflict);
+                }
+                tx.insert_quick_action(&kept).await?;
+                self.audit_declaration(
+                    tx,
+                    crate::plugin_objects::QUICK_ACTION_RENAMED,
+                    object,
+                    ("action", &decl.name),
+                    serde_json::json!({"plugin": plugin_id, "renamed_to": free}),
+                    context,
+                )
+                .await?;
+                names.insert(free);
+                installed.renamed.push(path);
+                current = None;
             }
             let mut action = QuickAction {
                 id: current.map_or_else(Uuid::now_v7, |action| action.id),
@@ -861,6 +909,7 @@ impl ObjectService {
                     values: condition.values.clone(),
                 }),
                 owner_plugin: Some(plugin_id.to_owned()),
+                confirm: decl.confirm,
                 version: current.map_or(1, |action| action.version),
                 created_at: current.map_or(now, |action| action.created_at),
                 created_by: current.map_or(actor, |action| action.created_by),
@@ -894,7 +943,8 @@ impl ObjectService {
                         && current.position == action.position
                         && current.fields == action.fields
                         && current.presets == action.presets
-                        && current.offered_when == action.offered_when;
+                        && current.offered_when == action.offered_when
+                        && current.confirm == action.confirm;
                     if unchanged {
                         continue;
                     }

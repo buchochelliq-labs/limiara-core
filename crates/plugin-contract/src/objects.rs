@@ -197,6 +197,10 @@ pub struct QuickActionDecl {
     pub presets: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offered_when: Option<OfferedWhenDecl>,
+    /// The action always asks for a second press before it runs, whatever
+    /// fields it asks for: for a step that cannot be taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
 }
 
 /// While one of the object's single-value picklists holds one of `values`.

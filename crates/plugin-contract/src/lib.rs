@@ -3437,6 +3437,18 @@ name = "access"
 label = "Access"
 field_type = "long_text"
 
+[[objects.fields]]
+name = "manager"
+label = "Manager"
+field_type = "lookup"
+reference_object = "example.work:site"
+
+[[objects.fields]]
+name = "kind"
+label = "Kind"
+field_type = "picklist"
+options = [{ value = "home", label = "Home" }]
+
 [[dashboard_cards]]
 name = "next_visit"
 label = "Next visit"
@@ -3481,6 +3493,27 @@ through = { lookup = "site", fields = ["address", "access"] }
                 .contains("looked-up object")
         );
         assert!(refused("[\"address\", \"access\"]", "[]").contains("1 to 3"));
+        // Only fields a card shows as plain text, without their definition:
+        // a lookup's id or a picklist's stored value would read wrong.
+        for typed in ["manager", "kind"] {
+            assert!(
+                refused(
+                    "[\"address\", \"access\"]",
+                    &format!("[\"address\", \"{typed}\"]")
+                )
+                .contains("text"),
+                "{typed}"
+            );
+        }
+        // An action declares that it always asks for a second press.
+        assert!(!parsed.objects[0].quick_actions[1].confirm);
+        let confirming = manifest(&CARD.replacen(
+            "fields = [\"notes\"]",
+            "fields = [\"notes\"]\nconfirm = true",
+            1,
+        ))
+        .expect("an action that confirms");
+        assert!(confirming.objects[0].quick_actions[1].confirm);
     }
 
     #[test]

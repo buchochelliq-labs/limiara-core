@@ -779,12 +779,13 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   const errorId = useId();
   const [state, setState] = useState<CardState>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
-  // A refresh after the member changed the card's record keeps what the card
-  // shows until the new answer is in, so it does not flash a skeleton.
+  // Reading the card again, after the member changed its record or in the
+  // background, keeps what it shows until the new answer is in: it does not
+  // flash a skeleton, nor drop an action still being saved.
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setState(current => refresh > 0 && current.status === 'ready' ? current : {status: 'loading'});
+    setState(current => current.status === 'ready' ? current : {status: 'loading'});
     client.card(card.id, card.presentation, controller.signal)
       .then(body => prepareCard(body, lookups))
       .then(shown => { if (!controller.signal.aborted) setState({status: 'ready', shown}); })
@@ -933,8 +934,10 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
   const tickable = client.tick ? checklist : undefined;
   const opened = offered.find(action => action.name === open);
   // A press stays busy until the card's new answer is in: the button keeps
-  // focus (aria-disabled, not disabled) and cannot be pressed twice.
-  useEffect(() => { setBusy(null); }, [record, checklist]);
+  // focus (aria-disabled, not disabled) and cannot be pressed twice. An
+  // answer read while the request is still out does not end it.
+  const inFlight = useRef(false);
+  useEffect(() => { if (!inFlight.current) setBusy(null); }, [record, checklist]);
   const fail = (error: unknown) => {
     setFailed(refusal(error, t));
     // A record that changed, or an action no longer offered: show it as it is now.
@@ -942,7 +945,8 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
   };
   const run = async (action: CardAction) => {
     if (!client.runAction || !object || version === undefined) return;
-    if (action.fields.length > 0 && open !== action.name) {
+    // One that asks for fields, or confirms, takes a second press.
+    if ((action.fields.length > 0 || action.confirm === true) && open !== action.name) {
       setOpen(action.name);
       setFailed(null);
       return;
@@ -954,13 +958,16 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       const value = (values[field.key] ?? '').trim();
       return value ? [[field.key, value]] : [];
     }));
+    inFlight.current = true;
     try {
       await client.runAction(object, record.id, action.name, version, given);
+      inFlight.current = false;
       setOpen(null);
       setValues({});
       setSaid(t('today.next.ran', {action: action.label}));
       onChanged();
     } catch (error) {
+      inFlight.current = false;
       setBusy(null);
       fail(error);
     }
@@ -970,11 +977,14 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
     setBusy(`item:${item.id}`);
     setFailed(null);
     setSaid('');
+    inFlight.current = true;
     try {
       await client.tick(tickable.object, item.id, tickable.done, done, item.version);
+      inFlight.current = false;
       setSaid(t(done ? 'today.next.ticked' : 'today.next.unticked', {item: item.name || t('today.card.unnamed')}));
       onChanged();
     } catch (error) {
+      inFlight.current = false;
       setBusy(null);
       fail(error);
     }
@@ -989,7 +999,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       <MapPin aria-hidden="true" weight="fill" />
       <span className="today-next__line">{addressLines(address).join(', ')}</span>
     </address>}
-    {record.through?.filter(field => field.long).map(field => <p key={field.key} className="today-next__note" aria-label={`${field.label}: ${field.text}`}>{field.text}</p>)}
+    {record.through?.filter(field => field.long).map(field => <p key={field.key} className="today-next__note today-next__note--clamped" aria-label={`${field.label}: ${field.text}`}>{field.text}</p>)}
     {tickable && tickable.items.length > 0 && <div className="today-checklist" role="group" aria-labelledby={checklistId}>
       <p className="today-checklist__title" id={checklistId}>{t('today.next.checklist', {done: t.intl.formatNumber(ticked), total: t.intl.formatNumber(tickable.items.length)})}</p>
       <ul className="today-checklist__items">{tickable.items.map(item => {
@@ -1008,7 +1018,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
         </li>;
       })}</ul>
     </div>}
-    {opened && <div className="today-next__form" id={formId} role="group" aria-label={opened.label}>
+    {opened && opened.fields.length > 0 && <div className="today-next__form" id={formId} role="group" aria-label={opened.label}>
       {opened.fields.map(field => {
         const id = `${formId}-${field.key}`;
         return <div key={field.key} className="ui-field">
@@ -1024,7 +1034,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       {maps && offered.length === 0 && <a className="ui-button ui-button--secondary ui-button--medium today-action" href={maps} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><MapPin aria-hidden="true" />{t('today.card.open_in_maps')}</span></a>}
       {(directions || maps) && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}
       {offered.length > 0 && <div className="today-next__quick">
-        {offered.map(action => <Button key={action.name} variant="secondary" size="medium" className="today-action" aria-busy={busy === action.name || undefined} aria-disabled={busy !== null || undefined} aria-describedby={failed ? failureId : undefined} aria-controls={action.fields.length > 0 && open === action.name ? formId : undefined} aria-expanded={action.fields.length > 0 ? open === action.name : undefined} onClick={() => { if (busy === null) void run(action); }}>{busy === action.name && <SpinnerGap aria-hidden="true" className="ui-spin" weight="bold" />}{open === action.name ? t('today.next.confirm') : action.label}</Button>)}
+        {offered.map(action => <Button key={action.name} variant="secondary" size="medium" className="today-action" aria-busy={busy === action.name || undefined} aria-disabled={busy !== null || undefined} aria-describedby={failed ? failureId : undefined} aria-controls={action.fields.length > 0 && open === action.name ? formId : undefined} aria-expanded={action.fields.length > 0 ? open === action.name : undefined} aria-label={open === action.name ? t('today.next.confirm_action', {action: action.label}) : undefined} onClick={() => { if (busy === null) void run(action); }}>{busy === action.name && <SpinnerGap aria-hidden="true" className="ui-spin" weight="bold" />}{open === action.name ? t('today.next.confirm') : action.label}</Button>)}
         {opened && <Button variant="quiet" size="medium" className="today-action today-action--cancel" aria-disabled={busy !== null || undefined} onClick={() => { if (busy === null) { setOpen(null); setFailed(null); } }}>{t('common.cancel')}</Button>}
       </div>}
     </div>}

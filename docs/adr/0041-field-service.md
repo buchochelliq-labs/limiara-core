@@ -533,6 +533,16 @@ in order of start, with a `next` card on top.
   the card shows the checklist and **Done**. (Amended with My day part A:
   the three actions were first drawn full width, one under another; side
   by side keeps the card within one phone screen.)
+- **Done is final.** Done asks for a second press on the card and the
+  record page (the manifest's `confirm`), even for a member who may not
+  write the completion notes, and a done visit is not reopened: the
+  plugin's `done_stays_done` rule refuses any status change from done,
+  however it is saved (an edit, the path, a device's push, the assistant).
+  The record page's path keeps its steps and shows the refusal, then
+  reloads the record, rather than hiding steps on a closed record: other
+  objects' paths reopen closed records on purpose (ADR 0037). More work
+  after Done is a new visit. (Amended with My day part A, Field Service
+  0.1.7.)
 - **Always on the device.** An object may declare a **device pin**: a
   query whose matching records the replica always keeps local, never
   moved to cold storage (ADR 0024, "Tiered storage"). Visit pins

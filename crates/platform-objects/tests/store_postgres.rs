@@ -574,7 +574,35 @@ async fn field_service_suite() {
         .await
         .expect("tenant");
     let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
-    conformance::field_service::run(store, tenant).await;
+    let report = conformance::field_service::run(store, tenant).await;
+    // Each renamed and skipped declaration is audited once, in its
+    // installation.
+    for (action, expected) in [
+        ("objects.quick_action.renamed", 1),
+        ("objects.validation_rule.renamed", 1),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = $2 \
+             AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'renamed_to'",
+        )
+        .bind(tenant)
+        .bind(action)
+        .fetch_one(&migrator)
+        .await
+        .expect("audit");
+        assert_eq!(count, expected, "{action}");
+    }
+    let skipped: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 \
+         AND action = 'objects.validation_rule.skipped' \
+         AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'reason'",
+    )
+    .bind(tenant)
+    .fetch_one(&migrator)
+    .await
+    .expect("audit");
+    assert_eq!(skipped, report.skipped);
+    assert_eq!(report.renamed, 2);
 }
 
 #[tokio::test]

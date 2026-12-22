@@ -356,10 +356,16 @@ impl Env for RuleEnv<'_> {
     }
 }
 
-/// The most records one `RELATEDCOUNT` reads for one save. A rule that
-/// would count more cannot be checked, and the save is refused
-/// ([`RULE_COUNTS_TOO_MANY`]) rather than read without bound.
+/// The most records one `RELATEDCOUNT` counts for one save: those that
+/// meet its condition. A rule that would count more cannot be checked, and
+/// the save is refused ([`RULE_COUNTS_TOO_MANY`]) rather than read without
+/// bound.
 pub const RELATED_COUNT_MAX: i64 = 2_000;
+/// The most records one `RELATEDCOUNT` reads for one save, those that do
+/// not meet its condition included.
+pub const RELATED_SCAN_MAX: i64 = 20_000;
+/// The records one read takes while counting.
+const RELATED_PAGE: i64 = 500;
 /// A rule's author may not count the records its `RELATEDCOUNT` names.
 pub const RULE_COUNTING_NOT_ALLOWED: &str = "rules.counting_not_allowed";
 /// A plugin's rule counts records of an object outside the plugin and its
@@ -371,7 +377,8 @@ pub const RULE_COUNTS_TOO_MANY: &str = "records.validation_rule_too_many";
 /// What counting a rule's related records found.
 pub(crate) enum Counted {
     Count(f64),
-    /// More records than [`RELATED_COUNT_MAX`] point at the record.
+    /// More records than [`RELATED_COUNT_MAX`] meet the condition, or more
+    /// than [`RELATED_SCAN_MAX`] point at the record.
     TooMany,
     /// The count cannot be made: its field or condition is broken.
     Broken,
@@ -380,8 +387,10 @@ pub(crate) enum Counted {
 /// Counts, in system context, the records `related` names for `record`:
 /// those of its object whose field points at the record, outside the
 /// recycle bin, that meet its condition. A rule counts every such record,
-/// as it checks every field, whoever saves; at most
-/// [`RELATED_COUNT_MAX`] of them.
+/// as it checks every field, whoever saves. The records are read a page at
+/// a time, at most [`RELATED_SCAN_MAX`] of them, and at most
+/// [`RELATED_COUNT_MAX`] may meet the condition: past either, the rule
+/// cannot be checked.
 pub(crate) async fn count_related(
     tx: &mut dyn ObjectTx,
     objects: &BTreeMap<Uuid, ObjectDefinition>,
@@ -396,43 +405,58 @@ pub(crate) async fn count_related(
     else {
         return Ok(Counted::Broken);
     };
-    let ids = tx
-        .referencing_through(record.id, field_id, RELATED_COUNT_MAX + 1)
-        .await?;
-    if i64::try_from(ids.len()).unwrap_or(i64::MAX) > RELATED_COUNT_MAX {
-        return Ok(Counted::TooMany);
-    }
-    let mut count = 0_u32;
+    let mut count = 0_i64;
+    let mut scanned = 0_i64;
+    let mut after = None;
     let none = BTreeMap::new();
-    for id in ids {
-        let Some(detail) = tx.record_by_id(id).await? else {
-            continue;
+    loop {
+        let page = tx
+            .referencing_through(record.id, field_id, after, RELATED_PAGE)
+            .await?;
+        let Some(last) = page.last() else {
+            break;
         };
-        if detail.deleted_at.is_some() || detail.object_id != related.object {
-            continue;
-        }
-        let counts = match &related.condition {
-            None => true,
-            Some(condition) => {
-                let env = RuleEnv {
-                    record: &detail,
-                    prior: None,
-                    related: &none,
-                    clock,
-                    counts: &[],
-                    asked: None,
-                };
-                match formula::evaluate(condition, &env) {
-                    Ok(value) => value == Value::Bool(true),
-                    Err(_) => return Ok(Counted::Broken),
+        after = Some(last.id);
+        let full = i64::try_from(page.len()).unwrap_or(i64::MAX) >= RELATED_PAGE;
+        for detail in &page {
+            scanned += 1;
+            if scanned > RELATED_SCAN_MAX {
+                return Ok(Counted::TooMany);
+            }
+            if detail.deleted_at.is_some() || detail.object_id != related.object {
+                continue;
+            }
+            let counts = match &related.condition {
+                None => true,
+                Some(condition) => {
+                    let env = RuleEnv {
+                        record: detail,
+                        prior: None,
+                        related: &none,
+                        clock,
+                        counts: &[],
+                        asked: None,
+                    };
+                    match formula::evaluate(condition, &env) {
+                        Ok(value) => value == Value::Bool(true),
+                        Err(_) => return Ok(Counted::Broken),
+                    }
+                }
+            };
+            if counts {
+                count += 1;
+                if count > RELATED_COUNT_MAX {
+                    return Ok(Counted::TooMany);
                 }
             }
-        };
-        if counts {
-            count += 1;
+        }
+        if !full {
+            break;
         }
     }
-    Ok(Counted::Count(f64::from(count)))
+    Ok(Counted::Count(f64::from(
+        u32::try_from(count).map_err(|_| ObjectError::Invariant)?,
+    )))
 }
 
 /// Loads, in system context, the active records a formula's lookup chains
@@ -574,13 +598,13 @@ impl ObjectService {
                     rule.message.clone(),
                 )),
                 Ok(_) => {}
+                // Worded for the member, who may not know the rule: its
+                // name stays in the definitions.
                 Err(true) => issues.push(issue(
                     field,
                     RULE_COUNTS_TOO_MANY,
-                    format!(
-                        "the validation rule {} cannot be checked: it would count more than {RELATED_COUNT_MAX} related records",
-                        rule.name
-                    ),
+                    "this cannot be saved yet: a rule would need to check too many related records"
+                        .to_owned(),
                 )),
                 Err(false) => issues.push(broken()),
             }
@@ -962,6 +986,11 @@ impl ObjectService {
         {
             return Err(ObjectError::Conflict(crate::service::PLUGIN_OWNED));
         }
+        // Switching a plugin's rule off or on is an administrator's
+        // decision: customising the object is not enough.
+        if rule.owner_plugin.is_some() && input.active.is_some() && !self.caller().can_manage() {
+            return Err(ObjectError::PermissionDenied);
+        }
         if let Some(description) = input.description {
             rule.description = description
                 .map(|text| text.trim().to_owned())
@@ -1055,7 +1084,7 @@ impl ObjectService {
         object: &ObjectDefinition,
         declared: &plugin_contract::ObjectDecl,
         context: MutationContext,
-        skipped: &mut Vec<String>,
+        installed: &mut crate::PluginObjectsInstalled,
     ) -> Result<(), ObjectError> {
         let existing = tx.validation_rules(object.id).await?;
         for stale in existing.iter().filter(|rule| {
@@ -1091,15 +1120,63 @@ impl ObjectService {
             .clone();
         let now = Utc::now();
         let actor = Some(self.caller().user_id());
+        let mut names: std::collections::BTreeSet<String> = existing
+            .iter()
+            .map(|rule| rule.name.clone())
+            .chain(
+                declared
+                    .validation_rules
+                    .iter()
+                    .map(|decl| decl.name.clone()),
+            )
+            .collect();
         for decl in &declared.validation_rules {
-            let current = existing.iter().find(|rule| rule.name == decl.name);
-            // A workspace rule of the same name, or a full object, keeps
-            // the plugin's out; the installer reports it.
-            if current.is_some_and(|rule| rule.owner_plugin.as_deref() != Some(plugin_id))
-                || (current.is_none() && count >= RULES_PER_OBJECT_MAX)
-            {
-                skipped.push(format!("{}/validation_rules/{}", declared.name, decl.name));
+            let path = format!("{}/validation_rules/{}", declared.name, decl.name);
+            let mut current = existing.iter().find(|rule| rule.name == decl.name);
+            let theirs = current.filter(|rule| rule.owner_plugin.as_deref() != Some(plugin_id));
+            // A full object keeps a new rule out: skipped, and audited.
+            if (current.is_none() || theirs.is_some()) && count >= RULES_PER_OBJECT_MAX {
+                self.audit_declaration(
+                    tx,
+                    crate::plugin_objects::VALIDATION_RULE_DECLARATION_SKIPPED,
+                    object,
+                    ("rule", &decl.name),
+                    serde_json::json!({"plugin": plugin_id, "reason": "rules.limit_reached"}),
+                    context,
+                )
+                .await?;
+                installed.skipped.push(path);
                 continue;
+            }
+            // A workspace rule of the plugin's name keeps checking under a
+            // free one, and the plugin's rule is installed as declared.
+            if let Some(theirs) = theirs {
+                let Some(free) =
+                    crate::plugin_objects::free_name(&theirs.name, |name| names.contains(name))
+                else {
+                    return Err(ObjectError::Invariant);
+                };
+                let mut kept = theirs.clone();
+                kept.name = free.clone();
+                kept.version = theirs.version + 1;
+                kept.updated_at = now;
+                kept.updated_by = actor;
+                if !tx.delete_validation_rule(theirs.id, theirs.version).await? {
+                    return Err(ObjectError::VersionConflict);
+                }
+                tx.insert_validation_rule(&kept).await?;
+                self.audit_declaration(
+                    tx,
+                    crate::plugin_objects::VALIDATION_RULE_RENAMED,
+                    object,
+                    ("rule", &decl.name),
+                    serde_json::json!({"plugin": plugin_id, "renamed_to": free}),
+                    context,
+                )
+                .await?;
+                names.insert(free);
+                installed.renamed.push(path);
+                current = None;
             }
             let mut rule = ValidationRule {
                 id: current.map_or_else(Uuid::now_v7, |rule| rule.id),

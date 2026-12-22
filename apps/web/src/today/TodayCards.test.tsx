@@ -916,6 +916,60 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     expect(done()?.getAttribute('aria-describedby')).toBe(alert?.id);
   });
 
+  it('asks for a second press on an action that confirms, even with nothing to ask', async () => {
+    const quiet: CardBody = {presentation: 'next', record: record('in_progress', 4), actions: [{name: 'done', label: 'Done', fields: [], confirm: true}], checklist: checklist(false, 1)};
+    const client = host([quiet]);
+    await mount([card('next_visit', 'next')], client);
+    const done = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    await act(async () => { done()?.click(); });
+    // The first press asks; nothing is run yet.
+    expect(client.runAction).not.toHaveBeenCalled();
+    expect(plain(done()?.textContent)).toBe('Confirm');
+    // Its name says what is confirmed.
+    expect(plain(done()?.getAttribute('aria-label'))).toBe('Confirm Done');
+    expect(Array.from(next()?.querySelectorAll('button') ?? []).some(button => button.textContent === 'Cancel')).toBe(true);
+    await act(async () => { done()?.click(); });
+    await settle();
+    expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'done', 4, {});
+  });
+
+  it('runs an action that does not confirm and asks for nothing at one press', async () => {
+    const client = host([before]);
+    await mount([card('next_visit', 'next')], client);
+    await act(async () => { next()?.querySelector<HTMLButtonElement>('.today-next__quick button')?.click(); });
+    await settle();
+    expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 3, {});
+  });
+
+  it('clamps a long note to a few lines', async () => {
+    const long = {...record('scheduled', 3), through: [{key: 'platform.fieldservice:instructions', label: 'Instructions', type: 'long_text', value: 'Ring twice. '.repeat(420)}]};
+    await mount([card('next_visit', 'next')], host([{...before, record: long}]));
+    const note = next()?.querySelector('.today-next__note');
+    expect(note?.classList.contains('today-next__note--clamped')).toBe(true);
+    expect((note?.textContent ?? '').length).toBeLessThanOrEqual(281);
+    expect(note?.textContent?.endsWith('…')).toBe(true);
+  });
+
+  it('stays busy through a refresh that arrives while the action is still being saved', async () => {
+    let finish: () => void = () => undefined;
+    const client = host([before], {runAction: vi.fn(() => new Promise<void>(resolve => { finish = resolve; }))});
+    await mount([card('next_visit', 'next')], client);
+    await act(async () => { next()?.querySelector<HTMLButtonElement>('.today-next__quick button')?.click(); });
+    expect(next()?.querySelector('.today-next__quick button')?.getAttribute('aria-busy')).toBe('true');
+    // The card is read again in the background (a new describe), while the action is out.
+    await act(async () => {
+      root?.render(<TodayCards cards={[card('next_visit', 'next')]} client={client} describe={(apiName: string) => describeVisit(apiName)} userName={userName} onNavigate={vi.fn()} layouts={unserved()} />);
+    });
+    await settle();
+    expect(vi.mocked(client.card).mock.calls.length).toBeGreaterThan(1);
+    expect(next()?.querySelector('.today-next__quick button')?.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { next()?.querySelectorAll<HTMLButtonElement>('.today-next__quick button')[1]?.click(); });
+    expect(client.runAction).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(); });
+    await settle();
+    expect(next()?.querySelector('.today-next__quick button')?.getAttribute('aria-busy')).toBeNull();
+  });
+
   it('reads the card again when the record changed or the action is no longer offered', async () => {
     const client = host([before], {runAction: vi.fn(async () => { throw new ObjectsApiError('conflict', 'quick_actions.not_offered'); })});
     await mount([card('next_visit', 'next')], client);

@@ -611,10 +611,22 @@ fn check_through(
         return Err("a card shows 1 to 3 fields through its lookup");
     }
     for (index, name) in through.fields.iter().enumerate() {
-        if through.fields[..index].contains(name)
-            || !target.fields.iter().any(|field| &field.name == name)
-        {
+        let Some(field) = target.fields.iter().find(|field| &field.name == name) else {
             return Err("a card's through fields are fields of the looked-up object, each once");
+        };
+        if through.fields[..index].contains(name) {
+            return Err("a card's through fields are fields of the looked-up object, each once");
+        }
+        // Shown as written, without the field's definition: a lookup's id
+        // or a picklist's stored value would read wrong.
+        if !matches!(
+            field.field_type,
+            ObjectFieldType::Text
+                | ObjectFieldType::LongText
+                | ObjectFieldType::Email
+                | ObjectFieldType::Phone
+        ) {
+            return Err("a card's through fields are plain text: text, long text, email or phone");
         }
     }
     Ok(())

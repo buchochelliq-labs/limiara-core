@@ -17,6 +17,7 @@ const ISSUE_MESSAGES: Readonly<Record<string, MessageId>> = {
   'records.value_required': 'issue.records.value_required',
   'records.field_unknown': 'issue.records.field_unknown',
   'records.field_not_writable': 'issue.records.field_not_writable',
+  'records.validation_rule_too_many': 'issue.records.validation_rule_too_many',
 };
 
 /** Formats a catalogue message, as `useT` returns. */

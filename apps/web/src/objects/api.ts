@@ -395,7 +395,7 @@ export type ValidationRuleChanges = {description?: string | null; condition?: st
 /** A quick action (ADR 0032): a record-page shortcut that updates chosen fields or creates a related record. */
 export type QuickActionKind = 'update' | 'create';
 /** `fields` and `presets` use field API names, `name` meaning the record name. Create actions name the child object and its reference field. */
-export type QuickAction = {name: string; label: string; kind: QuickActionKind; position: number; targetObject: string | null; targetField: string | null; fields: string[]; presets: Record<string, unknown>; version: number; offeredWhen?: OfferedWhen | null; ownerPlugin?: string | null};
+export type QuickAction = {name: string; label: string; kind: QuickActionKind; position: number; targetObject: string | null; targetField: string | null; fields: string[]; presets: Record<string, unknown>; version: number; offeredWhen?: OfferedWhen | null; ownerPlugin?: string | null; /** It always asks for a second press before it runs, whatever it asks for; a plugin declares it. */ confirm?: boolean};
 /** An update action offered only while one of the object's picklists holds one of `values`. */
 export type OfferedWhen = {field: string; values: string[]};
 export type NewQuickAction = {name: string; label: string; kind: QuickActionKind; position?: number; target_object?: string; target_field?: string; fields?: string[]; presets?: Record<string, unknown>; offered_when?: OfferedWhen};
@@ -586,7 +586,7 @@ type ApiRule = {name: string; description: string | null; condition: string; mes
 export function ruleFromApi(rule: ApiRule): ValidationRule {
   return {name: rule.name, description: rule.description ?? null, condition: rule.condition, message: rule.message, errorField: rule.error_field ?? null, active: rule.active === true, version: rule.version, ownerPlugin: typeof rule.plugin === 'string' ? rule.plugin : null};
 }
-type ApiQuickAction = {name: string; label: string; kind: QuickActionKind; position: number; target_object?: string | null; target_field?: string | null; fields?: unknown; presets?: unknown; version: number; offered_when?: unknown; plugin?: unknown};
+type ApiQuickAction = {name: string; label: string; kind: QuickActionKind; position: number; target_object?: string | null; target_field?: string | null; fields?: unknown; presets?: unknown; version: number; offered_when?: unknown; plugin?: unknown; confirm?: unknown};
 function offeredWhenFromApi(value: unknown): OfferedWhen | null {
   if (typeof value !== 'object' || value === null) return null;
   const {field, values} = value as {field?: unknown; values?: unknown};
@@ -596,7 +596,7 @@ function offeredWhenFromApi(value: unknown): OfferedWhen | null {
 export function quickActionFromApi(action: ApiQuickAction): QuickAction {
   const presets = typeof action.presets === 'object' && action.presets !== null && !Array.isArray(action.presets) ? {...action.presets as Record<string, unknown>} : {};
   const fields = Array.isArray(action.fields) ? action.fields.filter((field): field is string => typeof field === 'string') : [];
-  return {name: action.name, label: action.label, kind: action.kind === 'create' ? 'create' : 'update', position: typeof action.position === 'number' ? action.position : 0, targetObject: action.target_object ?? null, targetField: action.target_field ?? null, fields, presets, version: action.version, offeredWhen: offeredWhenFromApi(action.offered_when), ownerPlugin: typeof action.plugin === 'string' ? action.plugin : null};
+  return {name: action.name, label: action.label, kind: action.kind === 'create' ? 'create' : 'update', position: typeof action.position === 'number' ? action.position : 0, targetObject: action.target_object ?? null, targetField: action.target_field ?? null, fields, presets, version: action.version, offeredWhen: offeredWhenFromApi(action.offered_when), ownerPlugin: typeof action.plugin === 'string' ? action.plugin : null, confirm: action.confirm === true};
 }
 type ApiRun = {id: string; record: string; event: AutomationRun['event']; outcome: AutomationRun['outcome']; detail: string | null; saves: number; ran_at: string; ran_by: UserReference | null};
 export function runFromApi(run: ApiRun): AutomationRun {
@@ -1345,7 +1345,7 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
       if (input.kind === 'update' && (input.target_object || input.target_field)) issues.push({field: 'target_object', code: 'quick_actions.target_not_allowed', detail: 'only create actions have a target'});
       if (issues.length) throw new ObjectsApiError('invalid', 'validation.failed', issues);
       const position = input.position ?? list.reduce((last, item) => Math.max(last, item.position + 1), 0);
-      const created: QuickAction = {name: input.name, label: input.label, kind: input.kind, position, targetObject: input.target_object ?? null, targetField: input.target_field ?? null, fields: [...(input.fields ?? [])], presets: structuredClone(input.presets ?? {}), version: 1, offeredWhen: input.offered_when ? structuredClone(input.offered_when) : null, ownerPlugin: null};
+      const created: QuickAction = {name: input.name, label: input.label, kind: input.kind, position, targetObject: input.target_object ?? null, targetField: input.target_field ?? null, fields: [...(input.fields ?? [])], presets: structuredClone(input.presets ?? {}), version: 1, offeredWhen: input.offered_when ? structuredClone(input.offered_when) : null, ownerPlugin: null, confirm: false};
       list.push(created);
       list.sort(byPosition);
       return structuredClone(created);

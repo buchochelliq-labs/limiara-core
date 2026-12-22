@@ -386,6 +386,7 @@ offered_when = { field = "status", values = ["in_progress"] }
 | `fields` | Up to 20 of the object's own fields (short names, or `name`), each once, that the member fills in. None for an action that only sets its presets, such as Start: one press. |
 | `presets` | Up to 20 of the object's own fields set to fixed values, checked against each field's type as a related action's are. An action asks for a field or sets a preset, or both. |
 | `offered_when` | Optional: `{ field = "…", values = ["…"] }`, one of the object's single-value picklists and 1 to 50 of its values, each once. The action is offered, and runs, only while the record's value is one of them. |
+| `confirm` | Optional, `false` by default. `true` makes the record page and a card always ask for a second press before the action runs, whatever fields it asks for: for a step that cannot be taken back, such as Done. |
 
 An object declares at most 10. Unknown keys are refused, and a broken one
 refuses the manifest when it is read, naming `quick_actions/<name>`.
@@ -398,15 +399,21 @@ What the engine does with them:
   plugin (`"plugin"` in `GET .../quick-actions`), and administrators may
   neither change nor delete them (`409 objects.plugin_owned`); the Object
   Manager shows them as the plugin's, without Edit or Delete. A workspace
-  action of the same name is left alone, and the plugin's is then not
-  added: the install says so (`skipped` in the install's outcome, logged as
-  `plugin_objects.declaration_skipped`) rather than skipping it silently,
-  and the same goes for validation rules and for an object already at its
-  limit.
+  action of a name the plugin declares does not keep the plugin's out: the
+  plugin's takes the name, and the workspace's is kept, unchanged, under
+  the first free `<name>_2`, `<name>_3`, … (`renamed` in the install's
+  outcome, audited as `objects.quick_action.renamed` with `renamed_to`).
+  A declaration an object at its limit cannot take is skipped (`skipped`
+  in the outcome, audited as `objects.quick_action.skipped` with its
+  `reason`), and the installation goes on. Validation rules work the same
+  way (`objects.validation_rule.renamed`,
+  `objects.validation_rule.skipped`). Both audits are written in the
+  installation's transaction, so a standalone workspace on a phone keeps
+  them too.
 - **Offered as the record stands.** The record page shows an action with
   `offered_when` only while the record holds one of its values, and runs it
   through the route below; an action that asks for nothing runs on one
-  press.
+  press, unless it declares `confirm`, which always takes a second.
 - **Run as the member.**
   `POST /api/v1/workspaces/{id}/objects/{object}/records/{record}/quick-actions/{name}`
   with `{ "expected_version": 3, "values": { … } }` applies the presets
@@ -480,9 +487,13 @@ What a count costs and who may write one:
   so `&&`, `||`, `AND`, `OR` and `IF` that settle without the count read no
   related records: above, a visit saved without its status changing to
   done counts nothing.
-- **At most 2,000.** A count reads at most 2,000 related records. A rule
-  that would count more cannot be checked, and the save is refused with
-  `records.validation_rule_too_many`, naming the rule.
+- **At most 2,000 counted.** A count reads the related records 500 at a
+  time, and counts at most 2,000 that meet its condition, out of at most
+  20,000 it reads. A rule that would count more cannot be checked, and the
+  save is refused with `records.validation_rule_too_many`, whose message
+  names no rule (the shell words it in the member's language). Thousands
+  of items that do not meet the condition, such as ones not required, do
+  not stop the save.
 - **Counting what its author may see.** A plugin's rule counts only its own
   objects' records or a dependency's (`rules.counting_outside_plugin`
   otherwise). A workspace rule's author needs `objects.manage`, or read and
@@ -732,6 +743,15 @@ A `next` card's record carries its `version`. Its answer also carries:
   action route, as the member.
 - `through` on the record, when the card declares it: the fields read
   through its lookup, each with its `key`, `label`, `type` and `value`.
+  They are plain text (text, long text, email or phone; the manifest
+  refuses other types), read as the member, so a record they cannot open
+  or a field hidden from them gives nothing, and cut to 280 characters with
+  an ellipsis. The card clamps a long note to four lines.
+- On each action, `confirm`: whether it asks for a second press. The card
+  then shows Confirm (named "Confirm <action>" for assistive technology)
+  and Cancel after the first press, whatever the action asks for. Only the
+  plugin's own actions of the card's names are offered, never a workspace
+  action of the same name.
 - `checklist`, when the card declares one and its `shown_when` holds: the
   `object` and `done` field, and up to 50 `items` under the record, each
   with its `id`, `name`, `done`, `required`, `version` and whether the

@@ -121,6 +121,7 @@ function presetValue(form: ObjectDescription, row: PresetRow): unknown {
 }
 
 export function QuickActionForm({client, object, action, targets, onCancel, onSaved}: {client: Pick<ObjectsClient, 'createQuickAction' | 'updateQuickAction' | 'checkValue'>; object: ObjectDescription; action: QuickAction | null; targets: {status: 'loading' | 'ready'; targets: ActionTarget[]}; onCancel: () => void; onSaved: (message: string) => void}) {
+  const t = useT();
   const [label, setLabel] = useState(action?.label ?? '');
   const [name, setName] = useState(action?.name ?? '');
   const [nameEdited, setNameEdited] = useState(false);
@@ -197,6 +198,7 @@ export function QuickActionForm({client, object, action, targets, onCancel, onSa
         return <label key={item.apiName} className="object-checkbox"><input type="checkbox" checked={fields.includes(item.apiName)} aria-invalid={itemError ? true : undefined} onChange={event => setFields(current => event.target.checked ? [...current, item.apiName] : current.filter(apiName => apiName !== item.apiName))} />{item.label}{itemError && <span className="ui-field__error">{itemError}</span>}</label>;
       })}
       {fieldsError && <span className="ui-field__error">{fieldsError}</span>}
+      {kind === 'update' && fields.length === 0 && rows.some(row => row.field) && <p className="object-form__meta" role="note">{t('objects.action.one_press')}</p>}
     </fieldset>}
     {form && <fieldset className="object-multi">
       <legend>Presets</legend>

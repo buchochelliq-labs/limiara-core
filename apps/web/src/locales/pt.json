@@ -867,5 +867,11 @@
   "objects.calendar_fields.save_failed": "Não foi possível guardar o início e o fim.",
   "objects.calendar_fields.saved_range": "{objects} decorrem agora de {start} a {end}.",
   "objects.calendar_fields.saved_start": "{objects} começam agora em {start}, sem fim.",
-  "objects.calendar_fields.saved_none": "{objects} deixaram de indicar quando começam e terminam."
+  "objects.calendar_fields.saved_none": "{objects} deixaram de indicar quando começam e terminam.",
+  "today.next.confirm_action": "Confirmar {action}",
+  "objects.action.confirm": "Confirmar",
+  "objects.action.confirm_action": "Confirmar {action}",
+  "objects.action.changed": "Alguém alterou este registo depois de o abrir. Já mostra as alterações; tente de novo se ainda for preciso.",
+  "objects.action.one_press": "Sem campos, esta ação é executada com um só toque e aplica logo os valores predefinidos.",
+  "issue.records.validation_rule_too_many": "Ainda não é possível guardar: uma regra teria de verificar demasiados registos relacionados. Peça ajuda a um administrador."
 }

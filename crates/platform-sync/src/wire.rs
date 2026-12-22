@@ -244,6 +244,10 @@ struct QuickActionBody {
     presets: BTreeMap<String, Value>,
     #[serde(default)]
     offered_when: Option<platform_objects::OfferedWhen>,
+    #[serde(default)]
+    plugin: Option<String>,
+    #[serde(default)]
+    confirm: bool,
     version: i64,
 }
 
@@ -327,6 +331,8 @@ pub fn remote_object(
                             fields: action.fields,
                             presets: action.presets,
                             offered_when: action.offered_when,
+                            owner_plugin: action.plugin,
+                            confirm: action.confirm,
                             version: action.version,
                         })
                         .map_err(|error| SyncError::protocol(format!("a quick action: {error}")))

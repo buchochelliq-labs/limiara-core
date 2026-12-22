@@ -244,7 +244,8 @@ async fn my_day(
     dispatcher: &ObjectService,
     plugins: &[&Manifest],
     job: &Record,
-) {
+) -> Report {
+    let mut report = Report::default();
     // --- The plugin's own actions and rules ---------------------------------
     let actions = office.quick_actions(VISIT).await.expect("actions");
     let shapes: Vec<_> = actions
@@ -295,6 +296,15 @@ async fn my_day(
     assert!(actions[1].fields.is_empty(), "{:?}", actions[1].fields);
     assert_eq!(actions[2].fields, [field("completion_notes")]);
     assert_eq!(actions[2].presets.get(STATUS), Some(&json!("done")));
+    // Done always asks for a second press, whatever it asks for; the
+    // others are one press.
+    assert_eq!(
+        actions
+            .iter()
+            .map(|action| action.confirm)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
     // They follow the manifest: the workspace changes and deletes neither.
     assert!(matches!(
         office
@@ -324,12 +334,13 @@ async fn my_day(
     assert_eq!(
         names,
         [
+            ("done_stays_done", Some(PLUGIN)),
             ("finished_after_started", Some(PLUGIN)),
             ("required_checklist_done", Some(PLUGIN)),
             ("scheduled_end_after_start", Some(PLUGIN)),
         ]
     );
-    let rule = &rules[2];
+    let rule = &rules[3];
     assert!(matches!(
         office
             .update_validation_rule(
@@ -350,6 +361,111 @@ async fn my_day(
             .await,
         Err(ObjectError::Conflict("objects.plugin_owned"))
     ));
+    // Switching a plugin's rule off takes an administrator who manages
+    // objects: customising Visit is not enough.
+    let customisers = Uuid::now_v7();
+    office
+        .set_object_permission(
+            VISIT,
+            customisers,
+            AccessFlags {
+                read: true,
+                customise: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("customise visits");
+    let customiser = service(store, caller(tenant, Uuid::now_v7(), &[], &[customisers]));
+    let switch = |rule: &ValidationRule, active: bool| {
+        serde_json::from_value::<UpdateValidationRule>(
+            json!({"expected_version": rule.version, "active": active}),
+        )
+        .expect("update")
+    };
+    let required = rules
+        .iter()
+        .find(|rule| rule.name == "required_checklist_done")
+        .expect("required checklist rule");
+    assert!(matches!(
+        customiser
+            .update_validation_rule(VISIT, &required.name, switch(required, false), context())
+            .await,
+        Err(ObjectError::PermissionDenied)
+    ));
+    // A workspace rule the customiser may still switch.
+    let own = customiser
+        .create_validation_rule(
+            VISIT,
+            CreateValidationRule {
+                name: "named".into(),
+                description: None,
+                condition: "ISBLANK(name)".into(),
+                message: "Name it".into(),
+                error_field: None,
+                active: None,
+            },
+            context(),
+        )
+        .await
+        .expect("a workspace rule");
+    let own = customiser
+        .update_validation_rule(VISIT, "named", switch(&own, false), context())
+        .await
+        .expect("switched off by its customiser");
+    customiser
+        .delete_validation_rule(VISIT, "named", own.version, context())
+        .await
+        .expect("deleted");
+    // Switched off by an administrator, it stays off through an upgrade
+    // that changes it.
+    let off = office
+        .update_validation_rule(VISIT, &required.name, switch(required, false), context())
+        .await
+        .expect("switched off");
+    let mut reworded = field_service();
+    reworded
+        .objects
+        .iter_mut()
+        .find(|object| object.name == "visit")
+        .and_then(|object| {
+            object
+                .validation_rules
+                .iter_mut()
+                .find(|rule| rule.name == "required_checklist_done")
+        })
+        .expect("declared")
+        .message = "Tick every required item first.".into();
+    service(
+        store,
+        ObjectCaller::plugin_installer(tenant, Uuid::now_v7(), PLUGIN),
+    )
+    .install_plugin_objects(&reworded, context())
+    .await
+    .expect("upgrade");
+    let upgraded = office
+        .validation_rules(VISIT)
+        .await
+        .expect("rules")
+        .into_iter()
+        .find(|rule| rule.name == "required_checklist_done")
+        .expect("still there");
+    assert_eq!(upgraded.message, "Tick every required item first.");
+    assert!(!upgraded.active, "kept off through the upgrade");
+    let on = office
+        .update_validation_rule(VISIT, &upgraded.name, switch(&upgraded, true), context())
+        .await
+        .expect("switched on");
+    assert!(on.active && on.version > off.version);
+    service(
+        store,
+        ObjectCaller::plugin_installer(tenant, Uuid::now_v7(), PLUGIN),
+    )
+    .install_plugin_objects(&field_service(), context())
+    .await
+    .expect("as shipped");
+
     // The workspace's own actions may be offered by a picklist's values
     // too: an update action's, naming one of the object's picklists and its
     // values.
@@ -438,21 +554,26 @@ async fn my_day(
             .collect::<Vec<_>>()
     );
 
-    // A workspace action of the same name keeps the plugin's out, and the
-    // installer says so rather than skipping it silently.
-    let mut without_done = field_service();
-    without_done
+    // A workspace action or rule of a name the plugin comes to declare
+    // does not keep the plugin's out: the plugin's is installed, and the
+    // workspace's is kept under a free name, audited.
+    let mut without = field_service();
+    let visit_decl = without
         .objects
         .iter_mut()
         .find(|object| object.name == "visit")
-        .expect("visit")
+        .expect("visit");
+    visit_decl
         .quick_actions
         .retain(|action| action.name != "done");
+    visit_decl
+        .validation_rules
+        .retain(|rule| rule.name != "finished_after_started");
     installer
-        .install_plugin_objects(&without_done, context())
+        .install_plugin_objects(&without, context())
         .await
         .expect("without done");
-    let workspace_done = office
+    office
         .create_quick_action(
             VISIT,
             serde_json::from_value(json!({
@@ -464,20 +585,123 @@ async fn my_day(
         )
         .await
         .expect("the workspace's own done");
-    let installed = installer
-        .install_plugin_objects(&field_service(), context())
-        .await
-        .expect("reinstall");
-    assert_eq!(installed.skipped, ["visit/quick_actions/done"]);
     office
-        .delete_quick_action(VISIT, "done", workspace_done.version, context())
+        .create_validation_rule(
+            VISIT,
+            CreateValidationRule {
+                name: "finished_after_started".into(),
+                description: None,
+                condition: "ISBLANK(name)".into(),
+                message: "Name it".into(),
+                error_field: None,
+                active: None,
+            },
+            context(),
+        )
         .await
-        .expect("the workspace's done deleted");
+        .expect("the workspace's own rule");
     let installed = installer
         .install_plugin_objects(&field_service(), context())
         .await
         .expect("reinstall");
     assert!(installed.skipped.is_empty(), "{:?}", installed.skipped);
+    assert_eq!(
+        installed.renamed,
+        [
+            "visit/quick_actions/done".to_owned(),
+            "visit/validation_rules/finished_after_started".to_owned(),
+        ]
+    );
+    report.renamed += 2;
+    let listed = office.quick_actions(VISIT).await.expect("actions");
+    let owners: Vec<_> = listed
+        .iter()
+        .map(|action| {
+            (
+                action.name.as_str(),
+                action.owner_plugin.as_deref(),
+                action.label.as_str(),
+            )
+        })
+        .collect();
+    assert!(
+        owners.contains(&("done", Some(PLUGIN), "Done")),
+        "{owners:?}"
+    );
+    assert!(owners.contains(&("done_2", None, "Finish")), "{owners:?}");
+    let kept = listed
+        .iter()
+        .find(|action| action.name == "done_2")
+        .expect("the workspace's, renamed");
+    assert_eq!(kept.fields, [field("completion_notes")]);
+    office
+        .delete_quick_action(VISIT, "done_2", kept.version, context())
+        .await
+        .expect("the workspace's done deleted");
+    let rules_now = office.validation_rules(VISIT).await.expect("rules");
+    let plugin_rule = rules_now
+        .iter()
+        .find(|rule| rule.name == "finished_after_started")
+        .expect("the plugin's rule");
+    assert_eq!(plugin_rule.owner_plugin.as_deref(), Some(PLUGIN));
+    let kept_rule = rules_now
+        .iter()
+        .find(|rule| rule.name == "finished_after_started_2")
+        .expect("the workspace's rule, renamed");
+    assert_eq!(kept_rule.owner_plugin, None);
+    assert_eq!(kept_rule.condition, "ISBLANK(name)");
+    office
+        .delete_validation_rule(VISIT, &kept_rule.name, kept_rule.version, context())
+        .await
+        .expect("deleted");
+    // A rule that would pass the object's limit is skipped, audited, and
+    // the installation goes on; with room again, the next one adds it.
+    installer
+        .install_plugin_objects(&without, context())
+        .await
+        .expect("without the rule");
+    let present = office.validation_rules(VISIT).await.expect("rules").len();
+    let mut fillers = Vec::new();
+    for index in present..rules::RULES_PER_OBJECT_MAX {
+        fillers.push(
+            office
+                .create_validation_rule(
+                    VISIT,
+                    CreateValidationRule {
+                        name: format!("filler_{index}"),
+                        description: None,
+                        condition: "ISBLANK(name)".into(),
+                        message: "Name it".into(),
+                        error_field: None,
+                        active: Some(false),
+                    },
+                    context(),
+                )
+                .await
+                .expect("a filler"),
+        );
+    }
+    let installed = installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("installed, without the rule");
+    assert_eq!(
+        installed.skipped,
+        ["visit/validation_rules/finished_after_started"]
+    );
+    report.skipped += 1;
+    for filler in fillers {
+        office
+            .delete_validation_rule(VISIT, &filler.name, filler.version, context())
+            .await
+            .expect("filler deleted");
+    }
+    let installed = installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("reinstall");
+    assert!(installed.skipped.is_empty(), "{:?}", installed.skipped);
+    assert!(installed.renamed.is_empty(), "{:?}", installed.renamed);
     assert_eq!(
         office
             .quick_actions(VISIT)
@@ -590,6 +814,54 @@ async fn my_day(
         .delete_validation_rule(VISIT, &counted.name, counted.version, context())
         .await
         .expect("deleted");
+    // The same check holds when a rule is changed to count, and on import.
+    office
+        .set_object_permission(
+            CHECKLIST_ITEM,
+            customisers,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("customisers no longer view all");
+    let plain = customiser
+        .create_validation_rule(
+            VISIT,
+            CreateValidationRule {
+                condition: "ISBLANK(name)".into(),
+                ..counting()
+            },
+            context(),
+        )
+        .await
+        .expect("a rule that counts nothing");
+    let refused = customiser
+        .update_validation_rule(
+            VISIT,
+            &plain.name,
+            serde_json::from_value(json!({
+                "expected_version": plain.version,
+                "condition": counting().condition,
+            }))
+            .expect("update"),
+            context(),
+        )
+        .await
+        .expect_err("may not change it to count every item");
+    assert_eq!(codes(&refused), ["rules.counting_not_allowed"]);
+    office
+        .delete_validation_rule(VISIT, &plain.name, plain.version, context())
+        .await
+        .expect("deleted");
+    let migrator = service(store, ObjectCaller::migrator(tenant, Uuid::now_v7()));
+    let refused = migrator
+        .import_validation_rule(VISIT, counting(), context())
+        .await
+        .expect_err("an import counts only what its author may read");
+    assert_eq!(codes(&refused), ["rules.counting_not_allowed"]);
 
     // Workspace actions on visits never crowd out the card's own.
     let mut extras = Vec::new();
@@ -684,6 +956,93 @@ async fn my_day(
             (field("instructions"), json!("Key under the mat")),
         ]
     );
+    // A long value is cut on the server, so the card stays within a screen.
+    let long = "Ring twice. ".repeat(420);
+    let job_long = office
+        .update_record(
+            JOB,
+            &job.public_id,
+            job.version,
+            &body(json!({field("instructions"): long})),
+            context(),
+        )
+        .await
+        .expect("long instructions");
+    let (_, through) = next_card_detail(ana, plugins).await;
+    let shown = through
+        .iter()
+        .find(|(key, _)| key == &field("instructions"))
+        .and_then(|(_, value)| value.as_str())
+        .expect("instructions shown");
+    assert!(long.chars().count() > 5_000);
+    assert_eq!(
+        shown.chars().count(),
+        dashboard_cards::THROUGH_TEXT_MAX + 1,
+        "cut, with an ellipsis"
+    );
+    assert!(shown.ends_with('…'), "{shown}");
+    let job = &office
+        .update_record(
+            JOB,
+            &job_long.public_id,
+            job_long.version,
+            &body(json!({field("instructions"): "Key under the mat"})),
+            context(),
+        )
+        .await
+        .expect("instructions back");
+    // A job the member cannot open shows nothing through it.
+    office
+        .set_object_permission(JOB, ana_role, AccessFlags::default(), context())
+        .await
+        .expect("no jobs");
+    let (actions_without_jobs, through) = next_card_detail(ana, plugins).await;
+    assert!(through.is_empty(), "{through:?}");
+    assert_eq!(actions_without_jobs.len(), 2, "the visit's actions stay");
+    office
+        .set_object_permission(
+            JOB,
+            ana_role,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("jobs again");
+    // Nor does a field of the job hidden from the member.
+    let mut hiding = field_service();
+    hiding.permissions.push(plugin_contract::PermissionDecl {
+        id: "platform.fieldservice.client_name.read".to_owned(),
+        description: "Read a job's client name".to_owned(),
+    });
+    hiding
+        .objects
+        .iter_mut()
+        .find(|object| object.name == "job")
+        .and_then(|object| {
+            object
+                .fields
+                .iter_mut()
+                .find(|field| field.name == "client_name")
+        })
+        .expect("client name")
+        .read_permission = Some("platform.fieldservice.client_name.read".to_owned());
+    installer
+        .install_plugin_objects(&hiding, context())
+        .await
+        .expect("client name hidden");
+    let (_, through) = next_card_detail(ana, plugins).await;
+    assert_eq!(
+        through,
+        [(field("instructions"), json!("Key under the mat"))],
+        "the hidden client name is left out"
+    );
+    installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("client name shown");
     // Start sets the status, whatever the member sends for it.
     assert_eq!(
         refusals(run_action(ana, &visit, "start", json!({STATUS: "done"})).await),
@@ -981,6 +1340,58 @@ async fn my_day(
         .await
         .expect("visit");
     assert_eq!(value(&still, "status"), Some(&json!("done")));
+    // Nor does anything else: a done visit keeps its status however it is
+    // saved, by its member or the office, alone or as a device pushes it.
+    for (who, member) in [("Ana", ana), ("the office", office)] {
+        assert_eq!(
+            refusals(
+                member
+                    .update_record(
+                        VISIT,
+                        &still.public_id,
+                        still.version,
+                        &body(json!({field("status"): "scheduled"})),
+                        context(),
+                    )
+                    .await
+            ),
+            ["records.validation_rule"],
+            "{who} cannot reopen a done visit"
+        );
+    }
+    for all_or_none in [true, false] {
+        let answers = ana
+            .composite(
+                &serde_json::from_value(json!({"all_or_none": all_or_none, "operations": [
+                    {"method": "update", "reference": "main", "object": VISIT,
+                     "id": still.public_id, "expected_version": still.version,
+                     "values": {field("status"): "in_progress"}},
+                ]}))
+                .expect("a composite"),
+                context(),
+            )
+            .await
+            .expect("answered");
+        assert!(
+            matches!(
+                answers.as_slice(),
+                [(_, CompositeOutcome::Failed(error))] if codes(error) == ["records.validation_rule"]
+            ),
+            "a done visit stays done through the composite route ({all_or_none}): {answers:?}"
+        );
+    }
+    // A change that leaves the status alone still saves.
+    let still = ana
+        .update_record(
+            VISIT,
+            &still.public_id,
+            still.version,
+            &body(json!({field("completion_notes"): "All good, and tidied"})),
+            context(),
+        )
+        .await
+        .expect("a note after done");
+    assert_eq!(value(&still, "status"), Some(&json!("done")));
     for extra in extras {
         office
             .delete_quick_action(VISIT, &extra.name, extra.version, context())
@@ -988,37 +1399,51 @@ async fn my_day(
             .expect("workspace action deleted");
     }
 
-    // --- A visit with more items than one save counts -----------------------
-    let busy = ana
-        .create_record(
-            VISIT,
-            &body(json!({
-                "name": "Busy visit",
-                field("job"): job.public_id,
-                SCHEDULED_START: now.to_rfc3339(),
-                SCHEDULED_END: (now + chrono::Duration::hours(2)).to_rfc3339(),
-            })),
-            context(),
-        )
-        .await
-        .expect("busy visit");
-    let busy = run_action(ana, &busy, "start", json!({}))
-        .await
-        .expect("started");
-    for position in 0..=rules::RELATED_COUNT_MAX {
-        dispatcher
+    // --- Visits with more items than one save counts ------------------------
+    // The cap is on the items the rule counts, not on every item: a visit
+    // with thousands of items of which none holds it open is done as usual.
+    let mut busy = Vec::new();
+    for name in ["Busy visit", "Quiet visit"] {
+        let visit = ana
             .create_record(
-                CHECKLIST_ITEM,
+                VISIT,
                 &body(json!({
-                    "name": format!("Step {position}"),
-                    field("visit"): busy.public_id,
-                    field("done"): true,
+                    "name": name,
+                    field("job"): job.public_id,
+                    SCHEDULED_START: now.to_rfc3339(),
+                    SCHEDULED_END: (now + chrono::Duration::hours(2)).to_rfc3339(),
                 })),
                 context(),
             )
             .await
-            .expect("an item");
+            .expect("a visit");
+        busy.push(
+            run_action(ana, &visit, "start", json!({}))
+                .await
+                .expect("started"),
+        );
     }
+    let [busy, quiet] = [busy[0].clone(), busy[1].clone()];
+    for position in 0..=rules::RELATED_COUNT_MAX {
+        for (visit, required) in [(&busy, true), (&quiet, false)] {
+            dispatcher
+                .create_record(
+                    CHECKLIST_ITEM,
+                    &body(json!({
+                        "name": format!("Step {position}"),
+                        field("visit"): visit.public_id,
+                        field("required"): required,
+                    })),
+                    context(),
+                )
+                .await
+                .expect("an item");
+        }
+    }
+    let quiet_done = run_action(ana, &quiet, "done", json!({}))
+        .await
+        .expect("none of its items holds it open");
+    assert_eq!(value(&quiet_done, "status"), Some(&json!("done")));
     // A save that leaves the status alone never reaches the count, so it
     // reads none of them and goes through.
     let noted = ana
@@ -1031,9 +1456,15 @@ async fn my_day(
         )
         .await
         .expect("a note, with no count");
-    // Done reaches it, and the rule cannot be checked past the cap.
+    // Done reaches it, and more items hold it open than one save counts:
+    // refused, with a message that names no rule.
     let refused = run_action(ana, &noted, "done", json!({})).await;
-    assert_eq!(refusals(refused), [rules::RULE_COUNTS_TOO_MANY]);
+    let error = refused.expect_err("too many to count");
+    assert_eq!(codes(&error), [rules::RULE_COUNTS_TOO_MANY]);
+    assert!(
+        !format!("{error:?}").contains("required_checklist_done"),
+        "{error:?}"
+    );
 
     // --- An archived visit ---------------------------------------------------
     // Archiving changes no values and does not stop the work: an archived
@@ -1063,6 +1494,7 @@ async fn my_day(
             "{action} in {history:?}"
         );
     }
+    report
 }
 
 async fn move_to(
@@ -1082,7 +1514,17 @@ async fn move_to(
         .await
 }
 
-pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+/// What the store tests check against their own audit tables.
+#[derive(Debug, Default)]
+pub struct Report {
+    /// Workspace actions and rules renamed for the plugin's of their name,
+    /// each audited once.
+    pub renamed: i64,
+    /// Plugin declarations the engine skipped, each audited once.
+    pub skipped: i64,
+}
+
+pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     let office_id = Uuid::now_v7();
     let office = service(&store, caller(tenant, office_id, &ADMIN_PERMISSIONS, &[]));
     let installer = service(
@@ -1091,10 +1533,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     );
 
     // --- Install: four objects, on their paths and sharing models ----------
+    // First as 0.1.6 shipped, then upgraded to this version.
+    let earlier = Manifest::parse_toml(include_str!("fixtures/field-service-0.1.6.toml"))
+        .expect("the 0.1.6 manifest parses");
+    assert_eq!(earlier.version.to_string(), "0.1.6");
     let installed = installer
-        .install_plugin_objects(&field_service(), context())
+        .install_plugin_objects(&earlier, context())
         .await
-        .expect("install");
+        .expect("install 0.1.6");
     assert_eq!(
         installed.created_objects,
         vec![REQUEST, JOB, VISIT, CHECKLIST_ITEM]
@@ -1103,6 +1549,33 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .resume_plugin_objects(PLUGIN, context())
         .await
         .expect("resume");
+    let shipped = office.quick_actions(VISIT).await.expect("0.1.6 actions");
+    assert!(shipped.iter().all(|action| !action.confirm));
+    let upgraded = installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("upgrade to this version");
+    assert!(upgraded.created_objects.is_empty());
+    assert!(upgraded.skipped.is_empty() && upgraded.renamed.is_empty());
+    let actions = office.quick_actions(VISIT).await.expect("actions");
+    for action in &actions {
+        let before = shipped
+            .iter()
+            .find(|earlier| earlier.name == action.name)
+            .expect("the same actions");
+        assert_eq!(
+            action.id, before.id,
+            "{} kept, changed in place",
+            action.name
+        );
+        assert_eq!(action.confirm, action.name == "done", "{}", action.name);
+    }
+    assert!(office
+        .validation_rules(VISIT)
+        .await
+        .expect("rules")
+        .iter()
+        .any(|rule| rule.name == "done_stays_done"));
     for (object, sharing, path) in [
         (REQUEST, SharingModel::Read, Some(STATUS)),
         (JOB, SharingModel::Read, Some(STATUS)),
@@ -1661,7 +2134,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("finished at");
     assert!(given_at.starts_with("2026-12-09T10:45:00"), "{given_at}");
 
-    my_day(
+    let audited = my_day(
         &store,
         tenant,
         &office,
@@ -2175,4 +2648,5 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     ana.get_record(VISIT, &anas.public_id, false)
         .await
         .expect("back");
+    audited
 }

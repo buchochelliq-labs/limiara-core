@@ -414,6 +414,9 @@ label = "Done"
 fields = ["completion_notes"]
 presets = { status = "done" }
 offered_when = { field = "status", values = ["in_progress"] }
+# Done cannot be taken back, so it always asks for a second press, even
+# for a member who may not write the notes and so is asked for nothing.
+confirm = true
 
 [[objects.validation_rules]]
 name = "scheduled_end_after_start"
@@ -428,6 +431,15 @@ description = "A visit finishes after it starts"
 condition = "NOT(ISBLANK(platform.fieldservice:finished_at)) && NOT(ISBLANK(platform.fieldservice:started_at)) && platform.fieldservice:finished_at < platform.fieldservice:started_at"
 message = "Finished at must be after Started at."
 error_field = "finished_at"
+
+# A done visit stays done, however it is saved: an edit, the path, a
+# device's push or the assistant cannot set its status back.
+[[objects.validation_rules]]
+name = "done_stays_done"
+description = "A done visit is not reopened"
+condition = "ISCHANGED(platform.fieldservice:status) && ISPICKVAL(PRIORVALUE(platform.fieldservice:status), 'done')"
+message = "This visit is done and cannot be reopened. Add a new visit for more work."
+error_field = "status"
 
 # Counted whoever marks the visit done, over every item, as a rule reads
 # every field: one the member cannot see still holds the visit open.

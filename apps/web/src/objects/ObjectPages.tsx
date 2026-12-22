@@ -293,6 +293,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const [notice, setNotice] = useState('');
   const [running, setRunning] = useState<QuickAction | null>(null);
   const [pressing, setPressing] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [relatedRefresh, setRelatedRefresh] = useState(0);
   // The path (ADR 0037 §2): a move in flight, and a closing value whose form is open.
   const [moving, setMoving] = useState(false);
@@ -314,6 +315,17 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       .catch(reason => { if (!controller.signal.aborted) setLoad(failed(reason)); });
     return () => controller.abort();
   }, [client, apiName, recordId, attempt]);
+
+  // Reads the record again in place, keeping the page, after a save was
+  // refused because the record is no longer as the page showed it.
+  const refreshRecord = async () => {
+    try {
+      const value = await client.getRecord(apiName, recordId);
+      setLoad({status: 'ready', value});
+    } catch {
+      // The page keeps what it shows; the error already says what happened.
+    }
+  };
 
   const record = load.status === 'ready' ? load.value : undefined;
   // Call (the record's own phone, or the first related record's): a link only, so it grants nothing.
@@ -383,6 +395,8 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       setNotice(`${pathField.label} is now ${label}.`);
     } catch (reason) {
       setError(pathProblem(reason, pathField.label));
+      // A rule or someone else's change kept the step: show the record as it is now.
+      if (reason instanceof ObjectsApiError && (reason.reason === 'conflict' || reason.reason === 'invalid')) await refreshRecord();
     } finally {
       setMoving(false);
     }
@@ -399,19 +413,29 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     const allowed = action.kind === 'update' ? canEdit : form?.access.create === true;
     return allowed && form !== undefined && canCompleteAction(action, form) && offeredOn(action, record);
   });
-  // An action that asks for nothing runs on one press, through its own route.
+  // An action that asks for nothing runs on one press, through its own route;
+  // one that confirms asks for a second press first.
   const runNow = async (action: QuickAction) => {
+    if (pressing !== null) return;
     setError('');
+    if (action.confirm && confirming !== action.name) {
+      setConfirming(action.name);
+      return;
+    }
+    setConfirming(null);
     setPressing(action.name);
     try {
       const saved = await client.runQuickAction(object.apiName, record.id, action.name, record.version, {});
       setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}});
       setNotice(t('objects.action.ran', {action: action.label, record: saved.name}));
     } catch (reason) {
+      const stale = reason instanceof ObjectsApiError && reason.reason === 'conflict';
       setError(reason instanceof ObjectsApiError && reason.code === 'quick_actions.not_offered' ? t('objects.action.not_offered')
-        : reason instanceof ObjectsApiError && reason.code === 'records.version_conflict' ? 'Someone changed this record since you opened it. Reload it to see their changes.'
-        : reason instanceof ObjectsApiError && reason.issues.length ? reason.issues.map(issue => issue.detail).join(' ')
-        : reason instanceof Error ? reason.message : t('objects.action.failed'));
+        : stale ? t('objects.action.changed')
+        : reason instanceof ObjectsApiError && reason.issues.length ? reason.issues.map(issue => issueMessage(issue, t)).join(' ')
+        : t('objects.action.failed'));
+      // Show the record as it is now: what changed it, or why the action went.
+      if (stale) await refreshRecord();
     } finally {
       setPressing(null);
     }
@@ -424,7 +448,10 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={record.name} headingRef={headingRef} badge={record.archivedAt && <Badge variant="warning">Archived</Badge>}>
       {call && <a className="ui-button ui-button--secondary ui-button--medium" href={call.href}><span><Phone aria-hidden="true" weight="bold" />{call.own ? t('objects.record.call') : t('objects.record.call_name', {name: call.name})}</span></a>}
       {available.map(action => action.kind === 'update' && action.fields.length === 0
-        ? <Button key={action.name} variant="secondary" disabled={pressing !== null} aria-busy={pressing === action.name || undefined} onClick={() => void runNow(action)}>{action.label}</Button>
+        ? <React.Fragment key={action.name}>
+          <Button variant="secondary" aria-disabled={pressing !== null || undefined} aria-busy={pressing === action.name || undefined} aria-label={confirming === action.name ? t('objects.action.confirm_action', {action: action.label}) : undefined} onClick={() => void runNow(action)}>{confirming === action.name ? t('objects.action.confirm') : action.label}</Button>
+          {confirming === action.name && <Button variant="quiet" aria-disabled={pressing !== null || undefined} onClick={() => { if (pressing === null) setConfirming(null); }}>{t('common.cancel')}</Button>}
+        </React.Fragment>
         : <Button key={action.name} variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setRunning(action); }}>{action.label}</Button>)}
       {canEdit && <Button variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Edit</Button>}
       {canEdit && <Button variant="secondary" disabled={archiving} aria-busy={archiving || undefined} onClick={() => void toggleArchive()}>{record.archivedAt ? 'Unarchive' : 'Archive'}</Button>}

@@ -27,6 +27,15 @@ export type ShownField = {key: string; label: string; text: string};
  * component to write in the member's locale.
  */
 export type ShownRecord = Omit<CardRecord, 'fields' | 'through'> & {fields: ShownField[]; period?: {start: string; end: string}; through?: ShownThrough[]};
+/** The most characters of a value a `next` card shows through its lookup, as the engine cuts it. */
+export const THROUGH_TEXT_MAX = 280;
+
+/** A value cut to {@link THROUGH_TEXT_MAX} characters with an ellipsis, as the engine cuts it, should an answer hold a longer one. */
+export function clipThrough(text: string): string {
+  const characters = [...text];
+  return characters.length > THROUGH_TEXT_MAX ? `${characters.slice(0, THROUGH_TEXT_MAX).join('')}\u2026` : text;
+}
+
 /** A field shown through the record's lookup, written out; `long` for long text, shown as a note. */
 export type ShownThrough = {key: string; label: string; text: string; long: boolean};
 
@@ -119,7 +128,7 @@ export async function prepareCard(body: CardBody, lookups: CardLookups): Promise
       return {key: field.key, label: field.label, text: formatCardValue(field.key, field.value, described, id ? nameOf.get(id) : undefined)};
     }).filter(field => field.text !== '');
     const {through: given, ...rest} = record;
-    const through = (given ?? []).map(field => ({key: field.key, label: field.label, text: formatCardValue(field.key, field.value, undefined, undefined), long: field.type === 'long_text'})).filter(field => field.text.trim() !== '');
+    const through = (given ?? []).map(field => ({key: field.key, label: field.label, text: clipThrough(formatCardValue(field.key, field.value, undefined, undefined)), long: field.type === 'long_text'})).filter(field => field.text.trim() !== '');
     return {...rest, fields, ...(through.length ? {through} : {})};
   };
   if (body.presentation === 'list') return {presentation: 'list', records: body.records.map(show)};

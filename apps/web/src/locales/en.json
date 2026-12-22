@@ -867,5 +867,11 @@
   "objects.calendar_fields.save_failed": "The start and end could not be saved.",
   "objects.calendar_fields.saved_range": "{objects} now run from {start} to {end}.",
   "objects.calendar_fields.saved_start": "{objects} now start on {start}, with no end.",
-  "objects.calendar_fields.saved_none": "{objects} no longer say when they start and end."
+  "objects.calendar_fields.saved_none": "{objects} no longer say when they start and end.",
+  "today.next.confirm_action": "Confirm {action}",
+  "objects.action.confirm": "Confirm",
+  "objects.action.confirm_action": "Confirm {action}",
+  "objects.action.changed": "Someone changed this record since you opened it. It now shows their changes; try again if you still need to.",
+  "objects.action.one_press": "With no fields, this action runs at one press and sets its presets straight away.",
+  "issue.records.validation_rule_too_many": "This cannot be saved yet: a rule would need to check too many related records. Ask an administrator."
 }

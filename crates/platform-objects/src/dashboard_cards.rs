@@ -122,6 +122,11 @@ pub struct CardThroughField {
     pub value: Value,
 }
 
+/// The most characters of a text a `next` card shows through its lookup;
+/// a longer one is cut there and ends with an ellipsis, so the card stays
+/// within a phone's screen.
+pub const THROUGH_TEXT_MAX: usize = 280;
+
 /// An update quick action a `next` card offers on its record: offered on
 /// it now, and one the member may run.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -130,6 +135,8 @@ pub struct CardAction {
     pub label: String,
     /// The fields its form asks for, beyond what it sets itself.
     pub fields: Vec<CardActionField>,
+    /// It always asks for a second press before it runs.
+    pub confirm: bool,
 }
 
 /// A field a card's quick action asks for.
@@ -178,6 +185,8 @@ pub(crate) struct ChecklistPlan {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NextPlan {
     checklist: Option<ChecklistPlan>,
+    /// The plugin that declares the card, whose actions it offers.
+    plugin: String,
     /// The quick actions the card names, in its order.
     actions: Vec<String>,
     /// A lookup of the record, and fields of the record it points at.
@@ -633,6 +642,7 @@ impl ObjectService {
             let name = |short: &str| format!("{plugin}:{short}");
             NextPlan {
                 checklist,
+                plugin: plugin.to_owned(),
                 actions: decl.actions.clone(),
                 through: decl.through.as_ref().map(|through| {
                     (
@@ -1121,8 +1131,12 @@ impl ObjectService {
         if rights.edit && !plan.actions.is_empty() {
             let declared = tx.quick_actions(object.id).await?;
             for name in &plan.actions {
+                // The plugin's own action of that name: never a workspace
+                // one, which an installation keeps under another name.
                 let Some(action) = declared.iter().find(|action| {
-                    &action.name == name && action.kind == crate::QuickActionKind::Update
+                    &action.name == name
+                        && action.kind == crate::QuickActionKind::Update
+                        && action.owner_plugin.as_deref() == Some(plan.plugin.as_str())
                 }) else {
                     continue;
                 };
@@ -1136,6 +1150,7 @@ impl ObjectService {
                         name: action.name.clone(),
                         label: action.label.clone(),
                         fields,
+                        confirm: action.confirm,
                     });
                 }
             }
@@ -1206,12 +1221,27 @@ impl ObjectService {
                 let field = target_object
                     .field(key)
                     .filter(|field| field.is_active() && !hidden.contains(key))?;
-                let value = target.values.get(key)?;
+                // Plain text only, cut to what a card shows: the manifest
+                // names text fields, and a field changed since is left out.
+                if !matches!(
+                    field.field_type,
+                    FieldType::Text | FieldType::LongText | FieldType::Email | FieldType::Phone
+                ) {
+                    return None;
+                }
+                let text = target.values.get(key)?.as_str()?;
+                let value = if text.chars().count() > THROUGH_TEXT_MAX {
+                    let mut cut: String = text.chars().take(THROUGH_TEXT_MAX).collect();
+                    cut.push('\u{2026}');
+                    cut
+                } else {
+                    text.to_owned()
+                };
                 Some(CardThroughField {
                     key: key.clone(),
                     label: field.label.clone(),
                     field_type: field.field_type.as_str(),
-                    value: value.clone(),
+                    value: Value::String(value),
                 })
             })
             .collect())

@@ -2628,7 +2628,7 @@ async fn my_day_runs_in_a_standalone_workspace() {
         &controller,
         "POST",
         &format!("{base}/objects/platform.fieldservice:job/records"),
-        Some(json!({"name": "Leak under the sink"})),
+        Some(json!({"name": "Leak under the sink", "platform.fieldservice:client_name": "Rita Lopes"})),
     )
     .await;
     assert_eq!(status, 201, "{job}");
@@ -2711,6 +2711,17 @@ async fn my_day_runs_in_a_standalone_workspace() {
     );
     let (_, answer) = call(&controller, "GET", &card, None).await;
     assert_eq!(names(&answer), ["done"], "{answer}");
+    // Done always asks for a second press, whatever it asks for.
+    assert_eq!(answer["actions"][0]["confirm"], true, "{answer}");
+    // The card shows the job's client through the visit's job.
+    let through = answer["record"]["through"].as_array().expect("through");
+    assert!(
+        through
+            .iter()
+            .any(|field| field["key"] == "platform.fieldservice:client_name"
+                && field["value"] == "Rita Lopes"),
+        "{answer}"
+    );
     let listed = &answer["checklist"]["items"][0];
     assert_eq!(listed["id"], item["id"], "{answer}");
     assert_eq!(listed["required"], true, "{answer}");
@@ -2790,5 +2801,19 @@ async fn my_day_runs_in_a_standalone_workspace() {
     // A done visit is not the next one.
     let (_, answer) = call(&controller, "GET", &card, None).await;
     assert!(answer["record"].is_null(), "{answer}");
+    // Nor is it reopened: an ordinary save setting its status back is
+    // refused by the plugin's rule, as on the server.
+    let (status, refused) = call(
+        &controller,
+        "PATCH",
+        &format!("{visits}/{id}"),
+        Some(json!({"expected_version": done["version"], "platform.fieldservice:status": "scheduled"})),
+    )
+    .await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(
+        refused.to_string().contains("records.validation_rule"),
+        "{refused}"
+    );
     phone.shut_down().await;
 }

@@ -35,7 +35,7 @@ export type CardRecord = {
   address?: unknown;
   /** For `next`: the record's version, which its quick actions expect. */
   version?: number;
-  /** For `next`: fields of the record one of its lookups points at, such as a job's client, as the member reads them. */
+  /** For `next`: fields of the record one of its lookups points at, as the member reads them. */
   through?: CardThroughField[];
 };
 
@@ -52,7 +52,7 @@ export type CardActionField = {key: string; label: string; type: string};
  * An update quick action (ADR 0032) a `next` card offers on its record: the
  * engine offers only those the member may run on it now.
  */
-export type CardAction = {name: string; label: string; fields: CardActionField[]};
+export type CardAction = {name: string; label: string; fields: CardActionField[]; confirm?: boolean};
 
 /** One item of a `next` card's checklist, as the member reads it. */
 export type CardChecklistItem = {id: string; name: string; done: boolean; required: boolean; version: number; editable: boolean};
@@ -150,7 +150,8 @@ function actionsFromApi(value: unknown): CardAction[] {
     const fields = Array.isArray(entry.fields) ? entry.fields : [];
     const asked = fields.flatMap(field => isRecord(field) && isKey(field.key) && typeof field.label === 'string' && typeof field.type === 'string' ? [{key: field.key, label: field.label, type: field.type}] : []);
     if (asked.length !== fields.length) return [];
-    return [{name: entry.name, label: entry.label, fields: asked}];
+    // An action that confirms always asks for a second press, whatever it asks for.
+    return [{name: entry.name, label: entry.label, fields: asked, ...(entry.confirm === true ? {confirm: true} : {})}];
   }).slice(0, MAX_CARD_ACTIONS);
 }
 
