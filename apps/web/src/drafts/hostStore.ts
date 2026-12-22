@@ -1,4 +1,4 @@
-import {serialiseKey, type DraftDocument, type DraftMeta, type DraftNotices, type DraftStore, type PutResult, type StoredDraft} from './types';
+import {serialiseKey, type DraftDocument, type DraftMeta, type DraftNotices, type DraftStore, type NoticeKind, type PutResult, type StoredDraft} from './types';
 import {expiresAt} from './types';
 
 /**
@@ -33,7 +33,10 @@ function readDocument(value: unknown): DraftDocument | null {
   return document as DraftDocument;
 }
 
-export type HostDraftLimits = {expiryDays: number};
+/** The bridge's largest document, in UTF-8 bytes of its JSON (`platform_objects::LOCAL_DRAFT_BYTES_MAX`). */
+export const LOCAL_DRAFT_BYTES_MAX = 1_048_576;
+
+export type HostDraftLimits = {expiryDays: number; maxBytes?: number};
 
 export class HostDraftStore implements DraftStore {
   private dropped = 0;
@@ -114,6 +117,8 @@ export class HostDraftStore implements DraftStore {
   async put(id: string, document: DraftDocument, expectedRevision: number): Promise<PutResult> {
     // The device's own kind is never written by a form.
     if (document.key.kind === 'kept') return {ok: false, reason: 'failed'};
+    // Checked here as the browser store does, so a large draft never crosses the bridge.
+    if (this.tooLarge(document)) return {ok: false, reason: 'too_large'};
     let response: Response;
     try {
       response = await this.call(`/${encodeURIComponent(id)}`, {
@@ -154,13 +159,27 @@ export class HostDraftStore implements DraftStore {
     return typeof body.expired === 'number' ? body.expired : 0;
   }
 
-  async takeNotices(): Promise<DraftNotices> {
-    const response = await this.call('/notices', {method: 'POST'});
-    const dropped = this.dropped;
-    this.dropped = 0;
-    if (!response.ok) return {expired: 0, dropped, kept: 0};
+  /** Reads the counts, then acknowledges only those named in `only`, so the device never resets a count nobody showed. */
+  async takeNotices(only: readonly NoticeKind[] = ['expired', 'dropped', 'kept']): Promise<DraftNotices> {
+    const dropped = only.includes('dropped') ? this.dropped : 0;
+    if (only.includes('dropped')) this.dropped = 0;
+    const response = await this.call('/notices').catch(() => null);
+    if (!response?.ok) return {expired: 0, dropped, kept: 0};
     const body = await response.json() as {expired?: unknown; kept?: unknown};
     const count = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
-    return {expired: count(body.expired), dropped, kept: count(body.kept)};
+    const expired = only.includes('expired') ? count(body.expired) : 0;
+    const kept = only.includes('kept') ? count(body.kept) : 0;
+    if (expired > 0 || kept > 0) {
+      const acknowledged = await this.call('/notices', {method: 'POST', json: {expired, kept}}).catch(() => null);
+      // Not acknowledged: shown now, and again next time rather than never.
+      if (!acknowledged?.ok) return {expired, dropped, kept};
+    }
+    return {expired, dropped, kept};
+  }
+
+  /** Whether a document is over the limit, measured as the bridge measures it. */
+  private tooLarge(document: DraftDocument): boolean {
+    const limit = Math.min(this.limits.maxBytes ?? LOCAL_DRAFT_BYTES_MAX, LOCAL_DRAFT_BYTES_MAX);
+    return new TextEncoder().encode(JSON.stringify(document)).length > limit;
   }
 }

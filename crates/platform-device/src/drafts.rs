@@ -6,7 +6,8 @@
 //! - `DELETE .../drafts`: discards them all.
 //! - `GET|PUT|DELETE .../drafts/{draft}`: one draft.
 //! - `POST .../drafts/sweep`: deletes the expired ones now.
-//! - `POST .../drafts/notices`: reads and resets the notice counts.
+//! - `GET .../drafts/notices`: the notice counts.
+//! - `POST .../drafts/notices`: acknowledges the counts the shell showed.
 //!
 //! Every route runs as the signed-in member on the bridge's own workspace
 //! (the boundary answers `404 workspace.not_found` for any other), and the
@@ -21,7 +22,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use platform_objects::{LocalDraft, ObjectError, PutLocalDraft};
+use platform_objects::{LocalDraft, LocalDraftNotices, ObjectError, PutLocalDraft};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -56,7 +58,7 @@ fn error(error: ObjectError) -> Response {
         ObjectError::NotFound => {
             problem(StatusCode::NOT_FOUND, "drafts.not_found", "draft not found")
         }
-        ObjectError::Conflict(code) => problem(StatusCode::CONFLICT, code, "the draft changed"),
+        ObjectError::Conflict(code) => problem(StatusCode::CONFLICT, code, conflict_detail(code)),
         ObjectError::Validation(issues) => {
             let code = issues.first().map_or("drafts.invalid", |issue| issue.code);
             let status = if code == "drafts.too_large" {
@@ -71,6 +73,31 @@ fn error(error: ObjectError) -> Response {
         }
         _ => crate::offline(),
     }
+}
+
+/// The sentence for each refusal the draft routes can give.
+fn conflict_detail(code: &str) -> &'static str {
+    match code {
+        "sync.lease_expired" => "this device must reach the server before drafts can be used again",
+        "drafts.revision_conflict" => "the draft was changed in another tab or view",
+        "drafts.kept_read_only" => {
+            "unsent changes kept from a record can only be read or discarded"
+        }
+        "drafts.key_changed" => "a draft stays with the form it was started for",
+        _ => "the draft could not be changed",
+    }
+}
+
+/// The largest body a draft write takes: the document's limit and room
+/// for the key, kind, object and writer around it.
+pub(crate) const PUT_BODY_MAX: usize = platform_objects::LOCAL_DRAFT_BYTES_MAX + 16 * 1024;
+
+fn too_large() -> Response {
+    problem(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "drafts.too_large",
+        "too large to keep as a draft",
+    )
 }
 
 fn not_found() -> Response {
@@ -134,12 +161,19 @@ pub(crate) async fn put(
     let Ok(id) = Uuid::parse_str(&id) else {
         return not_found();
     };
-    let Ok(Json(input)) = body else {
-        return problem(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "drafts.invalid",
-            "a draft names its key, kind, object, document, writer and expected revision",
-        );
+    let input = match body {
+        Ok(Json(input)) => input,
+        // Past the body limit set on the route.
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return too_large();
+        }
+        Err(_) => {
+            return problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "drafts.invalid",
+                "a draft names its key, kind, object, document, writer and expected revision",
+            )
+        }
     };
     if let Err(response) = open(&host).await {
         return response;
@@ -168,25 +202,76 @@ pub(crate) async fn delete(
 }
 
 /// Sweeps with the workspace's expiry, as the shell does when it starts,
-/// changes workspace and every hour (ADR 0036 §9).
+/// changes workspace and every hour (ADR 0036 §9). Locked like the other
+/// routes: while the lease is locked the device's clock is not trusted.
 pub(crate) async fn sweep(State(host): State<DeviceHost>) -> Response {
+    if let Err(response) = open(&host).await {
+        return response;
+    }
     match host.engine().sweep_local_drafts().await {
         Ok(expired) => Json(json!({"expired": expired})).into_response(),
         Err(failure) => error(failure),
     }
 }
 
+fn notices_json(notices: LocalDraftNotices) -> Value {
+    json!({"expired": notices.expired, "dropped": 0, "kept": notices.kept})
+}
+
+/// The member's notice counts, unchanged.
 pub(crate) async fn notices(State(host): State<DeviceHost>) -> Response {
     if let Err(response) = open(&host).await {
         return response;
     }
-    match host.engine().take_local_draft_notices().await {
-        Ok(notices) => Json(json!({
-            "expired": notices.expired,
-            "dropped": 0,
-            "kept": notices.kept,
-        }))
-        .into_response(),
+    match host.engine().local_draft_notices().await {
+        Ok(notices) => Json(notices_json(notices)).into_response(),
+        Err(failure) => error(failure),
+    }
+}
+
+/// The counts the shell showed; any it did not show are left out.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Seen {
+    #[serde(default)]
+    expired: i64,
+    #[serde(default)]
+    kept: i64,
+    /// The shell's own count of drafts it could not read; the device has
+    /// none of its own.
+    #[serde(default)]
+    dropped: i64,
+}
+
+/// Acknowledges what the shell showed: those counts are taken off, and
+/// counts added since it read them stay for the next notice.
+pub(crate) async fn acknowledge_notices(
+    State(host): State<DeviceHost>,
+    body: Result<Json<Seen>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(response) = open(&host).await {
+        return response;
+    }
+    let Ok(Json(seen)) = body else {
+        return problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "drafts.invalid",
+            "name the expired and kept counts shown",
+        );
+    };
+    if seen.expired < 0 || seen.kept < 0 || seen.dropped < 0 {
+        return problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "drafts.invalid",
+            "counts are 0 or more",
+        );
+    }
+    let seen = LocalDraftNotices {
+        expired: seen.expired,
+        kept: seen.kept,
+    };
+    match host.engine().acknowledge_local_draft_notices(seen).await {
+        Ok(left) => Json(notices_json(left)).into_response(),
         Err(failure) => error(failure),
     }
 }

@@ -843,11 +843,24 @@ pub trait ObjectTx: Send {
         notices: crate::LocalDraftNotices,
     ) -> Result<(), ObjectError>;
 
-    /// Reads and resets the member's notice counts.
-    async fn take_local_draft_notices(
+    /// The member's notice counts, unchanged.
+    async fn local_draft_notices(
         &mut self,
         member: Uuid,
     ) -> Result<crate::LocalDraftNotices, ObjectError>;
+
+    /// Takes `seen` off the member's notice counts, never below zero, once
+    /// the shell has shown them; counts added since stay.
+    async fn acknowledge_local_draft_notices(
+        &mut self,
+        member: Uuid,
+        seen: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError>;
+
+    /// Moves the member's drafts last changed after `now_ms` back to it, so
+    /// a draft written while the clock ran ahead still expires; returns
+    /// how many moved.
+    async fn clamp_local_drafts(&mut self, member: Uuid, now_ms: i64) -> Result<u64, ObjectError>;
 
     /// Where the replica's sync stands; all zero and `None` before it has
     /// pushed or pulled.

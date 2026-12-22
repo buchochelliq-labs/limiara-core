@@ -16,7 +16,7 @@
 
 use crate::service::ObjectService;
 use crate::{ObjectDefinition, ObjectError, ObjectTx, Record};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -95,6 +95,39 @@ fn invalid(field: &str, detail: &str) -> ObjectError {
 /// The plain key of a kept draft, in the web shell's key format.
 fn kept_key(object: &str, record: &str) -> String {
     json!([KEPT_DRAFT_KIND, object, record]).to_string()
+}
+
+/// Whether a form draft is one for `record` of `object`: its key is
+/// `[kind, object, record, ...]` (ADR 0036 §2).
+fn names(draft: &LocalDraft, object: &ObjectDefinition, record: &Record) -> bool {
+    serde_json::from_str::<Vec<Value>>(&draft.key).is_ok_and(|key| {
+        key.get(1).and_then(Value::as_str) == Some(object.api_name.as_str())
+            && key.get(2).and_then(Value::as_str) == Some(record.public_id.as_str())
+    })
+}
+
+/// The labels of a picklist value the member chose, from the object's
+/// definition (metadata, not record data), so the kept draft can show
+/// them as the form did.
+fn option_labels(definition: &crate::FieldDefinition, value: &Value) -> Option<Value> {
+    if !matches!(
+        definition.field_type,
+        crate::FieldType::Picklist | crate::FieldType::MultiPicklist
+    ) {
+        return None;
+    }
+    let chosen: Vec<&str> = match value {
+        Value::String(one) => vec![one.as_str()],
+        Value::Array(many) => many.iter().filter_map(Value::as_str).collect(),
+        _ => return None,
+    };
+    let labels: Map<String, Value> = definition
+        .options
+        .iter()
+        .filter(|option| chosen.contains(&option.value.as_str()))
+        .map(|option| (option.value.clone(), json!(option.label)))
+        .collect();
+    (!labels.is_empty()).then_some(Value::Object(labels))
 }
 
 impl ObjectService {
@@ -179,6 +212,26 @@ impl ObjectService {
             Some(found) if found.kind == KEPT_DRAFT_KIND => {
                 return Err(ObjectError::Conflict("drafts.kept_read_only"));
             }
+            // A draft keeps the form it was started for.
+            Some(found)
+                if found.key != input.key
+                    || found.kind != input.kind
+                    || found.object != input.object =>
+            {
+                return Err(ObjectError::Conflict("drafts.key_changed"));
+            }
+            // The same writer sending the same document again, such as a
+            // retry after a lost answer, changes nothing.
+            Some(found)
+                if found.writer == input.writer
+                    && found.document == input.document
+                    && (found.revision == input.expected_revision
+                        || found.revision == input.expected_revision + 1) =>
+            {
+                let found = found.clone();
+                tx.commit().await?;
+                return Ok(found);
+            }
             Some(found) if found.revision != input.expected_revision => {
                 return Err(ObjectError::Conflict("drafts.revision_conflict"));
             }
@@ -237,17 +290,34 @@ impl ObjectService {
     /// Deletes the caller's drafts last changed the workspace's expiry ago
     /// or longer (ADR 0036 §9), counting them for the next notice, and
     /// returns how many. Expiry follows the current setting, so shortening
-    /// it expires existing drafts at the next sweep. A sweep runs even
-    /// while the lease is locked: it only deletes.
+    /// it expires existing drafts at the next sweep.
+    ///
+    /// Time is the replica's trusted time: while the lease is locked,
+    /// which covers a clock turned back or run past the lease, the device
+    /// clock is not trusted and nothing is deleted until the next contact.
+    /// A draft last changed after now, written while the clock ran ahead,
+    /// is moved back to now, so it still expires.
     pub async fn sweep_local_drafts(&self) -> Result<i64, ObjectError> {
-        self.sweep_local_drafts_at(Utc::now().timestamp_millis())
-            .await
+        self.sweep_local_drafts_at(Utc::now()).await
     }
 
-    /// [`sweep_local_drafts`](Self::sweep_local_drafts) as at `now_ms`.
-    pub async fn sweep_local_drafts_at(&self, now_ms: i64) -> Result<i64, ObjectError> {
+    /// [`sweep_local_drafts`](Self::sweep_local_drafts) as at `now`.
+    pub async fn sweep_local_drafts_at(&self, now: DateTime<Utc>) -> Result<i64, ObjectError> {
         let member = self.caller().user_id();
         let mut tx = self.begin().await?;
+        if self.is_replica()
+            && crate::replica::Lease::at(
+                &tx.replica_lease().await?,
+                now,
+                self.trusted_now().as_ref(),
+            )
+            .locked
+        {
+            tx.commit().await?;
+            return Ok(0);
+        }
+        let now_ms = now.timestamp_millis();
+        tx.clamp_local_drafts(member, now_ms).await?;
         let days = tx.draft_settings().await?.unwrap_or_default().expiry_days;
         let cutoff = now_ms.saturating_sub(i64::from(days).saturating_mul(DAY_MS));
         let expired = tx
@@ -262,13 +332,77 @@ impl ObjectService {
         Ok(expired)
     }
 
-    /// Reads and resets the caller's notice counts.
-    pub async fn take_local_draft_notices(&self) -> Result<LocalDraftNotices, ObjectError> {
+    /// The caller's notice counts, unchanged: the shell shows them, then
+    /// acknowledges what it showed.
+    pub async fn local_draft_notices(&self) -> Result<LocalDraftNotices, ObjectError> {
         let mut tx = self.begin().await?;
         self.drafts_open(tx.as_mut()).await?;
-        let notices = tx.take_local_draft_notices(self.caller().user_id()).await?;
+        let notices = tx.local_draft_notices(self.caller().user_id()).await?;
         tx.commit().await?;
         Ok(notices)
+    }
+
+    /// Takes the counts the shell showed off the caller's notices; counts
+    /// added since it read them stay for the next notice. Returns what is
+    /// left.
+    pub async fn acknowledge_local_draft_notices(
+        &self,
+        seen: LocalDraftNotices,
+    ) -> Result<LocalDraftNotices, ObjectError> {
+        let member = self.caller().user_id();
+        let mut tx = self.begin().await?;
+        self.drafts_open(tx.as_mut()).await?;
+        tx.acknowledge_local_draft_notices(member, seen).await?;
+        let left = tx.local_draft_notices(member).await?;
+        tx.commit().await?;
+        Ok(left)
+    }
+
+    /// Strips what the server sent from the caller's edit and action
+    /// drafts of a record that is leaving the replica (ADR 0036 §10), in
+    /// the transaction that removes it: the record's name as the form
+    /// opened it and each field's start value. Only what the member typed
+    /// stays. Returns how many drafts changed.
+    pub(crate) async fn strip_form_drafts(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        record: &Record,
+    ) -> Result<usize, ObjectError> {
+        let member = self.caller().user_id();
+        let mut stripped = 0;
+        for draft in tx.local_drafts(member).await? {
+            if !matches!(draft.kind.as_str(), "edit" | "action") || !names(&draft, object, record) {
+                continue;
+            }
+            let mut document = draft.document.clone();
+            if let Some(opened) = document.get_mut("record").and_then(Value::as_object_mut) {
+                opened.insert("name".into(), json!(""));
+            }
+            if let Some(fields) = document.get_mut("fields").and_then(Value::as_object_mut) {
+                for field in fields.values_mut().filter_map(Value::as_object_mut) {
+                    if field.contains_key("start") {
+                        field.insert("start".into(), json!(""));
+                    }
+                }
+            }
+            if document == draft.document {
+                continue;
+            }
+            let size = document.to_string().len();
+            let changed = LocalDraft {
+                revision: draft.revision + 1,
+                writer: "replica".to_owned(),
+                size: i64::try_from(size).map_err(|_| ObjectError::Invariant)?,
+                document,
+                ..draft.clone()
+            };
+            if !tx.put_local_draft(member, &changed, draft.revision).await? {
+                return Err(ObjectError::Invariant);
+            }
+            stripped += 1;
+        }
+        Ok(stripped)
     }
 
     /// Keeps the member's unpushed edits to a record that is leaving the
@@ -289,21 +423,27 @@ impl ObjectService {
         if bases.is_empty() {
             return Ok(false);
         }
+        // The fields are chosen as the push chooses what to send: only what
+        // the member may write, so nothing the engine wrote for them (a
+        // composed or numbered name, a formula, a roll-up) and nothing of
+        // the server's is kept.
+        let security = crate::field_security::FieldSecurity::for_caller(self.caller());
         let mut values = Map::new();
         for (field, base) in &bases {
             if field == "owner" || hidden.contains(field) {
                 continue;
             }
-            let (label, kind, value) = if field == "name" {
-                (Value::Null, json!("text"), json!(record.name))
+            let (label, kind, value, options) = if field == "name" {
+                if object.name_from.is_some() || object.name_auto.is_some() {
+                    continue;
+                }
+                (Value::Null, json!("text"), json!(record.name), None)
             } else if field == crate::values::NOTES {
                 if !object.notes_enabled {
                     continue;
                 }
-                (Value::Null, json!("long_text"), json!(record.notes))
+                (Value::Null, json!("long_text"), json!(record.notes), None)
             } else {
-                // Only active fields that hold data; the server computes
-                // formulas and roll-ups.
                 let Some(definition) = object.fields.iter().find(|definition| {
                     definition.api_name == *field
                         && definition.is_active()
@@ -314,21 +454,28 @@ impl ObjectService {
                 }) else {
                     continue;
                 };
+                let access = security.field(definition);
+                if !access.read || !access.edit {
+                    continue;
+                }
+                let value = record.values.get(field).cloned().unwrap_or(Value::Null);
                 (
                     json!(definition.label),
                     serde_json::to_value(definition.field_type)
                         .map_err(|_| ObjectError::Invariant)?,
-                    record.values.get(field).cloned().unwrap_or(Value::Null),
+                    value.clone(),
+                    option_labels(definition, &value),
                 )
             };
             // A field changed and changed back is no edit.
             if value == *base {
                 continue;
             }
-            values.insert(
-                field.clone(),
-                json!({"label": label, "type": kind, "value": value}),
-            );
+            let mut kept = json!({"label": label, "type": kind, "value": value});
+            if let (Some(options), Some(kept)) = (options, kept.as_object_mut()) {
+                kept.insert("options".into(), options);
+            }
+            values.insert(field.clone(), kept);
         }
         if values.is_empty() {
             return Ok(false);

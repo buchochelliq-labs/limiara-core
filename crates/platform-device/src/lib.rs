@@ -526,7 +526,8 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["apps", _, "layout"] => get || *method == Method::PUT || delete,
         // The owner's record drafts (ADR 0036 §10), kept in the file.
         ["drafts"] => get || delete,
-        ["drafts", "sweep" | "notices"] => post,
+        ["drafts", "sweep"] => post,
+        ["drafts", "notices"] => get || post,
         ["drafts", _] => get || *method == Method::PUT || delete,
         // The member's own widgets on an app's Today (ADR 0048 §10, slice
         // 1), kept in the workspace's file.
@@ -1195,11 +1196,14 @@ impl Bridge {
             )
             .route(
                 "/api/v1/workspaces/:workspace_id/drafts/notices",
-                post(drafts::notices),
+                get(drafts::notices).post(drafts::acknowledge_notices),
             )
             .route(
                 "/api/v1/workspaces/:workspace_id/drafts/:draft_id",
-                get(drafts::get_one).put(drafts::put).delete(drafts::delete),
+                get(drafts::get_one)
+                    .put(drafts::put)
+                    .delete(drafts::delete)
+                    .layer(axum::extract::DefaultBodyLimit::max(drafts::PUT_BODY_MAX)),
             )
             .route("/api/v1/workspaces/:workspace_id/users", get(users))
             .route("/api/v1/workspaces/:workspace_id/users/:user_id", get(user))

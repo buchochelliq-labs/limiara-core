@@ -211,8 +211,22 @@ impl<T: SyncTransport> SyncClient<T> {
         self.take_workspace_settings(&mut report).await?;
         // The draft expiry, one small read: drafts sweep with the
         // workspace's setting (ADR 0036 §9).
-        if let Some(days) = self.net(self.transport.draft_expiry_days()).await? {
-            self.engine.apply_remote_draft_settings(days).await?;
+        // A server that cannot answer it now leaves the expiry as it was:
+        // drafts are no reason to fail the sync.
+        match self.net(self.transport.draft_expiry_days()).await {
+            Ok(Some(days)) => {
+                if let Err(error) = self.engine.apply_remote_draft_settings(days).await {
+                    tracing::warn!(%error, "the draft expiry was not taken");
+                }
+            }
+            Ok(None) => {}
+            Err(SyncError::Server { status, code }) => {
+                tracing::warn!(status, %code, "the draft expiry was not read");
+            }
+            Err(SyncError::Protocol(error)) => {
+                tracing::warn!(%error, "the draft expiry was not read");
+            }
+            Err(other) => return Err(other),
         }
         self.sync_appearance().await?;
         if self.revoke.load(Ordering::Relaxed) {
@@ -241,7 +255,15 @@ impl<T: SyncTransport> SyncClient<T> {
         }
         // On a device, drafts expire after each sync too (ADR 0036 §9),
         // revoked records' kept drafts included.
-        report.drafts_expired = self.engine.sweep_local_drafts().await?;
+        // A sweep that fails is tried again at the next sync or when the
+        // shell starts; it never fails this one.
+        report.drafts_expired = match self.engine.sweep_local_drafts().await {
+            Ok(expired) => expired,
+            Err(error) => {
+                tracing::warn!(%error, "drafts were not swept");
+                0
+            }
+        };
         Ok(report)
     }
 

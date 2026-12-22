@@ -5748,13 +5748,13 @@ impl ObjectTx for SqliteObjectTx {
         Ok(())
     }
 
-    async fn take_local_draft_notices(
+    async fn local_draft_notices(
         &mut self,
         member: Uuid,
     ) -> Result<crate::LocalDraftNotices, ObjectError> {
         let found: Option<(i64, i64)> = sqlx::query_as(
-            "DELETE FROM replica_draft_notices WHERE tenant_id = ?1 AND member_id = ?2 \
-             RETURNING expired, kept",
+            "SELECT expired, kept FROM replica_draft_notices \
+             WHERE tenant_id = ?1 AND member_id = ?2",
         )
         .bind(&self.tenant)
         .bind(member.to_string())
@@ -5763,6 +5763,45 @@ impl ObjectTx for SqliteObjectTx {
         Ok(found.map_or_else(Default::default, |(expired, kept)| {
             crate::LocalDraftNotices { expired, kept }
         }))
+    }
+
+    async fn acknowledge_local_draft_notices(
+        &mut self,
+        member: Uuid,
+        seen: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "UPDATE replica_draft_notices SET expired = max(expired - ?3, 0), \
+             kept = max(kept - ?4, 0) WHERE tenant_id = ?1 AND member_id = ?2",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .bind(seen.expired.max(0))
+        .bind(seen.kept.max(0))
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM replica_draft_notices WHERE tenant_id = ?1 AND member_id = ?2 \
+             AND expired = 0 AND kept = 0",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn clamp_local_drafts(&mut self, member: Uuid, now_ms: i64) -> Result<u64, ObjectError> {
+        let moved = sqlx::query(
+            "UPDATE replica_drafts SET changed_at_ms = ?3 \
+             WHERE tenant_id = ?1 AND member_id = ?2 AND changed_at_ms > ?3",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .bind(now_ms.max(0))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(moved.rows_affected())
     }
 
     async fn sync_positions(&mut self) -> Result<SyncPositions, ObjectError> {
@@ -6186,4 +6225,30 @@ fn sqlite_personal_widget(
         created_at: time(row, "created_at")?,
         updated_at: time(row, "updated_at")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SQLITE_MIGRATIONS;
+
+    /// Each tenant step's id starts with its number, and the numbers are
+    /// unique and increase in the order the steps run: two branches that
+    /// took the same number fail here once both are merged.
+    #[test]
+    fn sqlite_migration_ids_are_unique_and_increasing() {
+        let mut last = 0_u32;
+        for migration in SQLITE_MIGRATIONS {
+            let number: u32 = migration
+                .id
+                .split_once('_')
+                .and_then(|(number, _)| number.parse().ok())
+                .unwrap_or_else(|| panic!("{} starts with its number", migration.id));
+            assert!(
+                number > last,
+                "{} comes after {last:04} and must be numbered above it",
+                migration.id
+            );
+            last = number;
+        }
+    }
 }

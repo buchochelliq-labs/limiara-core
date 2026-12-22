@@ -4062,10 +4062,22 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
-    async fn take_local_draft_notices(
+    async fn local_draft_notices(
         &mut self,
         _: Uuid,
     ) -> Result<crate::LocalDraftNotices, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn acknowledge_local_draft_notices(
+        &mut self,
+        _: Uuid,
+        _: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn clamp_local_drafts(&mut self, _: Uuid, _: i64) -> Result<u64, ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 

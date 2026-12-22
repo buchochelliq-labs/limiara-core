@@ -85,7 +85,7 @@ export type DraftDocument = {
 };
 
 /** One field the member changed on a record they no longer have: its label when kept (`null` for the name and notes), its type and the value they typed, as the record API writes values. */
-export type KeptValue = {label: string | null; type: string; value: unknown};
+export type KeptValue = {label: string | null; type: string; value: unknown; options?: Record<string, string>};
 
 /** Why a record's unsent edits were kept, and what they were. */
 export type KeptEdits = {reason: 'access_lost'; values: Record<string, KeptValue>};
@@ -138,6 +138,8 @@ export type PutResult = {ok: true; meta: DraftMeta} | {ok: false; reason: DraftR
 /** Counts of drafts that expired or could not be restored since the member last looked, and, on a device, records whose unsent edits were kept. */
 export type DraftNotices = {expired: number; dropped: number; kept?: number};
 
+export type NoticeKind = 'expired' | 'dropped' | 'kept';
+
 /**
  * The one interface the shell writes drafts through (ADR 0036 §3). A store
  * is bound to one member and one workspace; the browser implementation
@@ -158,8 +160,13 @@ export interface DraftStore {
   clear(): Promise<void>;
   /** Deletes drafts older than the expiry, counting them for the next notice. */
   sweep(expiryDays: number): Promise<number>;
-  /** Reads and resets the notice counts. */
-  takeNotices(): Promise<DraftNotices>;
+  /**
+   * Reads the notice counts named in `only` (all of them when left out)
+   * and resets just those, once read: a form's prompt shows expired and
+   * dropped drafts, and leaves kept ones for the Drafts page, which shows
+   * them.
+   */
+  takeNotices(only?: readonly NoticeKind[]): Promise<DraftNotices>;
 }
 
 const dayMs = 86_400_000;

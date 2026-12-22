@@ -1742,14 +1742,30 @@ async fn drafts_are_kept_on_the_device_for_the_member_and_never_pushed() {
     assert_eq!(saved["revision"], 1);
     // A stale revision is another tab's newer write.
     let (status, stale) = world
-        .call("PUT", &one, Some(form_draft("k", 0, "Older")))
+        .call(
+            "PUT",
+            &one,
+            Some(form_draft(
+                "[\"edit\",\"custom:account\",\"r1\"]",
+                0,
+                "Older",
+            )),
+        )
         .await;
     assert_eq!(
         (status, stale["code"].as_str()),
         (409, Some("drafts.revision_conflict"))
     );
     let (status, saved) = world
-        .call("PUT", &one, Some(form_draft("k", 1, "Gate code 4411")))
+        .call(
+            "PUT",
+            &one,
+            Some(form_draft(
+                "[\"edit\",\"custom:account\",\"r1\"]",
+                1,
+                "Gate code 4411",
+            )),
+        )
         .await;
     assert_eq!((status, saved["revision"].as_i64()), (200, Some(2)));
     let (status, listed) = world.call("GET", &world.path("/drafts"), None).await;
@@ -1901,16 +1917,30 @@ async fn an_expired_lease_locks_drafts_and_a_sync_brings_them_back() {
         .record_contact_at(chrono::Utc::now() - chrono::Duration::hours(2))
         .await
         .expect("contact two hours ago");
-    for (method, path) in [
-        ("GET", world.path("/drafts")),
-        ("GET", one.clone()),
-        ("DELETE", one.clone()),
+    for (method, path, body) in [
+        ("GET", world.path("/drafts"), None),
+        ("GET", one.clone(), None),
+        ("DELETE", one.clone(), None),
+        // The sweep too: while locked, the device's clock is not trusted.
+        ("POST", world.path("/drafts/sweep"), None),
+        ("GET", world.path("/drafts/notices"), None),
+        (
+            "POST",
+            world.path("/drafts/notices"),
+            Some(json!({"expired": 1, "kept": 1})),
+        ),
     ] {
-        let (status, locked) = world.call(method, &path, None).await;
+        let (status, locked) = world.call(method, &path, body).await;
         assert_eq!(
             (status, locked["code"].as_str()),
             (409, Some("sync.lease_expired")),
             "{method} {path}"
+        );
+        assert!(
+            locked["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("reach the server")),
+            "{locked}"
         );
     }
     world.client.sync_once(context()).await.expect("sync");
@@ -1919,6 +1949,70 @@ async fn an_expired_lease_locks_drafts_and_a_sync_brings_them_back() {
         status, 200,
         "unavailable while locked, not deleted: {draft}"
     );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn a_draft_body_past_the_limit_is_too_large() {
+    let world = World::new().await;
+    let one = world.path(&format!("/drafts/{}", Uuid::now_v7()));
+    // Past the route's limit, and past axum's default too.
+    let text = "x".repeat(2_500_000);
+    let (status, refused) = world
+        .call("PUT", &one, Some(form_draft("k", 0, &text)))
+        .await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (413, Some("drafts.too_large")),
+        "{}",
+        refused["detail"]
+    );
+    // Just past the document's limit: the same answer, from the engine.
+    let text = "x".repeat(1_048_600);
+    let (status, refused) = world
+        .call("PUT", &one, Some(form_draft("k", 0, &text)))
+        .await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (413, Some("drafts.too_large"))
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn notices_are_read_then_acknowledged() {
+    let world = World::new().await;
+    world
+        .client
+        .engine()
+        .sweep_local_drafts()
+        .await
+        .expect("sweep");
+    let (status, notices) = world
+        .call("GET", &world.path("/drafts/notices"), None)
+        .await;
+    assert_eq!(status, 200, "{notices}");
+    assert_eq!(notices, json!({"expired": 0, "dropped": 0, "kept": 0}));
+    let (status, refused) = world
+        .call(
+            "POST",
+            &world.path("/drafts/notices"),
+            Some(json!({"expired": -1})),
+        )
+        .await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (422, Some("drafts.invalid"))
+    );
+    let (status, left) = world
+        .call(
+            "POST",
+            &world.path("/drafts/notices"),
+            Some(json!({"expired": 1, "kept": 0, "dropped": 0})),
+        )
+        .await;
+    assert_eq!(status, 200, "{left}");
+    assert_eq!(left["expired"], 0);
     world.finish().await;
 }
 

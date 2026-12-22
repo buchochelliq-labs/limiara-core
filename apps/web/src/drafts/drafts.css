@@ -25,3 +25,4 @@
 .kept-draft__values div { display: grid; gap: var(--space-1); }
 .kept-draft__values dt { color: var(--text-secondary); font-size: var(--text-sm); }
 .kept-draft__values dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.draft-actions--roomy { gap: var(--space-4); margin-block-start: var(--space-3); }

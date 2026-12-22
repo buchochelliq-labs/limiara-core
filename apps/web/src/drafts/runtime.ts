@@ -76,7 +76,7 @@ export function resetDraftRuntimeForTests() {
 export async function createDraftRuntime({contribution, member, workspace, drafts = browserDrafts(), fetcher}: {contribution: DraftsContribution | null; member: string; workspace: string; drafts?: BrowserDraftDatabase | null; fetcher?: typeof fetch}): Promise<DraftRuntime | null> {
   if (!contribution) return null;
   if (contribution.store === 'host') {
-    const store = new HostDraftStore(workspace, member, {expiryDays: contribution.expiryDays}, tabId(), fetcher);
+    const store = new HostDraftStore(workspace, member, {expiryDays: contribution.expiryDays, maxBytes: contribution.maxBytes}, tabId(), fetcher);
     return {status: 'ready', store, contribution, member, workspace};
   }
   if (!drafts) return {status: 'unavailable', contribution};
