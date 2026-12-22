@@ -523,7 +523,7 @@ impl SyncTransport for HttpTransport {
                 segment(&export.record)
             ),
             &[],
-            Some(&json!({"exported_at": export.exported_at})),
+            Some(&json!({"id": export.id, "exported_at": export.exported_at})),
         )
         .await?;
         Ok(())

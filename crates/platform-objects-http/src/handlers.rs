@@ -94,6 +94,18 @@ fn error_problem(
             "the change log no longer holds that position; resynchronise with touched_after",
             Vec::new(),
         ),
+        ObjectError::Conflict(code @ platform_objects::device_exports::EXPORTS_OFF) => (
+            StatusCode::FORBIDDEN,
+            code,
+            "this workspace does not allow Add to Contacts",
+            Vec::new(),
+        ),
+        ObjectError::Conflict(code @ platform_objects::device_exports::EXPORTS_RATE_LIMITED) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            code,
+            "too many saves to Contacts at once; the rest are sent later",
+            Vec::new(),
+        ),
         ObjectError::Conflict("query.timeout") => (
             StatusCode::SERVICE_UNAVAILABLE,
             "query.timeout",
@@ -3293,14 +3305,21 @@ pub async fn delete_share<H: ObjectsHost>(
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeviceContactsExportBody {
+    /// The save's own id, the same each time the device sends it, so a
+    /// save sent again after a lost answer is recorded once.
+    #[serde(default)]
+    id: Option<Uuid>,
     #[serde(default)]
     exported_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// `POST .../records/{id}/device-contacts-exports` (ADR 0052 §4): the
 /// member saved this record's person to the phone's own Contacts, at
-/// `exported_at`. Audited as `record.exported_to_device_contacts`, with no
-/// values; a device's bridge keeps it for the next sync. `204` once kept.
+/// `exported_at`, as save `id`. Audited as
+/// `record.exported_to_device_contacts`, with no values, once per `id`; a
+/// device's bridge keeps it for the next sync. `204` once kept; `403
+/// device_exports.off` while the workspace does not allow it; `429
+/// device_exports.rate_limited` past a member's limit.
 pub async fn record_device_contacts_export<H: ObjectsHost>(
     State(state): State<H>,
     Path((_workspace, object, record)): Path<(Uuid, String, String)>,
@@ -3319,6 +3338,7 @@ pub async fn record_device_contacts_export<H: ObjectsHost>(
         .record_device_contacts_export(
             &object,
             &record,
+            body.id,
             body.exported_at,
             context(&request_id, &caller),
         )

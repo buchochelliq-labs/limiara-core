@@ -612,13 +612,23 @@ impl<T: SyncTransport> SyncClient<T> {
 
     /// Sends the queue until it is empty, or until a request stores
     /// nothing and settles nothing, so a change the server keeps refusing
-    /// waits for the member instead of looping.
+    /// waits for the member instead of looping. Then the saves to the
+    /// phone's Contacts, once the records they name have reached the
+    /// server.
     async fn push(
         &self,
         report: &mut SyncReport,
         context: MutationContext,
     ) -> Result<(), SyncError> {
-        self.send_device_contacts_exports().await?;
+        self.push_records(report, context).await?;
+        self.send_device_contacts_exports().await
+    }
+
+    async fn push_records(
+        &self,
+        report: &mut SyncReport,
+        context: MutationContext,
+    ) -> Result<(), SyncError> {
         for _ in 0..PUSH_ROUNDS_MAX {
             self.check_time()?;
             let batch = self.engine.push_queue().await?;
@@ -649,11 +659,19 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     /// Sends the saves to the phone's Contacts the replica keeps (ADR 0052
-    /// §4), oldest first, for the server's audit trail, and forgets each
-    /// one the server recorded. One the server can never record (the
-    /// record or object never existed there, or the request is refused as
-    /// invalid) is forgotten too, with a warning, so it does not block the
-    /// rest; any other failure leaves it for the next push.
+    /// §4), oldest first, for the server's audit trail, each with its own
+    /// id so one sent again is recorded once, and forgets each one the
+    /// server recorded. It runs after the records are pushed, and a save
+    /// whose record the server does not have yet waits on the device
+    /// (`ObjectService::device_contacts_exports`).
+    ///
+    /// - One the server can never record (refused as invalid: a time too
+    ///   old) is forgotten, with a warning, so it does not block the rest.
+    /// - Any other refusal (the workspace does not allow Add to Contacts
+    ///   now, too many at once, a server error) keeps it and the rest for
+    ///   the next sync, with a warning, and the sync carries on: the
+    ///   records are already pushed and the pull still runs.
+    /// - A lost connection fails the sync, as any request does.
     async fn send_device_contacts_exports(&self) -> Result<(), SyncError> {
         for export in self.engine.device_contacts_exports().await? {
             match self
@@ -663,6 +681,10 @@ impl<T: SyncTransport> SyncClient<T> {
                 Ok(()) => {}
                 Err(SyncError::Server { status, code }) if matches!(status, 400 | 404 | 422) => {
                     tracing::warn!(status, %code, "a save to Contacts could not be audited");
+                }
+                Err(SyncError::Server { status, code }) => {
+                    tracing::warn!(status, %code, "saves to Contacts wait for the next sync");
+                    return Ok(());
                 }
                 Err(error) => return Err(error),
             }

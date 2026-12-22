@@ -2434,12 +2434,23 @@ async fn postgres_store_audits_saves_to_device_contacts_without_values() {
     .fetch_all(&migrator)
     .await
     .expect("audit");
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].0, format!("record:{record}"));
-    assert_eq!(rows[0].1, Some(actor));
-    let text = rows[0].2.to_string();
-    assert!(
-        !text.contains("Ana") && !text.contains("912345678"),
-        "{text}"
-    );
+    let rows: Vec<(String, String, serde_json::Value)> = rows
+        .into_iter()
+        .map(|(target, actor_id, metadata)| {
+            (
+                target,
+                actor_id.map(|id| id.to_string()).unwrap_or_default(),
+                metadata,
+            )
+        })
+        .collect();
+    conformance::device_exports::check_audit(&rows, &record, actor);
+    let (rls, forced): (bool, bool) = sqlx::query_as(
+        "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
+         WHERE relname = 'device_contacts_exports'",
+    )
+    .fetch_one(&migrator)
+    .await
+    .expect("rls");
+    assert!(rls && forced);
 }

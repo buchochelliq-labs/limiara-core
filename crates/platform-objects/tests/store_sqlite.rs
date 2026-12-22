@@ -1407,21 +1407,15 @@ async fn sqlite_store_audits_saves_to_device_contacts_without_values() {
     .fetch_all(&pool)
     .await
     .expect("audit");
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    let (target, actor_id, metadata) = &rows[0];
-    assert_eq!(target, &format!("record:{record}"));
-    assert_eq!(actor_id, &actor.to_string());
-    let metadata: serde_json::Value = serde_json::from_str(metadata).expect("metadata");
-    let keys: Vec<&str> = metadata
-        .as_object()
-        .expect("object")
-        .keys()
-        .map(String::as_str)
+    let rows: Vec<(String, String, serde_json::Value)> = rows
+        .into_iter()
+        .map(|(target, actor_id, metadata)| {
+            (
+                target,
+                actor_id,
+                serde_json::from_str(&metadata).expect("metadata"),
+            )
+        })
         .collect();
-    assert_eq!(keys, ["exported_at", "object", "record"]);
-    let text = metadata.to_string();
-    assert!(
-        !text.contains("Ana") && !text.contains("912345678"),
-        "{text}"
-    );
+    conformance::device_exports::check_audit(&rows, &record, actor);
 }

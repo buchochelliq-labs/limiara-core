@@ -1323,13 +1323,24 @@ ALTER TABLE workspace_settings ADD COLUMN contacts_export_ios INTEGER NOT NULL D
   CHECK (contacts_export_ios IN (0, 1));
 "#,
     },
-    // Saves to the phone's Contacts a synced device keeps until a sync
-    // sends them to be audited (ADR 0052 §4): which record, and when, but
-    // never a value.
+    // Saves to the phone's Contacts (ADR 0052 §4). A synced device keeps
+    // each until a sync sends it to be audited: which record, and when, but
+    // never a value. A workspace that audits them keeps each save's id, per
+    // member, so a save sent again is recorded once, and its time of
+    // arrival, to limit how many a member sends.
     TenantMigration {
         owner: ENGINE_CONTEXT,
-        id: "0066_replica_device_contacts_exports",
+        id: "0069_device_contacts_exports",
         sql: r#"
+CREATE TABLE device_contacts_exports (
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, user_id, id)
+);
+CREATE INDEX device_contacts_exports_member
+  ON device_contacts_exports (tenant_id, user_id, received_at);
 CREATE TABLE replica_device_contacts_exports (
   tenant_id TEXT NOT NULL,
   id TEXT NOT NULL,
@@ -5744,7 +5755,7 @@ impl ObjectTx for SqliteObjectTx {
     ) -> Result<(), ObjectError> {
         sqlx::query(
             "INSERT INTO replica_device_contacts_exports (tenant_id, id, object, record, exported_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
         )
         .bind(&self.tenant)
         .bind(export.id.to_string())
@@ -5763,6 +5774,52 @@ impl ObjectTx for SqliteObjectTx {
             .execute(&mut *self.tx)
             .await?;
         Ok(())
+    }
+
+    async fn device_contacts_exports_queued(&mut self) -> Result<u64, ObjectError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM replica_device_contacts_exports WHERE tenant_id = ?1",
+        )
+        .bind(&self.tenant)
+        .fetch_one(&mut *self.tx)
+        .await?;
+        u64::try_from(count).map_err(|_| ObjectError::Invariant)
+    }
+
+    async fn note_device_contacts_export(
+        &mut self,
+        user_id: Uuid,
+        id: Uuid,
+        received_at: DateTime<Utc>,
+    ) -> Result<bool, ObjectError> {
+        let noted = sqlx::query(
+            "INSERT INTO device_contacts_exports (tenant_id, user_id, id, received_at) \
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
+        )
+        .bind(&self.tenant)
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .bind(timestamp(received_at))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(noted.rows_affected() == 1)
+    }
+
+    async fn device_contacts_exports_since(
+        &mut self,
+        user_id: Uuid,
+        since: DateTime<Utc>,
+    ) -> Result<u64, ObjectError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM device_contacts_exports \
+             WHERE tenant_id = ?1 AND user_id = ?2 AND received_at >= ?3",
+        )
+        .bind(&self.tenant)
+        .bind(user_id.to_string())
+        .bind(timestamp(since))
+        .fetch_one(&mut *self.tx)
+        .await?;
+        u64::try_from(count).map_err(|_| ObjectError::Invariant)
     }
 
     async fn replace_replica_directory(
