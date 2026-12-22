@@ -18,6 +18,7 @@ import {addressDraftValue, contactFields, contactValues, firstChoice, hasMatchQu
 import {ContactPickError, createContactPickClient, type ContactAddress, type ContactPickClient, type PickedContact} from '../device/contactPick';
 import {inDeviceShell} from '../device/session';
 import {AddressFinder} from '../workspace/AddressFinder';
+import {VoiceAnswer, type VoiceCheck, type VoiceField} from './VoiceAnswer';
 import type {FoundAddress} from '../workspace/addressLookup';
 
 type Navigate = (route: string) => void;
@@ -141,6 +142,25 @@ function isEmpty(value: DraftValue | undefined): boolean {
   return value === undefined || (typeof value === 'string' && value.trim() === '') || (Array.isArray(value) && value.every(item => item.trim() === ''));
 }
 
+/** What a voice answer's checks found, by `object:key`, and how a step records them (ADR 0051 §3). */
+type VoiceChecks = {found: Readonly<Record<string, VoiceCheck>>; onChecked: (fields: readonly VoiceField[]) => (checks: Record<string, VoiceCheck | null>) => void};
+
+/** The fields of one record that a voice answer may fill, as the step shows them, keyed as the step keys their errors. */
+function voiceFields(object: ObjectDescription, fields: readonly string[], draft: Draft, fixed: Readonly<Record<string, string>>, prefix: string): VoiceField[] {
+  return fields.flatMap((name): VoiceField[] => {
+    if (name === 'name') return [{key: `${prefix}name`, label: object.nameLabel, field: null, object}];
+    const field = object.fields.find(item => item.apiName === name);
+    if (!field || !canEditField(field) || !shownIn(object, field, {...draft, ...fixed})) return [];
+    return [{key: `${prefix}${name}`, label: field.label, field, object}];
+  });
+}
+
+/** The message a voice answer's check found for a field, while the field still holds the value it was for. */
+function voiceError(checks: VoiceChecks | undefined, object: ObjectDescription, key: string, value: DraftValue | undefined): string | undefined {
+  const found = checks?.found[`${object.apiName}:${key}`];
+  return found && JSON.stringify(found.value) === JSON.stringify(value ?? '') ? found.message : undefined;
+}
+
 /**
  * A guided create (ADR 0046): one step at a time, in a side panel on a wide
  * screen and full screen on a phone, with nothing made until the member
@@ -181,6 +201,21 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
   const [countriesChosen, setCountriesChosen] = useState<ReadonlySet<string>>(() => new Set());
   const chosen = useMemo(() => ({has: (key: string) => countriesChosen.has(key), add: (key: string) => { change(); setCountriesChosen(current => current.has(key) ? current : new Set(current).add(key)); }}), [countriesChosen]); // A country chosen is kept in the draft too.
   const [problem, setProblem] = useState<Problem | null>(null);
+  /** What the checks of voice answers found, by object and field (ADR 0051 §3). */
+  const [voiceFound, setVoiceFound] = useState<Record<string, VoiceCheck>>({});
+  const voiceChecks = useMemo<VoiceChecks>(() => ({
+    found: voiceFound,
+    onChecked: fields => checks => setVoiceFound(current => {
+      const next = {...current};
+      for (const [key, check] of Object.entries(checks)) {
+        const item = fields.find(entry => entry.key === key);
+        if (!item) continue;
+        if (check) next[`${item.object.apiName}:${key}`] = check;
+        else delete next[`${item.object.apiName}:${key}`];
+      }
+      return next;
+    }),
+  }), [voiceFound]);
   /** The address of a contact picked from the phone, offered to the steps after that ask for an address, whether it has been offered, and the steps it filled. */
   const [offered, setOffered] = useState<{address: ContactAddress; from: number; done: boolean; filled: string[]} | null>(null);
   /** The fields the last contact picked filled in, by step (and record), emptied when another is picked. */
@@ -525,13 +560,16 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
         </Alert>}
         {errors[''] && <p className="ui-field__error" role="alert">{errors['']}</p>}
         {offered?.filled.includes(step.name) && <p className="guided__note" role="status">{t('guided.contacts.address_filled')}</p>}
-        {(step.kind === 'pick_or_create' || step.kind === 'place') && <ChooseStep client={client} step={step} described={described} state={states[step.name] ?? {mode: 'none'}} errors={errors} placeFields={placeFields(step)} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} onAddress={offerAddress} pickFilled={pickFilled.current} />}
+        {(step.kind === 'pick_or_create' || step.kind === 'place') && <ChooseStep key={step.name} client={client} step={step} described={described} checks={voiceChecks} state={states[step.name] ?? {mode: 'none'}} errors={errors} placeFields={placeFields(step)} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} onAddress={offerAddress} pickFilled={pickFilled.current} />}
         {step.kind === 'fields' && mainObject && <div className="guided__fields">
           {step.fallback && <p className="guided__note">{t('guided.fallback')}</p>}
           {step.fallback && contactFields(mainObject, mainFields(step), false).length > 0 && <PickFromContacts onPicked={(contact, choice, only) => fillMain(step, contact, choice, only)} />}
-          <Fields client={client} object={mainObject} fields={mainFields(step)} draft={main} errors={errors} prefix="" names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={setMainField} />
+          <Fields client={client} object={mainObject} fields={mainFields(step)} draft={main} errors={errors} prefix="" names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={setMainField} checks={voiceChecks} voice={first => {
+            const fields = voiceFields(mainObject, mainFields(step), main, {}, '');
+            return <VoiceAnswer key={step.name} client={client} step={step.title} target={{kind: 'fields', fields, onFill: values => { for (const [field, value] of Object.entries(values)) setMainField(field, value); }, onChecked: voiceChecks.onChecked(fields)}}>{first}</VoiceAnswer>;
+          }} />
         </div>}
-        {step.kind === 'optional_record' && step.object && described[step.object] && <OptionalStep client={client} object={described[step.object]} fields={optionalFields(step)} state={states[step.name] ?? {mode: 'none'}} errors={errors} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} />}
+        {step.kind === 'optional_record' && step.object && described[step.object] && <OptionalStep key={step.name} client={client} step={step} checks={voiceChecks} object={described[step.object]} fields={optionalFields(step)} state={states[step.name] ?? {mode: 'none'}} errors={errors} names={names} onNames={(key, name) => setNames(current => ({...current, [key]: name}))} onChange={next => setState(step.name, next)} />}
         {step.kind === 'review' && <Review guided={guided} described={described} states={states} main={main} mainFields={mainFields} placeFields={placeFields} optionalFields={optionalFields} names={names} onChange={goTo} disabled={saving} />}
         {footer}
         {status}
@@ -549,24 +587,28 @@ function shownIn(object: ObjectDescription, field: ObjectField, draft: Draft): b
 }
 
 /** The inputs for some fields of one record, sharing the record form's controls. */
-function Fields({client, object, fields, draft, fixed = {}, errors, prefix, names, findAddress = true, onNames, onChange}: {client: ObjectsClient; object: ObjectDescription; fields: readonly string[]; draft: Draft; fixed?: Readonly<Record<string, string>>; errors: Record<string, string>; prefix: string; names: Record<string, string>; findAddress?: boolean; onNames: (key: string, name: string) => void; onChange: (field: string, value: DraftValue) => void}) {
+function Fields({client, object, fields, draft, fixed = {}, errors, prefix, names, findAddress = true, checks, voice, onNames, onChange}: {client: ObjectsClient; object: ObjectDescription; fields: readonly string[]; draft: Draft; fixed?: Readonly<Record<string, string>>; errors: Record<string, string>; prefix: string; names: Record<string, string>; findAddress?: boolean; checks?: VoiceChecks; voice?: (first: ReactNode) => ReactNode; onNames: (key: string, name: string) => void; onChange: (field: string, value: DraftValue) => void}) {
   // A typed address starts in the member's country, without the map
   // position: the step is for what they know.
   const {formatLocale} = useLanguage();
   const countriesChosen = useContext(CountriesChosen);
   const defaultCountry = countryFromLocale(formatLocale);
-  return <>{fields.map(name => {
+  const controls = fields.map(name => {
     const key = `${prefix}${name}`;
     if (name === 'name') return <TextField key={key} label={object.nameLabel} required value={String(draft.name ?? '')} error={errors[key]} maxLength={255} onChange={event => onChange('name', event.target.value)} />;
     const field = object.fields.find(item => item.apiName === name);
     // A create option's fixed values count too, over what the member entered.
     if (!field || !shownIn(object, field, {...draft, ...fixed})) return null;
-    return <FieldControl key={key} client={client} object={object} field={field} value={draft[name]} error={errors[key]} currentName={names[`${object.apiName}:${key}`]} address={{defaultCountry, position: false, find: findAddress, countryChosen: countriesChosen.has(`${object.apiName}:${key}`), onCountryChosen: () => countriesChosen.add(`${object.apiName}:${key}`)}} onSet={value => onChange(name, value)} onReference={(value, label) => { if (label) onNames(`${object.apiName}:${key}`, label); onChange(name, value); }} />;
-  })}</>;
+    return <FieldControl key={key} client={client} object={object} field={field} value={draft[name]} error={errors[key] ?? voiceError(checks, object, key, draft[name])} currentName={names[`${object.apiName}:${key}`]} address={{defaultCountry, position: false, find: findAddress, countryChosen: countriesChosen.has(`${object.apiName}:${key}`), onCountryChosen: () => countriesChosen.add(`${object.apiName}:${key}`)}} onSet={value => onChange(name, value)} onReference={(value, label) => { if (label) onNames(`${object.apiName}:${key}`, label); onChange(name, value); }} />;
+  });
+  // A voice answer's microphone sits beside the first field shown (ADR 0051 §3).
+  const first = controls.findIndex(control => control !== null);
+  if (voice && first >= 0) controls[first] = <div key="voice">{voice(controls[first])}</div>;
+  return <>{controls}</>;
 }
 
 /** A `pick_or_create` or `place` step: find an existing record, or make a new one. */
-function ChooseStep({client, step, described, state, errors, placeFields, names, onNames, onChange, onAddress, pickFilled}: {client: ObjectsClient; step: GuidedStep; described: Record<string, ObjectDescription>; state: StepState; errors: Record<string, string>; placeFields: string[]; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (state: StepState) => void; onAddress: (address: ContactAddress | null) => void; pickFilled: Map<string, string[]>}) {
+function ChooseStep({client, step, described, checks, state, errors, placeFields, names, onNames, onChange, onAddress, pickFilled}: {client: ObjectsClient; step: GuidedStep; described: Record<string, ObjectDescription>; checks: VoiceChecks; state: StepState; errors: Record<string, string>; placeFields: string[]; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (state: StepState) => void; onAddress: (address: ContactAddress | null) => void; pickFilled: Map<string, string[]>}) {
   const t = useT();
   const countriesChosen = useContext(CountriesChosen);
   const searched = (step.kind === 'place' ? [step.object ?? ''] : step.objects).filter(object => described[object]?.access.read);
@@ -626,13 +668,31 @@ function ChooseStep({client, step, described, state, errors, placeFields, names,
     {state.mode === 'create' && searched.length > 0 && <Matches client={client} step={step} objects={searched} described={described} query={createQuery(options.find(entry => entry.name === state.option), state.drafts, described)} onPick={record => onChange({mode: 'pick', record})} />}
     {state.mode === 'create' && (() => {
       const option = options.find(entry => entry.name === state.option);
-      return option?.records.map(record => {
+      if (!option) return null;
+      // One voice answer fills the option's records, each field by its key `record.field`.
+      const spoken = option.records.flatMap(record => {
+        const object = described[record.object];
+        return object ? voiceFields(object, askedFields(object, record.fields, record.values), state.drafts[record.name] ?? {}, record.values, `${record.name}.`) : [];
+      });
+      const fill = (values: Record<string, DraftValue>) => {
+        const drafts = {...state.drafts};
+        for (const [key, value] of Object.entries(values)) {
+          const dot = key.indexOf('.');
+          const record = key.slice(0, dot);
+          drafts[record] = {...drafts[record], [key.slice(dot + 1)]: value};
+        }
+        onChange({...state, drafts});
+      };
+      let offered = false;
+      return option.records.map(record => {
         const object = described[record.object];
         const fields = askedFields(object, record.fields, record.values);
         if (!object || fields.length === 0) return null;
+        const voice = offered ? undefined : (first: ReactNode) => <VoiceAnswer key={`${step.name}/${option.name}`} client={client} step={step.title} target={{kind: 'fields', fields: spoken, onFill: fill, onChecked: checks.onChecked(spoken)}}>{first}</VoiceAnswer>;
+        offered = true;
         return <fieldset key={record.name} className="guided__record">
           {option.records.length > 1 && <legend>{object.label}</legend>}
-          <Fields client={client} object={object} fields={fields} draft={state.drafts[record.name] ?? {}} fixed={record.values} errors={errors} prefix={`${record.name}.`} names={names} onNames={onNames} onChange={(field, value) => onChange({...state, drafts: {...state.drafts, [record.name]: {...state.drafts[record.name], [field]: value}}})} />
+          <Fields client={client} object={object} fields={fields} draft={state.drafts[record.name] ?? {}} fixed={record.values} errors={errors} prefix={`${record.name}.`} names={names} checks={checks} voice={voice} onNames={onNames} onChange={(field, value) => onChange({...state, drafts: {...state.drafts, [record.name]: {...state.drafts[record.name], [field]: value}}})} />
         </fieldset>;
       });
     })()}
@@ -672,7 +732,10 @@ function RecordSearch({client, step, objects, described, onPick}: {client: Objec
   }, [client, objects, query]);
 
   return <div className="guided__search">
-    <TextField label={t('guided.search_label', {objects: labels})} type="search" value={query} autoComplete="off" onChange={event => setQuery(event.target.value)} />
+    {/* A voice answer becomes the search text, and the step searches as if it were typed (ADR 0051 §3). */}
+    <VoiceAnswer client={client} step={step.title} target={{kind: 'search', onSearch: setQuery}}>
+      <TextField label={t('guided.search_label', {objects: labels})} type="search" value={query} autoComplete="off" onChange={event => setQuery(event.target.value)} />
+    </VoiceAnswer>
     <div aria-live="polite">
       {found.status === 'searching' && <p className="guided__note">{t('guided.searching')}</p>}
       {found.status === 'failed' && <p className="ui-field__error">{t('guided.search_failed')}</p>}
@@ -828,12 +891,16 @@ function PickFromContacts({onPicked}: {onPicked: (contact: PickedContact, choice
 }
 
 /** An `optional_record` step: the member chooses whether to make it. */
-function OptionalStep({client, object, fields, state, errors, names, onNames, onChange}: {client: ObjectsClient; object: ObjectDescription; fields: string[]; state: StepState; errors: Record<string, string>; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (state: StepState) => void}) {
+function OptionalStep({client, step, checks, object, fields, state, errors, names, onNames, onChange}: {client: ObjectsClient; step: GuidedStep; checks: VoiceChecks; object: ObjectDescription; fields: string[]; state: StepState; errors: Record<string, string>; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (state: StepState) => void}) {
   const t = useT();
   const on = state.mode === 'new';
   return <div className="guided__optional">
     <label className="object-checkbox"><input type="checkbox" checked={on} onChange={event => onChange(event.target.checked ? {mode: 'new', draft: emptyDraft(object, fields)} : {mode: 'none'})} />{t.rich('guided.optional.add', {object: quote(object.label)})}</label>
-    {state.mode === 'new' && <Fields client={client} object={object} fields={fields} draft={state.draft} errors={errors} prefix="" names={names} onNames={onNames} onChange={(field, value) => onChange({mode: 'new', draft: {...state.draft, [field]: value}})} />}
+    {state.mode === 'new' && (() => {
+      const draft = state.draft;
+      const spoken = voiceFields(object, fields, draft, {}, '');
+      return <Fields client={client} object={object} fields={fields} draft={draft} errors={errors} prefix="" names={names} checks={checks} voice={first => <VoiceAnswer key={step.name} client={client} step={step.title} target={{kind: 'fields', fields: spoken, onFill: values => onChange({mode: 'new', draft: {...draft, ...values}}), onChecked: checks.onChecked(spoken)}}>{first}</VoiceAnswer>} onNames={onNames} onChange={(field, value) => onChange({mode: 'new', draft: {...draft, [field]: value}})} />;
+    })()}
   </div>;
 }
 

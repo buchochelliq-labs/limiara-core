@@ -277,6 +277,20 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .guided__links a { color: var(--text-link); }
 .guided__links span { color: var(--text-secondary); font-size: var(--text-sm); }
 .guided__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+/* A voice answer (ADR 0051 §3): the microphone beside the step's first field, and what was heard below it. */
+.guided__voice { display: grid; gap: var(--space-2); }
+.guided__voice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: end; }
+.guided__voice-field { min-width: 0; }
+.guided__voice-button { min-height: 44px; }
+.guided__voice-panel { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); }
+.guided__voice-panel .guided__actions { justify-content: flex-start; }
+.guided__voice-listening { display: flex; align-items: center; gap: var(--space-3); margin: 0; }
+.guided__voice-pulse { display: inline-grid; place-items: center; width: 2.5rem; height: 2.5rem; flex: none; border-radius: 50%; color: var(--text-danger, currentColor); background: var(--surface-danger, var(--surface-sunken)); animation: guided-voice-pulse 1.4s ease-in-out infinite; }
+@keyframes guided-voice-pulse { 50% { transform: scale(1.12); opacity: .75; } }
+@media (prefers-reduced-motion: reduce) { .guided__voice-pulse { animation: none; } }
+.guided__voice-text { min-height: 5rem; padding-block: var(--space-2); line-height: var(--leading-body); }
+.guided__voice-outcome { display: grid; gap: var(--space-1); }
+.guided__voice-left { display: grid; gap: var(--space-1); margin: 0; padding-left: var(--space-5); color: var(--text-secondary); font-size: var(--text-sm); }
 @media (max-width: 40rem) { .guided__actions .ui-button { flex: 1 1 auto; } }
 .guided__draft-status { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 /* A phone field with its check's answer under it: the number's kind and international form, or what is wrong. */
