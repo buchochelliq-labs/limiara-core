@@ -62,6 +62,12 @@ pub struct RemoteObject {
     /// does not show them to the member, which leaves the replica's actions
     /// as they are.
     pub quick_actions: Option<Vec<RemoteQuickAction>>,
+    /// The object's active before-save automations (ADR 0024 §3), which
+    /// run on the device too, so what they set offline is set with the
+    /// device's clock and data; the server runs them again on push and
+    /// decides. `None` when the server does not show them, which leaves the
+    /// replica's as they are.
+    pub automations: Option<Vec<RemoteAutomation>>,
     /// The object's assistant policy (ADR 0034 §4). `None` when the server
     /// did not send one, which the replica takes as everything off: the
     /// policy only narrows, so a missing one never widens what the
@@ -189,6 +195,7 @@ impl RemoteObject {
                     .collect()
             }),
             quick_actions: None,
+            automations: None,
             assistant: None,
         }
     }
@@ -300,6 +307,17 @@ pub struct RemoteQuickAction {
     pub version: i64,
 }
 
+/// A before-save automation by API names, as the server lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteAutomation {
+    pub name: String,
+    pub description: Option<String>,
+    pub trigger: crate::AutomationTrigger,
+    pub condition: Option<String>,
+    pub actions: Vec<crate::AutomationAction>,
+    pub version: i64,
+}
+
 /// What taking the server's definitions changed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DefinitionsApplied {
@@ -321,6 +339,13 @@ pub struct DefinitionsApplied {
     /// the member cannot read or an object suspended with its plugin. They
     /// stay with the server, and come back when what they need does.
     pub deferred_quick_actions: Vec<String>,
+    /// Before-save automations added, changed or removed, as
+    /// `object.automation`.
+    pub automations: Vec<String>,
+    /// Before-save automations the replica cannot run, as
+    /// `object.automation`: they do not compile against the replica's
+    /// definitions. The server runs them on push.
+    pub deferred_automations: Vec<String>,
     /// Assistant policies that changed, by object API name, and
     /// `workspace` when the switch did (ADR 0034 §4).
     pub assistant_policy: Vec<String>,
@@ -334,6 +359,7 @@ impl DefinitionsApplied {
             && self.fields.is_empty()
             && self.rules.is_empty()
             && self.quick_actions.is_empty()
+            && self.automations.is_empty()
             && self.assistant_policy.is_empty()
     }
 }
@@ -509,6 +535,23 @@ impl ObjectService {
         }
         for local in &undescribed {
             put_quick_actions(tx.as_mut(), local, &[], actor, &mut applied).await?;
+        }
+
+        // Before-save automations after every object's fields, since a
+        // formula may follow a lookup to another object.
+        for remote in objects {
+            let Some(automations) = &remote.automations else {
+                continue;
+            };
+            let object_id = ids
+                .get(&remote.api_name)
+                .copied()
+                .ok_or(ObjectError::Invariant)?;
+            let local = tx
+                .object_by_id(object_id)
+                .await?
+                .ok_or(ObjectError::Invariant)?;
+            put_automations(tx.as_mut(), &local, automations, actor, &mut applied).await?;
         }
 
         // The assistant policy last: it names fields and quick actions,
@@ -956,6 +999,106 @@ async fn put_rules(
                 return Err(ObjectError::VersionConflict);
             }
             applied.rules.push(format!("{}.{name}", object.api_name));
+        }
+    }
+    Ok(())
+}
+
+/// Makes an object's automations on the replica the server's before-save
+/// `remote` ones that compile against the replica's definitions. One that
+/// does not would refuse every save offline, so it stays with the server,
+/// which runs it on push. Only actions that set the record's own fields are
+/// kept: anything else writes elsewhere, which the server alone does.
+async fn put_automations(
+    tx: &mut dyn ObjectTx,
+    object: &ObjectDefinition,
+    remote: &[RemoteAutomation],
+    actor: Uuid,
+    applied: &mut DefinitionsApplied,
+) -> Result<(), ObjectError> {
+    let now = Utc::now();
+    let local: BTreeMap<String, crate::Automation> = tx
+        .automations(object.id)
+        .await?
+        .into_iter()
+        .map(|automation| (automation.name.clone(), automation))
+        .collect();
+    let current = tx
+        .object_by_id(object.id)
+        .await?
+        .ok_or(ObjectError::Invariant)?;
+    let reachable = crate::rules::formula_objects(tx, &current).await?;
+    let mut kept = BTreeSet::new();
+    for automation in remote {
+        let candidate = crate::Automation {
+            id: local
+                .get(&automation.name)
+                .map_or_else(Uuid::now_v7, |existing| existing.id),
+            object_id: object.id,
+            name: automation.name.clone(),
+            description: automation.description.clone(),
+            trigger: automation.trigger,
+            timing: crate::AutomationTiming::BeforeSave,
+            condition: automation.condition.clone(),
+            actions: automation.actions.clone(),
+            schedule: None,
+            active: true,
+            version: automation.version.max(1),
+            created_at: now,
+            created_by: Some(actor),
+            updated_at: now,
+            updated_by: Some(actor),
+        };
+        let own_fields = candidate
+            .actions
+            .iter()
+            .all(|action| matches!(action, crate::AutomationAction::UpdateRecord { .. }));
+        let targets = crate::automation::action_targets(tx, &current, &candidate.actions).await?;
+        if !own_fields
+            || crate::automation::compile_automation(&candidate, &current, &reachable, &targets)
+                .is_err()
+        {
+            applied
+                .deferred_automations
+                .push(format!("{}.{}", object.api_name, automation.name));
+            continue;
+        }
+        kept.insert(automation.name.clone());
+        match local.get(&automation.name) {
+            None => tx.insert_automation(&candidate).await?,
+            Some(existing) => {
+                let same = existing.description == candidate.description
+                    && existing.trigger == candidate.trigger
+                    && existing.timing == candidate.timing
+                    && existing.condition == candidate.condition
+                    && existing.actions == candidate.actions
+                    && existing.active
+                    && existing.version == candidate.version;
+                if same {
+                    continue;
+                }
+                let changed = crate::Automation {
+                    created_at: existing.created_at,
+                    created_by: existing.created_by,
+                    ..candidate
+                };
+                if !tx.update_automation(&changed, existing.version).await? {
+                    return Err(ObjectError::VersionConflict);
+                }
+            }
+        }
+        applied
+            .automations
+            .push(format!("{}.{}", object.api_name, automation.name));
+    }
+    for (name, automation) in &local {
+        if !kept.contains(name) {
+            if !tx.delete_automation(automation.id, automation.version).await? {
+                return Err(ObjectError::VersionConflict);
+            }
+            applied
+                .automations
+                .push(format!("{}.{name}", object.api_name));
         }
     }
     Ok(())

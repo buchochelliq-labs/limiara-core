@@ -556,7 +556,13 @@ impl<T: SyncTransport> SyncClient<T> {
             };
             let rules = self.net(self.transport.validation_rules(api_name)).await?;
             let actions = self.net(self.transport.quick_actions(api_name)).await?;
+            let automations = self
+                .net(self.transport.before_save_automations(api_name))
+                .await?;
             let mut object = remote_object(&described, rules.as_deref(), actions.as_deref())?;
+            object.automations = automations
+                .as_deref()
+                .map(crate::wire::remote_automations);
             object.assistant = policies.remove(api_name);
             objects.push(object);
         }

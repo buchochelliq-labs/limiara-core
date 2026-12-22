@@ -263,6 +263,27 @@ impl SyncTransport for HttpTransport {
         }
     }
 
+    async fn before_save_automations(
+        &self,
+        api_name: &str,
+    ) -> Result<Option<Vec<Value>>, SyncError> {
+        let (status, body) = self
+            .call(
+                Method::GET,
+                &format!("/objects/{}/before-save-automations", segment(api_name)),
+                &[],
+                None,
+            )
+            .await?;
+        match status {
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
+            status if status.is_success() => {
+                Ok(Some(parse::<Data>(body, "an automation list")?.data))
+            }
+            status => Err(server(status, &body)),
+        }
+    }
+
     async fn quick_actions(&self, api_name: &str) -> Result<Option<Vec<Value>>, SyncError> {
         let (status, body) = self
             .call(

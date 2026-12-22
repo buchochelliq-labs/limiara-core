@@ -1146,6 +1146,38 @@ pub async fn list_validation_rules<H: ObjectsHost>(
     }
 }
 
+/// `GET /objects/{object}/before-save-automations`: the object's active
+/// before-save automations that set only its own fields, which a synced
+/// device runs too (ADR 0024 §3). Every member who can read the object may
+/// read them, as they may its validation rules.
+pub async fn list_replica_automations<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object)): Path<(Uuid, String)>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.replica_automations(&object).await {
+        Ok(automations) => Json(json!({
+            "data": automations
+                .iter()
+                .map(|automation| json!({
+                    "name": automation.name,
+                    "description": automation.description,
+                    "trigger": automation.trigger,
+                    "condition": automation.condition,
+                    "actions": automation.actions,
+                    "version": automation.version,
+                }))
+                .collect::<Vec<_>>()
+        }))
+        .into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 pub async fn create_validation_rule<H: ObjectsHost>(
     State(state): State<H>,
     Path((_workspace, object)): Path<(Uuid, String)>,

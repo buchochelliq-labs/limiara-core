@@ -29,4 +29,5 @@ uuid.workspace = true
 axum.workspace = true
 platform-storage.workspace = true
 plugin-contract.workspace = true
+sqlx.workspace = true
 tempfile = "3"

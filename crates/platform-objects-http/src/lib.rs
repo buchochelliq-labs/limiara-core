@@ -261,6 +261,10 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
             post(handlers::abort_bulk_job::<H>),
         )
         .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/before-save-automations",
+            get(handlers::list_replica_automations::<H>),
+        )
+        .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/automations",
             get(handlers::list_automations::<H>).post(handlers::create_automation::<H>),
         )

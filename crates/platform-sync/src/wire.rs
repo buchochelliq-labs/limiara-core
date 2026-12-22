@@ -247,6 +247,36 @@ struct QuickActionBody {
 
 /// An object as `GET /objects/{api_name}` describes it, with its rules
 /// and quick actions when the server shows them.
+#[derive(Deserialize)]
+struct AutomationBody {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    trigger: platform_objects::AutomationTrigger,
+    #[serde(default)]
+    condition: Option<String>,
+    actions: Vec<platform_objects::AutomationAction>,
+    version: i64,
+}
+
+/// The before-save automations the server lists for an object. One whose
+/// shape this device cannot read is left to the server, which runs it on
+/// push anyway.
+pub fn remote_automations(listed: &[Value]) -> Vec<platform_objects::replica_definitions::RemoteAutomation> {
+    listed
+        .iter()
+        .filter_map(|automation| serde_json::from_value::<AutomationBody>(automation.clone()).ok())
+        .map(|body| platform_objects::replica_definitions::RemoteAutomation {
+            name: body.name,
+            description: body.description,
+            trigger: body.trigger,
+            condition: body.condition,
+            actions: body.actions,
+            version: body.version,
+        })
+        .collect()
+}
+
 pub fn remote_object(
     described: &Value,
     rules: Option<&[Value]>,
@@ -364,6 +394,7 @@ pub fn remote_object(
             .collect(),
         rules,
         quick_actions,
+        automations: None,
         assistant: None,
     })
 }

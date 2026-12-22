@@ -4,7 +4,7 @@
 
 use crate::automation::Run;
 use crate::service::{MutationContext, ObjectService};
-use crate::{AssistantMarker, ObjectDefinition, ObjectError, Record};
+use crate::{AssistantMarker, DeviceClock, ObjectDefinition, ObjectError, Record};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -36,6 +36,11 @@ pub enum CompositeOperation {
         /// assistant policy and records the assistant as the source.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assistant: Option<AssistantMarker>,
+        /// Set only by a synced device's push: which of the values the
+        /// device's own clock set (ADR 0041 §8). The server records them as
+        /// asserted by the device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_clock: Option<DeviceClock>,
     },
     Update {
         reference: String,
@@ -46,6 +51,9 @@ pub enum CompositeOperation {
         /// As on a create.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assistant: Option<AssistantMarker>,
+        /// As on a create.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_clock: Option<DeviceClock>,
     },
     Delete {
         reference: String,
@@ -85,6 +93,27 @@ impl CompositeOperation {
     pub fn assistant(&self) -> Option<&AssistantMarker> {
         match self {
             Self::Create { assistant, .. } | Self::Update { assistant, .. } => assistant.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The device's clock marker a push put on the operation, if any, with
+    /// the public ID of the record it writes.
+    pub fn device_clock(&self) -> Option<(&str, &DeviceClock)> {
+        match self {
+            Self::Create {
+                values,
+                device_clock: Some(clock),
+                ..
+            } => Some((
+                values.get("id").and_then(Value::as_str).unwrap_or_default(),
+                clock,
+            )),
+            Self::Update {
+                id,
+                device_clock: Some(clock),
+                ..
+            } => Some((id, clock)),
             _ => None,
         }
     }
@@ -220,6 +249,19 @@ impl ObjectService {
         let mut done: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut outcomes = Vec::with_capacity(request.operations.len());
         for operation in &request.operations {
+            let engine = match operation.device_clock() {
+                Some((record, clock)) => self.with_device_clock(record, Some(clock), context),
+                None => Ok(self.clone()),
+            };
+            let engine = match engine {
+                Ok(engine) => engine,
+                Err(error) => {
+                    let reference = operation.reference().to_owned();
+                    done.insert(reference.clone(), None);
+                    outcomes.push((reference, CompositeOutcome::Failed(error)));
+                    continue;
+                }
+            };
             let result = match operation {
                 CompositeOperation::Create {
                     object,
@@ -230,7 +272,7 @@ impl ObjectService {
                     resolve_values(values, &done),
                     self.assistant_context(context, assistant.as_ref()),
                 ) {
-                    (Ok(values), Ok(context)) => self
+                    (Ok(values), Ok(context)) => engine
                         .create_record_marked(object, &values, context, assistant.as_ref())
                         .await
                         .map(|record| (record, true)),
@@ -248,7 +290,7 @@ impl ObjectService {
                     resolve_values(values, &done),
                     self.assistant_context(context, assistant.as_ref()),
                 ) {
-                    (Ok(id), Ok(values), Ok(context)) => self
+                    (Ok(id), Ok(values), Ok(context)) => engine
                         .update_record_marked(
                             object,
                             &id,
@@ -332,13 +374,23 @@ impl ObjectService {
         let mut changed: Vec<(String, ObjectDefinition, Record, bool)> = Vec::new();
         let mut failure = None;
         for (index, operation) in request.operations.iter().enumerate() {
+            let engine = match operation.device_clock() {
+                Some((record, clock)) => match self.with_device_clock(record, Some(clock), context) {
+                    Ok(engine) => engine,
+                    Err(error) => {
+                        failure = Some((index, error));
+                        break;
+                    }
+                },
+                None => self.clone(),
+            };
             let result = match operation {
                 CompositeOperation::Create { object, values, .. } => {
                     match (
                         resolve_values(values, &done),
                         self.assistant_context(context, operation.assistant()),
                     ) {
-                        (Ok(values), Ok(context)) => self
+                        (Ok(values), Ok(context)) => engine
                             .create_record_tx(
                                 tx.as_mut(),
                                 &access,
@@ -363,7 +415,7 @@ impl ObjectService {
                     resolve_values(values, &done),
                     self.assistant_context(context, operation.assistant()),
                 ) {
-                    (Ok(id), Ok(values), Ok(context)) => self
+                    (Ok(id), Ok(values), Ok(context)) => engine
                         .update_record_tx(
                             tx.as_mut(),
                             &access,

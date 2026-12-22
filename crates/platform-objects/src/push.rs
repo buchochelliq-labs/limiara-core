@@ -149,6 +149,19 @@ impl ObjectService {
                 .await?
                 .map_or(0, |taken| taken.through);
             let assistant = tx.assistant_mark(record.id, taken).await?;
+            // Date-time values the device's own clock set, through a
+            // before-save automation's NOW() run here (ADR 0041 §8): the
+            // server records them as asserted by the device.
+            let clock_fields = crate::device_clock::clock_fields(tx.as_mut(), &object).await?;
+            let device_clock = |values: &Map<String, Value>| {
+                let fields: Vec<String> = clock_fields
+                    .iter()
+                    .filter(|field| values.get(*field).is_some_and(|value| !value.is_null()))
+                    .cloned()
+                    .collect();
+                (!fields.is_empty())
+                    .then(|| crate::DeviceClock::now(fields, self.trusted_now().as_ref()))
+            };
             let id = record.public_id.clone();
             let (operation, held_back) = match pending {
                 Pending::Create(values) => {
@@ -160,12 +173,14 @@ impl ObjectService {
                         Some(marker) => Some(create_marker(tx.as_mut(), &object, marker).await?),
                         None => None,
                     };
+                    let device_clock = device_clock(&values);
                     (
                         CompositeOperation::Create {
                             reference,
                             object: object_name,
                             values,
                             assistant,
+                            device_clock,
                         },
                         held_back,
                     )
@@ -176,6 +191,7 @@ impl ObjectService {
                     if values.is_empty() {
                         continue;
                     }
+                    let device_clock = device_clock(&values);
                     (
                         CompositeOperation::Update {
                             reference,
@@ -184,6 +200,7 @@ impl ObjectService {
                             expected_version,
                             values,
                             assistant,
+                            device_clock,
                         },
                         held_back,
                     )

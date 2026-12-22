@@ -346,9 +346,13 @@ impl SyncTransport for LocalTransport {
                 )
             })
             .collect();
+        // The workspace API names the device its token verified.
         let outcomes = self
             .server
-            .composite(&request, context())
+            .composite(
+                &request,
+                context().with_source(MutationSource::device(Some(DEVICE_ID))),
+            )
             .await
             .map_err(server_error)?;
         let during = self.define_during_push.lock().expect("hook").take();
@@ -575,6 +579,32 @@ impl SyncTransport for LocalTransport {
         self.server.revocations(records).await.map_err(server_error)
     }
 
+    async fn before_save_automations(
+        &self,
+        api_name: &str,
+    ) -> Result<Option<Vec<Value>>, SyncError> {
+        self.check()?;
+        match self.server.replica_automations(api_name).await {
+            Ok(automations) => Ok(Some(
+                automations
+                    .iter()
+                    .map(|automation| {
+                        json!({
+                            "name": automation.name,
+                            "description": automation.description,
+                            "trigger": automation.trigger,
+                            "condition": automation.condition,
+                            "actions": automation.actions,
+                            "version": automation.version,
+                        })
+                    })
+                    .collect(),
+            )),
+            Err(ObjectError::PermissionDenied | ObjectError::NotFound) => Ok(None),
+            Err(error) => Err(server_error(error)),
+        }
+    }
+
     async fn pinned(&self) -> Result<Option<BTreeMap<String, Vec<String>>>, SyncError> {
         self.check()?;
         self.server
@@ -586,10 +616,13 @@ impl SyncTransport for LocalTransport {
 }
 
 const ACCOUNT: &str = "custom:account";
+/// The device the server's workspace API verified.
+const DEVICE_ID: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0d1c);
 const CONTACT: &str = "custom:contact";
 
 struct World {
     _directory: tempfile::TempDir,
+    databases: Arc<SqliteTenantDatabases>,
     store: Arc<dyn ObjectStore>,
     tenant: Uuid,
     admin: ObjectService,
@@ -613,7 +646,7 @@ impl World {
             directory.path(),
             SQLITE_MIGRATIONS,
         ));
-        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
         let tenant = Uuid::now_v7();
         let admin = ObjectService::new(
             store.clone(),
@@ -713,6 +746,7 @@ impl World {
         ));
         Self {
             _directory: directory,
+            databases: databases.clone(),
             store,
             tenant,
             admin,
@@ -2742,4 +2776,161 @@ async fn a_pinned_visit_the_member_loses_still_leaves_the_device() {
     assert!(report.revoked >= 1, "{report:?}");
     assert_eq!(report.pinned, 0, "the pin never brings it back");
     assert!(world.on_device(VISIT, &today.public_id).await.is_none());
+}
+
+/// What the server's audit log says about the device's clock on each
+/// change to `record`, oldest first.
+async fn device_clock_entries(world: &World, record: &str) -> Vec<Value> {
+    let pool = world.databases.pool(world.tenant).await.expect("pool");
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT metadata FROM audit_log WHERE target LIKE ?1 ORDER BY occurred_at",
+    )
+    .bind(format!("%{record}%"))
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    rows.iter()
+        .filter_map(|metadata| {
+            let metadata: Value = serde_json::from_str(metadata).expect("json");
+            metadata.get("device_clock").cloned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_times() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, item) = visit_in(&world, 0, "Today").await;
+    let report = world.sync().await;
+    let definitions = report.definitions.expect("definitions");
+    assert!(
+        definitions
+            .automations
+            .contains(&format!("{VISIT}.started_at_on_start")),
+        "the device runs the visit's before-save automations: {definitions:?}"
+    );
+
+    // Offline: On my way, Start, a tick, a note, then Done, each an
+    // ordinary record change on the device.
+    world.client.transport().down.store(true, Ordering::Relaxed);
+    let status = fs("status");
+    world
+        .edit(world.device(), VISIT, &visit.public_id, json!({status.clone(): "on_the_way"}))
+        .await;
+    let started = world
+        .edit(world.device(), VISIT, &visit.public_id, json!({status.clone(): "in_progress"}))
+        .await;
+    let started_at = started
+        .values
+        .get(&fs("started_at"))
+        .cloned()
+        .expect("Start sets the start on the device, with its clock");
+    world
+        .edit(world.device(), CHECKLIST_ITEM, &item.public_id, json!({fs("done"): true}))
+        .await;
+    world
+        .edit(
+            world.device(),
+            CHECKLIST_ITEM,
+            &item.public_id,
+            json!({fs("note"): "Pressure was low"}),
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    let done = world
+        .edit(
+            world.device(),
+            VISIT,
+            &visit.public_id,
+            json!({status.clone(): "done", fs("completion_notes"): "Serviced"}),
+        )
+        .await;
+    let finished_at = done
+        .values
+        .get(&fs("finished_at"))
+        .cloned()
+        .expect("Done sets the end on the device");
+    assert_ne!(started_at, finished_at);
+    // Queued in the order the member made them: the visit first.
+    let queue = world.device().push_queue().await.expect("queue");
+    let order: Vec<&str> = queue
+        .operations
+        .iter()
+        .map(|operation| operation.public_id.as_str())
+        .collect();
+    assert_eq!(order, vec![visit.public_id.as_str(), item.public_id.as_str()]);
+
+    // Back online, later: the times stay the device's.
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    world.client.transport().down.store(false, Ordering::Relaxed);
+    world.client.reconnected();
+    let report = world.sync().await;
+    assert!(
+        report.pushed.iter().all(|pushed| pushed.failed.is_empty()),
+        "{report:?}"
+    );
+    let server = world.on_server(VISIT, &visit.public_id).await;
+    assert_eq!(server.values.get(&status), Some(&json!("done")));
+    assert_eq!(server.values.get(&fs("started_at")), Some(&started_at));
+    assert_eq!(server.values.get(&fs("finished_at")), Some(&finished_at));
+    assert_eq!(
+        server.values.get(&fs("completion_notes")),
+        Some(&json!("Serviced"))
+    );
+    let server_item = world.on_server(CHECKLIST_ITEM, &item.public_id).await;
+    assert_eq!(server_item.values.get(&fs("done")), Some(&json!(true)));
+    assert_eq!(
+        server_item.values.get(&fs("note")),
+        Some(&json!("Pressure was low"))
+    );
+
+    // Marked as asserted by the device, beside the server's own clock.
+    let marks = device_clock_entries(&world, &visit.public_id).await;
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    let mark = &marks[0];
+    assert_eq!(mark["asserted_by"], json!("device"));
+    let mut fields: Vec<&str> = mark["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, vec![fs("finished_at"), fs("started_at")]);
+    assert!(mark["device_sent_at"].is_string() && mark["received_at"].is_string());
+    // The checklist item's tick sets no time.
+    assert!(device_clock_entries(&world, &item.public_id).await.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_devices_push_may_say_a_time_came_from_its_clock() {
+    let world = World::new().await;
+    install_field_service(&world).await;
+    let (_, visit, _) = visit_in(&world, 0, "Today").await;
+    let request: CompositeRequest = serde_json::from_value(json!({
+        "operations": [{
+            "method": "update",
+            "reference": "r0",
+            "object": VISIT,
+            "id": visit.public_id,
+            "expected_version": visit.version,
+            "values": {fs("started_at"): "2020-01-01T00:00:00Z"},
+            "device_clock": {"fields": [fs("started_at")], "sent_at": "2020-01-01T00:00:00Z"},
+        }]
+    }))
+    .expect("request");
+    let outcomes = world
+        .member
+        .composite(&request, context().with_source(MutationSource::web()))
+        .await
+        .expect("composite");
+    let CompositeOutcome::Failed(error) = &outcomes[0].1 else {
+        panic!("refused: {outcomes:?}");
+    };
+    assert!(
+        matches!(error, ObjectError::Validation(issues)
+            if issues[0].code == device_clock::DEVICE_CLOCK_NOT_ACCEPTED),
+        "{error:?}"
+    );
 }
