@@ -3403,6 +3403,121 @@ checklist = { object = "item", field = "visit", done = "done", required = "requi
     }
 
     #[test]
+    fn next_card_actions_and_through_fields_are_validated_when_the_manifest_is_read() {
+        const CARD: &str = r#"
+[[objects.fields]]
+name = "site"
+label = "Site"
+field_type = "lookup"
+reference_object = "example.work:site"
+
+[[objects.quick_actions]]
+name = "go"
+label = "Go"
+presets = { status = "going" }
+
+[[objects.quick_actions]]
+name = "finish"
+label = "Finish"
+fields = ["notes"]
+presets = { status = "done" }
+
+[[objects]]
+name = "site"
+label = "Site"
+plural_label = "Sites"
+key_prefix = "sit"
+
+[[objects.fields]]
+name = "address"
+label = "Address"
+field_type = "text"
+
+[[objects.fields]]
+name = "access"
+label = "Access"
+field_type = "long_text"
+
+[[objects.fields]]
+name = "manager"
+label = "Manager"
+field_type = "lookup"
+reference_object = "example.work:site"
+
+[[objects.fields]]
+name = "kind"
+label = "Kind"
+field_type = "picklist"
+options = [{ value = "home", label = "Home" }]
+
+[[dashboard_cards]]
+name = "next_visit"
+label = "Next visit"
+presentation = "next"
+query = "SELECT name, example.work:status FROM example.work:visit WHERE owner = $me"
+actions = ["go", "finish"]
+through = { lookup = "site", fields = ["address", "access"] }
+"#;
+        let manifest =
+            |cards: &str| objects_manifest("example.work", &format!("{VISIT_WORK}{cards}"));
+        let parsed = manifest(CARD).expect("valid actions and through fields");
+        let card = &parsed.dashboard_cards[0];
+        assert_eq!(card.actions, ["go", "finish"]);
+        assert_eq!(
+            card.through.as_ref().map(|through| through.fields.len()),
+            Some(2)
+        );
+        // An update action that asks for nothing is declared with presets.
+        assert!(parsed.objects[0].quick_actions[0].fields.is_empty());
+        let refused = |from: &str, to: &str| {
+            assert!(CARD.contains(from), "{from}");
+            match manifest(&CARD.replacen(from, to, 1)) {
+                Err(ManifestError::InvalidDashboardCard { reason, .. }) => reason,
+                other => panic!("expected a card error, got {other:?}"),
+            }
+        };
+        assert!(
+            refused("presentation = \"next\"", "presentation = \"list\"")
+                .contains("only a next card")
+        );
+        assert!(refused("[\"go\", \"finish\"]", "[\"go\", \"fly\"]")
+            .contains("quick actions its object declares"));
+        assert!(refused("[\"go\", \"finish\"]", "[\"go\", \"go\"]").contains("once"));
+        assert!(refused(
+            "[\"go\", \"finish\"]",
+            "[\"go\", \"finish\", \"go\", \"finish\"]"
+        )
+        .contains("at most 3"));
+        assert!(refused("lookup = \"site\"", "lookup = \"status\"").contains("lookup"));
+        assert!(
+            refused("[\"address\", \"access\"]", "[\"address\", \"postcode\"]")
+                .contains("looked-up object")
+        );
+        assert!(refused("[\"address\", \"access\"]", "[]").contains("1 to 3"));
+        // Only fields a card shows as plain text, without their definition:
+        // a lookup's id or a picklist's stored value would read wrong.
+        for typed in ["manager", "kind"] {
+            assert!(
+                refused(
+                    "[\"address\", \"access\"]",
+                    &format!("[\"address\", \"{typed}\"]")
+                )
+                .contains("text"),
+                "{typed}"
+            );
+        }
+        // An action declares that it always asks for a second press.
+        assert!(!parsed.objects[0].quick_actions[1].confirm);
+        let confirming = manifest(&CARD.replacen(
+            "fields = [\"notes\"]",
+            "fields = [\"notes\"]\nconfirm = true",
+            1,
+        ))
+        .expect("an action that confirms");
+        assert!(confirming.objects[0].quick_actions[1].confirm);
+    }
+
+    #[test]
     fn related_actions_are_validated_when_the_manifest_is_read() {
         let manifest = |action: &str| {
             objects_manifest(

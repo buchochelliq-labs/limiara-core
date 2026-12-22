@@ -363,6 +363,7 @@ type RuleLoad = {status: 'loading'} | {status: 'ready'; rules: ValidationRule[]}
 
 /** Validation rules (ADR 0021): a rule blocks a save when its condition is true. */
 export function ValidationRules({client, object, onNotice}: {client: Pick<ObjectsClient, 'validationRules' | 'createValidationRule' | 'updateValidationRule' | 'deleteValidationRule'>; object: ObjectDescription; onNotice: (message: string) => void}) {
+  const t = useT();
   const [load, setLoad] = useState<RuleLoad>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState<ValidationRule | 'new' | null>(null);
@@ -403,13 +404,17 @@ export function ValidationRules({client, object, onNotice}: {client: Pick<Object
       <caption className="sr-only">Validation rules of {object.label}</caption>
       <thead><tr><th scope="col">Rule</th><th scope="col">Message</th><th scope="col">Shown on</th><th scope="col">Active</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
       <tbody>{load.rules.map(rule => <tr key={rule.name}>
-        <th scope="row"><code>{rule.name}</code></th>
+        <th scope="row"><code>{rule.name}</code>{rule.ownerPlugin && <> <Badge title={t('objects.plugin.provided', {plugin: rule.ownerPlugin})}>{t('objects.plugin.badge')}</Badge></>}</th>
         <td>{rule.message}</td>
         <td>{fieldLabel(rule.errorField)}</td>
         <td><input type="checkbox" aria-label={`${rule.name} is active`} checked={rule.active} onChange={event => void toggle(rule, event.target.checked)} /></td>
-        <td className="object-page__actions">
-          <Button size="small" variant="quiet" aria-label={`Edit ${rule.name}`} onClick={() => setEditing(rule)}>Edit</Button>
-          <Button size="small" variant="quiet" aria-label={`Delete ${rule.name}`} onClick={() => void remove(rule)}>Delete</Button>
+        {/* A plugin's rule follows its manifest (ADR 0041 §7): the workspace changes and deletes it not. */}
+        <td className="object-page__actions">{rule.ownerPlugin
+          ? <span className="object-form__meta">{t('objects.plugin.kept', {plugin: rule.ownerPlugin})}</span>
+          : <>
+            <Button size="small" variant="quiet" aria-label={`Edit ${rule.name}`} onClick={() => setEditing(rule)}>Edit</Button>
+            <Button size="small" variant="quiet" aria-label={`Delete ${rule.name}`} onClick={() => void remove(rule)}>Delete</Button>
+          </>}
         </td>
       </tr>)}</tbody>
     </table></div>}

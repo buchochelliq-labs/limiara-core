@@ -245,6 +245,10 @@ struct QuickActionBody {
     #[serde(default)]
     offered_when: Option<platform_objects::OfferedWhen>,
     #[serde(default)]
+    plugin: Option<String>,
+    #[serde(default)]
+    confirm: bool,
+    #[serde(default)]
     message: Option<platform_objects::ActionMessage>,
     version: i64,
 }
@@ -331,6 +335,8 @@ pub fn remote_object(
                             fields: action.fields,
                             presets: action.presets,
                             offered_when: action.offered_when,
+                            owner_plugin: action.plugin,
+                            confirm: action.confirm,
                             message: action.message,
                             version: action.version,
                         })

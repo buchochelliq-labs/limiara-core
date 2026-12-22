@@ -35,7 +35,15 @@ export type CardRecord = {
   address?: unknown;
   /** For `next`: the record's version, which its quick actions expect. */
   version?: number;
+  /** For `next`: fields of the record one of its lookups points at, as the member reads them. */
+  through?: CardThroughField[];
 };
+
+/** A field a `next` card shows through its record's lookup: its type says how to show it. */
+export type CardThroughField = {key: string; label: string; type: string; value: unknown};
+
+/** The most fields a `next` card shows through its lookup. */
+export const MAX_THROUGH_FIELDS = 3;
 
 /** A field a quick action asks for, beyond what it sets itself. */
 export type CardActionField = {key: string; label: string; type: string};
@@ -44,7 +52,7 @@ export type CardActionField = {key: string; label: string; type: string};
  * An update quick action (ADR 0032) a `next` card offers on its record: the
  * engine offers only those the member may run on it now.
  */
-export type CardAction = {name: string; label: string; fields: CardActionField[]; /** Whether the action prepares a message for the member to send from their own phone once it has run (ADR 0041 §9). */ message?: boolean};
+export type CardAction = {name: string; label: string; fields: CardActionField[]; confirm?: boolean; /** Whether the action prepares a message for the member to send from their own phone once it has run (ADR 0041 §9). */ message?: boolean};
 
 /**
  * The message an action prepared for one record, written by the engine as
@@ -123,8 +131,16 @@ function fieldFromApi(value: unknown): CardField | undefined {
   return {key: value.key, label: value.label, value: value.value ?? null};
 }
 
+function throughFromApi(value: unknown): CardThroughField[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(field => isRecord(field) && isKey(field.key) && typeof field.label === 'string' && typeof field.type === 'string'
+    ? [{key: field.key, label: field.label, type: field.type, value: field.value ?? null}]
+    : []).slice(0, MAX_THROUGH_FIELDS);
+}
+
 function recordFromApi(value: unknown): CardRecord | undefined {
   if (!isRecord(value) || !isKey(value.id)) return undefined;
+  const through = throughFromApi(value.through);
   const fields = Array.isArray(value.fields) ? value.fields.map(fieldFromApi).filter((field): field is CardField => field !== undefined).slice(0, MAX_CARD_FIELDS) : [];
   return {
     id: value.id,
@@ -133,6 +149,7 @@ function recordFromApi(value: unknown): CardRecord | undefined {
     fields,
     ...(value.address !== undefined && value.address !== null ? {address: value.address} : {}),
     ...(Number.isSafeInteger(value.version) ? {version: value.version as number} : {}),
+    ...(through.length ? {through} : {}),
   };
 }
 
@@ -146,7 +163,8 @@ function actionsFromApi(value: unknown): CardAction[] {
     const fields = Array.isArray(entry.fields) ? entry.fields : [];
     const asked = fields.flatMap(field => isRecord(field) && isKey(field.key) && typeof field.label === 'string' && typeof field.type === 'string' ? [{key: field.key, label: field.label, type: field.type}] : []);
     if (asked.length !== fields.length) return [];
-    return [{name: entry.name, label: entry.label, fields: asked, ...(entry.message === true ? {message: true} : {})}];
+    // An action that confirms always asks for a second press, whatever it asks for.
+    return [{name: entry.name, label: entry.label, fields: asked, ...(entry.confirm === true ? {confirm: true} : {}), ...(entry.message === true ? {message: true} : {})}];
   }).slice(0, MAX_CARD_ACTIONS);
 }
 

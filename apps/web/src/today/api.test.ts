@@ -238,6 +238,18 @@ describe('a next card\'s quick actions and checklist (ADR 0041 §8)', () => {
     {id: '', name: 'No id', done: false, version: 1},
   ]};
 
+  it('keeps the fields shown through the record\'s lookup, at most three, dropping malformed ones', () => {
+    const through = [
+      {key: 'platform.fieldservice:client_name', label: 'Client name', type: 'text', value: 'João'},
+      {key: 'platform.fieldservice:instructions', label: 'Instructions', type: 'long_text', value: '<b>Key</b>'},
+      {key: '', label: 'Broken', type: 'text', value: 'x'},
+      {key: 'a', label: 'A', type: 'text', value: 1},
+      {key: 'b', label: 'B', type: 'text', value: 2},
+    ];
+    const body = cardBodyFromApi({presentation: 'next', record: {...record('vis1', {version: 3}), through}}, 'next');
+    expect(body.presentation === 'next' ? body.record?.through : undefined).toEqual([through[0], through[1], through[3]]);
+  });
+
   it('keeps the record\'s version, its actions and its checklist, as inert data', () => {
     const body = cardBodyFromApi({presentation: 'next', record: record('vis1', {version: 3}), actions, checklist}, 'next');
     expect(body).toEqual({presentation: 'next', record: {...record('vis1'), version: 3}, actions, checklist: {...checklist, items: [

@@ -197,6 +197,7 @@ impl ObjectService {
             offered_when: None,
             message: None,
             owner_plugin: None,
+            confirm: false,
             version: 1,
             created_at: now,
             created_by: actor,

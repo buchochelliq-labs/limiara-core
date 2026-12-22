@@ -223,6 +223,8 @@ impl RemoteObject {
                     fields: action.fields.clone(),
                     presets: action.presets.clone(),
                     offered_when: action.offered_when.clone(),
+                    owner_plugin: action.owner_plugin.clone(),
+                    confirm: action.confirm,
                     message: action.message.clone(),
                     version: action.version,
                 })
@@ -308,6 +310,10 @@ pub struct RemoteQuickAction {
     pub presets: BTreeMap<String, Value>,
     /// When an update action is offered on a record.
     pub offered_when: Option<crate::OfferedWhen>,
+    /// The plugin that declared it, as the server answers `plugin`.
+    pub owner_plugin: Option<String>,
+    /// It always asks for a second press before it runs.
+    pub confirm: bool,
     /// The message an update action prepares once it has run.
     pub message: Option<crate::ActionMessage>,
     pub version: i64,
@@ -1184,7 +1190,10 @@ async fn put_quick_actions(
             presets: action.presets.clone(),
             offered_when: action.offered_when.clone(),
             message: action.message.clone(),
-            owner_plugin: None,
+            // Kept as the server has them: a card offers only its plugin's
+            // own actions, and one that confirms asks for a second press.
+            owner_plugin: action.owner_plugin.clone(),
+            confirm: action.confirm,
             version: action.version.max(1),
             created_at: existing.map_or(now, |existing| existing.created_at),
             created_by: existing.map_or(Some(actor), |existing| existing.created_by),
@@ -1231,6 +1240,7 @@ async fn put_quick_actions(
                     && existing.fields == action.fields
                     && existing.presets == action.presets
                     && existing.offered_when == action.offered_when
+                    && existing.confirm == action.confirm
                     && existing.message == action.message
                     && existing.version == action.version;
                 if unchanged {
@@ -1259,10 +1269,14 @@ async fn put_quick_actions(
 /// Whether two actions of one name are the same action: what the server
 /// never changes after creating one (its kind, child object and reference
 /// field) is the same.
+/// Whether a local action can be updated in place to the server's. One a
+/// replica took before it kept the declaring plugin (`owner_plugin: None`)
+/// is made again, so a card finds its plugin's own action.
 fn same_shape(local: &QuickAction, remote: &QuickAction) -> bool {
     local.kind == remote.kind
         && local.target_object_id == remote.target_object_id
         && local.target_field == remote.target_field
+        && local.owner_plugin == remote.owner_plugin
 }
 
 async fn put_assistant_settings(

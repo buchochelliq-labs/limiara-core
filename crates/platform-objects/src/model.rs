@@ -1616,6 +1616,10 @@ pub struct QuickAction {
     /// change or delete it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_plugin: Option<String>,
+    /// The action always asks for a second press before it runs, whatever
+    /// fields it asks for. Only a plugin's declaration sets it.
+    #[serde(default)]
+    pub confirm: bool,
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub created_by: Option<Uuid>,

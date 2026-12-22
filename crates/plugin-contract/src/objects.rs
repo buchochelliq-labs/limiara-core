@@ -200,6 +200,10 @@ pub struct QuickActionDecl {
     pub presets: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offered_when: Option<OfferedWhenDecl>,
+    /// The action always asks for a second press before it runs, whatever
+    /// fields it asks for: for a step that cannot be taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
     /// The message the action prepares for the member to send from their
     /// own phone once it has run (ADR 0041 §9).
     #[serde(default, skip_serializing_if = "Option::is_none")]

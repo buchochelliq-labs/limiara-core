@@ -1263,6 +1263,15 @@ remove one with `PATCH` / `DELETE …/validation-rules/{name}` and
   `error_field` or `record`. A rule that cannot be evaluated (division by
   zero, an invalid date) reports `records.validation_rule_error` and also
   blocks the save.
+- A `RELATEDCOUNT` is counted only when the rule's evaluation reaches it,
+  reading the related records a page at a time: at most 2,000 that meet
+  its condition, out of at most 20,000 read. A rule that would count more
+  reports `records.validation_rule_too_many`, with a message that names no
+  rule, and blocks the save. Writing a rule
+  that counts an object's records needs `objects.manage`, or read and view
+  all on that object (`400 rules.counting_not_allowed`); a plugin's rule
+  counts only its own objects or a dependency's
+  (`rules.counting_outside_plugin`).
 - Rules read lookup targets whatever the saving member can see.
 - Deleting a field an active rule needs fails with
   `409 objects.field_in_use`.
@@ -1293,10 +1302,13 @@ nothing: running it uses the normal record create and update APIs.
 - `name` is `[a-z][a-z0-9_]{0,62}` and unique per object; `label` is 1 to
   80 characters; `position` is 0 or more and defaults to after the
   existing actions.
-- `fields` lists 1 to 20 distinct field API names, the record name as
+- `fields` lists 0 to 20 distinct field API names, the record name as
   `name`, of this object for `update` and of the target object for
   `create`. `presets` maps up to 20 such fields to constant values, checked
   and normalised as record values are; a preset need not be in `fields`.
+  An `update` action with presets may list no fields: it runs on one press.
+  Deleting the last field an action asks for deletes the action, rather
+  than turning it into one that runs on one press.
   Formula and roll-up summary fields, and a create action's `target_field`,
   cannot be chosen or preset.
 - Problems are `400` with `quick_actions.name_invalid`,
@@ -1325,10 +1337,15 @@ nothing: running it uses the normal record create and update APIs.
   `400 quick_actions.offered_when_invalid`. `PATCH` takes it too, and
   `null` clears it.
 - `plugin` names the plugin that declared the action in its manifest
-  (`null` for a workspace's own). A plugin's actions are kept in line with
+  (`null` for a workspace's own). `confirm` is `true` for an action whose
+  manifest says it always asks for a second press before it runs; the
+  record page and cards then show Confirm after the first press. A
+  plugin's actions are kept in line with
   its manifest on every install and upgrade, and `PATCH` and `DELETE` on
   them are `409 objects.plugin_owned`. Validation rules carry the same
-  `plugin`; on a plugin's rule, `PATCH` takes only `active`.
+  `plugin`; on a plugin's rule, `PATCH` takes only `active`, and only from
+  an administrator with `objects.manage` (`403` otherwise): customising the
+  object is not enough. The change is audited as any rule change is.
 - `POST /objects/{object}/records/{id}/quick-actions/{name}` runs an
   update action on a record as the caller, with
   `{"expected_version": 3, "values": {"custom:notes": "…"}}`: `values`

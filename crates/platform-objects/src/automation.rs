@@ -1204,6 +1204,7 @@ impl ObjectService {
             related: &related,
             clock: self.clock(&mut *tx).await?,
             counts: &[],
+            asked: None,
         };
         if let Some(condition) = compiled.condition.as_ref().filter(|_| check_condition) {
             match formula::evaluate(condition, &env) {

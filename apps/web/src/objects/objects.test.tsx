@@ -532,7 +532,7 @@ describe('validation rules', () => {
     expect(url).toBe(`/api/v1/workspaces/${workspace}/objects/custom%3Aproject/validation-rules/amount_positive`);
     expect(init?.method).toBe('PATCH');
     expect(JSON.parse(String(init?.body))).toEqual({active: false, expected_version: 1});
-    expect(rule).toEqual({name: 'amount_positive', description: null, condition: 'custom:amount <= 0', message: 'Amount must be positive', errorField: 'custom:amount', active: false, version: 2});
+    expect(rule).toEqual({name: 'amount_positive', description: null, condition: 'custom:amount <= 0', message: 'Amount must be positive', errorField: 'custom:amount', active: false, version: 2, ownerPlugin: null});
   });
 
   it('keeps fixture rules per object and refuses duplicate names', async () => {
@@ -910,7 +910,8 @@ describe('quick actions (ADR 0032)', () => {
   const wire = {name: 'add_contact', label: 'Add contact', kind: 'create', position: 1, target_object: 'custom:contact', target_field: 'custom:account', fields: ['name', 'custom:email'], presets: {'custom:role': 'buyer'}, version: 1, created_at: '2026-11-09T00:00:00Z', created_by: {}, updated_at: '2026-11-09T00:00:00Z', updated_by: {}};
 
   it('maps actions from the API', () => {
-    expect(quickActionFromApi(wire as Parameters<typeof quickActionFromApi>[0])).toEqual({name: 'add_contact', label: 'Add contact', kind: 'create', position: 1, targetObject: 'custom:contact', targetField: 'custom:account', fields: ['name', 'custom:email'], presets: {'custom:role': 'buyer'}, version: 1});
+    expect(quickActionFromApi(wire as Parameters<typeof quickActionFromApi>[0])).toEqual({name: 'add_contact', label: 'Add contact', kind: 'create', position: 1, targetObject: 'custom:contact', targetField: 'custom:account', fields: ['name', 'custom:email'], presets: {'custom:role': 'buyer'}, version: 1, offeredWhen: null, ownerPlugin: null, confirm: false});
+    expect(quickActionFromApi({name: 'start', label: 'Start', kind: 'update', position: 0, fields: [], presets: {'custom:status': 'going'}, version: 1, offered_when: {field: 'custom:status', values: ['planned']}, plugin: 'example.work'})).toMatchObject({fields: [], offeredWhen: {field: 'custom:status', values: ['planned']}, ownerPlugin: 'example.work'});
     expect(quickActionFromApi({name: 'close', label: 'Close', kind: 'update', position: 0, target_object: null, target_field: null, fields: ['custom:code'], presets: {}, version: 2})).toMatchObject({kind: 'update', targetObject: null, targetField: null, presets: {}});
   });
 

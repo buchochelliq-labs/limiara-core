@@ -787,6 +787,10 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       {key: 'platform.fieldservice:scheduled_end', label: 'End', value: at(11, 30)},
       {key: 'platform.fieldservice:status', label: 'Status', value: status},
     ],
+    through: [
+      {key: 'platform.fieldservice:client_name', label: 'Client name', type: 'text', value: 'João Ferreira'},
+      {key: 'platform.fieldservice:instructions', label: 'Instructions', type: 'long_text', value: 'Key with the neighbour.\nStopcock under the stairs.'},
+    ],
   });
   const before: CardBody = {presentation: 'next', record: record('scheduled', 3), actions: [
     {name: 'on_my_way', label: 'On my way', fields: []},
@@ -951,6 +955,27 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     expect(next()?.querySelector('.today-checklist')).toBeNull();
   });
 
+  it('shows the client and the job\'s instructions, the period on the label\'s row and the address on one line', async () => {
+    await mount([card('next_visit', 'next', {label: 'Next visit', description: 'The next visit assigned to you'})], host([before]));
+    // The period shares the label's row; with actions, the description gives way.
+    const row = next()?.querySelector('.today-card__header .today-card__row');
+    expect(row?.querySelector('h2')?.textContent).toBe('Next visit');
+    expect(row?.querySelector('.today-next__period')).not.toBeNull();
+    expect(next()?.querySelector('.today-card__description')).toBeNull();
+    // Through the job: its client under the name, its instructions as a note, as text.
+    expect(next()?.querySelector('.today-next__through')?.textContent).toBe('João Ferreira');
+    expect(next()?.querySelector('.today-next__through')?.getAttribute('aria-label')).toBe('Client name: João Ferreira');
+    const note = next()?.querySelector('.today-next__note');
+    expect(note?.textContent).toBe('Key with the neighbour.\nStopcock under the stairs.');
+    expect(note?.querySelector('*')).toBeNull();
+    expect(next()?.querySelectorAll('.today-next__address .today-next__line')).toHaveLength(1);
+  });
+
+  it('keeps the description on a next card with no actions', async () => {
+    await mount([card('next_visit', 'next', {label: 'Next visit', description: 'The next visit assigned to you'})], host([{presentation: 'next', record: record('done', 5)}]));
+    expect(next()?.querySelector('.today-card__description')?.textContent).toBe('The next visit assigned to you');
+  });
+
   it('runs Start as the member, then shows the checklist and Done', async () => {
     const client = host([before, started()]);
     await mount([card('next_visit', 'next')], client);
@@ -991,7 +1016,7 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       root?.render(<LanguageProvider preferred={['pt-PT']}><TodayCards cards={[card('next_visit', 'next')]} client={client} describe={describeVisit} userName={userName} onNavigate={vi.fn()} layouts={unserved()} /></LanguageProvider>);
     });
     for (let index = 0; index < 400 && !container.textContent?.includes('Navegar'); index += 1) await settle();
-    const done = () => Array.from(next()?.querySelectorAll('button') ?? []).find(button => ['Done', 'Confirmar Done'].includes(plain(button.textContent)));
+    const done = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
     await act(async () => { done()?.click(); });
     // The notes come first: nothing is run until the member confirms.
     expect(client.runAction).not.toHaveBeenCalled();
@@ -1002,7 +1027,9 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       setter?.call(notes, 'Replaced the trap');
       notes?.dispatchEvent(new Event('input', {bubbles: true}));
     });
-    expect(plain(done()?.textContent)).toBe('Confirmar Done');
+    // A translated verb on its own, never joined to the action's label.
+    expect(plain(done()?.textContent)).toBe('Confirmar');
+    expect(next()?.querySelector('.today-next__form')?.getAttribute('aria-label')).toBe('Done');
     await act(async () => { done()?.click(); });
     await settle();
     expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'done', 4, {'platform.fieldservice:completion_notes': 'Replaced the trap'});
@@ -1010,6 +1037,79 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     expect(alert?.querySelector('p')?.textContent).toBe('Não foi guardado:');
     expect(alert?.querySelector('li')?.textContent).toBe('Tick every required checklist item before marking the visit done.');
     expect(done()?.getAttribute('aria-describedby')).toBe(alert?.id);
+  });
+
+  it('asks for a second press on an action that confirms, even with nothing to ask', async () => {
+    const quiet: CardBody = {presentation: 'next', record: record('in_progress', 4), actions: [{name: 'done', label: 'Done', fields: [], confirm: true}], checklist: checklist(false, 1)};
+    const client = host([quiet]);
+    await mount([card('next_visit', 'next')], client);
+    const done = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    await act(async () => { done()?.click(); });
+    // The first press asks; nothing is run yet.
+    expect(client.runAction).not.toHaveBeenCalled();
+    expect(plain(done()?.textContent)).toBe('Confirm');
+    // Its name says what is confirmed.
+    expect(plain(done()?.getAttribute('aria-label'))).toBe('Confirm Done');
+    expect(Array.from(next()?.querySelectorAll('button') ?? []).some(button => button.textContent === 'Cancel')).toBe(true);
+    await act(async () => { done()?.click(); });
+    await settle();
+    expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'done', 4, {});
+  });
+
+  it('shows the refusal of a confirmed Done that asks for nothing while a required item is open', async () => {
+    const refusal = new ObjectsApiError('invalid', 'validation.failed', [{field: 'platform.fieldservice:status', code: 'records.validation_rule', detail: 'Tick every required checklist item before marking the visit done.'}]);
+    const quiet: CardBody = {presentation: 'next', record: record('in_progress', 4), actions: [{name: 'done', label: 'Done', fields: [], confirm: true}], checklist: checklist(false, 1)};
+    const client = host([quiet], {runAction: vi.fn(async () => { throw refusal; })});
+    await mount([card('next_visit', 'next')], client);
+    const done = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    await act(async () => { done()?.click(); });
+    await act(async () => { done()?.click(); });
+    await settle();
+    expect(client.runAction).toHaveBeenCalledTimes(1);
+    const alert = next()?.querySelector('[role="alert"]');
+    expect(alert?.querySelector('li')?.textContent).toBe('Tick every required checklist item before marking the visit done.');
+    // The visit stays in progress with its item unticked; Confirm stays,
+    // described by the refusal, as it does for Done with notes.
+    expect(plain(next()?.querySelector('.today-checklist__title')?.textContent)).toBe('Checklist: 0 of 2 done');
+    expect(plain(done()?.textContent)).toBe('Confirm');
+    expect(done()?.getAttribute('aria-describedby')).toBe(alert?.id);
+  });
+
+  it('runs an action that does not confirm and asks for nothing at one press', async () => {
+    const client = host([before]);
+    await mount([card('next_visit', 'next')], client);
+    await act(async () => { next()?.querySelector<HTMLButtonElement>('.today-next__quick button')?.click(); });
+    await settle();
+    expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 3, {});
+  });
+
+  it('clamps a long note to a few lines', async () => {
+    const long = {...record('scheduled', 3), through: [{key: 'platform.fieldservice:instructions', label: 'Instructions', type: 'long_text', value: 'Ring twice. '.repeat(420)}]};
+    await mount([card('next_visit', 'next')], host([{...before, record: long}]));
+    const note = next()?.querySelector('.today-next__note');
+    expect(note?.classList.contains('today-next__note--clamped')).toBe(true);
+    expect((note?.textContent ?? '').length).toBeLessThanOrEqual(281);
+    expect(note?.textContent?.endsWith('…')).toBe(true);
+  });
+
+  it('stays busy through a refresh that arrives while the action is still being saved', async () => {
+    let finish: () => void = () => undefined;
+    const client = host([before], {runAction: vi.fn(() => new Promise<void>(resolve => { finish = resolve; }))});
+    await mount([card('next_visit', 'next')], client);
+    await act(async () => { next()?.querySelector<HTMLButtonElement>('.today-next__quick button')?.click(); });
+    expect(next()?.querySelector('.today-next__quick button')?.getAttribute('aria-busy')).toBe('true');
+    // The card is read again in the background (a new describe), while the action is out.
+    await act(async () => {
+      root?.render(<TodayCards cards={[card('next_visit', 'next')]} client={client} describe={(apiName: string) => describeVisit(apiName)} userName={userName} onNavigate={vi.fn()} layouts={unserved()} />);
+    });
+    await settle();
+    expect(vi.mocked(client.card).mock.calls.length).toBeGreaterThan(1);
+    expect(next()?.querySelector('.today-next__quick button')?.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { next()?.querySelectorAll<HTMLButtonElement>('.today-next__quick button')[1]?.click(); });
+    expect(client.runAction).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(); });
+    await settle();
+    expect(next()?.querySelector('.today-next__quick button')?.getAttribute('aria-busy')).toBeNull();
   });
 
   it('reads the card again when the record changed or the action is no longer offered', async () => {
@@ -1037,12 +1137,37 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     const client = host([before], {runAction: vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; }))});
     await mount([card('next_visit', 'next')], client);
     const [onMyWay, start] = Array.from(next()?.querySelectorAll<HTMLButtonElement>('.today-next__quick button') ?? []);
+    onMyWay?.focus();
     await act(async () => { onMyWay?.click(); });
     expect(onMyWay?.getAttribute('aria-busy')).toBe('true');
-    expect(start?.disabled).toBe(true);
+    // Pressed buttons keep focus: they say they are unavailable rather than being disabled.
+    expect(onMyWay?.disabled).toBe(false);
+    expect(document.activeElement).toBe(onMyWay);
+    expect(start?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => { start?.click(); });
+    expect(client.runAction).toHaveBeenCalledTimes(1);
     await act(async () => { fail(new ObjectsApiError('unavailable')); });
     await settle();
     expect(next()?.querySelector('[role="alert"]')?.textContent).toBe('That could not be saved. Try again in a moment.');
-    expect(start?.disabled).toBe(false);
+    expect(start?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('stays busy until the card\'s new answer is in', async () => {
+    let answer: (body: CardBody) => void = () => undefined;
+    const client = host([before]);
+    await mount([card('next_visit', 'next')], client);
+    client.card = vi.fn(() => new Promise<CardBody>(resolve => { answer = resolve; }));
+    const onMyWay = next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    await act(async () => { onMyWay?.click(); });
+    await settle();
+    // Saved, but the card has not read its record again yet: still busy.
+    expect(client.runAction).toHaveBeenCalledTimes(1);
+    expect(next()?.querySelector('.today-next__quick button')?.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { next()?.querySelector<HTMLButtonElement>('.today-next__quick button')?.click(); });
+    expect(client.runAction).toHaveBeenCalledTimes(1);
+    await act(async () => { answer({presentation: 'next', record: record('on_the_way', 4), actions: [{name: 'start', label: 'Start', fields: []}]}); });
+    await settle();
+    expect(buttons()).toEqual(['Navigate', 'Start']);
+    expect(next()?.querySelector('.today-next__quick button')?.getAttribute('aria-busy')).toBeNull();
   });
 });

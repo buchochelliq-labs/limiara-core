@@ -4,7 +4,10 @@
 mod conformance;
 
 use platform_objects::store::{SqliteObjectStore, SQLITE_MIGRATIONS};
-use platform_objects::ObjectStore;
+use platform_objects::{
+    MutationContext, ObjectCaller, ObjectService, ObjectStore, OfferedWhen,
+    OBJECTS_MANAGE_PERMISSION,
+};
 use platform_storage::sqlite::SqliteTenantDatabases;
 use std::sync::Arc;
 
@@ -120,9 +123,189 @@ fn sqlite_store_installs_the_field_service_plugin() {
             directory.path(),
             SQLITE_MIGRATIONS,
         ));
-        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
-        conformance::field_service::run(store, uuid::Uuid::now_v7()).await;
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+        let tenant = uuid::Uuid::now_v7();
+        let report = conformance::field_service::run(store, tenant).await;
+        // Each renamed and skipped declaration is audited once, in its
+        // installation.
+        let pool = databases.pool(tenant).await.expect("pool");
+        for (action, expected) in [
+            ("objects.quick_action.renamed", 1),
+            ("objects.validation_rule.renamed", 1),
+        ] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM audit_log WHERE action = ?1 \
+                 AND json_extract(metadata, '$.plugin') = 'platform.fieldservice' \
+                 AND json_extract(metadata, '$.renamed_to') IS NOT NULL",
+            )
+            .bind(action)
+            .fetch_one(&pool)
+            .await
+            .expect("audit");
+            assert_eq!(count, expected, "{action}");
+        }
+        let skipped: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE action = 'objects.validation_rule.skipped' \
+             AND json_extract(metadata, '$.plugin') = 'platform.fieldservice' \
+             AND json_extract(metadata, '$.reason') IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("audit");
+        assert_eq!(skipped, report.skipped);
+        assert_eq!(report.renamed, 2);
     });
+}
+
+/// 0074 makes `quick_actions` again, to let an update action ask for no
+/// fields: the actions a workspace file already holds keep every value, the
+/// message 0073 added included, and do not confirm. It runs after 0073, so a
+/// file that already took 0073 loses nothing.
+#[tokio::test]
+async fn sqlite_0074_keeps_the_quick_actions_a_file_already_holds() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let before = SQLITE_MIGRATIONS
+        .iter()
+        .position(|migration| migration.id == "0074_quick_actions_presets_only")
+        .expect("0068");
+    let tenant = uuid::Uuid::now_v7();
+    let earlier = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        &SQLITE_MIGRATIONS[..before],
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(earlier.clone()));
+    let admin = ObjectService::new(
+        store,
+        ObjectCaller::new(
+            tenant,
+            uuid::Uuid::now_v7(),
+            [OBJECTS_MANAGE_PERMISSION.to_owned()].into(),
+            Vec::new(),
+        ),
+    );
+    let object = admin
+        .create_object(
+            serde_json::from_value(serde_json::json!({
+                "name": "deal", "label": "Deal", "plural_label": "Deals",
+            }))
+            .expect("object"),
+            MutationContext::new(uuid::Uuid::now_v7()),
+        )
+        .await
+        .expect("an object");
+    let pool = earlier.pool(tenant).await.expect("pool");
+    let now = chrono::Utc::now().to_rfc3339();
+    for (id, name, fields, presets, offered, owner) in [
+        (
+            uuid::Uuid::now_v7(),
+            "rename",
+            r#"["name"]"#,
+            "{}",
+            None,
+            None,
+        ),
+        (
+            uuid::Uuid::now_v7(),
+            "close",
+            r#"["name"]"#,
+            r#"{"name":"Closed"}"#,
+            Some(r#"{"field":"name","values":["x"]}"#),
+            Some("example.plugin"),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO quick_actions (tenant_id, id, object_id, name, label, kind, position, \
+             fields, presets, version, created_at, updated_at, offered_when, owner_plugin, \
+             message) \
+             VALUES (?1, ?2, ?3, ?4, ?4, 'update', 0, ?5, ?6, 3, ?7, ?7, ?8, ?9, ?10)",
+        )
+        .bind(tenant.to_string())
+        .bind(id.to_string())
+        .bind(object.id.to_string())
+        .bind(name)
+        .bind(fields)
+        .bind(presets)
+        .bind(&now)
+        .bind(offered)
+        .bind(owner)
+        // A file that already took main's messages (0073) keeps them.
+        .bind(owner.map(|_| r#"{"to":["phone"],"defaults":{"en":"On the way"},"body":"Coming"}"#))
+        .execute(&pool)
+        .await
+        .expect("an action in the earlier file");
+    }
+    drop(pool);
+    earlier.close_all().await;
+
+    let current = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(current.clone()));
+    let admin = ObjectService::new(
+        store,
+        ObjectCaller::new(
+            tenant,
+            uuid::Uuid::now_v7(),
+            [OBJECTS_MANAGE_PERMISSION.to_owned()].into(),
+            Vec::new(),
+        ),
+    );
+    let actions = admin.quick_actions("custom:deal").await.expect("actions");
+    let kept: Vec<_> = actions
+        .iter()
+        .map(|action| {
+            (
+                action.name.as_str(),
+                action.fields.clone(),
+                action.presets.clone(),
+                action.offered_when.clone(),
+                action.owner_plugin.clone(),
+                action.version,
+                action.confirm,
+            )
+        })
+        .collect();
+    let close = actions
+        .iter()
+        .find(|action| action.name == "close")
+        .expect("close");
+    assert_eq!(
+        close.message,
+        Some(platform_objects::ActionMessage {
+            to: vec!["phone".into()],
+            defaults: [("en".to_owned(), "On the way".to_owned())].into(),
+            body: Some("Coming".into()),
+        }),
+        "the rebuilt table keeps each action's message"
+    );
+    assert_eq!(
+        kept,
+        [
+            (
+                "close",
+                vec!["name".to_owned()],
+                [("name".to_owned(), serde_json::json!("Closed"))].into(),
+                Some(OfferedWhen {
+                    field: "name".into(),
+                    values: vec!["x".into()],
+                }),
+                Some("example.plugin".to_owned()),
+                3,
+                false,
+            ),
+            (
+                "rename",
+                vec!["name".to_owned()],
+                Default::default(),
+                None,
+                None,
+                3,
+                false,
+            ),
+        ]
+    );
+    current.close_all().await;
 }
 
 #[tokio::test]

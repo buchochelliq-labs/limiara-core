@@ -182,6 +182,17 @@ pub trait ObjectTx: Send {
     /// `(field id, record id)` for records outside the recycle bin whose
     /// lookups point to `target_id`.
     async fn referencing(&mut self, target_id: Uuid) -> Result<Vec<(Uuid, Uuid)>, ObjectError>;
+    /// Up to `limit` records outside the recycle bin whose reference
+    /// `field_id` points to `target_id`, in id order after `after`, for
+    /// counting those a condition holds for (`RELATEDCOUNT` in validation
+    /// rules) a page at a time, in one read each.
+    async fn referencing_through(
+        &mut self,
+        target_id: Uuid,
+        field_id: Uuid,
+        after: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<Record>, ObjectError>;
     /// Ids of records outside the recycle bin whose reference `field_id`
     /// points to a record of `object_id`, for clearing a related-to field
     /// when an object it allows is deleted (ADR 0033 §1).

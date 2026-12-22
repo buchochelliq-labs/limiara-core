@@ -780,6 +780,16 @@ async fn install_plugin_objects(
                     "plugin objects installed"
                 );
             }
+            // A workspace action or rule of the same name keeps the
+            // plugin's out: said, never silent.
+            for skipped in &installed.skipped {
+                tracing::warn!(
+                    plugin_id,
+                    skipped = %skipped,
+                    code = "plugin_objects.declaration_skipped",
+                    "plugin quick action or validation rule kept out by the workspace"
+                );
+            }
             Ok(Some((version, manifest)))
         }
         Err(error) => {
