@@ -1251,3 +1251,148 @@ async fn sharing_battery_days_is_unavailable_until_signed_in_on_the_phone() {
         405
     );
 }
+
+/// The New Contact screen, answering as the member would.
+struct Screen(device_shell::contact_add::Added);
+
+impl device_shell::contact_add::ContactAdder for Screen {
+    fn add(
+        &self,
+        _: &device_shell::contact_add::NewContact,
+    ) -> Result<device_shell::contact_add::Added, String> {
+        Ok(self.0)
+    }
+}
+
+/// The open workspace as the shell reaches it, counting the saves it
+/// records.
+struct Counted {
+    controller: Arc<Controller>,
+    recorded: AtomicUsize,
+}
+
+#[async_trait]
+impl device_shell::contact_add::ExportWorkspace for Counted {
+    async fn allowed(&self) -> Option<bool> {
+        self.controller.allowed().await
+    }
+    async fn record(&self, object: &str, record: &str) -> Option<Value> {
+        self.controller.record(object, record).await
+    }
+    async fn object(&self, object: &str) -> Option<Value> {
+        self.controller.object(object).await
+    }
+    async fn exported(
+        &self,
+        object: &str,
+        record: &str,
+        id: uuid::Uuid,
+    ) -> Result<(), device_shell::contact_add::ExportError> {
+        self.controller.exported(object, record, id).await?;
+        self.recorded.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Add to Contacts in a phone-only workspace behaves as with a server
+/// (ADR 0052): refused until the owner allows it; then Done is recorded in
+/// the workspace itself and answered `saved`, and Cancel records nothing.
+#[tokio::test]
+async fn add_to_contacts_works_in_a_local_workspace() {
+    use device_shell::contact_add::{Added, ContactAdds, ExportWorkspace};
+    let directory = tempfile::tempdir().expect("dir");
+    let base = shell(directory.path());
+    let counted = Arc::new(Counted {
+        controller: base.controller().clone(),
+        recorded: AtomicUsize::new(0),
+    });
+    // The shell's own controller is the workspace the counter reaches.
+    let shell = base.with_contact_add(ContactAdds::new(
+        Some(Arc::new(Screen(Added::Saved))),
+        counted.clone() as Arc<dyn ExportWorkspace>,
+    ));
+    create(&shell, "Notebook").await;
+    let workspaces = json_body(&send(&shell, "GET", "/api/v1/workspaces", None).await);
+    let workspace = workspaces["data"][0]["id"].as_str().expect("id").to_owned();
+    let api = |rest: &str| format!("/api/v1/workspaces/{workspace}{rest}");
+    let ok = |response: Response<Vec<u8>>| {
+        assert!(
+            response.status().is_success(),
+            "{}: {}",
+            response.status(),
+            String::from_utf8_lossy(response.body())
+        );
+        serde_json::from_slice::<Value>(response.body()).unwrap_or(Value::Null)
+    };
+    ok(send(
+        &shell,
+        "POST",
+        &api("/objects"),
+        Some(json!({"name": "customer", "label": "Customer", "plural_label": "Customers"})),
+    )
+    .await);
+    ok(send(
+        &shell,
+        "POST",
+        &api("/objects/custom:customer/fields"),
+        Some(json!({"name": "phone", "label": "Phone", "field_type": "phone"})),
+    )
+    .await);
+    let ana = ok(send(
+        &shell,
+        "POST",
+        &api("/objects/custom:customer/records"),
+        Some(json!({"name": "Ana Silva", "custom:phone": "+351912345678"})),
+    )
+    .await);
+    let asked = json!({
+        "object": "custom:customer", "record": ana["id"],
+        // As the record keeps it, and the web sends it.
+        "givenName": "Ana Silva", "phones": [ana["custom:phone"]],
+    });
+
+    // Off by default.
+    let state = json_body(&send(&shell, "GET", "/api/device/contacts/add", None).await);
+    assert_eq!(state, json!({"available": true, "on": false}));
+    let refused = send(
+        &shell,
+        "POST",
+        "/api/device/contacts/add",
+        Some(asked.clone()),
+    )
+    .await;
+    assert_eq!(refused.status(), 403);
+    assert_eq!(json_body(&refused)["code"], "contacts_add.off");
+
+    // The owner allows it in the workspace's settings.
+    let settings = ok(send(&shell, "GET", &api("/objects/workspace-settings"), None).await);
+    ok(send(
+        &shell,
+        "PUT",
+        &api("/objects/workspace-settings"),
+        Some(json!({"contacts_export_ios": true, "expected_version": settings["version"]})),
+    )
+    .await);
+    let state = json_body(&send(&shell, "GET", "/api/device/contacts/add", None).await);
+    assert_eq!(state, json!({"available": true, "on": true}));
+
+    // Done: recorded in the workspace once, and answered saved.
+    let saved = send(
+        &shell,
+        "POST",
+        "/api/device/contacts/add",
+        Some(asked.clone()),
+    )
+    .await;
+    assert_eq!(json_body(&saved), json!({"result": "saved"}));
+    assert_eq!(counted.recorded.load(Ordering::SeqCst), 1);
+
+    // Cancel: nothing recorded.
+    let cancelling = shell.with_contact_add(ContactAdds::new(
+        Some(Arc::new(Screen(Added::Cancelled))),
+        counted.clone() as Arc<dyn ExportWorkspace>,
+    ));
+    let cancelled = send(&cancelling, "POST", "/api/device/contacts/add", Some(asked)).await;
+    assert_eq!(json_body(&cancelled), json!({"result": "cancelled"}));
+    assert_eq!(counted.recorded.load(Ordering::SeqCst), 1);
+}

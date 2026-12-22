@@ -47,6 +47,7 @@ pub mod assistant;
 pub mod auto_backup;
 pub mod backup;
 pub mod capabilities;
+mod conflicts;
 mod drafts;
 pub mod energy_share;
 pub mod feed;
@@ -456,11 +457,19 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
         | (&Method::POST, ["objects", _, "records"])
         | (&Method::PATCH | &Method::DELETE, ["objects", _, "records", _])
         | (&Method::POST, ["objects", _, "records", _, "undelete" | "owner"]) => true,
+        // A save to the phone's Contacts (ADR 0052 §4), kept here and sent
+        // by the sync loop to be audited on the server.
+        (&Method::POST, ["objects", _, "records", _, "device-contacts-exports"]) => true,
         // A quick action run on a record: an update, run here as the
         // member and pushed by the sync loop like any other.
         (&Method::POST, ["objects", _, "records", _, "quick-actions", _]) => true,
         // A read with a body: which held records the member may no longer see.
         (&Method::POST, ["sync", "revocations"]) => true,
+        // Settling a held conflict (ADR 0036 slice 2) is a record change the
+        // sync loop pushes; dismissing one on a record no longer available
+        // stays on the device.
+        (&Method::POST, ["sync", "conflicts", _, _, "settle"])
+        | (&Method::DELETE, ["sync", "conflicts", _, _]) => true,
         // A read with a body: a typed value checked as a save would check
         // it, against the replica's definitions.
         (&Method::POST, ["objects", _, "fields", _, "check"]) => true,
@@ -551,6 +560,9 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "records"] if object(name) => get || post,
         ["objects", name, "records", _] if object(name) => get || patch || delete,
         ["objects", name, "records", _, "undelete"] if object(name) => post,
+        // A save to the phone's Contacts (ADR 0052 §4), audited in the
+        // workspace's own trail under the same rules as on a server.
+        ["objects", name, "records", _, "device-contacts-exports"] if object(name) => post,
         ["objects", name, "records", _, "quick-actions", _] if object(name) => post,
         ["objects", name, "records", _, "related"]
         | ["objects", name, "records", _, "related", _, _]
@@ -862,6 +874,12 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     }
     if let Some(drafts) = drafts {
         contributions["drafts"] = drafts;
+    }
+    // A replica holds the member's sync conflicts for review (ADR 0036
+    // slice 2); the server's contributions never say so, and a local
+    // workspace has no server to conflict with.
+    if host.0.mode == Mode::Replica {
+        contributions["sync_conflicts"] = Value::Bool(true);
     }
     Json(contributions)
 }
@@ -1212,11 +1230,30 @@ impl Bridge {
                 "/api/v1/workspaces/:workspace_id/me/appearance",
                 get(appearance).put(choose_appearance),
             )
+            .route(
+                "/api/v1/workspaces/:workspace_id/sync/conflicts",
+                get(conflicts::list),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/sync/conflicts/:object/:record_id/settle",
+                post(conflicts::settle),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/sync/conflicts/:object/:record_id",
+                axum::routing::delete(conflicts::dismiss),
+            )
             .merge(platform_objects_http::routes::<DeviceHost>())
             .layer(middleware::from_fn_with_state(host.clone(), boundary))
             .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
             .with_state(host.clone());
         Self { router, host }
+    }
+
+    /// The open workspace's id, for the shell's own requests through the
+    /// bridge as its member (Add to Contacts reads a record and records a
+    /// save, ADR 0052 §3).
+    pub fn workspace_id(&self) -> Uuid {
+        self.host.caller().tenant_id
     }
 
     /// The host the bridge answers over.

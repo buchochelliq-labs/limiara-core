@@ -5,7 +5,7 @@ edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.85"
 publish = false
-description = "One contact the member picks from the platform's own contacts (ContactsUI's picker on iOS) for the app shell, as a Tauri plugin."
+description = "The platform's own contacts for the app shell (ContactsUI on iOS): pick one contact, or open the New Contact screen filled in, as a Tauri plugin."
 # Tauri finds a plugin's Swift package through this key.
 links = "tauri-plugin-device-contacts"
 

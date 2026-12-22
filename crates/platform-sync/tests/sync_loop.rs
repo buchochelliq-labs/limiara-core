@@ -183,6 +183,8 @@ struct LocalTransport {
     /// After the next settings request is answered, an administrator makes
     /// this change to the settings, while the sync runs.
     settings_during_sync: std::sync::Mutex<Option<(ObjectService, Value)>>,
+    /// Saves to Contacts answer `500`, like a server failing only there.
+    exports_fail: AtomicBool,
 }
 
 impl LocalTransport {
@@ -585,6 +587,29 @@ impl SyncTransport for LocalTransport {
         Ok(())
     }
 
+    async fn device_contacts_export(
+        &self,
+        export: &platform_objects::device_exports::DeviceContactsExport,
+    ) -> Result<(), SyncError> {
+        self.check()?;
+        if self.exports_fail.load(Ordering::Relaxed) {
+            return Err(SyncError::Server {
+                status: 500,
+                code: "internal".into(),
+            });
+        }
+        self.server
+            .record_device_contacts_export(
+                &export.object,
+                &export.record,
+                Some(export.id),
+                Some(export.exported_at),
+                MutationContext::new(uuid::Uuid::now_v7()),
+            )
+            .await
+            .map_err(server_error)
+    }
+
     async fn revocations(
         &self,
         records: &BTreeMap<String, Vec<String>>,
@@ -758,6 +783,7 @@ impl World {
                 drafts_fail: AtomicBool::new(false),
                 settings_sent: std::sync::atomic::AtomicUsize::new(0),
                 settings_during_sync: std::sync::Mutex::new(None),
+                exports_fail: AtomicBool::new(false),
             },
         ));
         Self {
@@ -2620,6 +2646,317 @@ async fn the_device_takes_an_older_version_of_the_settings_too() {
         (read.time_zone.as_deref(), read.version),
         (Some("Europe/Lisbon"), 3)
     );
+}
+
+/// The server's audit entries of saves to the phone's Contacts, as
+/// `(target, metadata)`.
+async fn contacts_exports_audited(world: &World) -> Vec<(String, Value)> {
+    let pool = world.databases.pool(world.tenant).await.expect("pool");
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, metadata FROM audit_log \
+         WHERE action = 'records.record.exported_to_device_contacts' ORDER BY occurred_at",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    rows.into_iter()
+        .map(|(target, metadata)| (target, serde_json::from_str(&metadata).expect("metadata")))
+        .collect()
+}
+
+/// The number of saves to Contacts the device keeps for the next sync.
+async fn exports_waiting(world: &World) -> usize {
+    world
+        .device()
+        .device_contacts_exports()
+        .await
+        .expect("queue")
+        .len()
+}
+
+/// The device saved a record's person to the phone's Contacts.
+async fn export(world: &World, id: &str) {
+    world
+        .device()
+        .record_device_contacts_export(ACCOUNT, id, None, None, context())
+        .await
+        .expect("kept");
+}
+
+#[tokio::test]
+async fn a_save_to_contacts_is_kept_offline_and_audited_at_the_next_sync() {
+    let world = World::new().await;
+    change_settings(&world, json!({"contacts_export_ios": true})).await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme Lda", "custom:tier": "gold"}),
+        )
+        .await;
+    world.sync().await;
+
+    // Offline: the save waits on the device, with no values.
+    world.client.transport().down.store(true, Ordering::Relaxed);
+    world
+        .device()
+        .record_device_contacts_export(ACCOUNT, &acme.public_id, None, None, context())
+        .await
+        .expect("kept");
+    let waiting = world
+        .device()
+        .device_contacts_exports()
+        .await
+        .expect("queue");
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        (waiting[0].object.as_str(), waiting[0].record.as_str()),
+        (ACCOUNT, acme.public_id.as_str())
+    );
+    assert!(world.client.sync_once(context()).await.is_err());
+    assert_eq!(
+        world
+            .device()
+            .device_contacts_exports()
+            .await
+            .expect("queue")
+            .len(),
+        1,
+        "a failed sync keeps it"
+    );
+    assert!(contacts_exports_audited(&world).await.is_empty());
+
+    // Online again: the server records it once, and the device forgets it.
+    world
+        .client
+        .transport()
+        .down
+        .store(false, Ordering::Relaxed);
+    world.sync().await;
+    assert!(world
+        .device()
+        .device_contacts_exports()
+        .await
+        .expect("queue")
+        .is_empty());
+    let audited = contacts_exports_audited(&world).await;
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0].0, format!("record:{}", acme.public_id));
+    let text = audited[0].1.to_string();
+    assert!(
+        !text.contains("Acme") && !text.contains("gold"),
+        "no values: {text}"
+    );
+    assert_eq!(audited[0].1["object"], json!(ACCOUNT));
+    world.sync().await;
+    assert_eq!(contacts_exports_audited(&world).await.len(), 1, "only once");
+
+    // The device does not check the record again: the shell did before
+    // the screen opened, and the contact is saved. One the server does
+    // not have is answered alike and nothing is recorded.
+    export(&world, "no-such-record").await;
+    assert_eq!(exports_waiting(&world).await, 1);
+    world.sync().await;
+    assert_eq!(exports_waiting(&world).await, 0);
+    assert_eq!(contacts_exports_audited(&world).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_save_for_a_record_made_offline_is_audited_once_the_record_arrives() {
+    let world = World::new().await;
+    change_settings(&world, json!({"contacts_export_ios": true})).await;
+    world.sync().await;
+
+    world.client.transport().down.store(true, Ordering::Relaxed);
+    let made = world
+        .create(world.device(), ACCOUNT, json!({"name": "Made offline"}))
+        .await;
+    export(&world, &made.public_id).await;
+    // Not ready while the server does not have the record.
+    assert_eq!(exports_waiting(&world).await, 0);
+    world
+        .client
+        .transport()
+        .down
+        .store(false, Ordering::Relaxed);
+    world.sync().await;
+
+    assert_eq!(
+        world.on_server(ACCOUNT, &made.public_id).await.public_id,
+        made.public_id
+    );
+    assert_eq!(exports_waiting(&world).await, 0);
+    let audited = contacts_exports_audited(&world).await;
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0].0, format!("record:{}", made.public_id));
+}
+
+#[tokio::test]
+async fn a_save_whose_record_the_server_refused_waits_for_it() {
+    let world = World::new().await;
+    change_settings(&world, json!({"contacts_export_ios": true})).await;
+    world.sync().await;
+    // The server refuses this create: a rule the device does not know yet.
+    world.client.transport().down.store(true, Ordering::Relaxed);
+    let made = world
+        .create(
+            world.device(),
+            ACCOUNT,
+            json!({"name": "Refused", "custom:tier": "unknown"}),
+        )
+        .await;
+    export(&world, &made.public_id).await;
+    world
+        .admin
+        .create_validation_rule(
+            ACCOUNT,
+            CreateValidationRule {
+                name: "tier_known".into(),
+                description: None,
+                condition: "custom:tier = \"unknown\"".into(),
+                message: "Choose a tier".into(),
+                error_field: None,
+                active: Some(true),
+            },
+            context(),
+        )
+        .await
+        .expect("rule");
+    world
+        .client
+        .transport()
+        .down
+        .store(false, Ordering::Relaxed);
+    let report = world.sync().await;
+    assert!(
+        report.pushed.iter().any(|taken| !taken.failed.is_empty()),
+        "{report:?}"
+    );
+    // Kept on the device, and nothing recorded, until the record goes.
+    let waiting = world
+        .device()
+        .device_contacts_exports()
+        .await
+        .expect("queue");
+    assert!(waiting.is_empty());
+    assert!(contacts_exports_audited(&world).await.is_empty());
+    let pool = world
+        .databases
+        .pool(world.device().caller().tenant_id())
+        .await
+        .expect("pool");
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM replica_device_contacts_exports")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(kept, 1);
+}
+
+#[tokio::test]
+async fn a_failing_audit_send_does_not_hold_back_the_records() {
+    let world = World::new().await;
+    change_settings(&world, json!({"contacts_export_ios": true})).await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme Lda"}))
+        .await;
+    world.sync().await;
+    export(&world, &acme.public_id).await;
+    world
+        .edit(
+            world.device(),
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:tier": "gold"}),
+        )
+        .await;
+    world
+        .client
+        .transport()
+        .exports_fail
+        .store(true, Ordering::Relaxed);
+
+    // The sync succeeds, the edit reaches the server, and the save waits.
+    world.sync().await;
+    assert_eq!(
+        world.on_server(ACCOUNT, &acme.public_id).await.values["custom:tier"],
+        json!("gold")
+    );
+    assert_eq!(exports_waiting(&world).await, 1);
+    assert!(contacts_exports_audited(&world).await.is_empty());
+
+    world
+        .client
+        .transport()
+        .exports_fail
+        .store(false, Ordering::Relaxed);
+    world.sync().await;
+    assert_eq!(exports_waiting(&world).await, 0);
+    assert_eq!(contacts_exports_audited(&world).await.len(), 1);
+}
+
+#[tokio::test]
+async fn done_after_the_record_left_the_replica_is_still_kept() {
+    let world = World::new().await;
+    change_settings(&world, json!({"contacts_export_ios": true})).await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme Lda"}))
+        .await;
+    world.sync().await;
+    // Deleted on the device while the New Contact screen was open.
+    let current = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("on device");
+    world
+        .device()
+        .delete_record(ACCOUNT, &acme.public_id, current.version, context())
+        .await
+        .expect("deleted");
+    export(&world, &acme.public_id).await;
+    assert_eq!(exports_waiting(&world).await, 1);
+    world.sync().await;
+    assert_eq!(exports_waiting(&world).await, 0);
+    assert_eq!(contacts_exports_audited(&world).await.len(), 1);
+}
+
+#[tokio::test]
+async fn saves_wait_while_the_workspace_does_not_allow_them() {
+    let world = World::new().await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme Lda"}))
+        .await;
+    world.sync().await;
+    export(&world, &acme.public_id).await;
+    // Off on the server and never on since: refused, kept on the device.
+    world.sync().await;
+    assert_eq!(exports_waiting(&world).await, 1);
+    assert!(contacts_exports_audited(&world).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_full_queue_of_saves_still_keeps_the_next_one() {
+    use platform_objects::device_exports::QUEUED_MAX;
+    let world = World::new().await;
+    world.sync().await;
+    let tenant = world.device().caller().tenant_id();
+    let pool = world.databases.pool(tenant).await.expect("pool");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2) \
+         INSERT INTO replica_device_contacts_exports (tenant_id, id, object, record, exported_at) \
+         SELECT ?1, printf('00000000-0000-7000-8000-%012d', i), 'custom:account', 'r' || i, \
+                '2026-12-01T10:00:00.000000Z' FROM n",
+    )
+    .bind(tenant.to_string())
+    .bind(i64::try_from(QUEUED_MAX).expect("max"))
+    .execute(&pool)
+    .await
+    .expect("filled");
+    export(&world, "one-more").await;
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM replica_device_contacts_exports")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(kept, i64::try_from(QUEUED_MAX).expect("max") + 1);
 }
 
 /// A visit reassigned while the member was offline, with notes they had

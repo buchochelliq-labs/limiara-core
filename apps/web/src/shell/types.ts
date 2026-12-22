@@ -114,4 +114,6 @@ export type ShellViewModel = {
   themes?: ThemesContribution;
   /** Whether the host takes route messages (ADR 0034 §9). */
   routeContext?: boolean;
+  /** Whether the host holds the member's sync conflicts for review (ADR 0036 slice 2): a device replica only. */
+  syncConflicts?: boolean;
 };
