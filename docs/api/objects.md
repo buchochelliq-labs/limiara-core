@@ -1421,9 +1421,19 @@ theme `workspace.settings.manage`, address lookup
   keyed by `tenant_id`, forced row-level security on PostgreSQL). A local
   workspace on a device serves both routes. A synced device answers the
   `GET` from its replica and refuses the `PUT` with `403 sync.server_only`;
-  the server's choice does not reach the device yet, so a synced device
-  reads `TODAY` in its own time zone and the server checks again on sync,
-  and reads Allow Add to Contacts as off whatever the server says.
+  its replica's engine refuses the change too.
+- The `GET` answers with `ETag: W/"<version>"`, and a request whose
+  `If-None-Match` names the current version gets `304 Not Modified` with
+  no body. A synced device asks so on every sync, and again when the
+  change stream announces a new `metadata_version`, so it is sent the
+  settings only when they changed, and reads them as the server does:
+  `TODAY` in the workspace's time zone, the workspace's default theme,
+  address lookup and Allow Add to Contacts. Every setting here is one any
+  member may read; the device keeps the server's version and writes
+  nothing for a version it holds. A server that answers `404` or `403` leaves the device's copy as
+  it is, which is the default until a server sends one; a setting a
+  server leaves out keeps its default; and a time zone or theme the
+  device would refuse is kept as its default.
 - The web shell offers the time zone as Settings → Time zone to holders of
   `objects.manage`, the default theme in Settings → Appearance to
   holders of `workspace.settings.manage`, address lookup in Settings →

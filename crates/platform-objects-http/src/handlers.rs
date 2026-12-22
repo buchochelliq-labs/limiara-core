@@ -1556,11 +1556,16 @@ fn workspace_settings_json(settings: &platform_objects::WorkspaceSettings) -> Va
     })
 }
 
-/// `GET .../objects/workspace-settings`: any member reads them.
+/// `GET .../objects/workspace-settings`: any member reads them. The
+/// answer's `ETag` is the settings' version; a request whose
+/// `If-None-Match` names it is answered `304 Not Modified` with no body,
+/// so a synced device asks every sync and is sent them only when they
+/// changed.
 pub async fn get_workspace_settings<H: ObjectsHost>(
     State(state): State<H>,
     Path(_workspace): Path<Uuid>,
     Extension(caller): Extension<Caller>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let service = match service(&state, &caller).await {
         Ok(service) => service,
@@ -1568,12 +1573,36 @@ pub async fn get_workspace_settings<H: ObjectsHost>(
     };
     match service.workspace_settings().await {
         Ok(settings) => {
+            let tag = settings_tag(settings.version);
+            let etag = [(axum::http::header::ETAG, tag.clone())];
+            if names_tag(&headers, &tag) {
+                return (StatusCode::NOT_MODIFIED, etag).into_response();
+            }
             let mut value = workspace_settings_json(&settings);
             state.name_users(caller.tenant_id, &mut value).await;
-            Json(value).into_response()
+            (etag, Json(value)).into_response()
         }
         Err(error) => error_response(error),
     }
+}
+
+/// The entity tag of the workspace settings at `version`: weak, since the
+/// names of the members it refers to can change under it.
+fn settings_tag(version: i64) -> String {
+    format!("W/\"{version}\"")
+}
+
+/// Whether the request's `If-None-Match` names `tag`, or `*`, compared
+/// weakly as RFC 9110 §13.1.2 does for a `GET`.
+fn names_tag(headers: &axum::http::HeaderMap, tag: &str) -> bool {
+    let opaque = |tag: &str| tag.trim().trim_start_matches("W/").to_owned();
+    let wanted = opaque(tag);
+    headers
+        .get_all(axum::http::header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|named| named.trim() == "*" || opaque(named) == wanted)
 }
 
 /// `PUT .../objects/workspace-settings`: the time zone needs
@@ -3511,6 +3540,48 @@ async fn set_archived<H: ObjectsHost>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every member reads the workspace settings, and synced devices are
+    /// sent them: the answer holds the settings and nothing else, so a
+    /// value only administrators may read cannot ride along.
+    #[test]
+    fn the_workspace_settings_answer_holds_only_the_settings() {
+        let keys = |value: Value| -> std::collections::BTreeSet<String> {
+            value
+                .as_object()
+                .map(|map| map.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+        let settings = platform_objects::WorkspaceSettings::default();
+        let mut expected = keys(serde_json::to_value(&settings).expect("settings"));
+        expected.insert("effective_time_zone".to_owned());
+        assert_eq!(keys(workspace_settings_json(&settings)), expected);
+    }
+
+    #[test]
+    fn the_settings_tag_is_their_version_compared_weakly() {
+        let tag = settings_tag(3);
+        assert_eq!(tag, "W/\"3\"");
+        let asking = |values: &[&str]| {
+            let mut headers = axum::http::HeaderMap::new();
+            for value in values {
+                headers.append(
+                    axum::http::header::IF_NONE_MATCH,
+                    value.parse().expect("header"),
+                );
+            }
+            names_tag(&headers, &tag)
+        };
+        assert!(!asking(&[]), "a plain request is answered in full");
+        assert!(asking(&["W/\"3\""]));
+        assert!(asking(&["\"3\""]), "weak comparison");
+        assert!(asking(&["W/\"1\", W/\"3\""]));
+        assert!(asking(&["W/\"1\"", "W/\"3\""]));
+        assert!(asking(&["*"]));
+        assert!(!asking(&["W/\"2\""]));
+        assert!(!asking(&["W/\"33\""]));
+        assert!(!asking(&["3"]), "a tag is quoted");
+    }
 
     #[test]
     fn list_queries_parse_filters_and_reject_unknown_keys() {

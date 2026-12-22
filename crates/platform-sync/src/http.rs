@@ -86,12 +86,27 @@ impl HttpTransport {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> Result<(StatusCode, Value), SyncError> {
+        self.call_with(method, path, query, body, None).await
+    }
+
+    /// [`Self::call`] with an `If-None-Match` header.
+    async fn call_with(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+        if_none_match: Option<&str>,
+    ) -> Result<(StatusCode, Value), SyncError> {
         let token = self.token.access_token().await?;
         let mut request = self
             .client
             .request(method, self.url(path))
             .bearer_auth(token)
             .query(query);
+        if let Some(tag) = if_none_match {
+            request = request.header(reqwest::header::IF_NONE_MATCH, tag);
+        }
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -267,6 +282,24 @@ impl SyncTransport for HttpTransport {
             .await?;
         match status {
             StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
+            status if status.is_success() => Ok(Some(body)),
+            status => Err(server(status, &body)),
+        }
+    }
+
+    async fn workspace_settings(&self, known_version: i64) -> Result<Option<Value>, SyncError> {
+        let tag = format!("W/\"{known_version}\"");
+        let (status, body) = self
+            .call_with(
+                Method::GET,
+                "/objects/workspace-settings",
+                &[],
+                None,
+                Some(&tag),
+            )
+            .await?;
+        match status {
+            StatusCode::NOT_MODIFIED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
             status if status.is_success() => Ok(Some(body)),
             status => Err(server(status, &body)),
         }

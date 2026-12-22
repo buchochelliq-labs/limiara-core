@@ -723,6 +723,13 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
             ),
             json!({"access": "read"}),
         ),
+        // The workspace settings are the server's to change; the sync
+        // brings them.
+        (
+            "PUT",
+            "/objects/workspace-settings",
+            json!({"time_zone": "Asia/Tokyo", "expected_version": 0}),
+        ),
         // The record draft expiry is the server's to set (ADR 0036 §9).
         (
             "PUT",
