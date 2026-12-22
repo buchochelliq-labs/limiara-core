@@ -172,6 +172,18 @@ mod tests {
             ),
             "1 Rue de Rivoli, Paris 75001, FR"
         );
+        // The door's parts where the country writes them; never the
+        // property reference (ADR 0053).
+        assert_eq!(
+            display(
+                &field(FieldType::Address),
+                &json!({"line1": "Rua das Flores 12", "floor": "3.º", "unit": "Esq",
+                        "locality": "Lisboa", "country": "PT",
+                        "reference_type": "uprn", "reference": "100023336956"}),
+                &none
+            ),
+            "Rua das Flores 12, 3.º Esq, Lisboa, PT"
+        );
     }
 
     #[test]

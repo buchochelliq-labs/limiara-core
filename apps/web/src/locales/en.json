@@ -1059,5 +1059,16 @@
   "conflicts.unavailable.confirm_kept": "Remove it from the list? Your kept changes stay in your drafts.",
   "conflicts.unavailable.confirm_remove": "Remove",
   "conflicts.cancel": "Cancel",
-  "shell.title.conflicts": "Changes to review"
+  "shell.title.conflicts": "Changes to review",
+  "address.building": "Building or house name",
+  "address.unit": "Flat or unit",
+  "address.floor": "Floor",
+  "address.reference.label": "Property reference",
+  "address.reference.value": "Property reference: {type} {reference}",
+  "address.reference.clear": "Clear the property reference",
+  "address.reference.help": "Filled in by address lookup. It is cleared when you change the address.",
+  "address.reference.cleared": "Property reference cleared.",
+  "address.reference_type.uprn": "UPRN",
+  "issue.records.address_reference_invalid": "The property reference is not valid. Clear it and save again.",
+  "issue.records.address_part_unknown": "Part of this address cannot be kept by this version of the app and was left out. Save again."
 }

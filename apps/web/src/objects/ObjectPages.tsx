@@ -19,7 +19,7 @@ import {RecordConflictNotice} from '../conflicts/ConflictsPage';
 import {useDrafts} from '../drafts/runtime';
 import {useFormDraft, type Restored} from '../drafts/useFormDraft';
 import type {DraftDocument, DraftKey, DraftParent, StoredDraft} from '../drafts/types';
-import {editableFields, splitTextListDraft, TEXT_LIST_MAX_CHARS, TEXT_LIST_MAX_VALUES, textListDraft, toApiValue, toDraftValue, type DraftValue} from './formValues';
+import {editableFields, splitTextListDraft, TEXT_LIST_MAX_CHARS, TEXT_LIST_MAX_VALUES, textListDraft, toApiValue, toDraftValue, withoutUnkeptAddressParts, type DraftValue} from './formValues';
 import {AddressDisplay, AddressInput} from './AddressField';
 import {GuidedCreateModal} from './GuidedCreate';
 import {useGuidedCreate} from './guidedContext';
@@ -1018,6 +1018,8 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
       if (reason instanceof ObjectsApiError && reason.reason === 'invalid' && reason.issues.length) {
         setIssues(reason.issues);
         setError('Some values need attention.');
+        // A part of an address this version carried and the engine refuses is left out, so the next save goes through.
+        setDraft(current => withoutUnkeptAddressParts(object.fields, current, reason.issues));
       } else if (reason instanceof ObjectsApiError && reason.code === 'records.field_not_writable') {
         setIssues(reason.issues);
         setError('You may not change some of these fields.');

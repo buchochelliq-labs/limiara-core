@@ -14,6 +14,8 @@ const ISSUE_MESSAGES: Readonly<Record<string, MessageId>> = {
   'records.number_out_of_range': 'issue.records.number_out_of_range',
   'records.picklist_value': 'issue.records.picklist_value',
   'records.reference_invalid': 'issue.records.reference_invalid',
+  'records.address_reference_invalid': 'issue.records.address_reference_invalid',
+  'records.address_part_unknown': 'issue.records.address_part_unknown',
   'records.value_required': 'issue.records.value_required',
   'records.field_unknown': 'issue.records.field_unknown',
   'records.field_not_writable': 'issue.records.field_not_writable',

@@ -137,7 +137,10 @@ serves it to its own web view only, and plugins cannot reach it.
   characters and cut to the address field's limits; the country is
   checked against ISO 3166-1 and dropped when unknown; coordinates out of
   range are dropped. The coordinates are for showing the pin only: Apple's
-  terms do not let them be stored (ADR 0046 §4.4).
+  terms do not let them be stored (ADR 0046 §4.4). A lookup answers no
+  `building`, `unit`, `floor` or property reference (ADR 0053): the member
+  types the first three, and a found address drops all four kept for the
+  old one.
 - **Nothing is kept** but today's count: no text, suggestion or result.
 - **Error codes:** `address_lookup.off`, `address_lookup.unavailable`
   (`503`, the device has no maps), `address_lookup.text_invalid`,

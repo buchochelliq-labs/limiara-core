@@ -9,6 +9,11 @@
 //!  "latitude": 51.5034, "longitude": -0.1276}
 //! ```
 //!
+//! A house or building name, a flat or other unit and a floor have parts
+//! of their own (`building`, `unit`, `floor`; ADR 0053 §3), kept as they
+//! are written, and a property reference comes as `reference_type` and
+//! `reference` together (ADR 0053 §4).
+//!
 //! Every text part is trimmed, put in Unicode normalisation form C, holds
 //! no control, format (bidirectional overrides, zero-width characters),
 //! private-use, unassigned or line and paragraph separator characters, and
@@ -35,17 +40,26 @@ pub enum AddressPart {
     Region,
     Postcode,
     Country,
+    /// A house or building name (ADR 0053 §3).
+    Building,
+    /// A flat, apartment, side or other unit, as it is written.
+    Unit,
+    /// The floor, as it is written.
+    Floor,
 }
 
 impl AddressPart {
-    /// The text parts, in the order an address is written.
-    pub const ALL: [AddressPart; 6] = [
+    /// The text parts. How an address is written is [`lines`]' to say.
+    pub const ALL: [AddressPart; 9] = [
         Self::Line1,
         Self::Line2,
         Self::Locality,
         Self::Region,
         Self::Postcode,
         Self::Country,
+        Self::Building,
+        Self::Unit,
+        Self::Floor,
     ];
 
     /// The parts the record index holds, so queries filter on them.
@@ -60,6 +74,9 @@ impl AddressPart {
             Self::Region => "region",
             Self::Postcode => "postcode",
             Self::Country => "country",
+            Self::Building => "building",
+            Self::Unit => "unit",
+            Self::Floor => "floor",
         }
     }
 
@@ -74,6 +91,9 @@ impl AddressPart {
             Self::Locality | Self::Region => LOCALITY_MAX,
             Self::Postcode => POSTCODE_MAX,
             Self::Country => 2,
+            Self::Building => BUILDING_MAX,
+            Self::Unit => UNIT_MAX,
+            Self::Floor => FLOOR_MAX,
         }
     }
 
@@ -98,9 +118,60 @@ pub const LINE_MAX: usize = 200;
 pub const LOCALITY_MAX: usize = 100;
 /// The longest postcode, in characters.
 pub const POSTCODE_MAX: usize = 20;
+/// The longest house or building name, in characters.
+pub const BUILDING_MAX: usize = 100;
+/// The longest flat or other unit, in characters.
+pub const UNIT_MAX: usize = 50;
+/// The longest floor, in characters.
+pub const FLOOR_MAX: usize = 20;
 
 pub const LATITUDE: &str = "latitude";
 pub const LONGITUDE: &str = "longitude";
+/// Which property reference `reference` is: a [`ReferenceType`].
+pub const REFERENCE_TYPE: &str = "reference_type";
+/// The property reference's value.
+pub const REFERENCE: &str = "reference";
+
+/// A kind of property reference: an official identifier of the registered
+/// property an address names (ADR 0053 §4). The list is closed, and each
+/// kind has a rule its value follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceType {
+    /// The United Kingdom's Unique Property Reference Number: 1 to 12
+    /// ASCII digits.
+    Uprn,
+}
+
+impl ReferenceType {
+    pub const ALL: [ReferenceType; 1] = [Self::Uprn];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Uprn => "uprn",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+
+    /// The country whose properties the kind names, when it has one: an
+    /// address that names another country cannot carry it.
+    pub fn country(self) -> Option<&'static str> {
+        match self {
+            Self::Uprn => Some("GB"),
+        }
+    }
+
+    /// Whether `value` follows the kind's rule.
+    pub fn accepts(self, value: &str) -> bool {
+        match self {
+            Self::Uprn => {
+                (1..=12).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
+            }
+        }
+    }
+}
 
 /// Why an address value is refused. Each maps to a stable error code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +187,10 @@ pub enum AddressError {
     Country,
     /// Coordinates out of range, or only one of them.
     Coordinates,
+    /// A property reference of an unknown type, one that breaks its type's
+    /// rule, a type and a value that do not come together, a reference
+    /// beside no text part, or one beside another country than its type's.
+    Reference,
 }
 
 impl AddressError {
@@ -127,6 +202,7 @@ impl AddressError {
             Self::Part(_) => "records.address_part_invalid",
             Self::Country => "records.address_country_invalid",
             Self::Coordinates => "records.address_coordinates_invalid",
+            Self::Reference => "records.address_reference_invalid",
         }
     }
 
@@ -135,7 +211,7 @@ impl AddressError {
         match self {
             Self::Shape(detail) => detail.clone(),
             Self::UnknownPart(key) => format!(
-                "{key} is not part of an address; use line1, line2, locality, region, postcode, country, latitude and longitude"
+                "{key} is not part of an address; use building, unit, floor, line1, line2, locality, region, postcode, country, latitude, longitude, reference_type and reference"
             ),
             Self::Part(part) => format!(
                 "{} has at most {} printable characters",
@@ -146,6 +222,7 @@ impl AddressError {
                 "country is a two-letter ISO 3166-1 code, such as FR or GB".to_owned()
             }
             Self::Coordinates => "give both latitude (-90 to 90) and longitude (-180 to 180), or neither".to_owned(),
+            Self::Reference => "give both reference_type and reference, or neither, beside at least one text part; a uprn reference is 1 to 12 digits, and the country, when the address gives one, is GB".to_owned(),
         }
     }
 }
@@ -218,8 +295,7 @@ pub fn normalise(value: &Value) -> Result<Option<Value>, AddressError> {
         .keys()
         .filter(|key| {
             AddressPart::parse(key).is_none()
-                && key.as_str() != LATITUDE
-                && key.as_str() != LONGITUDE
+                && ![LATITUDE, LONGITUDE, REFERENCE_TYPE, REFERENCE].contains(&key.as_str())
         })
         .collect();
     unknown.sort();
@@ -279,7 +355,48 @@ pub fn normalise(value: &Value) -> Result<Option<Value>, AddressError> {
         (None, None) => {}
         _ => return Err(AddressError::Coordinates),
     }
+    if let Some((kind, reference)) = reference(input)? {
+        // A reference names a written address, in the country its type is
+        // for when the address names one.
+        let country = stored
+            .get(AddressPart::Country.as_str())
+            .and_then(Value::as_str);
+        let written = AddressPart::ALL
+            .iter()
+            .any(|part| stored.contains_key(part.as_str()));
+        let abroad = matches!((kind.country(), country), (Some(own), Some(named)) if own != named);
+        if !written || abroad {
+            return Err(AddressError::Reference);
+        }
+        stored.insert(
+            REFERENCE_TYPE.to_owned(),
+            Value::String(kind.as_str().to_owned()),
+        );
+        stored.insert(REFERENCE.to_owned(), Value::String(reference));
+    }
     Ok((!stored.is_empty()).then_some(Value::Object(stored)))
+}
+
+/// The property reference `input` gives, checked: its type from the closed
+/// list, and a value that follows the type's rule. `None` when it gives
+/// neither. The type is exact, so it is not trimmed; the value is.
+fn reference(input: &Map<String, Value>) -> Result<Option<(ReferenceType, String)>, AddressError> {
+    let text = |key: &str| match input.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.as_str()).filter(|text| !text.is_empty())),
+        Some(_) => Err(AddressError::Reference),
+    };
+    let value = text(REFERENCE)?
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    match (text(REFERENCE_TYPE)?, value) {
+        (None, None) => Ok(None),
+        (Some(kind), Some(value)) => ReferenceType::parse(kind)
+            .filter(|kind| kind.accepts(value))
+            .map(|kind| Some((kind, value.to_owned())))
+            .ok_or(AddressError::Reference),
+        _ => Err(AddressError::Reference),
+    }
 }
 
 /// A stored part's text, if it holds one.
@@ -309,27 +426,66 @@ pub fn index_keys(value: &Value) -> Vec<String> {
     keys
 }
 
-/// The address as lines: the street lines, then the locality, region and
-/// postcode on one line, then the country code.
+/// Countries that write the house number before the street, and so the
+/// unit and the building before both (ADR 0053 §3). Sorted, for a binary
+/// search. Every other country writes the street first until it is given
+/// its own rule.
+pub const NUMBER_FIRST: [&str; 11] = [
+    "AU", "CA", "FR", "GB", "IE", "IN", "NZ", "PH", "SG", "US", "ZA",
+];
+
+/// Whether `country`, a code in capitals, writes the number first.
+pub fn is_number_first(country: &str) -> bool {
+    NUMBER_FIRST.binary_search(&country).is_ok()
+}
+
+/// The address as lines. The building, unit and floor go where the
+/// address's country writes them (ADR 0053 §3):
+///
+/// - number first: the unit and the floor, the building, then the street
+///   lines;
+/// - street first, and no country: the building, the first street line
+///   with the floor and the unit after it, then the second street line.
+///
+/// Then the locality, region and postcode on one line, then the country
+/// code. A missing part leaves no gap, and the property reference is no
+/// line.
 pub fn lines(value: &Value) -> Vec<String> {
-    let mut lines = Vec::new();
-    for street in [AddressPart::Line1, AddressPart::Line2] {
-        if let Some(text) = part(value, street) {
-            lines.push(text.to_owned());
-        }
-    }
+    let of = |named: AddressPart| part(value, named);
+    let together = |parts: [Option<&str>; 2], separator: &str| {
+        let held: Vec<&str> = parts.into_iter().flatten().collect();
+        (!held.is_empty()).then(|| held.join(separator))
+    };
+    let own = |named: AddressPart| of(named).map(str::to_owned);
+    let door = if of(AddressPart::Country).is_some_and(is_number_first) {
+        [
+            together([of(AddressPart::Unit), of(AddressPart::Floor)], ", "),
+            own(AddressPart::Building),
+            own(AddressPart::Line1),
+            own(AddressPart::Line2),
+        ]
+    } else {
+        let within = together([of(AddressPart::Floor), of(AddressPart::Unit)], " ");
+        [
+            own(AddressPart::Building),
+            together([of(AddressPart::Line1), within.as_deref()], ", "),
+            own(AddressPart::Line2),
+            None,
+        ]
+    };
+    let mut lines: Vec<String> = door.into_iter().flatten().collect();
     let place: Vec<&str> = [
         AddressPart::Locality,
         AddressPart::Region,
         AddressPart::Postcode,
     ]
     .into_iter()
-    .filter_map(|middle| part(value, middle))
+    .filter_map(of)
     .collect();
     if !place.is_empty() {
         lines.push(place.join(" "));
     }
-    if let Some(country) = part(value, AddressPart::Country) {
+    if let Some(country) = of(AddressPart::Country) {
         lines.push(country.to_owned());
     }
     lines
@@ -509,6 +665,9 @@ mod tests {
                 AddressPart::Locality,
                 AddressPart::Region,
                 AddressPart::Postcode,
+                AddressPart::Building,
+                AddressPart::Unit,
+                AddressPart::Floor,
             ] {
                 let mut value = Map::new();
                 value.insert(part.as_str().to_owned(), json!(format!("a{c}b")));
@@ -566,5 +725,216 @@ mod tests {
         assert!(detail(json!({"<script>\n": "x"}))
             .expect_err("unknown")
             .starts_with("a key "));
+    }
+
+    #[test]
+    fn unit_parts_are_kept_as_written_within_their_limits() {
+        // ADR 0053 §3.
+        let stored = normalise(&json!({
+            "building": "  Edifi\u{0301}cio Aurora ",
+            "unit": " Esq ",
+            "floor": "3.\u{00BA}",
+            "line1": "Rua das Flores 12",
+        }))
+        .expect("valid")
+        .expect("stored");
+        assert_eq!(
+            stored,
+            json!({
+                "building": "Edif\u{00ED}cio Aurora",
+                "unit": "Esq",
+                "floor": "3.\u{00BA}",
+                "line1": "Rua das Flores 12",
+            })
+        );
+        // None of them is indexed for queries.
+        assert_eq!(index_keys(&stored), [PRESENT_KEY]);
+        let code = |value: Value| normalise(&value).map(|_| ()).map_err(|error| error.code());
+        for (name, most) in [("building", 100), ("unit", 50), ("floor", 20)] {
+            let mut value = Map::new();
+            value.insert(name.to_owned(), json!("x".repeat(most)));
+            assert_eq!(code(Value::Object(value.clone())), Ok(()), "{name}");
+            value.insert(name.to_owned(), json!("x".repeat(most + 1)));
+            assert_eq!(
+                code(Value::Object(value.clone())),
+                Err("records.address_part_invalid"),
+                "{name}"
+            );
+            value.insert(name.to_owned(), json!("a\u{202E}b"));
+            assert_eq!(
+                code(Value::Object(value.clone())),
+                Err("records.address_part_invalid"),
+                "{name}"
+            );
+            value.insert(name.to_owned(), json!(2));
+            assert_eq!(
+                code(Value::Object(value)),
+                Err("records.value_type"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn unit_parts_are_written_where_the_country_writes_them() {
+        // Number first: unit and floor, then the building, then the street.
+        let cottage = json!({
+            "unit": "Flat 2", "building": "Rose Cottage", "line1": "12 High Street",
+            "locality": "Ambleside", "postcode": "LA22 0AA", "country": "GB",
+        });
+        assert_eq!(
+            lines(&cottage),
+            [
+                "Flat 2",
+                "Rose Cottage",
+                "12 High Street",
+                "Ambleside LA22 0AA",
+                "GB"
+            ]
+        );
+        assert_eq!(
+            text(
+                &json!({"unit": "Flat 2", "floor": "Second floor", "line1": "1 Main St", "country": "US"})
+            ),
+            "Flat 2, Second floor, 1 Main St, US"
+        );
+        // Street first, and any country without its own rule: the building,
+        // then the street with the floor and the unit after it.
+        let flores = json!({
+            "building": "Edifício Aurora", "line1": "Rua das Flores 12", "floor": "3.º",
+            "unit": "Esq", "line2": "Chiado", "locality": "Lisboa", "postcode": "1100-148",
+            "country": "PT",
+        });
+        assert_eq!(
+            lines(&flores),
+            [
+                "Edifício Aurora",
+                "Rua das Flores 12, 3.º Esq",
+                "Chiado",
+                "Lisboa 1100-148",
+                "PT"
+            ]
+        );
+        assert_eq!(
+            text(&json!({"line1": "Rua das Flores 12", "unit": "Esq"})),
+            "Rua das Flores 12, Esq"
+        );
+        // A missing part leaves no gap.
+        assert_eq!(
+            lines(&json!({"floor": "3.º", "unit": "B", "locality": "Porto"})),
+            ["3.º B", "Porto"]
+        );
+        assert!(is_number_first("GB") && is_number_first("US") && !is_number_first("PT"));
+        assert!(NUMBER_FIRST.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(NUMBER_FIRST.iter().all(|code| is_country(code)));
+    }
+
+    #[test]
+    fn a_property_reference_comes_with_its_type_and_follows_its_rule() {
+        // ADR 0053 §4.
+        let stored = normalise(&json!({
+            "line1": "12 High Street",
+            "reference_type": "uprn",
+            "reference": " 100023336956 ",
+        }))
+        .expect("valid")
+        .expect("stored");
+        assert_eq!(
+            stored,
+            json!({"line1": "12 High Street", "reference_type": "uprn", "reference": "100023336956"})
+        );
+        // It is no part of the address's text or of the record index.
+        assert_eq!(text(&stored), "12 High Street");
+        assert_eq!(index_keys(&stored), [PRESENT_KEY]);
+        // Empty or null on both sides is no reference.
+        assert_eq!(
+            normalise(&json!({"line1": "x", "reference_type": "", "reference": null})),
+            Ok(Some(json!({"line1": "x"})))
+        );
+        let code = |value: Value| normalise(&value).map(|_| ()).map_err(|error| error.code());
+        // Each reference beside a street line, so only the reference is at fault.
+        let beside = |reference: Value| {
+            let mut value = reference.as_object().cloned().unwrap_or_default();
+            value.insert("line1".to_owned(), json!("12 High Street"));
+            Value::Object(value)
+        };
+        assert_eq!(
+            code(beside(json!({"reference_type": "uprn", "reference": "1"}))),
+            Ok(())
+        );
+        for refused in [
+            json!({"reference": "100023336956"}),
+            json!({"reference_type": "uprn"}),
+            json!({"reference_type": "uprn", "reference": ""}),
+            json!({"reference_type": "UPRN", "reference": "1"}),
+            // The type is exact: it is not trimmed.
+            json!({"reference_type": " uprn", "reference": "1"}),
+            json!({"reference_type": "uprn ", "reference": "1"}),
+            json!({"reference_type": "parcel", "reference": "1"}),
+            json!({"reference_type": "uprn", "reference": "1234567890123"}),
+            json!({"reference_type": "uprn", "reference": "12a"}),
+            json!({"reference_type": "uprn", "reference": "12 34"}),
+            json!({"reference_type": "uprn", "reference": "-12"}),
+            // Digits of another script are not ASCII digits.
+            json!({"reference_type": "uprn", "reference": "\u{0661}\u{0662}"}),
+            json!({"reference_type": "uprn", "reference": "１２"}),
+            json!({"reference_type": "uprn", "reference": "1\u{200B}2"}),
+            json!({"reference_type": "uprn", "reference": 100023336956_u64}),
+            json!({"reference_type": 1, "reference": "1"}),
+        ] {
+            assert_eq!(
+                code(beside(refused.clone())),
+                Err("records.address_reference_invalid"),
+                "{refused}"
+            );
+        }
+        // The detail does not read as though a country must be given.
+        assert!(AddressError::Reference
+            .detail()
+            .contains("when the address gives one"));
+        // The refusal never echoes what was sent.
+        let detail = normalise(&beside(json!({"reference_type": "<b>", "reference": "1"})))
+            .expect_err("refused")
+            .detail();
+        assert!(!detail.contains('<'), "{detail}");
+    }
+
+    #[test]
+    fn a_reference_names_a_written_address_in_its_own_country() {
+        let code = |value: Value| normalise(&value).map(|_| ()).map_err(|error| error.code());
+        let uprn = |mut value: Value| {
+            value["reference_type"] = json!("uprn");
+            value["reference"] = json!("100023336956");
+            value
+        };
+        // A reference alone, or beside coordinates alone, names no address.
+        for alone in [json!({}), json!({"latitude": 54.4, "longitude": -2.9})] {
+            assert_eq!(
+                code(uprn(alone.clone())),
+                Err("records.address_reference_invalid"),
+                "{alone}"
+            );
+        }
+        // A UPRN is the United Kingdom's: with no country, or with GB.
+        assert_eq!(code(uprn(json!({"line1": "12 High Street"}))), Ok(()));
+        assert_eq!(code(uprn(json!({"postcode": "LA22 0AA"}))), Ok(()));
+        for country in ["GB", "gb"] {
+            assert_eq!(
+                code(uprn(json!({"line1": "12 High Street", "country": country}))),
+                Ok(()),
+                "{country}"
+            );
+        }
+        for country in ["PT", "IE", "US"] {
+            assert_eq!(
+                code(uprn(
+                    json!({"line1": "Rua das Flores 12", "country": country})
+                )),
+                Err("records.address_reference_invalid"),
+                "{country}"
+            );
+        }
+        // A country alone is a text part.
+        assert_eq!(code(uprn(json!({"country": "GB"}))), Ok(()));
     }
 }
