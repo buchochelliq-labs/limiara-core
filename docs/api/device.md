@@ -1,0 +1,290 @@
+# Device API
+
+**Status:** experimental routes served by the app on a device
+
+The app on a phone or desktop answers the [Objects API](objects.md) through
+its own command bridge, for a workspace that lives only on the device and
+for a synced one. This page covers what the device adds to that API: which
+routes a local workspace serves, and the routes that reach the device's own
+features (address lookup, Contacts and speech). Syncing, pinned records,
+held conflicts and drafts are part of the [Objects API](objects.md).
+
+## Local workspaces on a device
+
+A local workspace lives only on the device, with no server or account
+([ADR 0024](../adr/0024-limiara-on-device.md), "Standalone workspaces"). The
+device's command bridge answers the same routes, in the same shapes, for its
+owner, who holds an owner's permissions. `GET /api/v1/workspaces` and the UI
+contributions report `"mode": "local"` (a synced workspace reports
+`"replica"`), and the contributions leave out `reports.manage`.
+
+The first slice serves only these routes, reads included; every other
+request answers `403 local.unavailable`:
+
+- `/me`, `/workspaces`, the UI contributions, `users` and `roles` (the owner
+  and the one Owner role);
+- objects: list, create, read, change and delete; fields: create, change,
+  delete and lookup candidates; validation rules: list, create, change and
+  delete;
+- records: list, create, read, change, delete and undelete, with their
+  related lists, timeline, history and activity;
+- composite requests, which create, change and delete several records all
+  or none, as the guided create wizard does (ADR 0046);
+- `search` and `query`.
+
+Quick actions, automations, object and field permissions, sharing, owner
+changes, archiving, reports, bulk jobs, draft settings, the assistant policy
+and the change log are not served.
+
+The app's controller creates, lists, opens, closes and deletes local
+workspaces. This is not part of the server's HTTP API: the app shell serves
+it to its own web view only, under `/api/device/local`:
+
+- `GET /api/device/local` lists them, `{"workspaces": [{"id", "name",
+  "owner_name", "created_at", "opened_at"}], "can_delete", "unavailable"}`:
+  `can_delete` is false where the device offers the app no owner check, and
+  `unavailable` gives the reason when local workspaces cannot be used on
+  this device (on iOS, when their directory could not be given complete
+  file protection).
+- `POST /api/device/local` with `{"name", "owner_name"}` creates one and
+  opens it; `POST /api/device/local/{id}` opens one. Both answer the app's
+  status, whose `local_id` names the open local workspace.
+- `DELETE /api/device/local/{id}` asks for the device's owner check (Face ID,
+  Touch ID or the passcode on iOS) and deletes the workspace only if it
+  passes, every time: nothing the web view sends can skip the check. It
+  answers `403 device.owner_check_declined` when the person cancels or fails
+  it, and `403 device.owner_check_unavailable` where the device has none (no
+  passcode set, and for now Android and desktop, which keep their local
+  workspaces until they have one).
+- Everything but the list answers `503 device.local_unavailable` while
+  local workspaces cannot be used.
+- **Storage:**
+  - each workspace is an encrypted file in a `local` directory of its own;
+  - its key is kept under a keychain name of its own, apart from a synced
+    replica's;
+  - the list of local workspaces (id, name, owner, created, last opened)
+    is its own keychain entry;
+  - on iOS the directory has complete file protection, and the open
+    workspace's files are closed when the phone locks and reopened on the
+    next request after it unlocks.
+- **What never touches them:** sign-out and a wipe the server orders.
+- **Sign-in:** a sign-in to an address whose workspace id matches a local
+  workspace is refused with `device.workspace_local`.
+- **One at a time:** one workspace is open at a time, whether local, synced
+  or the demonstration.
+- **Deleting:** deleting closes the workspace, deletes its files and
+  destroys its key. The shell confirms with the member and asks for the
+  phone's own owner check first.
+- **Names:** workspace and owner names are 1 to 80 characters, without
+  control characters or invisible formatting characters (zero-width and
+  bidirectional controls), so a name cannot pass for another.
+- **Keys and files:** a workspace's key and file are made only when the
+  workspace is created. Opening one whose file is gone (a phone restored
+  without the app's files keeps its keychain) fails with
+  `local.files_missing`; one whose key is gone fails with
+  `local.storage_unavailable`. Neither starts an empty database in its
+  place, and the workspace can still be deleted.
+- **One at a time:** creating, opening, closing and deleting are
+  serialised. A delete holds the workspace until its files and key are gone,
+  and signing in or opening the demonstration answers `local.busy` while
+  a local workspace is open or changing.
+- **Error codes:** `local.busy`, `local.name_invalid`,
+  `local.owner_name_invalid`, `local.not_found`, `local.files_missing` and
+  `local.storage_unavailable`. A request that reaches a workspace whose
+  file is gone answers `409 storage.workspace_missing`, and one that
+  arrives while the phone is locked answers `409 storage.workspace_locked`.
+
+## Address lookup on a device
+
+Guided create's place step can fill in an address from the phone's own
+maps (ADR 0046 §4): Apple Maps on iPhone, through MapKit. Like local
+workspaces, this is not part of the server's HTTP API: the app shell
+serves it to its own web view only, and plugins cannot reach it.
+
+- `GET /api/device/address-lookup` answers `{"available", "on",
+  "provider", "pauseMs", "minChars", "remainingToday"}`: `available` is
+  false where the device has no maps to ask (then only `on: false`
+  follows), `on` says whether lookup is on for this platform in the open
+  workspace, and `pauseMs` is how long to wait after the member's last
+  key.
+- `GET /api/device/address-lookup/suggestions?text=` answers
+  `{"suggestions": [{"title", "subtitle"}], "provider"}`, at most 10.
+- `GET /api/device/address-lookup/place?text=` answers `{"place",
+  "provider"}`, where `place` is `null` or `{"line1", "postcode",
+  "locality", "region", "country", "latitude", "longitude",
+  "business"}`. `line1` puts the number where the country writes it
+  ("Rua das Flores 12", "12 Main Street").
+- **On by default, off where the workspace turns it off.** Lookup is on
+  unless the open workspace's `address_lookup` setting
+  ([workspace settings](objects.md#workspace-settings)) is `false` for the platform
+  (`ios` on the iPhone). The shell reads it from the open workspace as its
+  member for every request, so a change applies at once. Turned off, or
+  with no workspace open, both lookups answer `403 address_lookup.off`,
+  sending nothing. A synced device reads its replica's copy, which does
+  not receive the server's choice yet (as for the other workspace
+  settings), so it uses the default there: on.
+- **Only what was typed is sent:** text of 3 to 200 characters without
+  control characters, else `400 address_lookup.text_invalid`.
+- **Paced and capped.** At most a few lookups a second
+  (`429 address_lookup.too_fast`) and a daily cap for the device's member
+  (`429 address_lookup.daily_limit`), counted across restarts. The cap,
+  the rate and the pause are configuration, under `plugins.device-places`
+  in the app's `tauri.conf.json` (`dailyCap` 1,000, ceiling 2,000;
+  `perSecond` 3, ceiling 5; `pauseMs` 300, from 200 to 2,000). A value
+  that is missing, unreadable or outside its bounds falls back to the
+  default.
+- **Results are untrusted.** Every part is trimmed, stripped of control
+  characters and cut to the address field's limits; the country is
+  checked against ISO 3166-1 and dropped when unknown; coordinates out of
+  range are dropped. The coordinates are for showing the pin only: Apple's
+  terms do not let them be stored (ADR 0046 §4.4).
+- **Nothing is kept** but today's count: no text, suggestion or result.
+- **Error codes:** `address_lookup.off`, `address_lookup.unavailable`
+  (`503`, the device has no maps), `address_lookup.text_invalid`,
+  `address_lookup.too_fast`, `address_lookup.daily_limit` and
+  `address_lookup.failed` (`502`, the provider did not answer).
+
+## Pick from Contacts on a device
+
+Guided create's customer step can fill in a new customer from one contact
+the member picks from the phone's own Contacts: on iPhone, through the
+system's contact picker (ContactsUI). The picker runs outside the app, so
+the app sees only the contact the member chose and asks for no Contacts
+permission. Like address lookup, this is the app shell's, served to its
+own web view only; plugins cannot reach it.
+
+- `GET /api/device/contact-pick` answers `{"available": bool}`: true only
+  where the device has a picker (iPhone).
+- `POST /api/device/contact-pick` shows the picker (a `POST`: it shows the
+  member something) and answers `{"contact": null}` when they cancel, or
+  `{"contact": {"givenName", "familyName", "organisation", "phones",
+  "emails", "addresses"}}`: `phones` and `emails` are `[{"label",
+  "value"}]` with the label as the phone shows it ("mobile"), and
+  `addresses` are `[{"label", "line1", "postcode", "locality", "region",
+  "country"}]`.
+- **Picking saves nothing.** The step's fields fill in from the contact
+  (by field type and name: first, last and full names, organisation,
+  phone, email and address), the member chooses between several phones,
+  emails or addresses, and edits and saves the step as usual. The address
+  is offered to the next step that asks for one.
+- **One pick at a time:** a second while the picker is open answers
+  `409 contact_pick.busy`.
+- **The contact is untrusted.** Every text is trimmed, stripped of control
+  characters and cut to the platform's limits: names to 120 characters,
+  as Contacts' people keep them, an organisation to a record name's 255;
+  emails are checked loosely and kept to 254 characters; phones are kept
+  as typed, up to 40 characters, and normalised by the save; at most 10
+  phones, emails and addresses; address parts to the address field's
+  limits, with the street kept as given and the country checked against
+  ISO 3166-1. A contact with nothing usable is `null`.
+- **Nothing is kept or logged** but a failure's message, never contact
+  data.
+- **Error codes:** `contact_pick.unavailable` (`503`, the device has no
+  picker), `contact_pick.busy` (`409`) and `contact_pick.failed` (`502`,
+  the picker could not be shown).
+
+## Add to Contacts on a device
+
+A record's page on iPhone offers **Add to Contacts** (ADR 0052), which
+opens the system's own New Contact screen filled with the record's
+person, so the phone shows who is calling. The member saves it with
+**Done** or leaves with **Cancel**. The system's screen saves the contact
+itself: Limiara never writes to the address book, never reads it, and asks
+for no Contacts permission (the app has no Contacts usage string). Like
+Pick from Contacts, this is the app shell's, served to its own web view
+only; plugins cannot reach it.
+
+- `GET /api/device/contacts/add` answers `{"available": bool, "on":
+  bool}`: `available` only where the device has the New Contact screen
+  (iPhone), `on` only while the open workspace's `contacts_export_ios`
+  ([workspace settings](objects.md#workspace-settings)) is `true`.
+- `POST /api/device/contacts/add` with `{"object", "record", "givenName",
+  "familyName", "phones", "emails", "address"}` shows the screen and
+  answers `{"result": "saved"}` once the member taps Done, or
+  `{"result": "cancelled"}`. Nothing from the address book is returned.
+- **What is filled in.** The web app chooses the values from the record
+  as the member reads it, by field type and name only: the first text
+  fields named like `first_name` and `last_name`, else one named like
+  `client_name`, else the record's name; the record's own phone and email
+  fields in field order, at most five of each; and its first address
+  (`address` is `{"line1", "line2", "postcode", "locality", "region",
+  "country"}` or `null`). A field the member may not read is passed over,
+  and a masked value is no value. Nothing else is copied: no notes, no
+  other fields, no link to the record, and the organisation is left
+  empty. The button shows only when the device has the screen, the
+  workspace allows it, and the record has a readable name and a phone
+  number or email address.
+- **Off unless the workspace allows it.** The shell reads the setting
+  from the settings the device already keeps, afresh for each request,
+  and answers `403 contacts_add.off` while it is off or no workspace is
+  open.
+- **Only the record's own readable values, each in its slot.** The shell
+  reads the record and its object's description again through the bridge
+  as the member, and refuses with `422 contacts_add.value_not_on_record`
+  any value that is not one the member can read, unmasked, from a field
+  of its kind: phones from phone fields, emails from email fields, the
+  address from an address field, and the name from the record's name or
+  a text field named as a name (`first_name`, `last_name`,
+  `client_name`, never a company's). A record the member cannot read is
+  `404 contacts_add.record_unavailable`.
+- **Checked and limited.** Plain text without control, format
+  (bidirectional overrides, zero-width), private-use or unassigned
+  characters, as addresses refuse them; a given and a family name of at
+  most 255 characters each; at most five phones of at most 40
+  characters and five email addresses of at most 320; an address in the
+  address field's shape and limits with an ISO 3166-1 country. Anything
+  else, an unknown key included, is `400 contacts_add.invalid`.
+- **One screen at a time:** `409 contacts_add.busy`.
+- **Audited on Done.** A save is recorded with
+  `POST /objects/{api_name}/records/{id}/device-contacts-exports` as the
+  member, audited as `records.record.exported_to_device_contacts`; a Cancel
+  records nothing. On a synced device the save is kept, with no values,
+  and sent with the next push, so it is recorded when the phone is next
+  online; a local workspace records it in its own audit trail at once. A
+  failed attempt is tried again with the same id; when it still fails,
+  the answer is `500 contacts_add.not_recorded`, never `saved`.
+- **Error codes:** `contacts_add.unavailable` (`503`, the device has no New
+  Contact screen), `contacts_add.off` (`403`), `contacts_add.invalid`
+  (`400`), `contacts_add.record_unavailable` (`404`),
+  `contacts_add.value_not_on_record` (`422`), `contacts_add.busy` (`409`),
+  `contacts_add.not_recorded` (`500`, the contact was saved but the save
+  could not be recorded) and `contacts_add.failed` (`502`, the screen
+  could not be shown).
+- **iOS versions.** `CNContactViewController(forNewContact:)`,
+  `CNMutableContact` and `CNMutablePostalAddress` need iOS 9, older than
+  the app's deployment target (iOS 14), so nothing is guarded.
+
+## Speech on a device
+
+Voice answers and voice notes (ADR 0051) turn what the member says into
+text with the phone's own recogniser, on the device only: on iPhone, the
+Speech framework with on-device recognition required, so nothing said
+leaves the phone and no recording is kept. Like Pick from Contacts, this
+is the app shell's, served to its own web view only; plugins cannot reach
+it. The web app in a browser offers no microphone.
+
+- `GET /api/device/speech?language=pt-PT` answers `{"available": bool}`:
+  true only where the language can be recognised on the device. It asks
+  the member nothing. The web asks in the member's language in Limiara
+  (ADR 0042), with Portuguese as `pt-PT`.
+- `POST /api/device/speech` with `{"language": "pt-PT"}` listens once (a
+  `POST`: the first time, the phone asks for the microphone and speech
+  recognition, with Limiara's reasons) and answers `{"transcript": "…"}`,
+  or `{"transcript": null}` when nothing was heard. Listening ends at
+  Done, after two seconds of silence once the member has spoken, after
+  eight seconds if they say nothing, or after one minute.
+- `POST /api/device/speech/stop` is Done: the listen under way ends and
+  answers what it heard. It answers `204`, with or without one.
+- **Speaking saves nothing.** The text fills what the member then checks,
+  edits and saves as usual.
+- **One listen at a time:** a second while one is under way answers
+  `409 speech.busy`.
+- **The transcript is untrusted.** Control characters are dropped, runs
+  of space are made one and it is cut to 4,000 characters.
+- **Nothing is kept or logged** but a failure's message, never what was
+  said.
+- **Error codes:** `speech.language_invalid` (`400`, not a language tag),
+  `speech.denied` (`403`, the microphone or speech recognition is turned
+  off for the app in Settings), `speech.unavailable` (`503`, the device
+  cannot recognise the language on the device), `speech.busy` (`409`) and
+  `speech.failed` (`502`, the phone could not listen).
