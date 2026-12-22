@@ -215,6 +215,28 @@ describe('Voice note', () => {
     expect(client.updateRecord).not.toHaveBeenCalled();
   });
 
+  it('stops a listen under way when the page goes away mid-listen', async () => {
+    const speech = speaking();
+    speech.listen.mockReturnValueOnce(new Promise<string>(() => undefined));
+    await notes({speech});
+    await act(async () => button('Voice note')?.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Listening on this device');
+    expect(speech.stop).not.toHaveBeenCalled();
+    act(() => root.unmount());
+    root = createRoot(container);
+    expect(speech.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not stop the shell when the dialog goes away after the listen ended', async () => {
+    const speech = speaking();
+    await notes({speech});
+    await act(async () => button('Voice note')?.click());
+    await settle();
+    act(() => root.unmount());
+    root = createRoot(container);
+    expect(speech.stop).not.toHaveBeenCalled();
+  });
+
   it('discards the text on Cancel, and stops a listen under way', async () => {
     const speech = speaking();
     let finish: (value: string) => void = () => undefined;

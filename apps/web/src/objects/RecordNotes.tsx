@@ -169,13 +169,21 @@ function VoiceNote({client, object, record, speech, memberName, onClose, onSaved
   const id = useId();
   // A listen that ends after Cancel is dropped: its text is never shown or kept.
   const open = useRef(true);
-  useEffect(() => () => { open.current = false; }, []);
+  // Whether a listen is under way in the shell: one left running would keep the microphone on and the shell busy.
+  const listening = useRef(false);
+  useEffect(() => () => {
+    open.current = false;
+    // The dialog going away for any reason (Cancel, leaving the page) ends a listen under way.
+    if (listening.current) { listening.current = false; void speech.stop(); }
+  }, [speech]);
 
   useEffect(() => {
     let current = true;
     setState({phase: 'listening'});
     setError('');
+    listening.current = true;
     speech.listen(language)
+      .finally(() => { if (current) listening.current = false; })
       .then(heard => {
         if (!current || !open.current) return;
         if (heard === null) { setState({phase: 'failed', message: t('objects.notes.voice.nothing')}); return; }
@@ -196,7 +204,7 @@ function VoiceNote({client, object, record, speech, memberName, onClose, onSaved
 
   const cancel = () => {
     open.current = false;
-    if (state.phase === 'listening') void speech.stop();
+    if (listening.current) { listening.current = false; void speech.stop(); }
     onClose();
   };
 
