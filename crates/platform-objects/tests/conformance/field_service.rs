@@ -147,6 +147,25 @@ async fn next_card(
 
 /// The Next visit card's actions with the fields each asks for, and the
 /// fields it shows through the visit's job, as (key, value).
+/// The `next` card's actions as the member gets them: each one's name,
+/// whether it confirms and whether it prepares a message.
+async fn next_card_flags(
+    member: &ObjectService,
+    plugins: &[&Manifest],
+) -> Vec<(String, bool, bool)> {
+    let answer = member
+        .answer_dashboard_card(plugins, "platform.fieldservice:next_visit", true)
+        .await
+        .expect("the next visit card");
+    let CardBody::Next { actions, .. } = answer.body else {
+        panic!("a next card: {answer:?}")
+    };
+    actions
+        .into_iter()
+        .map(|action| (action.name, action.confirm, action.message))
+        .collect()
+}
+
 async fn next_card_detail(
     member: &ObjectService,
     plugins: &[&Manifest],
@@ -305,6 +324,10 @@ async fn my_day(
             .collect::<Vec<_>>(),
         [false, false, true]
     );
+    // On my way asks for nothing and still prepares its message (ADR 0041
+    // §9): a presets-only action may carry one. Done confirms and has none.
+    assert!(actions[0].message.is_some(), "On my way prepares a message");
+    assert!(actions[1].message.is_none() && actions[2].message.is_none());
     // They follow the manifest: the workspace changes and deletes neither.
     assert!(matches!(
         office
@@ -947,6 +970,49 @@ async fn my_day(
     assert_eq!(record, Some((visit.public_id.clone(), Some(visit.version))));
     assert_eq!(offered, ["on_my_way", "start"]);
     assert_eq!(checklist, None, "no checklist before the visit starts");
+    // The card says which prepares a message and which confirms.
+    assert_eq!(
+        next_card_flags(ana, plugins).await,
+        [
+            ("on_my_way".to_owned(), false, true),
+            ("start".to_owned(), false, false),
+        ]
+    );
+    // An action may both confirm and prepare a message: the card carries
+    // both, and the action still asks for nothing.
+    let mut confirming = field_service();
+    confirming
+        .objects
+        .iter_mut()
+        .find(|object| object.name == "visit")
+        .and_then(|object| {
+            object
+                .quick_actions
+                .iter_mut()
+                .find(|action| action.name == "on_my_way")
+        })
+        .expect("on my way")
+        .confirm = true;
+    installer
+        .install_plugin_objects(&confirming, context())
+        .await
+        .expect("on my way confirms");
+    assert_eq!(
+        next_card_flags(ana, plugins).await[0],
+        ("on_my_way".to_owned(), true, true)
+    );
+    let on_my_way = office
+        .quick_actions(VISIT)
+        .await
+        .expect("actions")
+        .into_iter()
+        .find(|action| action.name == "on_my_way")
+        .expect("on my way");
+    assert!(on_my_way.confirm && on_my_way.message.is_some() && on_my_way.fields.is_empty());
+    installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("as shipped");
     // With the client and the job's instructions, read through the job.
     let (_, through) = next_card_detail(ana, plugins).await;
     assert_eq!(
@@ -1595,6 +1661,12 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
             action.name
         );
         assert_eq!(action.confirm, action.name == "done", "{}", action.name);
+        assert_eq!(
+            action.message.is_some(),
+            action.name == "on_my_way",
+            "{} prepares a message after the upgrade",
+            action.name
+        );
     }
     assert!(office
         .validation_rules(VISIT)
@@ -2675,4 +2747,87 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("back");
     audited
+}
+
+/// A device takes Visit's actions whole from the server: Done's second
+/// press, On my way's message with no fields, and the plugin that declared
+/// each, so its card offers the same actions the same way. Replicas are on
+/// SQLite only, so only that store runs it, after [`run`] in `tenant`.
+pub async fn replica_keeps_visit_actions(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    let office_id = Uuid::now_v7();
+    let office = service(&store, caller(tenant, office_id, &ADMIN_PERMISSIONS, &[]));
+    let device = service(
+        &store,
+        caller(Uuid::now_v7(), office_id, &[], &[Uuid::now_v7()]),
+    )
+    .with_replica()
+    .with_client_ids();
+    let mut described = Vec::new();
+    for (listed, _) in office.list_objects().await.expect("objects") {
+        let (object, _) = office.describe(&listed.api_name).await.expect("describe");
+        let actions = office
+            .quick_actions(&object.api_name)
+            .await
+            .expect("quick actions");
+        let full = AccessFlags {
+            read: true,
+            create: true,
+            edit: true,
+            delete: true,
+            ..AccessFlags::default()
+        };
+        described.push(
+            RemoteObject::from_definition(&object, full, Some(&[])).with_quick_actions(&actions),
+        );
+    }
+    let applied = device
+        .apply_remote_definitions(&described)
+        .await
+        .expect("the device takes the definitions");
+    assert!(
+        applied.deferred_quick_actions.is_empty(),
+        "{:?}",
+        applied.deferred_quick_actions
+    );
+    let on_device: Vec<_> = device
+        .quick_actions(VISIT)
+        .await
+        .expect("the device's actions")
+        .into_iter()
+        .map(|action| {
+            (
+                action.name,
+                action.fields.is_empty(),
+                action.confirm,
+                action.message.is_some(),
+                action.owner_plugin,
+            )
+        })
+        .collect();
+    assert_eq!(
+        on_device,
+        [
+            (
+                "on_my_way".to_owned(),
+                true,
+                false,
+                true,
+                Some(PLUGIN.to_owned())
+            ),
+            (
+                "start".to_owned(),
+                true,
+                false,
+                false,
+                Some(PLUGIN.to_owned())
+            ),
+            (
+                "done".to_owned(),
+                false,
+                true,
+                false,
+                Some(PLUGIN.to_owned())
+            ),
+        ]
+    );
 }

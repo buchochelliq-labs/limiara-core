@@ -863,6 +863,45 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       expect(buttons()).toEqual(['Navigate', 'Start']);
     });
 
+    it('asks for Confirm first on an action that confirms and prepares a message, then saves and opens Messages', async () => {
+      const opened = phone(true);
+      const order: string[] = [];
+      const confirming: CardBody = {...withMessage, actions: [{name: 'on_my_way', label: 'On my way', fields: [], confirm: true, message: true}]};
+      const client = host([confirming, onTheWay], {
+        prepareMessage: vi.fn(async () => { order.push('prepare'); return {status: 'ready' as const, to: '+351912345678', body: 'Hi'}; }),
+      });
+      opened.mockImplementation(() => { order.push('open'); });
+      const advance = client.runAction;
+      client.runAction = vi.fn(async (...args: Parameters<typeof advance>) => { order.push('run'); await advance(...args); });
+      await mount([card('next_visit', 'next')], client);
+      await press('On my way');
+      // The first press only asks: nothing saved, nothing prepared, no Messages.
+      expect(order).toEqual([]);
+      await press('Confirm');
+      expect(order).toEqual(['run', 'prepare', 'open']);
+      expect(client.runAction).toHaveBeenCalledWith(visit, 'vis1', 'on_my_way', 3, {});
+      expect(opened).toHaveBeenCalledWith('sms:+351912345678&body=Hi');
+      expect(buttons()).toEqual(['Navigate', 'Start']);
+    });
+
+    it('keeps the card busy while the message is prepared, through a background refresh', async () => {
+      phone(true);
+      let ready: (value: {status: 'no_number'}) => void = () => undefined;
+      const client = host([withMessage], {prepareMessage: vi.fn(() => new Promise<{status: 'no_number'}>(resolve => { ready = resolve; }))});
+      await mount([card('next_visit', 'next')], client);
+      await press('On my way');
+      expect(client.prepareMessage).toHaveBeenCalledTimes(1);
+      // The card is read again while the message is still being prepared.
+      await act(async () => {
+        root?.render(<TodayCards cards={[card('next_visit', 'next')]} client={client} describe={(apiName: string) => describeVisit(apiName)} userName={userName} onNavigate={vi.fn()} layouts={unserved()} />);
+      });
+      await settle();
+      expect(next()?.querySelector('.today-next__quick button[aria-busy="true"]')).not.toBeNull();
+      await act(async () => { ready({status: 'no_number'}); });
+      await settle();
+      expect(next()?.querySelector('.today-next__quick button[aria-busy="true"]')).toBeNull();
+    });
+
     it('on the web, only saves the status', async () => {
       const opened = phone(false);
       const client = host([withMessage, onTheWay], {prepareMessage: vi.fn(async () => ({status: 'ready' as const, to: '+351912345678', body: 'Hi'}))});
