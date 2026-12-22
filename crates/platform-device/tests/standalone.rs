@@ -704,6 +704,22 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/objects/:object/before-save-automations",
         false,
     ),
+    // A standalone workspace never syncs, so holds no conflicts.
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/sync/conflicts",
+        false,
+    ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/sync/conflicts/:object/:record_id/settle",
+        false,
+    ),
+    (
+        "DELETE",
+        "/api/v1/workspaces/:workspace_id/sync/conflicts/:object/:record_id",
+        false,
+    ),
     ("POST", "/api/v1/workspaces/:workspace_id/bulk", false),
     ("GET", "/api/v1/workspaces/:workspace_id/bulk/:job", false),
     (
