@@ -53,6 +53,17 @@ export type AppCardContribution = {
    * `@report:<report id>`, rather than a card the app's plugin declares.
    */
   workspace?: true;
+  /**
+   * Set on a widget the member made of their own (ADR 0048 §5), as
+   * `@widget:<widget id>`, which only they see.
+   */
+  personal?: true;
+  /**
+   * `false` on a widget of the member's own whose query no longer plans for
+   * them (an object or field they cannot read now): it shows "You don't
+   * have access to this", so they can delete it (ADR 0048 §2).
+   */
+  available?: false;
 };
 
 /**
