@@ -127,16 +127,19 @@ describe('apps in the shell (ADR 0041 §6)', () => {
     expect(text(document.querySelector('.today-workspace-cards h3'))).toBe('Reports for everyone');
     act(() => root?.unmount());
     container?.remove();
-    // Without reports.manage, nothing to customise and nothing to add.
+    // Without reports.manage, a member still makes widgets of their own (ADR 0048 §5), but adds no reports for everyone.
     await mount(model([sales]), '/', vi.fn(), undefined, workspaceCards);
-    expect(customise()).toBeNull();
+    await openCustomise();
+    expect(text(document.querySelector('.today-own-widgets h3'))).toBe('Your widgets');
+    expect(document.querySelector('.today-workspace-cards')).toBeNull();
     act(() => root?.unmount());
     container?.remove();
     // The device app has no reports to add and refuses the routes.
     device.inShell = true;
     await mount(managing(model([sales])), '/', vi.fn(), undefined, workspaceCards);
-    expect(customise()).toBeNull();
-    expect(container?.querySelector('.today-workspace-cards')).toBeNull();
+    await openCustomise();
+    expect(document.querySelector('.today-own-widgets')).not.toBeNull();
+    expect(document.querySelector('.today-workspace-cards')).toBeNull();
   });
 
   it('opens on the device choice, then the member default', async () => {

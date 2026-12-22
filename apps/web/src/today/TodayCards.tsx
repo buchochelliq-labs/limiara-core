@@ -1,12 +1,12 @@
 import React, {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
-import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, Equals, MapPin, Minus, NavigationArrow, Plus, PushPin, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
+import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, Equals, LockSimple, MapPin, Minus, NavigationArrow, PencilSimple, Plus, PushPin, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
 import {Button, Modal, Select, Skeleton} from '../components/ui';
-import {quote, useT} from '../i18n';
+import {quote, useT, type MessageId} from '../i18n';
 import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objects/address';
-import type {ObjectDescription, Report} from '../objects/api';
+import type {ObjectDescription, ObjectSummary, Report} from '../objects/api';
 import {formatCell} from '../objects/QueryConsole';
 import {ReportChartView} from '../objects/Reports';
-import {workspaceCardReport} from '../shell/data';
+import {personalWidgetId, workspaceCardReport} from '../shell/data';
 import type {AppCardContribution} from '../shell/types';
 import {DashboardCardsError, WorkspaceCardError, type CardCompare, type DashboardCardsClient, type WorkspaceCardFailure, type WorkspaceCardsClient} from './api';
 import {countTrend, prepareCard, type CardLookups, type ShownCard, type ShownRecord} from './format';
@@ -14,6 +14,8 @@ import {arrangeCards, insertionIndex, layoutOf, movableCards, moveCard, moveCard
 import {createDashboardLayoutClient, createLayoutPersistence, type DashboardLayoutClient} from './layoutStore';
 import {useAppearance} from '../themes/AppearanceProvider';
 import {HeroOrnament} from '../themes/ornaments';
+import {WidgetBuilder} from './WidgetBuilder';
+import {MAX_PERSONAL_WIDGETS, WidgetError, type PersonalWidget, type PersonalWidgetInput, type PersonalWidgetsClient, type WidgetFailure} from './widgets';
 import './today.css';
 
 type Navigate = (route: string) => void;
@@ -31,6 +33,19 @@ export type WorkspaceCardsManagement = {
   client: WorkspaceCardsClient;
   /** The saved reports the member sees. */
   reports: (signal?: AbortSignal) => Promise<Report[]>;
+  /** Called after a change, so the shell reads the app's cards again. */
+  onChanged: () => void;
+};
+
+/**
+ * What a member needs to make widgets of their own on the app's Today
+ * (ADR 0048 §4, §5): only they see and change them.
+ */
+export type PersonalWidgetsManagement = {
+  appId: string;
+  client: PersonalWidgetsClient;
+  /** The objects the member can read, to build a widget from. */
+  objects: (signal?: AbortSignal) => Promise<ObjectSummary[]>;
   /** Called after a change, so the shell reads the app's cards again. */
   onChanged: () => void;
 };
@@ -57,6 +72,8 @@ export type TodayCardsProps = {
   layouts?: DashboardLayoutClient;
   /** Adding and removing the workspace's cards, for those who may; arranging needs a layout scope. */
   manage?: WorkspaceCardsManagement;
+  /** Making, changing and deleting the member's own widgets. */
+  widgets?: PersonalWidgetsManagement;
 };
 
 /** A link inside the shell: navigates in place, with a real address for a new tab. */
@@ -122,7 +139,7 @@ const sameLayout = (a: CardLayout | undefined, b: CardLayout | undefined) => JSO
  * up and Move down, so arranging never needs dragging. Done keeps the new
  * arrangement in the workspace; Cancel or Escape leaves it as it was.
  */
-export function TodayCards({cards, client, describe, userName, onNavigate, layoutScope, layouts, manage}: TodayCardsProps) {
+export function TodayCards({cards, client, describe, userName, onNavigate, layoutScope, layouts, manage, widgets}: TodayCardsProps) {
   const t = useT();
   const scopeKey = layoutScope ? JSON.stringify([layoutScope.workspaceId, layoutScope.memberId, layoutScope.appId]) : '';
   const [saved, setSaved] = useState<CardLayout | undefined>(() => (layoutScope ? readCardLayout(layoutScope) : undefined));
@@ -173,6 +190,9 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
   const cardIds = cards.map(item => item.id).join('\n');
   useEffect(() => { setMissing(current => (current.size === 0 ? current : new Set())); }, [cardIds, client]);
+  /** Bumped when the member saves a change to a widget of their own, whose card id stays the same. */
+  const [personalRevision, setPersonalRevision] = useState(0);
+  const onPersonalSaved = useCallback(() => setPersonalRevision(value => value + 1), []);
   const onMissing = useCallback((id: string) => setMissing(current => (current.has(id) ? current : new Set([...current, id]))), []);
   const stored = useMemo(() => arrangeCards(cards, draft ? draft.layout : saved), [cards, draft, saved]);
   // What is shown and moved: the arrangement with the unavailable cards
@@ -388,7 +408,8 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
     event.stopPropagation();
   };
 
-  if (arranged.length === 0 && !(layoutScope && manage)) return null;
+  // With no cards yet, Today still offers Add widget to whoever can add one.
+  if (arranged.length === 0 && !(layoutScope && (manage || widgets))) return null;
 
   const pinnedCount = shown.filter(item => item.pinned).length;
   type Slot = {kind: 'widget'; item: ArrangedCard<AppCardContribution>} | {kind: 'drop'};
@@ -448,7 +469,9 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
             onPointerDown={!editing && canStart ? event => beginPress(event, id, false) : undefined}
             onContextMenu={event => { if (press.current) event.preventDefault(); }}>
             <div className="today-widget__card" inert={editing}>
-              <TodayCard card={item.card} client={client} lookups={lookups} onNavigate={onNavigate} onMissing={onMissing} />
+              {item.card.available === false
+                ? <UnavailableWidget card={item.card} widgets={widgets} onAnnounce={setAnnouncement} />
+                : <TodayCard card={item.card} client={client} lookups={lookups} onNavigate={onNavigate} onMissing={onMissing} revision={item.card.personal ? personalRevision : 0} />}
             </div>
             {editing && <>
               <button type="button" className="today-widget__select" aria-pressed={selected === id} aria-label={t.accessibleName('today.edit.select', {card: label})}
@@ -489,7 +512,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
       </ol>}
     {editing && <span id={pinnedId} hidden>{t('today.edit.pinned')}</span>}
     {sheetOpen && <Modal title={t('today.edit.add')} onClose={() => setSheetOpen(false)}>
-      <AddWidgetSheet hidden={hidden} arranged={arranged} manage={manage}
+      <AddWidgetSheet hidden={hidden} arranged={arranged} manage={manage} widgets={widgets} describe={describe} onPersonalSaved={onPersonalSaved}
         onAdd={item => change(setCardHidden(arranged, item.card.id, false), t('today.add.added', {card: item.card.label}))}
         onReset={() => change(undefined, t('today.add.reset_done'))}
         onAnnounce={setAnnouncement} />
@@ -504,9 +527,25 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
  * reports the workspace shows everyone. Making widgets of one's own (the
  * pick-and-filter builder) comes with a later slice.
  */
-function AddWidgetSheet({hidden, arranged, manage, onAdd, onReset, onAnnounce}: {hidden: ArrangedCard<AppCardContribution>[]; arranged: ArrangedCard<AppCardContribution>[]; manage?: WorkspaceCardsManagement; onAdd: (item: ArrangedCard<AppCardContribution>) => void; onReset: () => void; onAnnounce: (message: string) => void}) {
+function AddWidgetSheet({hidden, arranged, manage, widgets, describe, onPersonalSaved, onAdd, onReset, onAnnounce}: {hidden: ArrangedCard<AppCardContribution>[]; arranged: ArrangedCard<AppCardContribution>[]; manage?: WorkspaceCardsManagement; widgets?: PersonalWidgetsManagement; describe: TodayCardsProps['describe']; onPersonalSaved: () => void; onAdd: (item: ArrangedCard<AppCardContribution>) => void; onReset: () => void; onAnnounce: (message: string) => void}) {
   const t = useT();
+  const [building, setBuilding] = useState<{widget?: PersonalWidget} | undefined>();
+  if (widgets && building) {
+    const {widget} = building;
+    const save = async (input: PersonalWidgetInput) => {
+      if (widget) await widgets.client.update(widgets.appId, widget.id, input);
+      else await widgets.client.create(widgets.appId, input);
+      onAnnounce(t(widget ? 'today.widget.saved' : 'today.widget.created', {card: input.label}));
+      setBuilding(undefined);
+      // The card keeps its id and the contributions may not change, so its answer is asked again here.
+      if (widget) onPersonalSaved();
+      widgets.onChanged();
+    };
+    return <WidgetBuilder objects={widgets.objects} describe={describe} widget={widget} onSave={save} onCancel={() => setBuilding(undefined)} />;
+  }
   return <div className="today-add">
+    {widgets && <OwnWidgetsSection widgets={widgets} onBuild={widget => setBuilding({widget})} onAnnounce={onAnnounce} />}
+    <h3 className="today-own-widgets__title">{t('today.add.removed_title')}</h3>
     <p className="today-add__description">{t('today.add.description')}</p>
     {hidden.length === 0
       ? <p className="today-add__none">{t('today.add.none')}</p>
@@ -629,9 +668,109 @@ function WorkspaceCardsSection({manage, arranged, onAnnounce}: {manage: Workspac
   </section>;
 }
 
+const widgetFailureMessages: Record<WidgetFailure, MessageId> = {
+  unusable: 'today.widget.error.unusable', invalid: 'today.widget.error.invalid', limit: 'today.widget.error.limit',
+  missing: 'today.widget.error.missing', server_only: 'today.widget.error.server_only', unavailable: 'today.widget.error.unavailable',
+};
+
+type WidgetsState = {status: 'loading'} | {status: 'error'; reason: WidgetFailure} | {status: 'ready'; widgets: PersonalWidget[]};
+
+/**
+ * The member's own widgets on this app (ADR 0048 §4, §5): Make a widget,
+ * and Edit or Delete each one. Only they see these widgets.
+ */
+function OwnWidgetsSection({widgets, onBuild, onAnnounce}: {widgets: PersonalWidgetsManagement; onBuild: (widget?: PersonalWidget) => void; onAnnounce: (message: string) => void}) {
+  const t = useT();
+  const headingId = useId();
+  const [state, setState] = useState<WidgetsState>({status: 'loading'});
+  const [attempt, setAttempt] = useState(0);
+  const [removing, setRemoving] = useState<string | undefined>();
+  const [failure, setFailure] = useState<{label: string; reason: WidgetFailure} | undefined>();
+  const {client, appId, onChanged} = widgets;
+  useEffect(() => {
+    const controller = new AbortController();
+    setState({status: 'loading'});
+    client.list(appId, controller.signal)
+      .then(found => { if (!controller.signal.aborted) setState({status: 'ready', widgets: found}); })
+      .catch(reason => { if (!controller.signal.aborted) setState({status: 'error', reason: reason instanceof WidgetError ? reason.reason : 'unavailable'}); });
+    return () => controller.abort();
+  }, [client, appId, attempt]);
+  const remove = (widget: PersonalWidget) => {
+    if (removing) return;
+    setRemoving(widget.id);
+    setFailure(undefined);
+    client.remove(appId, widget.id).then(() => {
+      onAnnounce(t('today.widget.deleted', {card: widget.label}));
+      setAttempt(value => value + 1);
+      onChanged();
+    }).catch(reason => setFailure({label: widget.label, reason: reason instanceof WidgetError ? reason.reason : 'unavailable'}))
+      .finally(() => setRemoving(undefined));
+  };
+  const full = state.status === 'ready' && state.widgets.length >= MAX_PERSONAL_WIDGETS;
+  return <section className="today-own-widgets" aria-labelledby={headingId}>
+    <h3 id={headingId} className="today-own-widgets__title">{t('today.widget.own_title')}</h3>
+    <p className="today-add__description">{t('today.widget.own_description')}</p>
+    {state.status === 'loading' && <Skeleton label={t.accessibleName('today.widget.own_loading')} lines={1} />}
+    {state.status === 'error' && (state.reason === 'server_only'
+      ? <p className="today-workspace-cards__note">{t('today.widget.error.server_only')}</p>
+      : <div className="today-card__error">
+        <p role="status">{t('today.widget.own_failed')}</p>
+        <Button size="small" variant="secondary" onClick={() => setAttempt(value => value + 1)}>{t('common.try_again')}</Button>
+      </div>)}
+    {state.status === 'ready' && state.widgets.length > 0 && <ul className="today-add__list">
+      {state.widgets.map(widget => <li key={widget.id} className="today-add__item">
+        <span className="today-add__name">{widget.label}</span>
+        <button type="button" className="ui-icon-button ui-icon-button--secondary" disabled={removing !== undefined}
+          aria-label={t.accessibleName('today.widget.edit', {card: widget.label})} onClick={() => onBuild(widget)}>
+          <PencilSimple aria-hidden="true" />
+        </button>
+        <button type="button" className="ui-icon-button ui-icon-button--secondary today-add__remove" disabled={removing !== undefined}
+          aria-busy={removing === widget.id || undefined}
+          aria-label={t.accessibleName('today.widget.delete', {card: widget.label})} onClick={() => remove(widget)}>
+          <Trash aria-hidden="true" />
+        </button>
+      </li>)}
+    </ul>}
+    {failure && <p className="today-edit-error" role="alert">{t(widgetFailureMessages[failure.reason])}</p>}
+    {state.status === 'ready' && (full
+      ? <p className="today-workspace-cards__note">{t('today.widget.full', {max: MAX_PERSONAL_WIDGETS})}</p>
+      : <div className="today-add__actions"><Button size="small" onClick={() => onBuild()}><Plus aria-hidden="true" />{t('today.widget.make')}</Button></div>)}
+  </section>;
+}
+
+/**
+ * A widget of the member's own whose query no longer plans for them: it
+ * says so, shows nothing of the records, and can be deleted (ADR 0048 §2).
+ */
+function UnavailableWidget({card, widgets, onAnnounce}: {card: AppCardContribution; widgets?: PersonalWidgetsManagement; onAnnounce: (message: string) => void}) {
+  const t = useT();
+  const headingId = useId();
+  const [removing, setRemoving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const widgetId = personalWidgetId(card.id);
+  const remove = () => {
+    if (!widgets || !widgetId || removing) return;
+    setRemoving(true);
+    setFailed(false);
+    widgets.client.remove(widgets.appId, widgetId).then(() => {
+      onAnnounce(t('today.widget.deleted', {card: card.label}));
+      widgets.onChanged();
+    }).catch(() => setFailed(true)).finally(() => setRemoving(false));
+  };
+  return <section className={`today-card today-card--${card.presentation} today-card--unavailable`} aria-labelledby={headingId} data-card={card.id}>
+    <header className="today-card__header"><h2 id={headingId} className="today-card__title">{card.label}</h2></header>
+    <p className="today-card__empty"><LockSimple aria-hidden="true" /> {t('today.widget.no_access')}</p>
+    {failed && <p className="today-edit-error" role="alert">{t('today.widget.error.unavailable')}</p>}
+    {widgets && widgetId && <Button size="small" variant="secondary" onClick={remove} disabled={removing} aria-busy={removing || undefined}
+      aria-label={t.accessibleName('today.widget.delete', {card: card.label})}>
+      <Trash aria-hidden="true" />{t('today.widget.delete_short')}
+    </Button>}
+  </section>;
+}
+
 type CardState = {status: 'loading'} | {status: 'missing'} | {status: 'error'} | {status: 'ready'; shown: ShownCard};
 
-function TodayCard({card, client, lookups, onNavigate, onMissing}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate; onMissing: (id: string) => void}) {
+function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
   const t = useT();
   const {active} = useAppearance();
   const headingId = useId();
@@ -649,7 +788,7 @@ function TodayCard({card, client, lookups, onNavigate, onMissing}: {card: AppCar
         setState({status: reason instanceof DashboardCardsError && reason.reason === 'missing' ? 'missing' : 'error'});
       });
     return () => controller.abort();
-  }, [client, card.id, card.presentation, lookups, attempt]);
+  }, [client, card.id, card.presentation, lookups, attempt, revision]);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
   // A card the member cannot use reads exactly like one that does not exist:
   // neither is shown, and the board leaves out its whole widget.

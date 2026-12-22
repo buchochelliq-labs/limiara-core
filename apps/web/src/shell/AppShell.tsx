@@ -50,7 +50,8 @@ import {resolveUsersClient, type UsersClient} from '../users/api';
 import {resolveDevicesClient, type DevicesClient} from '../devices/api';
 import {DevicesPage, devicesRoute} from '../devices/DevicesPage';
 import {createWorkspaceCardsApiClient, resolveDashboardCardsClient, type DashboardCardsClient, type WorkspaceCardsClient} from '../today/api';
-import {TodayCards, type WorkspaceCardsManagement} from '../today/TodayCards';
+import {TodayCards, type PersonalWidgetsManagement, type WorkspaceCardsManagement} from '../today/TodayCards';
+import {createPersonalWidgetsApiClient, type PersonalWidgetsClient} from '../today/widgets';
 import {FEATURES_CHANGED_EVENT} from '../device/DeviceGate';
 import {DeviceEnergyPage, deviceEnergyRoute} from '../devices/DeviceEnergyPage';
 import {energyReadPermission, resolveSharedEnergyClient, type SharedEnergyClient} from '../devices/energy';
@@ -97,6 +98,8 @@ type AppShellProps = {
   dashboardCardsClient?: DashboardCardsClient;
   /** Adds and removes the workspace's report cards on an app's Today; resolved from the workspace when omitted, and never offered in the device app. */
   workspaceCardsClient?: WorkspaceCardsClient;
+  /** The member's own widgets; the workspace's routes by default. */
+  personalWidgetsClient?: PersonalWidgetsClient;
   /** Signs out; without it the menu item is shown disabled. */
   onSignOut?: () => void;
   /** A ready draft runtime, for tests; otherwise built from the model's `drafts` block. */
@@ -218,6 +221,8 @@ type TodaySources = {
   userName: (id: string) => Promise<string | undefined>;
   /** For members who manage reports on the server: adding the workspace's report cards to an app. */
   manage?: Omit<WorkspaceCardsManagement, 'appId'>;
+  /** Making the member's own widgets on an app (ADR 0048 §4, §5). */
+  widgets?: Omit<PersonalWidgetsManagement, 'appId'>;
 };
 
 const noCards: readonly AppCardContribution[] = [];
@@ -253,7 +258,7 @@ function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShel
         <p>{t.intl.formatDate(now, {weekday: 'long', day: 'numeric', month: 'long'})}</p>
       </div>
     </header>
-    {((app.cards && app.cards.length > 0) || today.manage) && <TodayCards cards={app.cards ?? noCards} client={today.cards} describe={today.describe} userName={today.userName} onNavigate={onNavigate} layoutScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id, appId: app.id}} manage={today.manage && {...today.manage, appId: app.id}} />}
+    {((app.cards && app.cards.length > 0) || today.manage || today.widgets) && <TodayCards cards={app.cards ?? noCards} client={today.cards} describe={today.describe} userName={today.userName} onNavigate={onNavigate} layoutScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id, appId: app.id}} manage={today.manage && {...today.manage, appId: app.id}} widgets={today.widgets && {...today.widgets, appId: app.id}} />}
     <section className={app.cards && app.cards.length > 0 ? 'home-apps today-items' : 'home-apps'} aria-labelledby="home-apps-heading">
       <h2 id="home-apps-heading">{t.rich('shell.apps.home_items', {app: quote(text.label(app))})}</h2>
       <ul>
@@ -374,7 +379,7 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
   </div>;
 }
 
-function PageContent({route, search = '', model, homeApp, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, tabs}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient' | 'dashboardCardsClient' | 'workspaceCardsClient'> & {homeApp?: ShellApp; tabs?: TabBarState}) {
+function PageContent({route, search = '', model, homeApp, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, personalWidgetsClient, tabs}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient' | 'dashboardCardsClient' | 'workspaceCardsClient' | 'personalWidgetsClient'> & {homeApp?: ShellApp; tabs?: TabBarState}) {
   const t = useT();
   const callerPermissions = useMemo(() => new Set(model.permissions), [model.permissions]);
   // The client is recreated only when the workspace or a forced write state
@@ -390,12 +395,14 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   // to add and refuses the routes, so the device app never offers it.
   const managesCards = callerPermissions.has('reports.manage') && !inDeviceShell();
   const resolvedWorkspaceCards = useMemo(() => workspaceCardsClient ?? createWorkspaceCardsApiClient(model.activeWorkspaceId), [workspaceCardsClient, model.activeWorkspaceId]);
+  const resolvedWidgets = useMemo(() => personalWidgetsClient ?? createPersonalWidgetsApiClient(model.activeWorkspaceId), [personalWidgetsClient, model.activeWorkspaceId]);
   const today = useMemo<TodaySources>(() => ({
     cards: resolvedCards,
     describe: (apiName, signal) => resolvedObjects.describe(apiName, signal),
     userName: async id => (await resolvedUsers.getUser(id)).name,
+    widgets: {client: resolvedWidgets, objects: async signal => (await resolvedObjects.listObjects(signal)).objects, onChanged: readCardsAgain},
     ...(managesCards ? {manage: {client: resolvedWorkspaceCards, reports: async signal => (await resolvedObjects.listReports(signal)).reports, onChanged: readCardsAgain}} : {}),
-  }), [resolvedCards, resolvedObjects, resolvedUsers, managesCards, resolvedWorkspaceCards]);
+  }), [resolvedCards, resolvedObjects, resolvedUsers, managesCards, resolvedWorkspaceCards, resolvedWidgets]);
   const forcedPeopleState = readForcedState(search, 'people-state', peopleStates);
   const forcedDetailState = readForcedState(search, 'detail-state', detailStates);
   const activeContribution = activeContributionFor(model.navigation, route);
@@ -517,7 +524,7 @@ function useModalFocus(open: boolean, ref: React.RefObject<HTMLDivElement | null
   }, [open, ref]);
 }
 
-export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, onSignOut, draftRuntime}: AppShellProps) {
+export function AppShell({model, route, search, announcement, onNavigate, onWorkspaceChange, onRetry, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, personalWidgetsClient, onSignOut, draftRuntime}: AppShellProps) {
   const t = useT();
   // A workspace with no navigation yet still opens its pages, and their
   // forms keep drafts as in a ready one.
@@ -694,7 +701,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     </div>}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} /> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
     {shellFormFactor === 'compact' && model.status === 'ready' && <TabBar layout={tabs.layout} app={currentApp} navigation={model.navigation} route={route} search={search} onNavigate={navigate} />}
   </div></AddressLookupContext.Provider></GuidedCreatesContext.Provider></DraftsContext.Provider></AppearanceProvider>;

@@ -109,6 +109,16 @@ export function workspaceCardReport(id: string): string | undefined {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(report) ? report : undefined;
 }
 
+/** The prefix of a member's own widget's card id (`PERSONAL_WIDGET_PREFIX`). */
+export const PERSONAL_WIDGET_PREFIX = '@widget:';
+
+/** The widget a member's own card shows, from its id, or `undefined` for any other card. */
+export function personalWidgetId(id: string): string | undefined {
+  if (!id.startsWith(PERSONAL_WIDGET_PREFIX)) return undefined;
+  const widget = id.slice(PERSONAL_WIDGET_PREFIX.length);
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(widget) ? widget : undefined;
+}
+
 /**
  * The cards of an app's Today home (ADR 0041 §5), in the host's order, as
  * inert data: a card of an unexpected shape, or one listed twice, is
@@ -131,6 +141,7 @@ export function appCardsFromApi(value: unknown): AppCardContribution[] {
       route: isLocalRoute(card.route) ? card.route : null,
       ...(isText(card.description) ? {description: card.description} : {}),
       ...(card.workspace === true && workspaceCardReport(card.id) ? {workspace: true as const} : {}),
+      ...(card.personal === true && personalWidgetId(card.id) ? {personal: true as const, ...(card.available === false ? {available: false as const} : {})} : {}),
     });
     if (cards.length === MAX_APP_CARDS) break;
   }
