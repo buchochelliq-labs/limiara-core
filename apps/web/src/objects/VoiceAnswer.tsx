@@ -84,12 +84,25 @@ export function VoiceAnswer({client, step, target, children}: {client: Pick<Obje
   const id = useId();
   // A listen that ends after Cancel, or after the step is left, is dropped: its text is never shown or kept.
   const listen = useRef(0);
-  useEffect(() => () => { listen.current += 1; }, []);
+  // Whether a listen is under way in the shell: one left running would keep the microphone on and the shell busy.
+  const listening = useRef(false);
+  /** Ends a listen under way, and only one: a listen that has ended needs no stop. */
+  const stopListening = () => {
+    if (!listening.current || !speech) return;
+    listening.current = false;
+    void speech.stop();
+  };
+  // The step going away for any reason (Next, Back, the full form, closing the wizard) ends a listen under way.
+  const unmountStop = useRef(stopListening);
+  unmountStop.current = stopListening;
+  useEffect(() => () => { listen.current += 1; unmountStop.current(); }, []);
 
   useEffect(() => {
     if (!speech || phase.kind !== 'listening') return;
     const mine = ++listen.current;
+    listening.current = true;
     speech.listen(language)
+      .finally(() => { if (listen.current === mine) listening.current = false; })
       .then(heard => {
         if (listen.current !== mine) return;
         if (heard === null) { setPhase({kind: 'failed', message: t('guided.voice.nothing')}); return; }
@@ -113,7 +126,7 @@ export function VoiceAnswer({client, step, target, children}: {client: Pick<Obje
     setAttempt(value => value + 1);
   };
   const cancel = () => {
-    if (phase.kind === 'listening') void speech.stop();
+    stopListening();
     listen.current += 1;
     setText('');
     setPhase({kind: 'idle'});
@@ -192,7 +205,7 @@ export function VoiceAnswer({client, step, target, children}: {client: Pick<Obje
       {several && <p className="guided__note">{t('guided.voice.say_names')}</p>}
       <p className="guided__note">{t('guided.voice.private')}</p>
       <div className="guided__actions">
-        <Button type="button" size="small" onClick={() => void speech.stop()}>{t('common.done')}</Button>
+        <Button type="button" size="small" onClick={stopListening}>{t('common.done')}</Button>
         <Button type="button" size="small" variant="quiet" onClick={cancel}>{t('common.cancel')}</Button>
       </div>
     </div>}

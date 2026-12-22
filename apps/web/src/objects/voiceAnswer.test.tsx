@@ -250,6 +250,41 @@ describe('a voice answer', () => {
     expect(button('Speak')).toBeTruthy();
   });
 
+  it('stops a listen under way when the step is left, so the next step can listen', async () => {
+    const voice = speech(['Leak', 'Leak again']);
+    await open(work(['name']), voice);
+    await click(button('Speak'));
+    await type('Subject', 'Boiler');
+    // Next while the phone listens: the microphone goes off, the shell is not left busy.
+    await click(button('Next'));
+    expect(voice.stops).toBe(1);
+    await click(button('Back'));
+    await speak();
+    expect(voice.listens).toHaveLength(2);
+    expect((control('What you said') as HTMLTextAreaElement).value).toBe('Leak again');
+  });
+
+  it('stops a listen under way when the wizard closes, and only one under way', async () => {
+    const voice = speech(['Leak']);
+    await open(work(['name']), voice);
+    await click(button('Speak'));
+    await act(async () => root.render(<></>));
+    expect(voice.stops).toBe(1);
+  });
+
+  it('does not stop the shell once the listen has ended', async () => {
+    const voice = speech(['Leak']);
+    await open(work(['name']), voice);
+    await speak();
+    expect(voice.stops).toBe(1);
+    await click(button('Cancel'));
+    expect(voice.stops).toBe(1);
+    await click(button('Speak'));
+    await click(button('Done'));
+    await act(async () => root.render(<></>));
+    expect(voice.stops).toBe(2);
+  });
+
   it('says why nothing was heard, and listens again', async () => {
     const voice = speech([new SpeechError('denied'), null, 'Leak']);
     await open(work(['name']), voice);
