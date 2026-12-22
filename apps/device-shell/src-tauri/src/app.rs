@@ -540,6 +540,27 @@ fn phone_contact_add(
     crate::contact_add::ContactAdds::new(adder, controller)
 }
 
+/// Messages on the phone, through the system plugin.
+#[cfg(target_os = "ios")]
+struct PhoneMessages(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::message_open::MessageOpener for PhoneMessages {
+    fn open(&self, link: &crate::message_open::MessageLink) -> Result<bool, String> {
+        self.0.open_message(link.checked()).map_err(|error| error.0)
+    }
+}
+
+/// Opening Messages on the phone: only the iPhone app has it.
+#[cfg(target_os = "ios")]
+fn phone_message_open(
+    system: Option<&device_system::System<tauri::Wry>>,
+) -> crate::message_open::MessageOpens {
+    crate::message_open::MessageOpens::new(system.map(|system| {
+        Arc::new(PhoneMessages(system.clone())) as Arc<dyn crate::message_open::MessageOpener>
+    }))
+}
+
 /// The phone's recogniser, through the speech plugin.
 #[cfg(target_os = "ios")]
 struct PhoneSpeech(device_speech::Speech<tauri::Wry>);
@@ -1028,6 +1049,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     .with_address(phone_address(app, &directory, controller.clone()))
                     .with_contact_add(phone_contact_add(app, controller))
                     .with_contact_pick(phone_contact_pick(app))
+                    .with_message_open(phone_message_open(system.as_ref()))
                     .with_speech(phone_speech(app));
                 let workspaces = directory.join("workspaces");
                 match system {

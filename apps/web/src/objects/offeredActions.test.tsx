@@ -6,6 +6,7 @@ import {createFixtureObjectsClient, ObjectsApiError, type ObjectsClient, type Qu
 import {ValidationRules} from './ObjectManager';
 import {ObjectRecordPage} from './ObjectPages';
 import {QuickActions} from './QuickActions';
+import {messageHost} from './messageLink';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -40,6 +41,77 @@ async function page(client: ObjectsClient, id: string) {
   await settle();
   await settle();
 }
+
+describe('an action that prepares a message, on the record page (ADR 0041 §9)', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  const notice = () => container.querySelector('.action-message-notice');
+  /** Win prepares a message; Recode, which asks for a field, does too. */
+  async function withMessages(prepared: () => Promise<unknown>) {
+    const client = await withActions();
+    const listed = client.quickActions.bind(client);
+    client.quickActions = async (apiName, signal) => (await listed(apiName, signal)).map(action => ({...action, message: true}));
+    const prepare = vi.fn(prepared);
+    client.prepareActionMessage = prepare as ObjectsClient['prepareActionMessage'];
+    return {client, prepare};
+  }
+
+  it('in the iPhone app, saves, then opens Messages with the prepared text, as My day does', async () => {
+    vi.spyOn(messageHost, 'onPhone').mockResolvedValue(true);
+    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue(true);
+    const {client, prepare} = await withMessages(async () => ({status: 'ready', to: '+351912345678', body: 'Hi Maria'}));
+    const run = vi.spyOn(client, 'runQuickAction');
+    await page(client, apollo);
+    await act(async () => { button('Win')?.click(); });
+    await settle();
+    await settle();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledWith('custom:project', apollo, 'win', 'en');
+    expect(opened).toHaveBeenCalledWith('+351912345678', 'Hi Maria');
+    expect(notice()?.querySelector('p')?.textContent).toBe('Your message is ready in Messages. Nothing is sent until you send it.');
+    expect(notice()?.querySelector('button')?.textContent).toBe('Open Messages');
+    expect(notice()?.querySelector('a')).toBeNull();
+  });
+
+  it('does the same after an action that asks for a field is saved', async () => {
+    vi.spyOn(messageHost, 'onPhone').mockResolvedValue(true);
+    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue(false);
+    const {client, prepare} = await withMessages(async () => ({status: 'ready', to: '+351912345678', body: 'Hi Maria'}));
+    await page(client, gemini);
+    await act(async () => { button('Recode')?.click(); });
+    await settle();
+    expect(prepare).not.toHaveBeenCalled();
+    const form = container.querySelector('form');
+    await act(async () => { form?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
+    await settle();
+    await settle();
+    expect(prepare).toHaveBeenCalledWith('custom:project', gemini, 'recode', 'en');
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(notice()?.querySelector('p')?.textContent).toBe('Saved. Your message is written. Open Messages to read it and send it; nothing is sent until you do.');
+  });
+
+  it('only saves anywhere else, and says when no message could be prepared', async () => {
+    const onPhone = vi.spyOn(messageHost, 'onPhone').mockResolvedValue(false);
+    const opened = vi.spyOn(messageHost, 'open').mockResolvedValue(true);
+    const {client, prepare} = await withMessages(async () => ({status: 'no_number'}));
+    await page(client, apollo);
+    await act(async () => { button('Win')?.click(); });
+    await settle();
+    await settle();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(notice()).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(container);
+    onPhone.mockResolvedValue(true);
+    const again = await withMessages(async () => ({status: 'no_number'}));
+    await page(again.client, apollo);
+    await act(async () => { button('Win')?.click(); });
+    await settle();
+    await settle();
+    expect(opened).not.toHaveBeenCalled();
+    expect(notice()?.querySelector('p')?.textContent).toBe('Saved. No message could be prepared: there is no phone number you can see to send it to.');
+    expect(notice()?.querySelector('button')).toBeNull();
+  });
+});
 
 describe('actions offered from some statuses on the record page (ADR 0041 §7)', () => {
   it('shows an action only while the record holds one of its values', async () => {

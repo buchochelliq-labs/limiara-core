@@ -254,6 +254,44 @@ only; plugins cannot reach it.
   `CNMutableContact` and `CNMutablePostalAddress` need iOS 9, older than
   the app's deployment target (iOS 14), so nothing is guarded.
 
+## Opening Messages on a device
+
+A quick action's message
+([ADR 0041 §9](../adr/0041-field-service.md#9-on-my-way-texts)) opens in
+the phone's own Messages app, for the member to read, change and send.
+Limiara sends nothing. Like Pick from Contacts, this is the app shell's,
+served to its own web view only; plugins cannot reach it. Only the iPhone
+app has it, and it has not yet been checked on an iPhone.
+
+- `GET /api/device/message` answers `{"available": bool}`: true only in
+  the iPhone app. A browser has no such route, and the Android and
+  desktop shells answer `false`, so an action there only saves.
+- `POST /api/device/message` with `{"to": "+351912345678", "body": "…"}`
+  opens Messages to that number with that text written, and answers
+  `{"opened": bool}`: whether the phone took the link. The request holds
+  a number and a text, never a link; any other member of it is refused.
+- **One scheme, built by the shell.** The shell builds
+  `sms:<number>&body=<text>` itself and hands the phone nothing else. No
+  other scheme can be opened through this route.
+- **Checked again.** `to` is an optional `+` and 7 to 15 digits. `body`
+  is 1 to 300 characters of plain text as the engine writes a message:
+  no control, hidden, direction or private-use character and no line
+  separator (the zero-width joiner and non-joiner stay). It is
+  percent-encoded in full. Anything else, and a request over 8 KiB, is
+  `400 message.invalid`.
+- **A typed native call.** The system plugin's call takes only a checked
+  message link: `sms:`, one number, `&body=`, unreserved characters and
+  whole percent-escapes (a lone `%` or `%zz` is refused), at most 4096
+  bytes. The Swift half checks the same shape again before it opens.
+- **Nothing is kept or logged** of the number or the text. A failure
+  logs the platform's reason only when it is a plain word or code.
+  Nothing is recorded as sent.
+- **Error codes:** `message.invalid` (`400`) and `message.unavailable`
+  (`503`, this device does not open Messages).
+- **iOS versions.** `UIApplication.open(_:options:completionHandler:)`
+  needs iOS 10, older than the system plugin's package requires
+  (iOS 13), so nothing is guarded.
+
 ## Speech on a device
 
 Voice answers and voice notes (ADR 0051) turn what the member says into

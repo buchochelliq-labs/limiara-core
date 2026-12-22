@@ -580,6 +580,8 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "records", _, "quick-actions", _, "message"] if object(name) => get,
         ["objects", name, "action-messages"] if object(name) => get,
         ["objects", name, "action-messages", _] if object(name) => *method == Method::PUT,
+        // What a text would write, with sample details; nothing is saved.
+        ["objects", name, "action-messages", _, "preview"] if object(name) => post,
         ["objects", name, "records", _, "related"]
         | ["objects", name, "records", _, "related", _, _]
         | ["objects", name, "records", _, "timeline" | "history" | "activity"]

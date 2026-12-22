@@ -5,7 +5,7 @@ import {quote, useLanguage, useT, type MessageId} from '../i18n';
 import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objects/address';
 import {ObjectsApiError, type ObjectDescription, type ObjectSummary, type Report, type ValidationIssue} from '../objects/api';
 import {issueMessage} from '../objects/issues';
-import {messageHost, smsHref} from '../objects/messageLink';
+import {PreparedMessageNotice, usePreparedMessage} from '../objects/PreparedMessage';
 import {routeObject} from '../shell/apps';
 import {formatCell} from '../objects/QueryConsole';
 import {ReportChartView} from '../objects/Reports';
@@ -925,9 +925,8 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
   const [values, setValues] = useState<Record<string, string>>({});
   const [failed, setFailed] = useState<Refusal | null>(null);
   const [said, setSaid] = useState('');
-  // What became of the message the last action prepared, for this record.
-  const [message, setMessage] = useState<{record: string; state: 'ready'; href: string} | {record: string; state: 'no_number' | 'failed'} | null>(null);
-  const {language} = useLanguage();
+  // What became of the message the last action prepared (ADR 0041 §9).
+  const messages = usePreparedMessage(client.prepareMessage);
   const address = readAddress(record.address);
   const maps = address ? mapsWebUrl(address) : null;
   const directions = address ? mapsDirectionsUrl(address) : null;
@@ -958,7 +957,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
     setBusy(action.name);
     setFailed(null);
     setSaid('');
-    setMessage(null);
+    messages.clear();
     const given = Object.fromEntries(action.fields.flatMap(field => {
       const value = (values[field.key] ?? '').trim();
       return value ? [[field.key, value]] : [];
@@ -969,26 +968,11 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       setOpen(null);
       setValues({});
       setSaid(t('today.next.ran', {action: action.label}));
-      // The action is saved. On the phone, one that prepares a message
-      // then opens Messages with it (ADR 0041 §9); the engine wrote it as
-      // the member, and the link is built from its number and text alone.
-      // On the web the action only saves.
-      if (action.message && client.prepareMessage && messageHost.onPhone()) {
-        try {
-          const prepared = await client.prepareMessage(object, record.id, action.name, language);
-          const href = prepared.status === 'ready' ? smsHref(prepared.to, prepared.body) : null;
-          if (href) {
-            setMessage({record: record.id, state: 'ready', href});
-            setSaid(t('today.next.message_ready'));
-            messageHost.open(href);
-          } else {
-            setMessage({record: record.id, state: 'no_number'});
-            setSaid(t('today.next.message_none'));
-          }
-        } catch {
-          setMessage({record: record.id, state: 'failed'});
-          setSaid(t('today.next.message_failed'));
-        }
+      // The action is saved. One that prepares a message then has it
+      // written and opened, in the iPhone app only.
+      if (action.message) {
+        const told = await messages.run(object, record.id, action.name);
+        if (told) setSaid(told);
       }
       inFlight.current = false;
       onChanged();
@@ -1068,11 +1052,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       <p>{failed.message}</p>
       {failed.issues.length > 0 && <ul>{failed.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
     </div>}
-    {message && message.record === record.id && <div className={`today-next__message today-next__message--${message.state}`}>
-      {message.state === 'ready'
-        ? <><p>{t('today.next.message_ready')}</p><a className="ui-button ui-button--secondary ui-button--medium today-action" href={message.href}><span><ChatText aria-hidden="true" />{t('today.next.message_open')}</span></a></>
-        : <p>{t(message.state === 'no_number' ? 'today.next.message_none' : 'today.next.message_failed')}</p>}
-    </div>}
+    <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />
     <p className="sr-only" aria-live="polite">{said}</p>
   </div>;
 }

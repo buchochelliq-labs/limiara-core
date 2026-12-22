@@ -1396,3 +1396,88 @@ async fn add_to_contacts_works_in_a_local_workspace() {
     assert_eq!(json_body(&cancelled), json!({"result": "cancelled"}));
     assert_eq!(counted.recorded.load(Ordering::SeqCst), 1);
 }
+
+/// Only the iPhone app opens Messages (ADR 0041 §9): a shell built without
+/// the phone's opener, as the desktop and Android shells are, says it
+/// cannot and opens nothing, and its answers are never cached.
+#[tokio::test]
+async fn a_shell_without_messages_says_so_and_opens_nothing() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path());
+    let state = send(&shell, "GET", "/api/device/message", None).await;
+    assert_eq!(state.status(), http::StatusCode::OK);
+    assert_eq!(json_body(&state), json!({"available": false}));
+    assert_eq!(
+        state
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let refused = send(
+        &shell,
+        "POST",
+        "/api/device/message",
+        Some(json!({"to": "+351912345678", "body": "Hi"})),
+    )
+    .await;
+    assert_eq!(refused.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(json_body(&refused)["code"], "message.unavailable");
+}
+
+/// A phone that takes every link, and keeps what it was given.
+struct TakingPhone(std::sync::Mutex<Vec<String>>);
+
+impl device_shell::message_open::MessageOpener for TakingPhone {
+    fn open(&self, link: &device_shell::message_open::MessageLink) -> Result<bool, String> {
+        self.0.lock().expect("lock").push(link.as_str().to_owned());
+        Ok(true)
+    }
+}
+
+/// With the phone's opener, the shell opens the one link it built, and its
+/// answers carry the shell's security headers and are never cached.
+#[tokio::test]
+async fn a_shell_with_messages_opens_the_link_it_built() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Arc::new(TakingPhone(std::sync::Mutex::new(Vec::new())));
+    let shell =
+        shell(directory.path()).with_message_open(device_shell::message_open::MessageOpens::new(
+            Some(phone.clone() as Arc<dyn device_shell::message_open::MessageOpener>),
+        ));
+    let state = send(&shell, "GET", "/api/device/message", None).await;
+    assert_eq!(json_body(&state), json!({"available": true}));
+    let opened = send(
+        &shell,
+        "POST",
+        "/api/device/message",
+        Some(json!({"to": "+351912345678", "body": "Hi Maria & Co"})),
+    )
+    .await;
+    assert_eq!(opened.status(), http::StatusCode::OK);
+    assert_eq!(json_body(&opened), json!({"opened": true}));
+    assert_eq!(
+        *phone.0.lock().expect("lock"),
+        ["sms:+351912345678&body=Hi%20Maria%20%26%20Co"]
+    );
+    for response in [&state, &opened] {
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+        };
+        assert_eq!(header("cache-control"), Some("no-store"));
+        assert_eq!(header("x-content-type-options"), Some("nosniff"));
+        assert!(header("content-security-policy").is_some());
+    }
+    let refused = send(
+        &shell,
+        "POST",
+        "/api/device/message",
+        Some(json!({"to": "tel:912345678", "body": "Hi"})),
+    )
+    .await;
+    assert_eq!(refused.status(), http::StatusCode::BAD_REQUEST);
+    assert_eq!(phone.0.lock().expect("lock").len(), 1);
+}
