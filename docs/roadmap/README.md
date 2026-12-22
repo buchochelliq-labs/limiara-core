@@ -340,6 +340,7 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 - Beyond [ADR 0041](../adr/0041-field-service.md)'s field service application: dispatch, engineers, skills, territories, and availability.
 - Assets, inspections, planned maintenance, service history, customer sites, inventory, purchasing, and job parts.
 - Quote-to-job and contract/invoice integration points.
+- **Parked (2026-12-22): invoices and taking payments.** Not being designed or built now. When picked up, they need their own ADR, as ADR 0041 §14 says: a business's invoices to its customers, and card payments for them, including on the phone. Quotes come first, from ADR 0037 §10 (products, price lists and quotes with line items, a quote lookup on jobs, converting a quote into a job), and are also not scheduled yet.
 - An offline-capable field PWA with tenant-scoped sync cursors, selective projection, and conflict handling.
 - Object-storage and performance profiles for attachments, photos, exports, asset histories, and mobile workloads.
 
