@@ -262,18 +262,22 @@ struct AutomationBody {
 /// The before-save automations the server lists for an object. One whose
 /// shape this device cannot read is left to the server, which runs it on
 /// push anyway.
-pub fn remote_automations(listed: &[Value]) -> Vec<platform_objects::replica_definitions::RemoteAutomation> {
+pub fn remote_automations(
+    listed: &[Value],
+) -> Vec<platform_objects::replica_definitions::RemoteAutomation> {
     listed
         .iter()
         .filter_map(|automation| serde_json::from_value::<AutomationBody>(automation.clone()).ok())
-        .map(|body| platform_objects::replica_definitions::RemoteAutomation {
-            name: body.name,
-            description: body.description,
-            trigger: body.trigger,
-            condition: body.condition,
-            actions: body.actions,
-            version: body.version,
-        })
+        .map(
+            |body| platform_objects::replica_definitions::RemoteAutomation {
+                name: body.name,
+                description: body.description,
+                trigger: body.trigger,
+                condition: body.condition,
+                actions: body.actions,
+                version: body.version,
+            },
+        )
         .collect()
 }
 

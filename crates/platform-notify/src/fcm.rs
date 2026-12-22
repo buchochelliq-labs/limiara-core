@@ -254,7 +254,6 @@ mod tests {
         })
     }
 
-
     /// Every string and number in a JSON body, wherever it sits.
     fn leaves(value: &serde_json::Value, out: &mut Vec<String>) {
         match value {

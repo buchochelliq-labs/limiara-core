@@ -15,7 +15,9 @@
 //! The marker only adds evidence. It never changes what the member may
 //! write, and only a device's push may carry it.
 
-use crate::{AutomationAction, AutomationTiming, FieldType, ObjectDefinition, ObjectError, ObjectTx};
+use crate::{
+    AutomationAction, AutomationTiming, FieldType, ObjectDefinition, ObjectError, ObjectTx,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};

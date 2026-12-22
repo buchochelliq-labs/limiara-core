@@ -560,9 +560,7 @@ impl<T: SyncTransport> SyncClient<T> {
                 .net(self.transport.before_save_automations(api_name))
                 .await?;
             let mut object = remote_object(&described, rules.as_deref(), actions.as_deref())?;
-            object.automations = automations
-                .as_deref()
-                .map(crate::wire::remote_automations);
+            object.automations = automations.as_deref().map(crate::wire::remote_automations);
             object.assistant = policies.remove(api_name);
             objects.push(object);
         }

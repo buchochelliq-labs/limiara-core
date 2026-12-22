@@ -1093,7 +1093,10 @@ async fn put_automations(
     }
     for (name, automation) in &local {
         if !kept.contains(name) {
-            if !tx.delete_automation(automation.id, automation.version).await? {
+            if !tx
+                .delete_automation(automation.id, automation.version)
+                .await?
+            {
                 return Err(ObjectError::VersionConflict);
             }
             applied

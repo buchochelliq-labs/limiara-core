@@ -375,7 +375,8 @@ impl ObjectService {
         let mut failure = None;
         for (index, operation) in request.operations.iter().enumerate() {
             let engine = match operation.device_clock() {
-                Some((record, clock)) => match self.with_device_clock(record, Some(clock), context) {
+                Some((record, clock)) => match self.with_device_clock(record, Some(clock), context)
+                {
                     Ok(engine) => engine,
                     Err(error) => {
                         failure = Some((index, error));

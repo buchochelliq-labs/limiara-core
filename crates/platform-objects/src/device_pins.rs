@@ -179,9 +179,10 @@ impl ObjectService {
                 format!("the filter is not a condition: {}", error.message),
             )
         })?;
-        let filter = query.filter.as_ref().ok_or_else(|| {
-            pin_issue(name, DEVICE_PIN_INVALID, "the filter is not a condition")
-        })?;
+        let filter = query
+            .filter
+            .as_ref()
+            .ok_or_else(|| pin_issue(name, DEVICE_PIN_INVALID, "the filter is not a condition"))?;
         // Every path names the object's own fields or its standard ones, so
         // the pin never reads through a lookup into another object.
         let standard = ["id", "name", "owner", "created_at", "updated_at"];
@@ -288,10 +289,7 @@ impl ObjectService {
             let mut select = vec!["id"];
             select.extend(lookups.iter().copied());
             let text = pin.query(&object.api_name, &select, &format!("{order}, id"));
-            let rows = match self
-                .read_rows(tx.as_mut(), &access, &text, cap)
-                .await
-            {
+            let rows = match self.read_rows(tx.as_mut(), &access, &text, cap).await {
                 Ok(rows) => rows,
                 // A pin that no longer plans for this member, such as one
                 // naming a field they cannot read, keeps nothing.
@@ -400,7 +398,9 @@ impl ObjectService {
                 "SELECT id FROM {object} WHERE id IN ({}) ORDER BY id",
                 values.join(", ")
             );
-            found.extend(ids_of(self.read_rows(tx, access, &text, chunk.len()).await?));
+            found.extend(ids_of(
+                self.read_rows(tx, access, &text, chunk.len()).await?,
+            ));
         }
         Ok(found)
     }

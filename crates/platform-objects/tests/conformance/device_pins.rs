@@ -6,8 +6,8 @@
 //! answers a pin as the member, so it never names a record they may not
 //! read, and replica definitions carry it to the device.
 
-use super::{body, caller, codes, context, service, ADMIN_PERMISSIONS};
 use super::field_service::field_service;
+use super::{body, caller, codes, context, service, ADMIN_PERMISSIONS};
 use chrono::{Duration, Utc};
 use platform_objects::replica_definitions::RemoteObject;
 use platform_objects::*;
@@ -68,7 +68,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         )
     });
     assert_eq!(
-        refused_with(installer.install_plugin_objects(&unbounded, context()).await),
+        refused_with(
+            installer
+                .install_plugin_objects(&unbounded, context())
+                .await
+        ),
         vec![device_pins::DEVICE_PIN_UNBOUNDED]
     );
     // A lower bound alone, or bounds an OR can widen, bound nothing.
@@ -212,13 +216,22 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     visits.sort();
     let mut expected = vec![today.public_id.clone(), soon.public_id.clone()];
     expected.sort();
-    assert_eq!(visits, expected, "Ana's visits in the window, no one else's");
+    assert_eq!(
+        visits, expected,
+        "Ana's visits in the window, no one else's"
+    );
     assert_eq!(pinned.get(JOB), Some(&vec![job.public_id.clone()]));
     assert_eq!(
         pinned.get(CHECKLIST_ITEM),
         Some(&vec![item.public_id.clone()])
     );
-    for id in [&later.public_id, &past.public_id, &bens.public_id, &later_item.public_id, &other_job.public_id] {
+    for id in [
+        &later.public_id,
+        &past.public_id,
+        &bens.public_id,
+        &later_item.public_id,
+        &other_job.public_id,
+    ] {
         assert!(
             pinned.values().all(|ids| !ids.contains(id)),
             "{id} is not pinned"

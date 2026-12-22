@@ -2670,7 +2670,11 @@ async fn install_field_service(world: &World) {
 /// owns, with one checklist item.
 async fn visit_in(world: &World, days: i64, name: &str) -> (Record, Record, Record) {
     let job = world
-        .create(&world.admin, JOB, json!({"name": format!("Job for {name}")}))
+        .create(
+            &world.admin,
+            JOB,
+            json!({"name": format!("Job for {name}")}),
+        )
         .await;
     let visit = world
         .create(
@@ -2722,8 +2726,14 @@ async fn pinned_visits_with_their_jobs_and_checklists_are_kept_on_the_device() {
     // The replica loses records the change log will not bring again, as a
     // device whose storage dropped them would.
     for (object, ids) in [
-        (VISIT, vec![today.public_id.clone(), later.public_id.clone()]),
-        (JOB, vec![job.public_id.clone(), later_job.public_id.clone()]),
+        (
+            VISIT,
+            vec![today.public_id.clone(), later.public_id.clone()],
+        ),
+        (
+            JOB,
+            vec![job.public_id.clone(), later_job.public_id.clone()],
+        ),
         (
             CHECKLIST_ITEM,
             vec![item.public_id.clone(), later_item.public_id.clone()],
@@ -2741,10 +2751,16 @@ async fn pinned_visits_with_their_jobs_and_checklists_are_kept_on_the_device() {
         .on_device(VISIT, &today.public_id)
         .await
         .expect("the pinned visit is back");
-    assert_eq!(kept.version, today.version, "in full, at the server's version");
+    assert_eq!(
+        kept.version, today.version,
+        "in full, at the server's version"
+    );
     assert!(kept.values.contains_key(&fs("scheduled_start")));
     assert!(world.on_device(JOB, &job.public_id).await.is_some());
-    assert!(world.on_device(CHECKLIST_ITEM, &item.public_id).await.is_some());
+    assert!(world
+        .on_device(CHECKLIST_ITEM, &item.public_id)
+        .await
+        .is_some());
     // Outside the pin, nothing is fetched back.
     assert!(world.on_device(VISIT, &later.public_id).await.is_none());
     assert!(world.on_device(JOB, &later_job.public_id).await.is_none());
@@ -2816,10 +2832,20 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
     world.client.transport().down.store(true, Ordering::Relaxed);
     let status = fs("status");
     world
-        .edit(world.device(), VISIT, &visit.public_id, json!({status.clone(): "on_the_way"}))
+        .edit(
+            world.device(),
+            VISIT,
+            &visit.public_id,
+            json!({status.clone(): "on_the_way"}),
+        )
         .await;
     let started = world
-        .edit(world.device(), VISIT, &visit.public_id, json!({status.clone(): "in_progress"}))
+        .edit(
+            world.device(),
+            VISIT,
+            &visit.public_id,
+            json!({status.clone(): "in_progress"}),
+        )
         .await;
     let started_at = started
         .values
@@ -2827,7 +2853,12 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
         .cloned()
         .expect("Start sets the start on the device, with its clock");
     world
-        .edit(world.device(), CHECKLIST_ITEM, &item.public_id, json!({fs("done"): true}))
+        .edit(
+            world.device(),
+            CHECKLIST_ITEM,
+            &item.public_id,
+            json!({fs("done"): true}),
+        )
         .await;
     world
         .edit(
@@ -2859,11 +2890,18 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
         .iter()
         .map(|operation| operation.public_id.as_str())
         .collect();
-    assert_eq!(order, vec![visit.public_id.as_str(), item.public_id.as_str()]);
+    assert_eq!(
+        order,
+        vec![visit.public_id.as_str(), item.public_id.as_str()]
+    );
 
     // Back online, later: the times stay the device's.
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
-    world.client.transport().down.store(false, Ordering::Relaxed);
+    world
+        .client
+        .transport()
+        .down
+        .store(false, Ordering::Relaxed);
     world.client.reconnected();
     let report = world.sync().await;
     assert!(
@@ -2900,7 +2938,9 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
     assert_eq!(fields, vec![fs("finished_at"), fs("started_at")]);
     assert!(mark["device_sent_at"].is_string() && mark["received_at"].is_string());
     // The checklist item's tick sets no time.
-    assert!(device_clock_entries(&world, &item.public_id).await.is_empty());
+    assert!(device_clock_entries(&world, &item.public_id)
+        .await
+        .is_empty());
 }
 
 #[tokio::test]
@@ -2964,7 +3004,11 @@ async fn a_visit_the_office_cancelled_offline_waits_for_the_member_field_by_fiel
         )
         .await;
 
-    world.client.transport().down.store(false, Ordering::Relaxed);
+    world
+        .client
+        .transport()
+        .down
+        .store(false, Ordering::Relaxed);
     let report = world.sync().await;
     assert_eq!(report.conflicts.len(), 1, "{report:?}");
     let pending = &report.conflicts[0];

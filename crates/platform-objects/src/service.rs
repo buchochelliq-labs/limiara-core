@@ -368,9 +368,11 @@ impl ObjectService {
         let (mut audit, mut event) = change.evidence(self.evidence(context));
         // Times a device's clock set (ADR 0041 §8), on the marked record's
         // own change only: the audit entry says the device asserted them.
-        if let (false, Some(stamp), Some((_, record, kind, fields))) =
-            (self.replica, self.device_clock.as_deref(), change.record_change())
-        {
+        if let (false, Some(stamp), Some((_, record, kind, fields))) = (
+            self.replica,
+            self.device_clock.as_deref(),
+            change.record_change(),
+        ) {
             let written: Vec<String> = match kind {
                 crate::ChangeKind::Created => record.values.keys().cloned().collect(),
                 _ => fields,

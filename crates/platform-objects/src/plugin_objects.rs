@@ -250,7 +250,11 @@ impl ObjectService {
         // Device pins (ADR 0041 §8) are checked once every object's fields
         // exist: a child set names a lookup on another of the plugin's
         // objects. A pin that cannot be bounded refuses the installation.
-        for declared in manifest.objects.iter().filter(|declared| declared.device_pin.is_some()) {
+        for declared in manifest
+            .objects
+            .iter()
+            .filter(|declared| declared.device_pin.is_some())
+        {
             let object = tx
                 .object_by_api_name(&format!("{plugin_id}:{}", declared.name))
                 .await?
