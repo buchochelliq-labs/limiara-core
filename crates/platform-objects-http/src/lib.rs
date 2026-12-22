@@ -251,6 +251,10 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
             put(handlers::update_action_message::<H>),
         )
         .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/action-messages/:action/preview",
+            post(handlers::preview_action_message::<H>),
+        )
+        .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/quick-actions/:action/message",
             get(handlers::prepare_action_message::<H>),
         )

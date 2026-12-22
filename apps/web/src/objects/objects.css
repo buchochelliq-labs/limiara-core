@@ -387,3 +387,16 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 textarea.ui-field__control.action-message__text { height: auto; min-height: 8rem; padding-block: var(--space-3); line-height: var(--leading-body); resize: vertical; }
 .action-message__fields { display: grid; gap: var(--space-2); }
 .action-message__chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.action-message__chip { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-height: var(--target-min, 44px); min-width: var(--target-min, 44px); padding: var(--space-1) var(--space-3); border: var(--border-width, 1px) solid var(--border-control); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--text-primary); font: inherit; text-align: start; cursor: pointer; }
+.action-message__chip:hover:not([aria-disabled="true"]) { background: var(--surface-subtle); }
+.action-message__chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.action-message__chip[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.action-message__chip-label { font-weight: 600; }
+.action-message__chip code { font-size: var(--text-sm); color: var(--text-secondary); overflow-wrap: anywhere; }
+.action-message .ui-button[aria-disabled="true"], .action-message-notice .ui-button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.action-message__figure { display: grid; gap: var(--space-2); margin: 0; }
+.action-message__preview-text--note { color: var(--text-secondary); }
+.action-message-notice { display: grid; gap: var(--space-2); justify-items: start; padding: var(--space-2) var(--space-3); border-inline-start: 3px solid currentColor; font-size: var(--text-sm); }
+.action-message-notice p { margin: 0; }
+.action-message__preview-text, .action-message__read { margin: 0; padding: var(--space-3); border: var(--border-width, 1px) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); white-space: pre-wrap; overflow-wrap: anywhere; }
+.action-message__stale { margin: 0; padding: var(--space-3); border-inline-start: 4px solid var(--border-warning); background: var(--surface-subtle); overflow-wrap: anywhere; }
