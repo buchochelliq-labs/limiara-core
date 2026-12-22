@@ -11,7 +11,8 @@ const access: ObjectAccess = {read: true, create: true, edit: true, delete: true
 const field = (apiName: string, type: ObjectField['type'], extra: Partial<ObjectField> = {}): ObjectField =>
   ({apiName, label: apiName, description: null, type, origin: 'workspace', required: false, unique: false, indexed: false, options: [], referenceObject: null, deleteBehaviour: null, trackHistory: false, version: 1, ...extra});
 const object = (apiName: string, fields: ObjectField[]): ObjectDescription =>
-  ({apiName, label: apiName, pluralLabel: apiName, description: null, origin: 'workspace', keyPrefix: 'abc', nameLabel: 'Name', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, pathField: null, calendarStart: null, calendarEnd: null, version: 1, access, fields});
+  ({apiName, label: apiName, pluralLabel: apiName, description: null, origin: 'workspace', keyPrefix: 'abc', nameLabel: 'Name', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: false, pathField: null, calendarStart: null, calendarEnd: null,
+    notesEnabled: true, version: 1, access, fields});
 const record = (id: string, name: string, values: Record<string, unknown>, extra: Partial<ObjectRecord> = {}): ObjectRecord =>
   ({id, name, owner: null, createdAt: '2026-12-01T09:00:00Z', createdBy: null, updatedAt: '2026-12-01T09:00:00Z', updatedBy: null, version: 1, isDeleted: false, archivedAt: null, values, related: {}, ...extra});
 // A field the member may not read (G5).
