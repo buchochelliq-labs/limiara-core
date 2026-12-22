@@ -62,6 +62,9 @@ fn record_json(object: &str, record: &Record) -> Value {
     for (key, field_value) in &record.values {
         map.insert(key.clone(), field_value.clone());
     }
+    if let Some(notes) = &record.notes {
+        map.insert("notes".into(), json!(notes));
+    }
     map.insert("related".into(), json!({}));
     map.insert("access".into(), json!({"read": true}));
     value
@@ -109,6 +112,7 @@ fn object_json(object: &ObjectDefinition, access: AccessFlags, with_fields: bool
         "track_history": object.track_history,
         "searchable": object.searchable,
         "in_navigation": object.in_navigation,
+        "notes_enabled": object.notes_enabled,
         "version": object.version,
         "created_at": object.created_at,
         "updated_at": object.updated_at,
@@ -155,6 +159,8 @@ struct LocalTransport {
     slow: std::sync::Mutex<std::time::Duration>,
     /// Every call fails, like a device without a connection.
     down: AtomicBool,
+    /// Record pages fail, like a connection lost while reading them.
+    no_records: AtomicBool,
     /// The workspace's members and roles, as `GET /users` and `/roles` list them.
     directory: std::sync::Mutex<ReplicaDirectory>,
     /// The member's appearance as `/me/appearance` keeps it: `None` until
@@ -445,6 +451,9 @@ impl SyncTransport for LocalTransport {
         cursor: Option<&str>,
     ) -> Result<RecordsPage, SyncError> {
         self.check()?;
+        if self.no_records.load(Ordering::Relaxed) {
+            return Err(SyncError::Transport("connection lost".into()));
+        }
         let page = self
             .server
             .list_records(
@@ -621,6 +630,7 @@ impl World {
                 hang: AtomicBool::new(false),
                 slow: std::sync::Mutex::new(std::time::Duration::ZERO),
                 down: AtomicBool::new(false),
+                no_records: AtomicBool::new(false),
                 directory: std::sync::Mutex::new(ReplicaDirectory {
                     members: BTreeMap::from([(member_id, "Ada Lovelace".to_owned())]),
                     roles: BTreeMap::from([(role, "Sales".to_owned())]),
@@ -1106,6 +1116,120 @@ async fn objects_the_member_may_read_later_bring_their_existing_records() {
             "{report:?}"
         );
     }
+}
+
+async fn set_notes(world: &World, enabled: bool) {
+    let (object, _) = world.admin.describe(ACCOUNT).await.expect("account");
+    world
+        .admin
+        .update_object(
+            ACCOUNT,
+            serde_json::from_value::<UpdateObject>(json!({
+                "expected_version": object.version,
+                "notes_enabled": enabled,
+            }))
+            .expect("change"),
+            context(),
+        )
+        .await
+        .expect("notes setting");
+}
+
+#[tokio::test]
+async fn notes_turned_on_arrive_even_when_the_first_reading_is_cut_off() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "notes": "Prefers mornings"}),
+        )
+        .await;
+    set_notes(&world, false).await;
+    world.sync().await;
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(held.notes, None);
+
+    // Notes come back on, and the connection drops while the device reads
+    // the records again for them, after it took the new definitions.
+    set_notes(&world, true).await;
+    world
+        .client
+        .transport()
+        .no_records
+        .store(true, Ordering::Relaxed);
+    world
+        .client
+        .sync_once(context())
+        .await
+        .expect_err("the reading is cut off");
+    world
+        .client
+        .transport()
+        .no_records
+        .store(false, Ordering::Relaxed);
+
+    world.sync().await;
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(held.notes.as_deref(), Some("Prefers mornings"));
+}
+
+#[tokio::test]
+async fn a_cut_off_notes_reading_for_an_object_since_lost_stops_no_sync() {
+    let world = World::new().await;
+    world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "notes": "Prefers mornings"}),
+        )
+        .await;
+    set_notes(&world, false).await;
+    world.sync().await;
+
+    // The reading for notes is cut off, then the member loses the object
+    // before the device tries again.
+    set_notes(&world, true).await;
+    world
+        .client
+        .transport()
+        .no_records
+        .store(true, Ordering::Relaxed);
+    world
+        .client
+        .sync_once(context())
+        .await
+        .expect_err("the reading is cut off");
+    world
+        .client
+        .transport()
+        .no_records
+        .store(false, Ordering::Relaxed);
+    world
+        .admin
+        .set_object_permission(ACCOUNT, world.role, AccessFlags::default(), context())
+        .await
+        .expect("revoke");
+
+    // Every later sync still runs, and other objects keep arriving.
+    let bob = world
+        .create(&world.member, CONTACT, json!({"name": "Bob"}))
+        .await;
+    world.sync().await;
+    world.sync().await;
+    assert!(world.on_device(CONTACT, &bob.public_id).await.is_some());
+    assert!(world
+        .device()
+        .pending_notes_reloads()
+        .await
+        .expect("reloads")
+        .is_empty());
 }
 
 #[tokio::test]

@@ -447,6 +447,11 @@ pub async fn replica(store: Arc<dyn ObjectStore>) {
     definitions(server.clone(), device.clone()).await;
     let local = device.get_record(JOB, &id, false).await.expect("local");
     assert_eq!(local.notes, None);
+    assert!(device
+        .pending_notes_reloads()
+        .await
+        .expect("reloads")
+        .is_empty());
     let held = device
         .list_records(JOB, ListRecords::default())
         .await
@@ -458,6 +463,21 @@ pub async fn replica(store: Arc<dyn ObjectStore>) {
 
     // Turned on again, the copy the device holds takes them back, though
     // the record's version did not move.
+    turn(&server, true).await;
+    definitions(server.clone(), device.clone()).await;
+    // The object is marked for its records to be read again, until the
+    // reading says it is done; turning notes off again drops the mark.
+    assert_eq!(
+        device.pending_notes_reloads().await.expect("reloads"),
+        vec![JOB.to_owned()]
+    );
+    turn(&server, false).await;
+    definitions(server.clone(), device.clone()).await;
+    assert!(device
+        .pending_notes_reloads()
+        .await
+        .expect("reloads")
+        .is_empty());
     turn(&server, true).await;
     definitions(server.clone(), device.clone()).await;
     let server_copy = remote(&server.get_record(JOB, &id, false).await.expect("server"));
@@ -475,4 +495,10 @@ pub async fn replica(store: Arc<dyn ObjectStore>) {
     );
     assert_eq!(found(&device, "dog").await, vec![id.clone()]);
     assert!(device.push_queue().await.expect("queue").is_empty());
+    device.finish_notes_reload(JOB).await.expect("finished");
+    assert!(device
+        .pending_notes_reloads()
+        .await
+        .expect("reloads")
+        .is_empty());
 }
