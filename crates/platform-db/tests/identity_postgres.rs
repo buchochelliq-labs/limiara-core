@@ -60,10 +60,21 @@ async fn an_address_or_a_subject_is_no_name_for_a_message() {
         .connect(&url)
         .await
         .expect("connect");
+    // The application's role may not add a workspace or a member (migration
+    // 0011), so the fixture's rows go in as the migrator, as in the worker's
+    // PostgreSQL tests. The sign-ins and the read stay on the application's
+    // connection, which is what production uses.
+    let migrator_url = std::env::var("PLATFORM_TEST_MIGRATOR_DATABASE_URL")
+        .expect("PLATFORM_TEST_MIGRATOR_DATABASE_URL is set");
+    let migrator = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&migrator_url)
+        .await
+        .expect("connect as the migrator");
     let tenant = Uuid::now_v7();
     sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Message names')")
         .bind(tenant)
-        .execute(&pool)
+        .execute(&migrator)
         .await
         .expect("tenant");
     let issuer = "https://issuer.example/realms/names";
@@ -94,7 +105,7 @@ async fn an_address_or_a_subject_is_no_name_for_a_message() {
         sqlx::query("INSERT INTO memberships (tenant_id, user_id) VALUES ($1, $2)")
             .bind(tenant)
             .bind(user.id)
-            .execute(&pool)
+            .execute(&migrator)
             .await
             .expect("membership");
         members.push(user.id);
