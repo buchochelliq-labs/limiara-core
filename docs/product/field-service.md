@@ -194,9 +194,21 @@ permissions, with the change in the visit's history as the action's:
 
 | Quick action | Offered while | Does |
 | --- | --- | --- |
-| On my way | Scheduled | Sets the status to On the way. |
+| On my way | Scheduled | Sets the status to On the way. In the phone app, then opens Messages with a text to the client. |
 | Start | Scheduled or On the way | Sets the status to In progress; Started at is noted. |
 | Done | In progress | Asks for the completion notes and sets the status to Done; Finished at is noted. |
+
+**On my way's text.** In the iPhone app, once the status is saved, On my
+way opens Messages with a text to the client's phone number, ready for you
+to read, change and send: "Hi Maria, Ada from Northstar is on the way."
+Limiara sends nothing and records nothing as sent. The text uses only
+what you can see; with no phone number you can see, the status is still
+saved and the card says no message could be prepared. If Messages does
+not open by itself, the card has an **Open Messages** link. On the web,
+On my way saves the status only. Whoever may customise Visit can change
+the text under **Messages** in the Object Manager, with details such as
+the member's first name and the workspace name added from a list, or go
+back to the app's text.
 
 They belong to the plugin: administrators see them in the Object Manager
 but cannot change or delete them. The plugin also checks every save of a
@@ -284,7 +296,6 @@ take them from a plugin:
   object engine; until then requests and jobs keep the client's name and
   phone, and New request asks for them;
 - converting a request into a job in one step;
-- the On my way, Start and Done quick actions on visits;
 - checks that a visit ends after it starts, and that Done needs every
   required checklist item done (administrators can add the first as a
   validation rule themselves);

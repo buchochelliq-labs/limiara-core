@@ -83,6 +83,71 @@ pub struct PluginObjectsInstalled {
     /// Fields as `object/field`.
     pub created_fields: Vec<String>,
     pub updated_fields: Vec<String>,
+    /// Quick actions and validation rules the manifest declares that the
+    /// installation could not add, as `object/quick_actions/name` or
+    /// `object/validation_rules/name`: the object has as many as it may.
+    /// Each is audited.
+    pub skipped: Vec<String>,
+    /// Declarations whose name a workspace action or rule held, named as
+    /// in `skipped`: the plugin's took the name, and the workspace's was
+    /// kept under a free one. Each is audited.
+    pub renamed: Vec<String>,
+}
+
+/// The audit action of a plugin's quick action the installation could not
+/// add: the object has as many as it may.
+pub const QUICK_ACTION_DECLARATION_SKIPPED: &str = "objects.quick_action.skipped";
+/// The audit action of a plugin's validation rule the installation could
+/// not add.
+pub const VALIDATION_RULE_DECLARATION_SKIPPED: &str = "objects.validation_rule.skipped";
+/// The audit action of a workspace quick action kept under a free name, for
+/// a plugin's of its name.
+pub const QUICK_ACTION_RENAMED: &str = "objects.quick_action.renamed";
+/// The audit action of a workspace validation rule kept under a free name.
+pub const VALIDATION_RULE_RENAMED: &str = "objects.validation_rule.renamed";
+
+/// The first of `name_2`, `name_3`, ... that `taken` does not hold, within
+/// the 63 characters a name may have; `None` past `name_99`.
+pub(crate) fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    (2..100).find_map(|number| {
+        let suffix = format!("_{number}");
+        let keep = 63_usize.saturating_sub(suffix.len());
+        let candidate = format!("{}{suffix}", &name[..name.len().min(keep)]);
+        (!taken(&candidate)).then_some(candidate)
+    })
+}
+
+impl ObjectService {
+    /// Audits, in the installation's transaction, what became of one of a
+    /// plugin's declarations on `object` (a quick action or validation rule
+    /// named `target.1`, of kind `target.0`): skipped, or taking a name a
+    /// workspace one held. `metadata` says which plugin and why.
+    pub(crate) async fn audit_declaration(
+        &self,
+        tx: &mut dyn ObjectTx,
+        action: &'static str,
+        object: &ObjectDefinition,
+        target: (&str, &str),
+        mut metadata: serde_json::Value,
+        context: MutationContext,
+    ) -> Result<(), ObjectError> {
+        if let Some(map) = metadata.as_object_mut() {
+            map.insert("object".into(), object.api_name.clone().into());
+            map.insert(target.0.into(), target.1.into());
+        }
+        tracing::warn!(object = %object.api_name, kind = target.0, name = target.1, action, %metadata, "plugin declaration not installed as declared");
+        let evidence = self.evidence(context);
+        let audit = platform_audit::AuditEvent::with_context(
+            Some(evidence.tenant_id),
+            evidence.actor_id,
+            evidence.correlation_id,
+            evidence.causation_id,
+            action,
+            format!("{}:{}/{}", target.0, object.api_name, target.1),
+            metadata,
+        );
+        tx.append_audit(&audit).await
+    }
 }
 
 impl PluginObjectsInstalled {
@@ -91,6 +156,8 @@ impl PluginObjectsInstalled {
             && self.updated_objects.is_empty()
             && self.created_fields.is_empty()
             && self.updated_fields.is_empty()
+            && self.skipped.is_empty()
+            && self.renamed.is_empty()
     }
 }
 
@@ -305,17 +372,38 @@ impl ObjectService {
         // §7): every installation and upgrade keeps them in line with the
         // manifest. They are checked once every object's fields are
         // installed, so a rule may count the records of an object declared
-        // later in the manifest.
+        // later in the manifest. A rule counts records of the plugin's own
+        // objects or a dependency's only.
+        let dependencies: Vec<&str> = manifest
+            .dependencies
+            .keys()
+            .chain(manifest.optional_dependencies.keys())
+            .map(String::as_str)
+            .collect();
         for declared in &manifest.objects {
             let api_name = format!("{plugin_id}:{}", declared.name);
             let object = tx
                 .object_by_api_name(&api_name)
                 .await?
                 .ok_or(ObjectError::Invariant)?;
-            self.put_plugin_quick_actions(tx.as_mut(), plugin_id, &object, declared, context)
-                .await?;
-            self.put_plugin_validation_rules(tx.as_mut(), plugin_id, &object, declared, context)
-                .await?;
+            self.put_plugin_quick_actions(
+                tx.as_mut(),
+                plugin_id,
+                &object,
+                declared,
+                context,
+                &mut installed,
+            )
+            .await?;
+            self.put_plugin_validation_rules(
+                tx.as_mut(),
+                (plugin_id, &dependencies),
+                &object,
+                declared,
+                context,
+                &mut installed,
+            )
+            .await?;
         }
         // Waiting entries whose objects are already in service join now.
         self.offer_waiting_allowlists(tx.as_mut(), context).await?;

@@ -4,7 +4,10 @@
 mod conformance;
 
 use platform_objects::store::{SqliteObjectStore, SQLITE_MIGRATIONS};
-use platform_objects::ObjectStore;
+use platform_objects::{
+    MutationContext, ObjectCaller, ObjectService, ObjectStore, OfferedWhen,
+    OBJECTS_MANAGE_PERMISSION,
+};
 use platform_storage::sqlite::SqliteTenantDatabases;
 use std::sync::Arc;
 
@@ -91,6 +94,17 @@ async fn sqlite_store_passes_the_device_pins_conformance_suite() {
 }
 
 #[tokio::test]
+async fn sqlite_store_keeps_the_earliest_pinned_records_under_the_cap() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::device_pins::run_cap(store, uuid::Uuid::now_v7()).await;
+}
+
+#[tokio::test]
 async fn sqlite_store_installs_contacts_objects_dormant() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(
@@ -109,9 +123,189 @@ fn sqlite_store_installs_the_field_service_plugin() {
             directory.path(),
             SQLITE_MIGRATIONS,
         ));
-        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
-        conformance::field_service::run(store, uuid::Uuid::now_v7()).await;
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+        let tenant = uuid::Uuid::now_v7();
+        let report = conformance::field_service::run(store, tenant).await;
+        // Each renamed and skipped declaration is audited once, in its
+        // installation.
+        let pool = databases.pool(tenant).await.expect("pool");
+        for (action, expected) in [
+            ("objects.quick_action.renamed", 1),
+            ("objects.validation_rule.renamed", 1),
+        ] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM audit_log WHERE action = ?1 \
+                 AND json_extract(metadata, '$.plugin') = 'platform.fieldservice' \
+                 AND json_extract(metadata, '$.renamed_to') IS NOT NULL",
+            )
+            .bind(action)
+            .fetch_one(&pool)
+            .await
+            .expect("audit");
+            assert_eq!(count, expected, "{action}");
+        }
+        let skipped: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE action = 'objects.validation_rule.skipped' \
+             AND json_extract(metadata, '$.plugin') = 'platform.fieldservice' \
+             AND json_extract(metadata, '$.reason') IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("audit");
+        assert_eq!(skipped, report.skipped);
+        assert_eq!(report.renamed, 2);
     });
+}
+
+/// 0074 makes `quick_actions` again, to let an update action ask for no
+/// fields: the actions a workspace file already holds keep every value, the
+/// message 0073 added included, and do not confirm. It runs after 0073, so a
+/// file that already took 0073 loses nothing.
+#[tokio::test]
+async fn sqlite_0074_keeps_the_quick_actions_a_file_already_holds() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let before = SQLITE_MIGRATIONS
+        .iter()
+        .position(|migration| migration.id == "0074_quick_actions_presets_only")
+        .expect("0068");
+    let tenant = uuid::Uuid::now_v7();
+    let earlier = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        &SQLITE_MIGRATIONS[..before],
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(earlier.clone()));
+    let admin = ObjectService::new(
+        store,
+        ObjectCaller::new(
+            tenant,
+            uuid::Uuid::now_v7(),
+            [OBJECTS_MANAGE_PERMISSION.to_owned()].into(),
+            Vec::new(),
+        ),
+    );
+    let object = admin
+        .create_object(
+            serde_json::from_value(serde_json::json!({
+                "name": "deal", "label": "Deal", "plural_label": "Deals",
+            }))
+            .expect("object"),
+            MutationContext::new(uuid::Uuid::now_v7()),
+        )
+        .await
+        .expect("an object");
+    let pool = earlier.pool(tenant).await.expect("pool");
+    let now = chrono::Utc::now().to_rfc3339();
+    for (id, name, fields, presets, offered, owner) in [
+        (
+            uuid::Uuid::now_v7(),
+            "rename",
+            r#"["name"]"#,
+            "{}",
+            None,
+            None,
+        ),
+        (
+            uuid::Uuid::now_v7(),
+            "close",
+            r#"["name"]"#,
+            r#"{"name":"Closed"}"#,
+            Some(r#"{"field":"name","values":["x"]}"#),
+            Some("example.plugin"),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO quick_actions (tenant_id, id, object_id, name, label, kind, position, \
+             fields, presets, version, created_at, updated_at, offered_when, owner_plugin, \
+             message) \
+             VALUES (?1, ?2, ?3, ?4, ?4, 'update', 0, ?5, ?6, 3, ?7, ?7, ?8, ?9, ?10)",
+        )
+        .bind(tenant.to_string())
+        .bind(id.to_string())
+        .bind(object.id.to_string())
+        .bind(name)
+        .bind(fields)
+        .bind(presets)
+        .bind(&now)
+        .bind(offered)
+        .bind(owner)
+        // A file that already took main's messages (0073) keeps them.
+        .bind(owner.map(|_| r#"{"to":["phone"],"defaults":{"en":"On the way"},"body":"Coming"}"#))
+        .execute(&pool)
+        .await
+        .expect("an action in the earlier file");
+    }
+    drop(pool);
+    earlier.close_all().await;
+
+    let current = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(current.clone()));
+    let admin = ObjectService::new(
+        store,
+        ObjectCaller::new(
+            tenant,
+            uuid::Uuid::now_v7(),
+            [OBJECTS_MANAGE_PERMISSION.to_owned()].into(),
+            Vec::new(),
+        ),
+    );
+    let actions = admin.quick_actions("custom:deal").await.expect("actions");
+    let kept: Vec<_> = actions
+        .iter()
+        .map(|action| {
+            (
+                action.name.as_str(),
+                action.fields.clone(),
+                action.presets.clone(),
+                action.offered_when.clone(),
+                action.owner_plugin.clone(),
+                action.version,
+                action.confirm,
+            )
+        })
+        .collect();
+    let close = actions
+        .iter()
+        .find(|action| action.name == "close")
+        .expect("close");
+    assert_eq!(
+        close.message,
+        Some(platform_objects::ActionMessage {
+            to: vec!["phone".into()],
+            defaults: [("en".to_owned(), "On the way".to_owned())].into(),
+            body: Some("Coming".into()),
+        }),
+        "the rebuilt table keeps each action's message"
+    );
+    assert_eq!(
+        kept,
+        [
+            (
+                "close",
+                vec!["name".to_owned()],
+                [("name".to_owned(), serde_json::json!("Closed"))].into(),
+                Some(OfferedWhen {
+                    field: "name".into(),
+                    values: vec!["x".into()],
+                }),
+                Some("example.plugin".to_owned()),
+                3,
+                false,
+            ),
+            (
+                "rename",
+                vec!["name".to_owned()],
+                Default::default(),
+                None,
+                None,
+                3,
+                false,
+            ),
+        ]
+    );
+    current.close_all().await;
 }
 
 #[tokio::test]
@@ -526,6 +720,87 @@ async fn sqlite_store_passes_the_workspace_settings_conformance_suite() {
     );
 }
 
+/// The template's changes are audited and published without its text.
+#[tokio::test]
+async fn sqlite_store_prepares_action_messages() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+    let tenant = uuid::Uuid::now_v7();
+    conformance::action_messages::run(store, tenant).await;
+
+    let pool = databases.pool(tenant).await.expect("pool");
+    let audited: Vec<(String,)> = sqlx::query_as(
+        "SELECT metadata FROM audit_log WHERE action = 'objects.quick_action.message_changed'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    assert!(audited.len() >= 4, "{}", audited.len());
+    assert!(audited
+        .iter()
+        .any(|(metadata,)| metadata.contains("\"custom\":true")));
+    assert!(audited
+        .iter()
+        .any(|(metadata,)| metadata.contains("\"custom\":false")));
+    let events: Vec<(String,)> = sqlx::query_as(
+        "SELECT envelope FROM outbox \
+         WHERE event_type = 'platform.objects.quick-action-message-changed.v1'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("events");
+    assert_eq!(events.len(), audited.len());
+    // Each entry says why, and proves which text went and came by digest
+    // and length; an upgrade that dropped the workspace's text left one.
+    use sha2::Digest as _;
+    let digest = |text: &str| -> String {
+        sha2::Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let dropped = format!(
+        "{} {{{{record.client.example.loyalty:nickname}}}}",
+        conformance::action_messages::UPGRADE_MARK
+    );
+    let upgrade: Vec<serde_json::Value> = audited
+        .iter()
+        .map(|(metadata,)| serde_json::from_str(metadata).expect("json"))
+        .filter(|entry: &serde_json::Value| entry["reason"] == "upgrade")
+        .collect();
+    assert_eq!(upgrade.len(), 1, "{audited:?}");
+    assert_eq!(upgrade[0]["before"]["sha256"], digest(&dropped));
+    assert_eq!(upgrade[0]["before"]["length"], dropped.chars().count());
+    assert_eq!(upgrade[0]["after"], serde_json::Value::Null);
+    assert_eq!(upgrade[0]["custom"], false);
+    for reason in ["edited", "reset"] {
+        assert!(audited
+            .iter()
+            .any(|(metadata,)| metadata.contains(&format!("\"reason\":\"{reason}\""))));
+    }
+    // The event says why, and carries no digest.
+    assert!(events
+        .iter()
+        .all(|(envelope,)| envelope.contains("\"reason\"") && !envelope.contains("sha256")));
+    // Neither holds the template, and nothing anywhere says a message was
+    // prepared or sent.
+    let mark = conformance::action_messages::TEMPLATE_MARK;
+    let everything: Vec<(String,)> =
+        sqlx::query_as("SELECT metadata FROM audit_log UNION ALL SELECT envelope FROM outbox")
+            .fetch_all(&pool)
+            .await
+            .expect("evidence");
+    assert!(everything.iter().all(|(text,)| !text.contains(mark)
+        && !text.contains(conformance::action_messages::UPGRADE_MARK)));
+    assert!(everything
+        .iter()
+        .all(|(text,)| !text.contains("message.sent") && !text.contains("message.prepared")));
+}
+
 #[tokio::test]
 async fn sqlite_store_passes_the_quick_action_conformance_suite() {
     let directory = tempfile::tempdir().expect("temp dir");
@@ -842,6 +1117,73 @@ async fn sqlite_store_passes_the_push_conformance_suite() {
     ));
     let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
     conformance::push::run(store).await;
+}
+
+#[tokio::test]
+async fn sqlite_replica_forgets_change_values_with_their_record_and_change() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::change_values::run(store).await;
+}
+
+#[tokio::test]
+async fn a_replica_made_before_step_pushes_takes_definitions_again_once() {
+    // The migration that keeps each change's values (ADR 0041 §8) makes a
+    // replica take the server's definitions again at its next sync, so it
+    // drops before-save automations the server no longer serves to devices.
+    let index = SQLITE_MIGRATIONS
+        .iter()
+        .position(|migration| migration.id == "0071_replica_change_values")
+        .expect("migration");
+    let directory = tempfile::tempdir().expect("temp dir");
+    let tenant = uuid::Uuid::now_v7();
+    let taken = platform_objects::SyncPositions {
+        pushed: 3,
+        pulled: Some(40),
+        metadata_version: Some(7),
+    };
+    {
+        let before = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            &SQLITE_MIGRATIONS[..index],
+        ));
+        let store = SqliteObjectStore::new(before.clone());
+        let mut tx = store.begin(tenant).await.expect("tx");
+        tx.set_sync_positions(taken).await.expect("positions");
+        tx.commit().await.expect("commit");
+        before.close_all().await;
+    }
+    let after = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store = SqliteObjectStore::new(after.clone());
+    let mut tx = store.begin(tenant).await.expect("tx");
+    let positions = tx.sync_positions().await.expect("positions");
+    assert_eq!(
+        positions,
+        platform_objects::SyncPositions {
+            metadata_version: None,
+            ..taken
+        },
+        "the definitions are taken again; the positions stay"
+    );
+    tx.set_sync_positions(taken).await.expect("positions");
+    tx.commit().await.expect("commit");
+    after.close_all().await;
+    // Once only.
+    let again = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store = SqliteObjectStore::new(again);
+    let mut tx = store.begin(tenant).await.expect("tx");
+    assert_eq!(tx.sync_positions().await.expect("positions"), taken);
+    tx.commit().await.expect("commit");
 }
 
 #[test]

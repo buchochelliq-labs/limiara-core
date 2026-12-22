@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod action_messages;
 pub mod activity;
 pub mod addresses;
 pub mod app_cards;
@@ -14,6 +15,7 @@ pub mod automations;
 pub mod bulk;
 pub mod calendar_fields;
 pub mod catch_up;
+pub mod change_values;
 pub mod client_ids;
 pub mod composed_text;
 pub mod composite;

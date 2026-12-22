@@ -223,6 +223,9 @@ impl RemoteObject {
                     fields: action.fields.clone(),
                     presets: action.presets.clone(),
                     offered_when: action.offered_when.clone(),
+                    owner_plugin: action.owner_plugin.clone(),
+                    confirm: action.confirm,
+                    message: action.message.clone(),
                     version: action.version,
                 })
                 .collect(),
@@ -307,6 +310,12 @@ pub struct RemoteQuickAction {
     pub presets: BTreeMap<String, Value>,
     /// When an update action is offered on a record.
     pub offered_when: Option<crate::OfferedWhen>,
+    /// The plugin that declared it, as the server answers `plugin`.
+    pub owner_plugin: Option<String>,
+    /// It always asks for a second press before it runs.
+    pub confirm: bool,
+    /// The message an update action prepares once it has run.
+    pub message: Option<crate::ActionMessage>,
     pub version: i64,
 }
 
@@ -1033,6 +1042,7 @@ async fn put_automations(
         .ok_or(ObjectError::Invariant)?;
     let reachable = crate::rules::formula_objects(tx, &current).await?;
     let mut kept = BTreeSet::new();
+    let mut runnable = Vec::new();
     for automation in remote {
         let candidate = crate::Automation {
             id: local
@@ -1058,17 +1068,29 @@ async fn put_automations(
             .iter()
             .all(|action| matches!(action, crate::AutomationAction::UpdateRecord { .. }));
         let targets = crate::automation::action_targets(tx, &current, &candidate.actions).await?;
-        if !own_fields
-            || crate::automation::compile_automation(&candidate, &current, &reachable, &targets)
-                .is_err()
-        {
+        match crate::automation::compile_automation(&candidate, &current, &reachable, &targets) {
+            Ok(compiled) if own_fields => runnable.push((candidate, compiled)),
+            _ => applied
+                .deferred_automations
+                .push(format!("{}.{}", object.api_name, automation.name)),
+        }
+    }
+    // Only those the device can run before the server runs them again,
+    // without applying anything twice (`replay_safe`); the server runs
+    // the rest on push.
+    let compiled: Vec<&crate::automation::Compiled> =
+        runnable.iter().map(|(_, compiled)| compiled).collect();
+    let safe = crate::automation::replay_safe(&compiled);
+    for ((candidate, _), safe) in runnable.into_iter().zip(safe) {
+        let name = candidate.name.clone();
+        if !safe {
             applied
                 .deferred_automations
-                .push(format!("{}.{}", object.api_name, automation.name));
+                .push(format!("{}.{name}", object.api_name));
             continue;
         }
-        kept.insert(automation.name.clone());
-        match local.get(&automation.name) {
+        kept.insert(name.clone());
+        match local.get(&name) {
             None => tx.insert_automation(&candidate).await?,
             Some(existing) => {
                 let same = existing.description == candidate.description
@@ -1093,7 +1115,7 @@ async fn put_automations(
         }
         applied
             .automations
-            .push(format!("{}.{}", object.api_name, automation.name));
+            .push(format!("{}.{name}", object.api_name));
     }
     for (name, automation) in &local {
         if !kept.contains(name) {
@@ -1167,7 +1189,11 @@ async fn put_quick_actions(
             fields: action.fields.clone(),
             presets: action.presets.clone(),
             offered_when: action.offered_when.clone(),
-            owner_plugin: None,
+            message: action.message.clone(),
+            // Kept as the server has them: a card offers only its plugin's
+            // own actions, and one that confirms asks for a second press.
+            owner_plugin: action.owner_plugin.clone(),
+            confirm: action.confirm,
             version: action.version.max(1),
             created_at: existing.map_or(now, |existing| existing.created_at),
             created_by: existing.map_or(Some(actor), |existing| existing.created_by),
@@ -1214,6 +1240,8 @@ async fn put_quick_actions(
                     && existing.fields == action.fields
                     && existing.presets == action.presets
                     && existing.offered_when == action.offered_when
+                    && existing.confirm == action.confirm
+                    && existing.message == action.message
                     && existing.version == action.version;
                 if unchanged {
                     continue;
@@ -1241,10 +1269,14 @@ async fn put_quick_actions(
 /// Whether two actions of one name are the same action: what the server
 /// never changes after creating one (its kind, child object and reference
 /// field) is the same.
+/// Whether a local action can be updated in place to the server's. One a
+/// replica took before it kept the declaring plugin (`owner_plugin: None`)
+/// is made again, so a card finds its plugin's own action.
 fn same_shape(local: &QuickAction, remote: &QuickAction) -> bool {
     local.kind == remote.kind
         && local.target_object_id == remote.target_object_id
         && local.target_field == remote.target_field
+        && local.owner_plugin == remote.owner_plugin
 }
 
 async fn put_assistant_settings(

@@ -57,7 +57,8 @@ change the same way. Add
 `crates/platform-objects/migrations/sqlite/NNNN_name.sql`, numbered above
 every earlier step. The crate's build script lists the directory in file-name
 order and appends the files to `SQLITE_MIGRATIONS` after the steps `0001` to
-`0070`, which stay in `crates/platform-objects/src/store/sqlite.rs`.
+`0074`, which stay in `crates/platform-objects/src/store/sqlite.rs`. New files
+start at `0075`.
 
 The runner splits a migration on every semicolon and runs each piece, and it
 records a SHA-256 checksum of the whole file in the workspace file's ledger.
@@ -73,10 +74,10 @@ So, in these files:
 The directory's `README.md` repeats these rules, and the crate's tests check
 them, apply a file through a real workspace file, and guard the frozen steps.
 
-The steps `0001` to `0070` are not moved into files. Their text is frozen by
+The steps `0001` to `0074` (there is no `0072`) are not moved into files. Their text is frozen by
 the same checksum, on every workspace file that exists, so moving them would
 gain nothing and would risk changing a byte. A test holds one digest over all
-seventy and fails when a step is edited, or when a step is added to that list
+of them and fails when a step is edited, or when a step is added to that list
 instead of the directory.
 
 ### When two changes take the same number

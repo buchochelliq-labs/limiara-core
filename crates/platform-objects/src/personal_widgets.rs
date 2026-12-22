@@ -137,6 +137,8 @@ impl PersonalWidget {
                 label: compare.label.clone(),
             }),
             checklist: None,
+            actions: Vec::new(),
+            through: None,
         }
     }
 }

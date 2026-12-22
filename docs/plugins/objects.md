@@ -127,7 +127,43 @@ follows a lookup, uses a subquery or names another object's fields
 (`plugin.device_pin_invalid`). A pin decides only where a record is kept,
 never whether it is there: the member's access, the offline lease, a wipe
 and revocations apply as to any record. Until tiered storage exists, a pin
-makes each sync fetch, in full, any pinned record the device lacks.
+makes a sync fetch, in full, any pinned record the device lacks: after new
+definitions, after a reconnect, and otherwise at most every fifteen
+minutes.
+
+The bound is checked by shape only: top-level `AND` conditions comparing
+the field with dates. A bound under `NOT` or `OR`, or compared with
+`NULL`, does not count, and a bound years ahead passes, so the cap is what
+limits what a pin keeps. Children are kept in the pin's order of their
+parents: when the cap cuts them off, the earliest records keep all theirs.
+
+### Offline changes and automations
+
+A synced device runs an object's before-save automations that are safe to
+run twice: those whose values read no field that any of them sets, and
+whose condition and `when` read no field that another of them sets. The
+server runs every before-save automation again on push. Guard a timestamp
+in the condition, `ISBLANK(finished_at)`, and set it with `NOW()`, or set
+it with `IF(ISBLANK(finished_at), NOW(), finished_at)`: the device's time
+is then kept and recorded as asserted by the device. Only that exact
+shape of a self-reading value runs on the device; any other value that
+reads a field an automation sets stays on the server. An
+automation that reads a field hidden from a member is not sent to their
+device.
+
+A record's offline changes reach the server one step at a time: changes
+merge into one update until one writes again a step field (the object's
+path field, or a field its update quick actions preset) that an earlier one
+in the update wrote, which starts the next. A status changed three times
+offline arrives as three updates, in order, and after-save automations and
+history see each; repeated edits to other fields still merge. An office
+edit to other fields in the meantime does not stop the steps. When a step
+cannot go whole, such as one the server refuses for a rule added since, the
+record's remaining changes go as one update with its current values, so
+nothing the member did is lost and their later fix takes effect. A record
+made offline goes as one create with its final values. A field the member
+may not write is never pushed, so a time an automation sets in it offline
+is set again by the server at push.
 
 ## Related-to fields the workspace points
 
@@ -383,9 +419,10 @@ offered_when = { field = "status", values = ["in_progress"] }
 | --- | --- |
 | `name` | Unique per object: a lowercase letter, then lowercase letters, digits or single underscores. |
 | `label` | 1 to 80 printable characters. |
-| `fields` | Up to 20 of the object's own fields (short names, or `name`), each once, that the member fills in. |
+| `fields` | Up to 20 of the object's own fields (short names, or `name`), each once, that the member fills in. None for an action that only sets its presets, such as Start: one press. |
 | `presets` | Up to 20 of the object's own fields set to fixed values, checked against each field's type as a related action's are. An action asks for a field or sets a preset, or both. |
 | `offered_when` | Optional: `{ field = "…", values = ["…"] }`, one of the object's single-value picklists and 1 to 50 of its values, each once. The action is offered, and runs, only while the record's value is one of them. |
+| `confirm` | Optional, `false` by default. `true` makes the record page and a card always ask for a second press before the action runs, whatever fields it asks for: for a step that cannot be taken back, such as Done. |
 
 An object declares at most 10. Unknown keys are refused, and a broken one
 refuses the manifest when it is read, naming `quick_actions/<name>`.
@@ -396,9 +433,23 @@ What the engine does with them:
   actions in line with the manifest: new ones are added, changed ones
   changed and ones no longer declared deleted. They are marked with the
   plugin (`"plugin"` in `GET .../quick-actions`), and administrators may
-  neither change nor delete them (`409 objects.plugin_owned`). A workspace
-  action of the same name is left alone, and the plugin's is then not
-  added.
+  neither change nor delete them (`409 objects.plugin_owned`); the Object
+  Manager shows them as the plugin's, without Edit or Delete. A workspace
+  action of a name the plugin declares does not keep the plugin's out: the
+  plugin's takes the name, and the workspace's is kept, unchanged, under
+  the first free `<name>_2`, `<name>_3`, … (`renamed` in the install's
+  outcome, audited as `objects.quick_action.renamed` with `renamed_to`).
+  A declaration an object at its limit cannot take is skipped (`skipped`
+  in the outcome, audited as `objects.quick_action.skipped` with its
+  `reason`), and the installation goes on. Validation rules work the same
+  way (`objects.validation_rule.renamed`,
+  `objects.validation_rule.skipped`). Both audits are written in the
+  installation's transaction, so a standalone workspace on a phone keeps
+  them too.
+- **Offered as the record stands.** The record page shows an action with
+  `offered_when` only while the record holds one of its values, and runs it
+  through the route below; an action that asks for nothing runs on one
+  press, unless it declares `confirm`, which always takes a second.
 - **Run as the member.**
   `POST /api/v1/workspaces/{id}/objects/{object}/records/{record}/quick-actions/{name}`
   with `{ "expected_version": 3, "values": { … } }` applies the presets
@@ -416,6 +467,47 @@ What the engine does with them:
   checklist the same way.
 - **On cards.** A `next` card offers the quick actions of its record that
   the member may run there and then (see [Dashboard cards](#dashboard-cards)).
+
+### Messages
+
+A quick action may prepare a text for the member to send from their own
+phone, once the action has run
+([ADR 0041 §9](../adr/0041-field-service.md#9-on-my-way-texts)). The
+platform sends nothing and records nothing as sent.
+
+```toml
+[[objects.quick_actions]]
+name = "on_my_way"
+label = "On my way"
+presets = { status = "on_the_way" }
+
+[objects.quick_actions.message]
+to = ["job.client_mobile", "job.client_phone"]
+
+[objects.quick_actions.message.template]
+en = "Hi {{record.job.client_name|first_word}}, {{member.first_name}} from {{workspace.name}} is on the way."
+pt-PT = "Olá {{record.job.client_name|first_word}}, daqui {{member.first_name}} ({{workspace.name}}). Estou a caminho."
+```
+
+| Setting | Rule |
+| --- | --- |
+| `to` | 1 to 4 phone fields, tried in order: one of the object's own (`phone`), or one a reference away (`job.client_phone`, through a lookup or master-detail field). The first the member can read that holds a number is used, reduced to a leading `+` and digits. |
+| `template` | A text per language tag, up to 20, `en` among them. Each is one paragraph of plain text, 1 to 500 characters, with at most 12 merge fields. |
+
+Merge fields are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
+<span v-pre>`{{workspace.name}}`</span>, <span v-pre>`{{record.<field>}}`</span> and
+<span v-pre>`{{record.<reference>.<field>}}`</span>; `<field>` is a text, email or phone
+field, or `name`. `|first_word` keeps the value's first word. Fields are
+short names in the namespace of the object they are on, or full API names.
+A path that names no such field refuses the install.
+
+The engine writes the message as the member: a field, or a referenced
+record, the member cannot read is left out, and the text is cut to 300
+characters with control and bidirectional formatting characters removed.
+Whoever may customise the object may replace the text with the
+workspace's own, which upgrades keep; if an upgrade removes a field that
+text uses, the workspace goes back to the plugin's. Only update actions
+the plugin declares may carry a message.
 
 ## Validation rules
 
@@ -465,6 +557,26 @@ ISPICKVAL(platform.fieldservice:status, 'done') && ISCHANGED(platform.fieldservi
 validation rules take it: a formula field using it is refused
 (`objects.formula_invalid`), and so is a rule whose counting is broken
 (`rules.condition_invalid`).
+
+What a count costs and who may write one:
+
+- **Only when reached.** The rule is evaluated first with nothing counted,
+  so `&&`, `||`, `AND`, `OR` and `IF` that settle without the count read no
+  related records: above, a visit saved without its status changing to
+  done counts nothing.
+- **At most 2,000 counted.** A count reads the related records 500 at a
+  time, and counts at most 2,000 that meet its condition, out of at most
+  20,000 it reads. A rule that would count more cannot be checked, and the
+  save is refused with `records.validation_rule_too_many`, whose message
+  names no rule (the shell words it in the member's language). Thousands
+  of items that do not meet the condition, such as ones not required, do
+  not stop the save.
+- **Counting what its author may see.** A plugin's rule counts only its own
+  objects' records or a dependency's (`rules.counting_outside_plugin`
+  otherwise). A workspace rule's author needs `objects.manage`, or read and
+  view all on the counted object (`rules.counting_not_allowed` otherwise):
+  the rule counts every record, and its outcome would say how many there
+  are.
 
 ## Reports
 
@@ -623,6 +735,8 @@ report = "open_pipeline_by_stage"
 | `fields` | For `list` and `next`, and only for them: up to 3 fields to show beside the record's name, each selected by the query exactly as written, and each a field of the `FROM` object itself (its API name, or a standard field such as `owner` or `created_at`), with no alias or relationship path. |
 | `report` | For `report`, and only for it: the name of one of the plugin's `[[reports]]`. |
 | `compare` | For `count`, and only for it: an optional comparison period, `{ query = "…", label = "…" }`. The `query` is another `SELECT COUNT() … FROM …` without `GROUP BY` over the card's own `FROM` object, under the same parameters; usually the card's conditions over an earlier date literal (`YESTERDAY`, `LAST_WEEK`, `LAST_MONTH`). The `label` (1 to 40 characters) says what it counts, as the shell shows it under the number: "2 yesterday". Both keys are required, and no other. |
+| `actions` | For `next`, and only for it: up to 3 of the `FROM` object's own quick actions, by name, each once, that the card offers. Only these are offered on the card, whatever the workspace adds. |
+| `through` | For `next`, and only for it: `{ lookup = "…", fields = ["…"] }`, one of the `FROM` object's lookups to another of the plugin's objects and 1 to 3 of that object's fields, shown on the card, such as a job's client and instructions. They are read as the member, with field-level security: a field or record they may not read is left out. |
 | `checklist` | For `next`, and only for it: an optional checklist of records under the card's record, `{ object, field, done, required, order, shown_when }`. `object` is one of the plugin's own objects; `field` its lookup to the card's `FROM` object; `done` and the optional `required` its boolean fields; the optional `order` a number field to sort by; the optional `shown_when = { field, values }` a picklist of the card's object and some of its values, outside which the checklist is not shown. |
 | `target` | Optional: where the card's heading links, `{ object = "…" }` (with an optional `view`) or `{ report = "…" }`, named as app items name them. By default, the list of the query's `FROM` object, or the card's report. |
 
@@ -695,12 +809,27 @@ The answers, by presentation:
 
 A `next` card's record carries its `version`. Its answer also carries:
 
-- `actions`: up to three of the record object's quick actions the member
-  may run now, in the object's order: offered on the record
-  (`offered_when`), on a record the member may edit, and asking only for
-  fields the member may edit. Each has its `name`, `label` and the
-  `fields` it asks for, with their `key`, `label` and `type`. The shell
-  runs them through the quick action route, as the member.
+- `actions`: those of the card's declared `actions` the member may run
+  now, in the card's order: offered on the record (`offered_when`), on a
+  record the member may edit, and setting presets the member may set. Each
+  has its `name`, `label` and the `fields` it asks for, with their `key`,
+  `label` and `type`; a field the member may not edit is left out, and the
+  action still offered without it. The card asks only for text and long
+  text: an action asking for a field of another type is not offered on the
+  card (the record page has it). The shell runs them through the quick
+  action route, as the member.
+- `through` on the record, when the card declares it: the fields read
+  through its lookup, each with its `key`, `label`, `type` and `value`.
+  They are plain text (text, long text, email or phone; the manifest
+  refuses other types), read as the member, so a record they cannot open
+  or a field hidden from them gives nothing, and cut to 280 characters with
+  an ellipsis. The card clamps a long note to four lines.
+- On each action, `confirm`: whether it asks for a second press. The card
+  then shows Confirm (named "Confirm" and the action's label for
+  assistive technology) and Cancel after the first press, whatever the
+  action asks for. Only the
+  plugin's own actions of the card's names are offered, never a workspace
+  action of the same name.
 - `checklist`, when the card declares one and its `shown_when` holds: the
   `object` and `done` field, and up to 50 `items` under the record, each
   with its `id`, `name`, `done`, `required`, `version` and whether the
@@ -710,7 +839,8 @@ A `next` card's record carries its `version`. Its answer also carries:
 
 ```json
 { "id": "platform.fieldservice:next_visit", "presentation": "next", "…": "…",
-  "record": { "id": "vis…", "version": 4, "…": "…" },
+  "record": { "id": "vis…", "version": 4, "…": "…",
+              "through": [{ "key": "platform.fieldservice:client_name", "label": "Client name", "type": "text", "value": "João Ferreira" }] },
   "actions": [{ "name": "done", "label": "Done",
                 "fields": [{ "key": "platform.fieldservice:completion_notes", "label": "Completion notes", "type": "long_text" }] }],
   "checklist": { "object": "platform.fieldservice:checklist_item", "done": "platform.fieldservice:done",
@@ -718,9 +848,13 @@ A `next` card's record carries its `version`. Its answer also carries:
 ```
 
 On the web, the `next` card shows its record's first two date-time fields
-as its period, then **Navigate** (the Directions handoff to the member's
-maps, ADR 0041 §3) across the card, with the actions side by side under
-it; an action that asks for fields opens them on the card first. A
+as its period, on the label's row; the record's name; the `through` fields
+(a long text as a note); the address on one line; then **Navigate** (the
+Directions handoff to the member's maps, ADR 0041 §3) across the card,
+with the actions side by side under it; an action that asks for fields
+opens them on the card first, and its button then reads Confirm. With
+actions, the card's description gives way to them. A pressed button stays
+busy, and keeps focus, until the card's new answer is in. A
 refusal is shown on the card in the member's language, with the rule's
 message, and the card is read again after every change.
 

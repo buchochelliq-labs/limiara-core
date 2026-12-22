@@ -1470,6 +1470,95 @@ CREATE TABLE replica_draft_notices (
 );
 "#,
     },
+    // What each of the member's changes on a device wrote, and the device's
+    // trusted elapsed time as it made it (ADR 0041 §8), until it is pushed:
+    // a record's steps go to the server one by one, in order, each with its
+    // own values and readings. Replicas only. A replica made before takes
+    // the definitions again once at its next sync, so it drops the
+    // before-save automations the server no longer serves to devices.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0071_replica_change_values",
+        sql: r#"
+CREATE TABLE replica_change_values (
+  tenant_id TEXT NOT NULL,
+  position INTEGER NOT NULL CHECK (position >= 1),
+  record_id TEXT NOT NULL,
+  change TEXT NOT NULL CHECK (json_valid(change)),
+  PRIMARY KEY (tenant_id, position)
+);
+CREATE INDEX replica_change_values_record_idx
+  ON replica_change_values (tenant_id, record_id, position);
+UPDATE replica_sync SET metadata_version = NULL;
+"#,
+    },
+    // The message a quick action prepares for the member to send from
+    // their own phone (ADR 0041 §9): who it is to, the plugin's starting
+    // templates and the workspace's own text, as JSON. The table already
+    // carries tenant_id.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0073_quick_action_messages",
+        sql: r#"
+ALTER TABLE quick_actions ADD COLUMN message TEXT
+  CHECK (message IS NULL OR (json_valid(message) AND json_type(message) = 'object'
+         AND length(message) <= 65536));
+"#,
+    },
+    // An update action that applies only its presets and asks for nothing,
+    // such as a one-press status change (ADR 0041 §7).
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0074_quick_actions_presets_only",
+        sql: r#"
+-- An update action may apply only its presets and ask for nothing, and a
+-- plugin's action may always ask for a second press (confirm). SQLite cannot
+-- change a column's check, so the table is made again, keeping each action's
+-- message (0073).
+CREATE TABLE quick_actions_next (
+  tenant_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 63),
+  label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 80),
+  kind TEXT NOT NULL CHECK (kind IN ('update', 'create')),
+  position INTEGER NOT NULL CHECK (position >= 0),
+  target_object_id TEXT,
+  target_field TEXT,
+  fields TEXT NOT NULL CHECK (json_valid(fields) AND json_type(fields) = 'array'
+    AND json_array_length(fields) BETWEEN 0 AND 20),
+  presets TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(presets) AND json_type(presets) = 'object'),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at TEXT NOT NULL,
+  created_by TEXT,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT,
+  offered_when TEXT
+    CHECK (offered_when IS NULL OR (json_valid(offered_when) AND json_type(offered_when) = 'object')),
+  owner_plugin TEXT,
+  message TEXT
+    CHECK (message IS NULL OR (json_valid(message) AND json_type(message) = 'object'
+           AND length(message) <= 65536)),
+  confirm INTEGER NOT NULL DEFAULT 0 CHECK (confirm IN (0, 1)),
+  CHECK ((kind = 'create') = (target_object_id IS NOT NULL AND target_field IS NOT NULL)),
+  CHECK ((target_object_id IS NULL) = (target_field IS NULL)),
+  CHECK (json_array_length(fields) >= 1 OR (kind = 'update' AND presets <> '{}')),
+  PRIMARY KEY (tenant_id, id),
+  UNIQUE (tenant_id, object_id, name)
+);
+INSERT INTO quick_actions_next (tenant_id, id, object_id, name, label, kind, position,
+  target_object_id, target_field, fields, presets, version, created_at, created_by,
+  updated_at, updated_by, offered_when, owner_plugin, message)
+SELECT tenant_id, id, object_id, name, label, kind, position, target_object_id,
+  target_field, fields, presets, version, created_at, created_by, updated_at, updated_by,
+  offered_when, owner_plugin, message
+FROM quick_actions;
+DROP TABLE quick_actions;
+ALTER TABLE quick_actions_next RENAME TO quick_actions;
+CREATE INDEX quick_actions_target_idx ON quick_actions (tenant_id, target_object_id)
+  WHERE target_object_id IS NOT NULL;
+"#,
+    },
 ];
 
 /// Tables a backup copy of a workspace's file never holds (ADR 0036 §10):
@@ -2038,7 +2127,7 @@ fn actions_text(automation: &crate::Automation) -> Result<String, ObjectError> {
 
 const QUICK_ACTION_COLUMNS: &str = "q.id, q.object_id, q.name, q.label, q.kind, q.position, \
      q.target_object_id, t.api_name AS target_object, q.target_field, q.fields, q.presets, \
-     q.offered_when, q.owner_plugin, q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
+     q.offered_when, q.message, q.owner_plugin, q.confirm, q.version, q.created_at, q.created_by, q.updated_at, q.updated_by";
 const QUICK_ACTION_FROM: &str = "FROM quick_actions q LEFT JOIN object_definitions t \
      ON t.tenant_id = q.tenant_id AND t.id = q.target_object_id";
 
@@ -2046,6 +2135,7 @@ fn quick_action_from_row(row: &SqliteRow) -> Result<crate::QuickAction, ObjectEr
     let fields: String = row.try_get("fields")?;
     let presets: String = row.try_get("presets")?;
     let offered_when: Option<String> = row.try_get("offered_when")?;
+    let message: Option<String> = row.try_get("message")?;
     Ok(crate::QuickAction {
         id: uuid(row, "id")?,
         object_id: uuid(row, "object_id")?,
@@ -2063,7 +2153,12 @@ fn quick_action_from_row(row: &SqliteRow) -> Result<crate::QuickAction, ObjectEr
             .map(|text| serde_json::from_str(&text))
             .transpose()
             .map_err(|_| ObjectError::Invariant)?,
+        message: message
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|_| ObjectError::Invariant)?,
         owner_plugin: row.try_get("owner_plugin")?,
+        confirm: row.try_get("confirm")?,
         version: row.try_get("version")?,
         created_at: time(row, "created_at")?,
         created_by: optional_uuid(row, "created_by")?,
@@ -2074,6 +2169,10 @@ fn quick_action_from_row(row: &SqliteRow) -> Result<crate::QuickAction, ObjectEr
 
 fn offered_when_text(action: &crate::QuickAction) -> Result<Option<String>, ObjectError> {
     action.offered_when.as_ref().map(encode).transpose()
+}
+
+fn message_text(action: &crate::QuickAction) -> Result<Option<String>, ObjectError> {
+    action.message.as_ref().map(encode).transpose()
 }
 
 const RELATED_ACTION_COLUMNS: &str = "id, object_id, field_id, owner_plugin, name, label, \
@@ -2964,6 +3063,31 @@ impl ObjectTx for SqliteObjectTx {
             .collect()
     }
 
+    async fn referencing_through(
+        &mut self,
+        target_id: Uuid,
+        field_id: Uuid,
+        after: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<Record>, ObjectError> {
+        let sql = format!(
+            "SELECT {RECORD_COLUMNS} FROM record_references rr \
+             JOIN records r ON r.tenant_id = rr.tenant_id AND r.id = rr.record_id \
+             WHERE rr.tenant_id = ?1 AND rr.target_id = ?2 AND rr.field_id = ?3 \
+               AND r.deleted_at IS NULL AND (?4 IS NULL OR rr.record_id > ?4) \
+             ORDER BY rr.record_id LIMIT ?5"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(&self.tenant)
+            .bind(target_id.to_string())
+            .bind(field_id.to_string())
+            .bind(after.map(|id| id.to_string()))
+            .bind(limit)
+            .fetch_all(&mut *self.tx)
+            .await?;
+        rows.iter().map(record_from_row).collect()
+    }
+
     async fn referencing_object_records(
         &mut self,
         field_id: Uuid,
@@ -3472,6 +3596,12 @@ impl ObjectTx for SqliteObjectTx {
                 .execute(&mut *self.tx)
                 .await?
                 .rows_affected();
+        // What the expired changes of a replica wrote goes with them.
+        sqlx::query("DELETE FROM replica_change_values WHERE tenant_id = ?1 AND position <= ?2")
+            .bind(&self.tenant)
+            .bind(through)
+            .execute(&mut *self.tx)
+            .await?;
         sqlx::query(
             "UPDATE change_counters SET expired_through = max(expired_through, ?2) WHERE tenant_id = ?1",
         )
@@ -3699,8 +3829,8 @@ impl ObjectTx for SqliteObjectTx {
         sqlx::query(
             "INSERT INTO quick_actions (tenant_id, id, object_id, name, label, kind, position, \
              target_object_id, target_field, fields, presets, version, created_at, created_by, \
-             updated_at, updated_by, offered_when, owner_plugin) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+             updated_at, updated_by, offered_when, owner_plugin, message, confirm) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         )
         .bind(&self.tenant)
         .bind(action.id.to_string())
@@ -3720,6 +3850,8 @@ impl ObjectTx for SqliteObjectTx {
         .bind(text(action.updated_by))
         .bind(offered_when_text(action)?)
         .bind(&action.owner_plugin)
+        .bind(message_text(action)?)
+        .bind(action.confirm)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "quick_actions.duplicate_name"))?;
@@ -3733,7 +3865,8 @@ impl ObjectTx for SqliteObjectTx {
     ) -> Result<bool, ObjectError> {
         let result = sqlx::query(
             "UPDATE quick_actions SET label = ?1, position = ?2, fields = ?3, presets = ?4, \
-             version = ?5, updated_at = ?6, updated_by = ?7, offered_when = ?11 \
+             version = ?5, updated_at = ?6, updated_by = ?7, offered_when = ?11, \
+             message = ?12, confirm = ?13 \
              WHERE tenant_id = ?8 AND id = ?9 AND version = ?10",
         )
         .bind(&action.label)
@@ -3747,6 +3880,8 @@ impl ObjectTx for SqliteObjectTx {
         .bind(action.id.to_string())
         .bind(expected_version)
         .bind(offered_when_text(action)?)
+        .bind(message_text(action)?)
+        .bind(action.confirm)
         .execute(&mut *self.tx)
         .await?;
         Ok(result.rows_affected() == 1)
@@ -5492,6 +5627,8 @@ impl ObjectTx for SqliteObjectTx {
                 "DELETE FROM replica_versions WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_pending_references WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2",
+                "DELETE FROM replica_change_values WHERE tenant_id = ?1 AND record_id = ?2",
+                "DELETE FROM replica_assistant_marks WHERE tenant_id = ?1 AND record_id = ?2",
                 "UPDATE replica_conflicts SET remote = NULL WHERE tenant_id = ?1 AND record_id = ?2",
             ] {
                 sqlx::query(statement)
@@ -6319,6 +6456,7 @@ impl ObjectTx for SqliteObjectTx {
             // the member sees only that it is no longer available.
             "UPDATE replica_conflicts SET remote = NULL WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_assistant_marks WHERE tenant_id = ?1 AND record_id = ?2",
+            "DELETE FROM replica_change_values WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM record_cleared_lookups WHERE tenant_id = ?1 \
              AND (deleted_record_id = ?2 OR record_id = ?2)",
             "DELETE FROM records WHERE tenant_id = ?1 AND id = ?2",
@@ -6398,15 +6536,18 @@ impl ObjectTx for SqliteObjectTx {
         &mut self,
         record_id: Uuid,
         after: i64,
+        through: Option<i64>,
     ) -> Result<Option<crate::AssistantMarker>, ObjectError> {
         let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT assistant, action_object, action_name FROM replica_assistant_marks \
              WHERE tenant_id = ?1 AND record_id = ?2 AND position > ?3 \
+             AND (?4 IS NULL OR position <= ?4) \
              ORDER BY position DESC LIMIT 1",
         )
         .bind(&self.tenant)
         .bind(record_id.to_string())
         .bind(after)
+        .bind(through)
         .fetch_optional(&mut *self.tx)
         .await?;
         let Some((assistant, action_object, action_name)) = row else {
@@ -6432,6 +6573,68 @@ impl ObjectTx for SqliteObjectTx {
         sqlx::query("DELETE FROM replica_assistant_marks WHERE tenant_id = ?1 AND position <= ?2")
             .bind(&self.tenant)
             .bind(through)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    async fn put_change_values(
+        &mut self,
+        position: i64,
+        record_id: Uuid,
+        change: &crate::push::ChangeValues,
+    ) -> Result<(), ObjectError> {
+        let text = serde_json::to_string(change).map_err(|_| ObjectError::Invariant)?;
+        sqlx::query(
+            "INSERT INTO replica_change_values (tenant_id, position, record_id, change) \
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (tenant_id, position) \
+             DO UPDATE SET record_id = excluded.record_id, change = excluded.change",
+        )
+        .bind(&self.tenant)
+        .bind(position)
+        .bind(record_id.to_string())
+        .bind(text)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn change_values(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<BTreeMap<i64, crate::push::ChangeValues>, ObjectError> {
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT position, change FROM replica_change_values \
+             WHERE tenant_id = ?1 AND record_id = ?2 AND position > ?3 ORDER BY position",
+        )
+        .bind(&self.tenant)
+        .bind(record_id.to_string())
+        .bind(after)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.into_iter()
+            .map(|(position, text)| {
+                serde_json::from_str(&text)
+                    .map(|change| (position, change))
+                    .map_err(|_| ObjectError::Invariant)
+            })
+            .collect()
+    }
+
+    async fn prune_change_values(&mut self, through: i64) -> Result<(), ObjectError> {
+        sqlx::query("DELETE FROM replica_change_values WHERE tenant_id = ?1 AND position <= ?2")
+            .bind(&self.tenant)
+            .bind(through)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    async fn drop_change_values(&mut self, record_id: Uuid) -> Result<(), ObjectError> {
+        sqlx::query("DELETE FROM replica_change_values WHERE tenant_id = ?1 AND record_id = ?2")
+            .bind(&self.tenant)
+            .bind(record_id.to_string())
             .execute(&mut *self.tx)
             .await?;
         Ok(())
@@ -6551,18 +6754,23 @@ mod tests {
     /// workspace file that applied one refuses to open when its SQL
     /// differs by a byte. A step added to the frozen list, or an edit to
     /// one, fails here; a new step is a file in `migrations/sqlite/`.
+    ///
+    /// The list runs from 0001 to 0074 and holds 73 steps: 0072 was never
+    /// used. The last three steps (0071, 0073 and 0074) merged while the
+    /// one-file layout was being built and workspace files already hold
+    /// their checksums, so they stay here, and files start at 0075.
     #[test]
     fn the_frozen_sqlite_migrations_are_unchanged() {
-        assert_eq!(FROZEN_SQLITE_MIGRATIONS.len(), 70);
+        assert_eq!(FROZEN_SQLITE_MIGRATIONS.len(), 73);
         assert_eq!(
             FROZEN_SQLITE_MIGRATIONS
                 .last()
                 .map(|migration| migration.id),
-            Some("0070_replica_drafts")
+            Some("0074_quick_actions_presets_only")
         );
         assert_eq!(
             digest(FROZEN_SQLITE_MIGRATIONS),
-            "047e7753b017e0ec4c6ccc93c873188edd8ef4f297ab927b5b26678484f1b22a",
+            "dba9fa9a1c1fe48925b4e055d852c2df6ead8ca70d38d1a75e927b4b46ba2c76",
             "the frozen list is closed: add `migrations/sqlite/NNNN_name.sql` instead \
              (crates/platform-objects/migrations/sqlite/README.md)"
         );

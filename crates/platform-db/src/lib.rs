@@ -1672,6 +1672,46 @@ pub async fn member_display_names(
     Ok(rows.into_iter().collect())
 }
 
+/// A member's name as a message to someone outside the workspace may
+/// carry it (ADR 0041 §9): their display name, unless it is only their
+/// e-mail address or their sign-in subject, which is what a member who
+/// never gave a name has. `None` then, and for someone who is no member.
+pub async fn member_message_name(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<String>, DbError> {
+    let mut tx = begin_tenant_tx(pool, tenant_id).await?;
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT u.display_name FROM memberships m JOIN users u ON u.id = m.user_id \
+         WHERE m.tenant_id = $1 AND m.user_id = $2 \
+           AND position('@' in u.display_name) = 0 \
+           AND (u.email IS NULL OR lower(u.display_name) <> lower(u.email)) \
+           AND NOT EXISTS (SELECT 1 FROM external_identities e \
+                           WHERE e.user_id = u.id AND e.subject = u.display_name)",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(name)
+}
+
+/// A workspace's name, read under the workspace's own tenant context.
+pub async fn workspace_display_name(
+    pool: &PgPool,
+    tenant_id: Uuid,
+) -> Result<Option<String>, DbError> {
+    let mut tx = begin_tenant_tx(pool, tenant_id).await?;
+    let name: Option<String> = sqlx::query_scalar("SELECT display_name FROM tenants WHERE id = $1")
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(name)
+}
+
 /// The roles a member holds in a workspace, read under the workspace's
 /// row-level security. The object engine resolves object permissions from
 /// them (ADR 0015).

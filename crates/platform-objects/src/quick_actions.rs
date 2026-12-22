@@ -10,7 +10,7 @@
 //! updates or deletes the actions that depend on it in the same transaction.
 //!
 //! An update action may be offered only while one of the object's
-//! picklists holds some values ([`OfferedWhen`]), such as a visit's Start
+//! picklists holds some values ([`OfferedWhen`]), such as a case's Close
 //! from the statuses before it. Running one through
 //! [`ObjectService::run_quick_action`] checks that against the record the
 //! member read, then saves the action's fields and presets through the
@@ -149,11 +149,17 @@ pub(crate) fn check_action(
             ));
         }
     }
-    if action.fields.is_empty() || action.fields.len() > QUICK_ACTION_FIELDS_MAX {
+    // An update action may ask for nothing and only apply its presets, as
+    // a one-press action does; anything else asks for at least one field.
+    let presets_only = action.kind == QuickActionKind::Update && !action.presets.is_empty();
+    if (action.fields.is_empty() && !presets_only) || action.fields.len() > QUICK_ACTION_FIELDS_MAX
+    {
         issues.push(issue(
             "fields",
             "quick_actions.fields_invalid",
-            format!("choose 1 to {QUICK_ACTION_FIELDS_MAX} fields"),
+            format!(
+                "choose 1 to {QUICK_ACTION_FIELDS_MAX} fields, or none for an update action with presets"
+            ),
         ));
     }
     if action.presets.len() > QUICK_ACTION_PRESETS_MAX {
@@ -486,7 +492,9 @@ impl ObjectService {
             fields: input.fields,
             presets: input.presets,
             offered_when: input.offered_when,
+            message: None,
             owner_plugin: None,
+            confirm: false,
             version: 1,
             created_at: now,
             created_by: actor,
@@ -672,7 +680,13 @@ impl ObjectService {
             };
             action.fields.retain(|name| name != api_name);
             action.presets.remove(api_name);
-            if is_target || in_condition || action.fields.is_empty() {
+            // An action that asked for fields and loses the last one goes,
+            // rather than quietly becoming one that runs at one press.
+            let empty = action.fields.is_empty()
+                && (in_fields
+                    || action.kind == QuickActionKind::Create
+                    || action.presets.is_empty());
+            if is_target || in_condition || empty {
                 if !tx.delete_quick_action(action.id, action.version).await? {
                     return Err(ObjectError::VersionConflict);
                 }
@@ -789,6 +803,7 @@ impl ObjectService {
         object: &ObjectDefinition,
         declared: &plugin_contract::ObjectDecl,
         context: MutationContext,
+        installed: &mut crate::PluginObjectsInstalled,
     ) -> Result<(), ObjectError> {
         let existing = tx.quick_actions(object.id).await?;
         let country = crate::workspace_settings::workspace_country(tx).await?;
@@ -817,13 +832,58 @@ impl ObjectService {
                         .any(|decl| decl.name == action.name)
             })
             .count();
+        let mut names: BTreeSet<String> = existing
+            .iter()
+            .map(|action| action.name.clone())
+            .chain(declared.quick_actions.iter().map(|decl| decl.name.clone()))
+            .collect();
         for (index, decl) in declared.quick_actions.iter().enumerate() {
-            let current = existing.iter().find(|action| action.name == decl.name);
-            if current.is_some_and(|action| action.owner_plugin.as_deref() != Some(plugin_id)) {
+            let path = format!("{}/quick_actions/{}", declared.name, decl.name);
+            let mut current = existing.iter().find(|action| action.name == decl.name);
+            let theirs = current.filter(|action| action.owner_plugin.as_deref() != Some(plugin_id));
+            // A full object keeps a new action out: skipped, and audited.
+            if (current.is_none() || theirs.is_some()) && count >= QUICK_ACTIONS_PER_OBJECT_MAX {
+                self.audit_declaration(
+                    tx,
+                    crate::plugin_objects::QUICK_ACTION_DECLARATION_SKIPPED,
+                    object,
+                    ("action", &decl.name),
+                    serde_json::json!({"plugin": plugin_id, "reason": "quick_actions.limit_reached"}),
+                    context,
+                )
+                .await?;
+                installed.skipped.push(path);
                 continue;
             }
-            if current.is_none() && count >= QUICK_ACTIONS_PER_OBJECT_MAX {
-                continue;
+            // A workspace action of the plugin's name keeps working under a
+            // free one, so the plugin's is the one its cards and pages name.
+            if let Some(theirs) = theirs {
+                let Some(free) =
+                    crate::plugin_objects::free_name(&theirs.name, |name| names.contains(name))
+                else {
+                    return Err(ObjectError::Invariant);
+                };
+                let mut kept = theirs.clone();
+                kept.name = free.clone();
+                kept.version = theirs.version + 1;
+                kept.updated_at = Utc::now();
+                kept.updated_by = Some(self.caller().user_id());
+                if !tx.delete_quick_action(theirs.id, theirs.version).await? {
+                    return Err(ObjectError::VersionConflict);
+                }
+                tx.insert_quick_action(&kept).await?;
+                self.audit_declaration(
+                    tx,
+                    crate::plugin_objects::QUICK_ACTION_RENAMED,
+                    object,
+                    ("action", &decl.name),
+                    serde_json::json!({"plugin": plugin_id, "renamed_to": free}),
+                    context,
+                )
+                .await?;
+                names.insert(free);
+                installed.renamed.push(path);
+                current = None;
             }
             let mut action = QuickAction {
                 id: current.map_or_else(Uuid::now_v7, |action| action.id),
@@ -849,19 +909,37 @@ impl ObjectService {
                     field: declared_field(plugin_id, &condition.field),
                     values: condition.values.clone(),
                 }),
+                // The workspace's own text is kept across upgrades.
+                message: decl.message.as_ref().map(|message| {
+                    crate::action_messages::declared_message(
+                        message,
+                        current.and_then(|action| action.message.as_ref()),
+                    )
+                }),
                 owner_plugin: Some(plugin_id.to_owned()),
+                confirm: decl.confirm,
                 version: current.map_or(1, |action| action.version),
                 created_at: current.map_or(now, |action| action.created_at),
                 created_by: current.map_or(actor, |action| action.created_by),
                 updated_at: now,
                 updated_by: actor,
             };
-            // An action that asks for no field is still a form of one: the
-            // engine needs a field to show, so it asks for the first preset.
-            if action.fields.is_empty() {
-                action.fields = action.presets.keys().take(1).cloned().collect();
+            let mut issues = check_action(&mut action, object, None, country);
+            // The workspace's own text, when this upgrade drops it.
+            let mut dropped: Option<String> = None;
+            if let Some(message) = &action.message {
+                // A workspace's own text that the upgraded plugin's fields
+                // no longer allow goes back to the plugin's.
+                let mut found =
+                    crate::action_messages::message_issues(tx, object, &action, message).await?;
+                if found.iter().all(|issue| issue.field == "body") && !found.is_empty() {
+                    if let Some(message) = action.message.as_mut() {
+                        dropped = message.body.take();
+                    }
+                    found.clear();
+                }
+                issues.extend(found);
             }
-            let issues = check_action(&mut action, object, None, country);
             if !issues.is_empty() {
                 return Err(ObjectError::Validation(
                     issues
@@ -888,7 +966,9 @@ impl ObjectService {
                         && current.position == action.position
                         && current.fields == action.fields
                         && current.presets == action.presets
-                        && current.offered_when == action.offered_when;
+                        && current.offered_when == action.offered_when
+                        && current.confirm == action.confirm
+                        && current.message == action.message;
                     if unchanged {
                         continue;
                     }
@@ -898,6 +978,24 @@ impl ObjectService {
                     }
                     self.record_change(tx, context, Change::QuickActionUpdated(object, &action))
                         .await?;
+                    // Text a workspace wrote for its clients does not go
+                    // without a trace.
+                    if let Some(before) = dropped.as_deref() {
+                        self.record_change(
+                            tx,
+                            context,
+                            Change::QuickActionMessageChanged(
+                                object,
+                                &action,
+                                crate::action_messages::MessageChange {
+                                    reason: "upgrade",
+                                    before: Some(before),
+                                    after: None,
+                                },
+                            ),
+                        )
+                        .await?;
+                    }
                 }
             }
         }

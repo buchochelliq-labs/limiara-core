@@ -393,6 +393,16 @@ impl ObjectsHost for DeviceHost {
     async fn is_member(&self, _tenant_id: Uuid, user_id: Uuid) -> Result<bool, Response> {
         Ok(self.directory().await?.members.contains_key(&user_id))
     }
+
+    /// The workspace's name, as the device holds it.
+    async fn workspace_name(&self, _tenant_id: Uuid) -> Option<String> {
+        Some(self.0.workspace.name.clone())
+    }
+
+    /// A replica holds what the sync brought, not every record.
+    fn holds_part_of_the_workspace(&self) -> bool {
+        self.0.mode == Mode::Replica
+    }
 }
 
 fn problem(status: StatusCode, code: &str, detail: &str) -> Response {
@@ -564,6 +574,12 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         // workspace's own trail under the same rules as on a server.
         ["objects", name, "records", _, "device-contacts-exports"] if object(name) => post,
         ["objects", name, "records", _, "quick-actions", _] if object(name) => post,
+        // The message an action prepares for the member to send from
+        // their own phone (ADR 0041 §9), written here as the member, and
+        // the workspace's own template for it.
+        ["objects", name, "records", _, "quick-actions", _, "message"] if object(name) => get,
+        ["objects", name, "action-messages"] if object(name) => get,
+        ["objects", name, "action-messages", _] if object(name) => *method == Method::PUT,
         ["objects", name, "records", _, "related"]
         | ["objects", name, "records", _, "related", _, _]
         | ["objects", name, "records", _, "timeline" | "history" | "activity"]

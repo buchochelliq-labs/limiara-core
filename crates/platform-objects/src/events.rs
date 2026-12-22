@@ -68,6 +68,8 @@ pub const PERSONAL_WIDGET_DELETED_V1: &str = "platform.objects.personal-widget-d
 /// Quick actions (ADR 0032): definitions only, never preset values.
 pub const QUICK_ACTION_CREATED_V1: &str = "platform.objects.quick-action-created.v1";
 pub const QUICK_ACTION_UPDATED_V1: &str = "platform.objects.quick-action-updated.v1";
+pub const QUICK_ACTION_MESSAGE_CHANGED_V1: &str =
+    "platform.objects.quick-action-message-changed.v1";
 pub const QUICK_ACTION_DELETED_V1: &str = "platform.objects.quick-action-deleted.v1";
 
 /// The assistant policy (ADR 0034 §4): the workspace switch or one
@@ -79,7 +81,7 @@ pub const DRAFT_SETTINGS_UPDATED_V1: &str = "platform.objects.draft-settings-upd
 /// The workspace settings changed (ADR 0045 E2).
 pub const WORKSPACE_SETTINGS_UPDATED_V1: &str = "platform.objects.workspace-settings-updated.v1";
 
-pub const ENGINE_EVENT_TYPES: [&str; 44] = [
+pub const ENGINE_EVENT_TYPES: [&str; 45] = [
     OBJECT_CREATED_V1,
     OBJECT_UPDATED_V1,
     OBJECT_DELETED_V1,
@@ -120,6 +122,7 @@ pub const ENGINE_EVENT_TYPES: [&str; 44] = [
     PERSONAL_WIDGET_DELETED_V1,
     QUICK_ACTION_CREATED_V1,
     QUICK_ACTION_UPDATED_V1,
+    QUICK_ACTION_MESSAGE_CHANGED_V1,
     QUICK_ACTION_DELETED_V1,
     ASSISTANT_POLICY_UPDATED_V1,
     DRAFT_SETTINGS_UPDATED_V1,
@@ -229,6 +232,13 @@ pub enum Change<'a> {
     QuickActionCreated(&'a ObjectDefinition, &'a crate::QuickAction),
     QuickActionUpdated(&'a ObjectDefinition, &'a crate::QuickAction),
     QuickActionDeleted(&'a ObjectDefinition, &'a crate::QuickAction),
+    /// A workspace changed the template of the message an action prepares
+    /// (ADR 0041 §9), or went back to the plugin's.
+    QuickActionMessageChanged(
+        &'a ObjectDefinition,
+        &'a crate::QuickAction,
+        crate::action_messages::MessageChange<'a>,
+    ),
     /// The workspace's assistant switch changed (ADR 0034 §4).
     AssistantSettingsUpdated(&'a crate::assistant_policy::AssistantSettings),
     /// One object's assistant policy changed.
@@ -520,6 +530,24 @@ impl Change<'_> {
                 quick_action_target(object, action),
                 quick_action_payload(object, action),
             ),
+            // Names the action and whether the workspace now has its own
+            // text. The template is administrator text and stays out; no
+            // message a member prepares or sends is ever recorded.
+            Self::QuickActionMessageChanged(object, action, change) => (
+                QUICK_ACTION_MESSAGE_CHANGED_V1,
+                "objects.quick_action.message_changed",
+                quick_action_target(object, action),
+                json!({
+                    "object": object.api_name,
+                    "action": action.name,
+                    "custom": action
+                        .message
+                        .as_ref()
+                        .is_some_and(|message| message.body.is_some()),
+                    "reason": change.reason,
+                    "version": action.version,
+                }),
+            ),
             Self::AssistantSettingsUpdated(settings) => (
                 ASSISTANT_POLICY_UPDATED_V1,
                 "objects.assistant_settings.updated",
@@ -619,6 +647,7 @@ impl Change<'_> {
                 | Self::QuickActionCreated(..)
                 | Self::QuickActionUpdated(..)
                 | Self::QuickActionDeleted(..)
+                | Self::QuickActionMessageChanged(..)
                 | Self::AssistantSettingsUpdated(..)
                 | Self::AssistantPolicyUpdated(..)
                 | Self::DraftSettingsUpdated(..)
@@ -683,6 +712,20 @@ impl Change<'_> {
             payload.clone(),
         );
         let mut metadata = payload;
+        // The audit entry alone can show which text was replaced by
+        // which: a digest and a length of each, never the text.
+        if let (Self::QuickActionMessageChanged(_, _, change), Some(map)) =
+            (self, metadata.as_object_mut())
+        {
+            map.insert(
+                "before".into(),
+                crate::action_messages::text_evidence(change.before),
+            );
+            map.insert(
+                "after".into(),
+                crate::action_messages::text_evidence(change.after),
+            );
+        }
         if let Some(object) = metadata.as_object_mut() {
             object.insert("event_id".into(), json!(event.id));
         }

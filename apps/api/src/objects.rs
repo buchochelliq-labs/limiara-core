@@ -70,6 +70,24 @@ impl ObjectsHost for AppState {
             .unwrap_or_default()
     }
 
+    /// A member who signed in with no name has their address or their
+    /// sign-in subject as one: neither goes to a client.
+    async fn message_sender_name(&self, tenant_id: Uuid, user_id: Uuid) -> Option<String> {
+        let pool = self.pool.as_ref()?;
+        platform_db::member_message_name(pool, tenant_id, user_id)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn workspace_name(&self, tenant_id: Uuid) -> Option<String> {
+        let pool = self.pool.as_ref()?;
+        platform_db::workspace_display_name(pool, tenant_id)
+            .await
+            .ok()
+            .flatten()
+    }
+
     async fn permission_catalog(
         &self,
         tenant_id: Uuid,

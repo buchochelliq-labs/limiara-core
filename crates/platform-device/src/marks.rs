@@ -118,6 +118,7 @@ impl Action {
             ["objects", _, "records", _] => Action::RecordSave,
             ["objects", _, "records", _, "history"] if reads => Action::History,
             ["objects", _, "records", _, "undelete"] if !reads => Action::RecordSave,
+            ["objects", _, "records", _, "quick-actions", _] if !reads => Action::RecordSave,
             ["search"] if reads => Action::Search,
             ["query"] if reads => Action::Query,
             _ if reads => Action::OtherRead,
@@ -205,6 +206,13 @@ mod tests {
         );
         assert_eq!(
             of(Method::POST, "/objects/custom:client/records/42/undelete"),
+            "record_save"
+        );
+        assert_eq!(
+            of(
+                Method::POST,
+                "/objects/custom:client/records/42/quick-actions/close"
+            ),
             "record_save"
         );
         assert_eq!(

@@ -238,6 +238,18 @@ describe('a next card\'s quick actions and checklist (ADR 0041 §8)', () => {
     {id: '', name: 'No id', done: false, version: 1},
   ]};
 
+  it('keeps the fields shown through the record\'s lookup, at most three, dropping malformed ones', () => {
+    const through = [
+      {key: 'platform.fieldservice:client_name', label: 'Client name', type: 'text', value: 'João'},
+      {key: 'platform.fieldservice:instructions', label: 'Instructions', type: 'long_text', value: '<b>Key</b>'},
+      {key: '', label: 'Broken', type: 'text', value: 'x'},
+      {key: 'a', label: 'A', type: 'text', value: 1},
+      {key: 'b', label: 'B', type: 'text', value: 2},
+    ];
+    const body = cardBodyFromApi({presentation: 'next', record: {...record('vis1', {version: 3}), through}}, 'next');
+    expect(body.presentation === 'next' ? body.record?.through : undefined).toEqual([through[0], through[1], through[3]]);
+  });
+
   it('keeps the record\'s version, its actions and its checklist, as inert data', () => {
     const body = cardBodyFromApi({presentation: 'next', record: record('vis1', {version: 3}), actions, checklist}, 'next');
     expect(body).toEqual({presentation: 'next', record: {...record('vis1'), version: 3}, actions, checklist: {...checklist, items: [
@@ -290,4 +302,29 @@ describe('a next card\'s quick actions and checklist (ADR 0041 §8)', () => {
     const offline = vi.fn<typeof fetch>(async () => { throw new TypeError('offline'); });
     await expect(createDashboardCardsApiClient('ws', offline).tick?.('a:b', 'r', 'a:done', true, 1)).rejects.toMatchObject({reason: 'unavailable'});
   });
+
+describe('the message an action prepares (ADR 0041 §9)', () => {
+  const answer = (status: number, body: unknown) => vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}}));
+
+  it('is read from the record\'s action, in the member\'s language', async () => {
+    const fetcher = answer(200, {status: 'ready', to: '+351912345678', body: 'Olá Maria'});
+    const prepared = await createDashboardCardsApiClient('ws 1', fetcher).prepareMessage?.('platform.fieldservice:visit', 'vis/1', 'on_my_way', 'pt-PT');
+    expect(prepared).toEqual({status: 'ready', to: '+351912345678', body: 'Olá Maria'});
+    const [url, init] = fetcher.mock.calls[0] ?? [];
+    expect(url).toBe('/api/v1/workspaces/ws%201/objects/platform.fieldservice%3Avisit/records/vis%2F1/quick-actions/on_my_way/message?locale=pt-PT');
+    expect(init?.method).toBeUndefined();
+    expect(init?.body).toBeUndefined();
+  });
+
+  it('is no message when there is no number, or the answer is not a number and a text', async () => {
+    expect(await createDashboardCardsApiClient('ws', answer(200, {status: 'no_number'})).prepareMessage?.('o', 'r', 'a', 'en')).toEqual({status: 'no_number'});
+    expect(await createDashboardCardsApiClient('ws', answer(200, {status: 'ready', to: '+351 912;x', body: 'Hi'})).prepareMessage?.('o', 'r', 'a', 'en')).toEqual({status: 'no_number'});
+    await expect(createDashboardCardsApiClient('ws', answer(404, {code: 'resource.not_found'})).prepareMessage?.('o', 'r', 'a', 'en')).rejects.toBeInstanceOf(Error);
+  });
+
+  it('marks the card actions that prepare one', () => {
+    const body = cardBodyFromApi({presentation: 'next', record: {id: 'vis1', name: 'Visit', version: 1}, actions: [{name: 'on_my_way', label: 'On my way', fields: [], message: true}, {name: 'start', label: 'Start', fields: [], message: 'yes'}]}, 'next');
+    expect(body.presentation === 'next' && body.actions).toEqual([{name: 'on_my_way', label: 'On my way', fields: [], message: true}, {name: 'start', label: 'Start', fields: []}]);
+  });
+});
 });

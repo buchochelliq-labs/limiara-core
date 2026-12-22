@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.6"
+version = "0.1.9"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:41b4cfbaffe1d001194b1f456590b59b771819e91bd8a8142bbc14a9324c5588"
+artifact_digest = "sha256:dfda7eeb20203499add2c73e2b7e9e4e4adc2b7c0b01f54f63e03f446fc3f46a"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.6/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.6/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.9/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.9/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -401,6 +401,19 @@ label = "On my way"
 presets = { status = "on_the_way" }
 offered_when = { field = "status", values = ["scheduled"] }
 
+# Once On my way has set the status, the member's phone opens its own
+# Messages app with this text to the client's number, for them to read,
+# change and send; the platform sends nothing (ADR 0041 §9). It is written
+# as the member: a field they cannot read is left out, and so is each part
+# in [[ ]] whose merge field has nothing to say. Each workspace may replace
+# the text with its own.
+[objects.quick_actions.message]
+to = ["job.client_phone"]
+
+[objects.quick_actions.message.template]
+en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way."
+pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}]][[, da {{workspace.name}}]]. Estou a caminho."
+
 [[objects.quick_actions]]
 name = "start"
 label = "Start"
@@ -414,6 +427,9 @@ label = "Done"
 fields = ["completion_notes"]
 presets = { status = "done" }
 offered_when = { field = "status", values = ["in_progress"] }
+# Done cannot be taken back, so it always asks for a second press, even
+# for a member who may not write the notes and so is asked for nothing.
+confirm = true
 
 [[objects.validation_rules]]
 name = "scheduled_end_after_start"
@@ -428,6 +444,15 @@ description = "A visit finishes after it starts"
 condition = "NOT(ISBLANK(platform.fieldservice:finished_at)) && NOT(ISBLANK(platform.fieldservice:started_at)) && platform.fieldservice:finished_at < platform.fieldservice:started_at"
 message = "Finished at must be after Started at."
 error_field = "finished_at"
+
+# A done visit stays done, however it is saved: an edit, the path, a
+# device's push or the assistant cannot set its status back.
+[[objects.validation_rules]]
+name = "done_stays_done"
+description = "A done visit is not reopened"
+condition = "ISCHANGED(platform.fieldservice:status) && ISPICKVAL(PRIORVALUE(platform.fieldservice:status), 'done')"
+message = "This visit is done and cannot be reopened. Add a new visit for more work."
+error_field = "status"
 
 # Counted whoever marks the visit done, over every item, as a rule reads
 # every field: one the member cannot see still holds the visit open.
@@ -539,11 +564,15 @@ label = "Next visit"
 description = "Your next visit today that is not done"
 presentation = "next"
 query = "SELECT name, platform.fieldservice:scheduled_start, platform.fieldservice:scheduled_end, platform.fieldservice:status FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status NOT IN ('done', 'cancelled') ORDER BY platform.fieldservice:scheduled_start"
-fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:scheduled_end", "platform.fieldservice:status"]
+fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:scheduled_end"]
 target = { object = "visit", view = "calendar" }
-# Once the visit is in progress, the card shows its checklist to tick; its
-# quick actions (On my way, Start, Done) are offered from the statuses
-# before them.
+# The client and the job's instructions, read through the visit's job as
+# the member (ADR 0041 §8).
+through = { lookup = "job", fields = ["client_name", "instructions"] }
+# The card's quick actions (On my way, Start, Done), each shown while it is
+# offered from the statuses before it; once the visit is in progress, the
+# card shows its checklist to tick.
+actions = ["on_my_way", "start", "done"]
 checklist = { object = "checklist_item", field = "visit", done = "done", required = "required", order = "position", shown_when = { field = "status", values = ["in_progress"] } }
 
 [[dashboard_cards]]

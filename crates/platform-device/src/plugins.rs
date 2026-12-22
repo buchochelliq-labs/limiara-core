@@ -412,6 +412,107 @@ mod tests {
         files.close_all().await;
     }
 
+    #[tokio::test]
+    async fn an_upgrade_keeps_a_workspace_action_of_a_name_the_plugin_takes() {
+        let directory = tempfile::tempdir().expect("directory");
+        let files = Arc::new(platform_storage::sqlite::SqliteTenantDatabases::new(
+            directory.path(),
+            platform_objects::store::sqlite::SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(
+            platform_objects::store::sqlite::SqliteObjectStore::new(files.clone()),
+        );
+        let (workspace, owner) = (Uuid::now_v7(), Uuid::now_v7());
+        // A workspace made by an app whose Field Service had no Done.
+        let carried = manifests();
+        let mut older = carried.clone();
+        for manifest in &mut older {
+            for object in &mut manifest.objects {
+                object.quick_actions.retain(|action| action.name != "done");
+            }
+        }
+        for manifest in older.iter().filter(|manifest| {
+            manifest.id == "platform.contacts" || manifest.id == "platform.fieldservice"
+        }) {
+            let engine = installer(&store, workspace, owner, &manifest.id);
+            enable(&engine, manifest, MutationContext::new(Uuid::now_v7()))
+                .await
+                .expect("enabled");
+        }
+        let admin = || {
+            ObjectService::new(
+                store.clone(),
+                ObjectCaller::new(
+                    workspace,
+                    owner,
+                    [platform_objects::OBJECTS_MANAGE_PERMISSION.to_owned()].into(),
+                    Vec::new(),
+                ),
+            )
+        };
+        // The owner made their own Done meanwhile.
+        admin()
+            .create_quick_action(
+                "platform.fieldservice:visit",
+                serde_json::from_value(serde_json::json!({
+                    "name": "done", "label": "Finish", "kind": "update",
+                    "fields": ["platform.fieldservice:completion_notes"],
+                }))
+                .expect("input"),
+                MutationContext::new(Uuid::now_v7()),
+            )
+            .await
+            .expect("the workspace's own done");
+
+        upgrade_with(&carried, &store, workspace, owner)
+            .await
+            .expect("upgraded");
+        let actions = admin()
+            .quick_actions("platform.fieldservice:visit")
+            .await
+            .expect("actions");
+        let done = actions
+            .iter()
+            .find(|action| action.name == "done")
+            .expect("the plugin's done");
+        assert_eq!(
+            (
+                done.owner_plugin.as_deref(),
+                done.label.as_str(),
+                done.confirm
+            ),
+            (Some("platform.fieldservice"), "Done", true)
+        );
+        let kept = actions
+            .iter()
+            .find(|action| action.name == "done_2")
+            .expect("the owner's, kept");
+        assert_eq!(
+            (kept.owner_plugin.as_deref(), kept.label.as_str()),
+            (None, "Finish")
+        );
+        // Audited in the phone's own workspace file.
+        let pool = files.pool(workspace).await.expect("pool");
+        let renamed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE action = 'objects.quick_action.renamed' \
+             AND json_extract(metadata, '$.renamed_to') = 'done_2'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("audit");
+        assert_eq!(renamed, 1);
+        // Opening again changes nothing.
+        upgrade_with(&carried, &store, workspace, owner)
+            .await
+            .expect("upgraded again");
+        let again = admin()
+            .quick_actions("platform.fieldservice:visit")
+            .await
+            .expect("actions");
+        assert_eq!(again.len(), actions.len());
+        files.close_all().await;
+    }
+
     #[test]
     fn plugins_another_uses_are_installed_first() {
         let ids = bundled_ids();

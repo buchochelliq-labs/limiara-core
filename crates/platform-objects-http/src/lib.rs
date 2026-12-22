@@ -12,7 +12,7 @@ mod themes;
 use async_trait::async_trait;
 use axum::extract::DefaultBodyLimit;
 use axum::response::Response;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::Router;
 use platform_objects::ObjectService;
 use serde_json::{json, Value};
@@ -62,6 +62,28 @@ pub trait ObjectsHost: Clone + Send + Sync + 'static {
 
     /// Whether the user is a member of the workspace.
     async fn is_member(&self, tenant_id: Uuid, user_id: Uuid) -> Result<bool, Response>;
+
+    /// The workspace's name, for the messages a quick action prepares
+    /// (ADR 0041 §9); `None` when the host does not know it.
+    async fn workspace_name(&self, _tenant_id: Uuid) -> Option<String> {
+        None
+    }
+
+    /// The member's name as a message to a client may carry it; `None`
+    /// when all the host has is their address or sign-in identifier. The
+    /// engine refuses a name that looks like either as well.
+    async fn message_sender_name(&self, tenant_id: Uuid, user_id: Uuid) -> Option<String> {
+        self.member_names(tenant_id, &[user_id])
+            .await
+            .remove(&user_id)
+    }
+
+    /// Whether this host holds only part of the workspace's records, as a
+    /// device's replica does: a record it cannot show may simply not be
+    /// here.
+    fn holds_part_of_the_workspace(&self) -> bool {
+        false
+    }
 
     /// The permissions roles in the workspace can be given, by id with
     /// their descriptions, for field permissions (G5); `None` when the
@@ -215,6 +237,22 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
         .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/quick-actions/:action",
             post(handlers::run_quick_action::<H>),
+        )
+        // The message an action prepares for the member to send from
+        // their own phone (ADR 0041 §9): the templates, for whoever may
+        // customise the object, and the message itself for one record,
+        // written as the member. Nothing is sent or stored.
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/action-messages",
+            get(handlers::list_action_messages::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/action-messages/:action",
+            put(handlers::update_action_message::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/quick-actions/:action/message",
+            get(handlers::prepare_action_message::<H>),
         )
         .route(
             "/api/v1/workspaces/:workspace_id/objects/assistant-policy",

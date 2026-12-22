@@ -2115,3 +2115,299 @@ async fn a_wipe_deletes_the_members_drafts_with_the_file() {
     assert!(reopened.local_drafts().await.expect("drafts").is_empty());
     world.finish().await;
 }
+
+/// A small plugin whose visits prepare a text to their client.
+fn visits_plugin() -> plugin_contract::Manifest {
+    plugin_contract::Manifest::parse_toml(
+        r#"
+manifest_version = 1
+id = "example.visits"
+name = "Visits"
+version = "0.1.0"
+description = "Visits"
+runtime = "native"
+
+[compatibility]
+platform = ">=0.1.0,<0.2.0"
+
+[storage]
+backends = ["postgres", "sqlite"]
+
+[capabilities]
+database = false
+audit = false
+event_publish = []
+event_consume = []
+outbound_http = []
+secrets = []
+object_storage = false
+
+[[objects]]
+name = "client"
+label = "Client"
+plural_label = "Clients"
+key_prefix = "vcl"
+sharing_model = "private"
+
+[[objects.fields]]
+name = "mobile"
+label = "Mobile"
+field_type = "phone"
+
+[[objects]]
+name = "visit"
+label = "Visit"
+plural_label = "Visits"
+key_prefix = "vis"
+sharing_model = "read"
+
+[[objects.fields]]
+name = "client"
+label = "Client"
+field_type = "lookup"
+reference_object = "example.visits:client"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+required = true
+options = [
+  { value = "planned", label = "Planned", default = true },
+  { value = "leaving", label = "Leaving" },
+]
+
+[[objects.quick_actions]]
+name = "leave"
+label = "Leave"
+presets = { status = "leaving" }
+
+[objects.quick_actions.message]
+to = ["client.mobile"]
+
+[objects.quick_actions.message.template]
+en = "Hi[[ {{record.client.name|first_word}}]], on my way[[, {{member.first_name}}]][[ from {{workspace.name}}]]."
+"#,
+    )
+    .expect("the manifest parses")
+}
+
+/// On my way on a synced phone (ADR 0041 §9): the text is prepared on the
+/// device, from the records it holds, with nothing asked of the server. A
+/// client the device does not hold is told apart from a client with no
+/// number. The text itself is the server's to change, and there only who
+/// manages objects may: whoever may only customise the object is refused,
+/// on update and on reset. Another workspace's route knows nothing of it.
+#[tokio::test]
+async fn a_synced_device_prepares_the_message_itself() {
+    const CLIENT: &str = "example.visits:client";
+    const VISIT: &str = "example.visits:visit";
+    let world = World::new().await;
+    let office = Uuid::now_v7();
+    let installer = ObjectService::new(
+        world.server_store.clone(),
+        ObjectCaller::plugin_installer(world.workspace, office, "example.visits"),
+    );
+    installer
+        .install_plugin_objects(&visits_plugin(), context())
+        .await
+        .expect("install");
+    installer
+        .resume_plugin_objects("example.visits", context())
+        .await
+        .expect("resume");
+    for object in [CLIENT, VISIT] {
+        world
+            .admin
+            .set_object_permission(
+                object,
+                world.role,
+                AccessFlags {
+                    read: true,
+                    create: true,
+                    edit: true,
+                    customise: true,
+                    ..AccessFlags::default()
+                },
+                context(),
+            )
+            .await
+            .expect("access");
+    }
+    let values = |value: Value| value.as_object().cloned().expect("an object");
+    let member = ObjectService::new(
+        world.server_store.clone(),
+        ObjectCaller::new(
+            world.workspace,
+            world.member_id,
+            BTreeSet::new(),
+            vec![world.role],
+        ),
+    );
+    // The member's own client reaches the device; the office's does not,
+    // since clients are private.
+    let mine = member
+        .create_record(
+            CLIENT,
+            &values(json!({"name": "Maria Silva", "example.visits:mobile": "+351 912 345 678"})),
+            context(),
+        )
+        .await
+        .expect("my client");
+    let quiet = member
+        .create_record(CLIENT, &values(json!({"name": "Rui"})), context())
+        .await
+        .expect("a client with no number");
+    let theirs = world
+        .admin
+        .create_record(
+            CLIENT,
+            &values(json!({"name": "Hidden", "example.visits:mobile": "+351 913 000 000"})),
+            context(),
+        )
+        .await
+        .expect("their client");
+    let mut visits = Vec::new();
+    for client in [&mine, &quiet, &theirs] {
+        let visit = world
+            .admin
+            .create_record(
+                VISIT,
+                &values(json!({"name": "Leak", "example.visits:client": client.public_id})),
+                context(),
+            )
+            .await
+            .expect("visit");
+        visits.push(visit.public_id);
+    }
+    world.client.sync_once(context()).await.expect("sync");
+
+    let message = |visit: &str| {
+        world.path(&format!(
+            "/objects/{VISIT}/records/{visit}/quick-actions/leave/message"
+        ))
+    };
+    // Prepared here: the server never sees the request. Its routes are
+    // not reachable from a GET through the bridge, and the answer names
+    // the workspace as the device holds it.
+    let (status, ready) = world.call("GET", &message(&visits[0]), None).await;
+    assert_eq!(status, 200, "{ready}");
+    assert_eq!(ready["status"], "ready", "{ready}");
+    assert_eq!(ready["to"], "+351912345678");
+    let text = ready["body"].as_str().expect("a text");
+    assert!(text.starts_with("Hi Maria, on my way"), "{text}");
+    assert!(!text.contains("{{") && !text.contains("[["), "{text}");
+    // A client's number and a text for them are never kept by a cache.
+    let direct = world
+        .bridge
+        .handle(
+            http::Request::builder()
+                .method("GET")
+                .uri(message(&visits[0]))
+                .body(Vec::new())
+                .expect("request"),
+        )
+        .await;
+    assert_eq!(
+        direct
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("private, no-store")
+    );
+    // A client with no number, and a client this device does not hold,
+    // are told apart; neither says anything of the client.
+    let (status, none) = world.call("GET", &message(&visits[1]), None).await;
+    assert_eq!(status, 200, "{none}");
+    assert_eq!(none, json!({"status": "no_number"}));
+    let (status, absent) = world.call("GET", &message(&visits[2]), None).await;
+    assert_eq!(status, 200, "{absent}");
+    assert_eq!(absent, json!({"status": "not_here"}));
+    // The server, which holds every record, says only that there is no
+    // number the member may use, and marks the answer as not to be kept.
+    let (status, on_server) = world
+        .server_call(world.member_id, &[], "GET", &message(&visits[2]), None)
+        .await;
+    assert_eq!(status, 200, "{on_server}");
+    assert_eq!(on_server, json!({"status": "no_number"}));
+
+    // Another workspace has no such visit, whoever asks.
+    let elsewhere = format!(
+        "/api/v1/workspaces/{}/objects/{VISIT}/records/{}/quick-actions/leave/message",
+        Uuid::now_v7(),
+        visits[0]
+    );
+    let manage = [("x-test-permissions", OBJECTS_MANAGE_PERMISSION.to_owned())];
+    let (status, other) = world
+        .server_call(world.member_id, &manage, "GET", &elsewhere, None)
+        .await;
+    assert_eq!(status, 404, "{other}");
+    assert!(!other.to_string().contains("912"), "{other}");
+
+    // The editor on the device reads the text and cannot change it: the
+    // text is the server's.
+    let templates = world.path(&format!("/objects/{VISIT}/action-messages"));
+    let (status, listed) = world.call("GET", &templates, None).await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["data"][0]["can_edit"], false, "{listed}");
+    let version = listed["data"][0]["action"]["version"].clone();
+    let put = format!("{templates}/leave");
+    let (status, refused) = world
+        .call(
+            "PUT",
+            &put,
+            Some(json!({"expected_version": version, "body": "Coming"})),
+        )
+        .await;
+    assert_eq!(status, 403, "{refused}");
+    assert_eq!(refused["code"], "sync.server_only");
+
+    // On the server, whoever may customise visits but does not manage
+    // objects reads the text and is refused its change and its reset.
+    let (status, seen) = world
+        .server_call(world.member_id, &[], "GET", &templates, None)
+        .await;
+    assert_eq!(status, 200, "{seen}");
+    assert_eq!(seen["data"][0]["can_edit"], false, "{seen}");
+    for body in [json!("Coming"), Value::Null] {
+        let (status, denied) = world
+            .server_call(
+                world.member_id,
+                &[],
+                "PUT",
+                &put,
+                Some(json!({"expected_version": version, "body": body})),
+            )
+            .await;
+        assert_eq!(status, 403, "{denied}");
+        assert_eq!(denied["code"], "auth.permission_denied", "{denied}");
+    }
+    // Who manages objects may, and resets it too.
+    let (status, managed) = world
+        .server_call(world.member_id, &manage, "GET", &templates, None)
+        .await;
+    assert_eq!(status, 200, "{managed}");
+    assert_eq!(managed["data"][0]["can_edit"], true, "{managed}");
+    let (status, saved) = world
+        .server_call(
+            world.member_id,
+            &manage,
+            "PUT",
+            &put,
+            Some(json!({"expected_version": version, "body": "Coming"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{saved}");
+    let (status, reset) = world
+        .server_call(
+            world.member_id,
+            &manage,
+            "PUT",
+            &put,
+            Some(json!({"expected_version": saved["action"]["version"], "body": null})),
+        )
+        .await;
+    assert_eq!(status, 200, "{reset}");
+    assert_eq!(reset["action"]["message"]["body"], Value::Null);
+    world.finish().await;
+}
