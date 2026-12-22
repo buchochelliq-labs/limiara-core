@@ -190,6 +190,9 @@ impl<T: SyncTransport> SyncClient<T> {
             self.refresh_definitions(backfill, &mut report, context)
                 .await?;
             metadata_version = Some(probe.metadata_version);
+        } else if positions.pulled.is_some() {
+            // A reading for notes that an earlier sync did not finish.
+            self.reload_notes(&mut report, context).await?;
         }
         self.note_purges(probe.purges);
         // Members and roles change without the metadata version moving, so
@@ -478,42 +481,41 @@ impl<T: SyncTransport> SyncClient<T> {
         context: MutationContext,
     ) -> Result<(), SyncError> {
         let before = self.held_objects().await?;
-        let notes_before = self.notes_settings().await?;
         let applied = self.take_definitions().await?;
         if backfill {
-            // Turning notes on leaves no log entry and changes no record's
-            // version, so the records of such an object are read again for
-            // the notes they hold (ADR 0051 §4). Turned off, the replica
-            // has already let them go.
-            let notes_after = self.notes_settings().await?;
-            let switched = notes_after
-                .iter()
-                .filter(|(object, enabled)| **enabled && notes_before.get(*object) == Some(&false));
-            let mut again: BTreeSet<String> = self
+            let again: BTreeSet<String> = self
                 .held_objects()
                 .await?
                 .difference(&before)
                 .cloned()
                 .collect();
-            again.extend(switched.map(|(object, _)| object.clone()));
             for object in &again {
                 self.resync_object(object, report, context).await?;
             }
+            self.reload_notes(report, context).await?;
         }
         report.definitions = Some(applied);
         self.revoke.store(true, Ordering::Relaxed);
         Ok(())
     }
 
-    /// Whether each object the replica holds has notes turned on.
-    async fn notes_settings(&self) -> Result<BTreeMap<String, bool>, SyncError> {
-        Ok(self
-            .engine
-            .list_objects()
-            .await?
-            .into_iter()
-            .map(|(object, _)| (object.api_name, object.notes_enabled))
-            .collect())
+    /// Turning notes on leaves no log entry and changes no record's
+    /// version, so the records of such an object are read again for the
+    /// notes they hold (ADR 0051 §4). The replica marks the object when it
+    /// takes the setting and forgets the mark only once every page is
+    /// stored, so a sync cut off on the way carries on at the next one,
+    /// before its pull moves the position on. Turned off, the replica has
+    /// already let the notes go.
+    async fn reload_notes(
+        &self,
+        report: &mut SyncReport,
+        context: MutationContext,
+    ) -> Result<(), SyncError> {
+        for object in self.engine.pending_notes_reloads().await? {
+            self.resync_object(&object, report, context).await?;
+            self.engine.finish_notes_reload(&object).await?;
+        }
+        Ok(())
     }
 
     async fn held_objects(&self) -> Result<BTreeSet<String>, SyncError> {
