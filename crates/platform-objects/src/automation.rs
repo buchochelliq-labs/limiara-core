@@ -1295,6 +1295,12 @@ impl ObjectService {
                 }
                 record.name = name;
             }
+            if let Some(notes) = change.notes {
+                if notes != record.notes {
+                    changed.push(crate::values::NOTES.into());
+                }
+                record.notes = notes;
+            }
             record.values = change.values;
             changed.extend(change.changed);
             trusted.extend(body.keys().cloned());

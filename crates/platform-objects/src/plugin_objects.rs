@@ -557,6 +557,8 @@ impl ObjectService {
                     track_history,
                     searchable,
                     in_navigation,
+                    // Notes are the workspace's to turn off (ADR 0051 §4).
+                    notes_enabled: true,
                     path_field,
                     calendar_start,
                     calendar_end,

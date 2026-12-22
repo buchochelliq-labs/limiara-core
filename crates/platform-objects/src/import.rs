@@ -800,6 +800,14 @@ impl ObjectService {
             object_id: object.id,
             public_id: imported.public_id,
             name: change.name.ok_or(ObjectError::Invariant)?,
+            // Notes the source does not carry are not cleared by a
+            // replacement (ADR 0051 §4).
+            notes: match change.notes {
+                Some(notes) => notes,
+                None => replacing
+                    .as_ref()
+                    .and_then(|existing| existing.notes.clone()),
+            },
             owner_id: imported.owner_id,
             record_type_id: None,
             values: change.values,

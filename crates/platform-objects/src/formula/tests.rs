@@ -71,6 +71,7 @@ fn object(api: &str) -> ObjectDefinition {
         track_history: false,
         searchable: true,
         in_navigation: true,
+        notes_enabled: true,
         status: DefinitionStatus::Active,
         suspended: false,
         dormant: false,
@@ -387,6 +388,7 @@ fn record_values_follow_field_types() {
         object_id: Uuid::now_v7(),
         public_id: "0a1000000000000001".into(),
         name: "Deal".into(),
+        notes: None,
         owner_id: None,
         record_type_id: None,
         values: BTreeMap::from([

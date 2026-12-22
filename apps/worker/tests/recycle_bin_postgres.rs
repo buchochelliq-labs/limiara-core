@@ -59,6 +59,7 @@ async fn workspace(app: &PgPool, migrator: &PgPool, name: &str) -> (Uuid, Record
                 track_history: Some(true),
                 searchable: None,
                 in_navigation: None,
+                notes_enabled: None,
             },
             context(),
         )

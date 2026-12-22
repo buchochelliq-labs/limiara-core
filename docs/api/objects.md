@@ -63,9 +63,9 @@ can read returns `403 auth.permission_denied`.
 | Method and path | Purpose |
 | --- | --- |
 | `GET /objects` | Objects the caller can read, with their effective `access`, plus `can_manage` |
-| `POST /objects` | Create an object: `name`, `label`, `plural_label`, optional `description`, `name_label`, `sharing_model` (`private`, `read`, `read_write`), `grant_hierarchy`, `searchable`, `in_navigation` |
+| `POST /objects` | Create an object: `name`, `label`, `plural_label`, optional `description`, `name_label`, `sharing_model` (`private`, `read`, `read_write`), `grant_hierarchy`, `searchable`, `in_navigation`, `notes_enabled` |
 | `GET /objects/{api_name}` | Describe an object with its active fields in order |
-| `PATCH /objects/{api_name}` | Change labels and settings, including `path_field`, `name_from`, `name_auto`, `calendar_start` and `calendar_end`; send `expected_version` |
+| `PATCH /objects/{api_name}` | Change labels and settings, including `notes_enabled`, `path_field`, `name_from`, `name_auto`, `calendar_start` and `calendar_end`; send `expected_version` |
 | `DELETE /objects/{api_name}?expected_version=` | Delete an object; refused with `409 objects.object_referenced` while lookups, or related-to fields that allow nothing else, point to it, and `409 objects.object_in_use` while an automation creates its records |
 | `POST /objects/{api_name}/fields` | Create a field |
 | `PATCH /objects/{api_name}/fields/{field}` | Change a field; send `expected_version` |
@@ -367,6 +367,32 @@ is named (`409 objects.field_in_use`). A member who cannot read the end is
 described an object without it. A plugin's objects take theirs from the
 plugin's manifest.
 
+### Notes
+
+Every record has a standard Notes field, `notes` (ADR 0051 §4): long text
+kept on the record itself, like `name`, with the record's own access.
+Whoever can read the record reads its notes, and whoever can edit it
+changes them through the ordinary create or update, with the record's
+`expected_version`. Notes are checked as a long-text field is: trimmed,
+blank meaning none, line breaks and tabs kept, other control characters
+refused (`records.value_invalid`), and at most 32 768 characters
+(`records.value_too_long`). A change to notes is named in the change log,
+events and audit (`changed_fields`), kept in history when the object tracks
+it, and its words are found by search. The query language selects `notes`
+but never filters, sorts or groups on it (`query.field_not_indexed`), and
+formulas cannot read it.
+
+Notes are on for every object, platform, plugin and workspace alike.
+`notes_enabled` on the object turns them off: `POST /objects` takes it,
+`PATCH /objects/...` changes it, also on a plugin's objects, and describing
+an object returns it. The change is audited as any object change. While
+notes are off, records are returned without `notes`, a write that sends it
+is refused as an unknown field (`records.field_unknown`), the query
+language does not know it (`query.field_unknown`), search does not find
+its words, history leaves its entries out, and devices are sent none and
+let go of the notes they held. What records hold is kept, and comes back
+when notes are turned on again.
+
 ### Composed names
 
 An object's `name_from` (ADR 0035 G17) makes the engine write every
@@ -447,7 +473,7 @@ administrators add.
   related-to field that sends only `expected_version` and
   `reference_objects` changes its allowlist (see Related-to fields).
 - `PATCH /objects/{api_name}` on a plugin object may change only
-  `sharing_model` and `grant_hierarchy`; any other setting, `path_field`,
+  `sharing_model`, `grant_hierarchy` and `notes_enabled`; any other setting, `path_field`,
   `name_from`, `name_auto`, `calendar_start` and `calendar_end` included,
   answers `409 objects.plugin_owned`.
 - Custom fields, validation rules, automations, quick actions and object
@@ -533,8 +559,9 @@ be a roll-up's relationship (`objects.rollup_relationship_invalid`).
 
 A record carries the standard fields of ADR 0014 (`id`, `object`, `name`,
 `owner`, `created_at`, `created_by`, `updated_at`, `updated_by`,
-`touched_at`, `version`, `archived_at`, `is_deleted`, `deleted_at`) followed by
-its values keyed by field API name, then `related`, which maps the id of
+`touched_at`, `version`, `archived_at`, `is_deleted`, `deleted_at`), then
+`notes` when the record has notes and its object has them on (see Notes),
+followed by its values keyed by field API name, then `related`, which maps the id of
 each lookup, master-detail or related-to target the caller can read to that
 record's name, and `related_objects`, which maps the same ids to the
 target's object API name, so a client can link to a related-to target.
@@ -1023,7 +1050,8 @@ LIMIT 500
 
 - Names are API names; standard fields are `id`, `name`, `owner`,
   `created_at`, `created_by`, `updated_at`, `updated_by`, `touched_at`,
-  `version`, `is_deleted`, `deleted_at` and `archived_at`. A dot follows a
+  `version`, `is_deleted`, `deleted_at`, `archived_at` and, while the
+  object has notes on, `notes`, which is selected only. A dot follows a
   lookup, up to three hops, or names a part of an address field
   (`custom:site.locality`).
 - Conditions: `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `LIKE`,

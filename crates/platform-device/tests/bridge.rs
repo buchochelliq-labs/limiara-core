@@ -178,6 +178,7 @@ impl World {
                     track_history: None,
                     searchable: None,
                     in_navigation: Some(true),
+                    notes_enabled: None,
                 },
                 context(),
             )
@@ -1452,6 +1453,7 @@ async fn lookups_restored_on_the_server_reach_the_replica() {
                 track_history: None,
                 searchable: None,
                 in_navigation: Some(true),
+                notes_enabled: None,
             },
             context(),
         )

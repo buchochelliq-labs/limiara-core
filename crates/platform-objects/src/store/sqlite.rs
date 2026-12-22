@@ -1276,6 +1276,19 @@ CREATE INDEX personal_widgets_member_app
   ON personal_widgets (tenant_id, user_id, app_id, created_at);
 "#,
     },
+    // The standard Notes field every record has (ADR 0051 §4), up to the
+    // platform's long-text limit, and the object setting that turns it
+    // off without clearing what records hold.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0062_record_notes",
+        sql: r#"
+ALTER TABLE records ADD COLUMN notes TEXT
+  CHECK (notes IS NULL OR length(notes) BETWEEN 1 AND 32768);
+ALTER TABLE object_definitions ADD COLUMN notes_enabled INTEGER NOT NULL DEFAULT 1
+  CHECK (notes_enabled IN (0, 1));
+"#,
+    },
 ];
 
 #[derive(Clone)]
@@ -1419,7 +1432,7 @@ const OBJECT_COLUMNS: &str =
     "id, api_name, label, plural_label, description, origin, owner_plugin, \
      key_prefix, name_label, sharing_model, searchable, in_navigation, status, version, \
      created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, suspended, \
-     path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end";
+     path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled";
 const FIELD_COLUMNS: &str = "f.id, f.object_id, f.api_name, f.label, f.description, f.field_type, \
      f.origin, f.required, f.unique_value, f.indexed, f.searchable, f.max_length, f.scale, \
      f.options, f.default_value, f.reference_object_id, r.api_name AS reference_api, \
@@ -1440,7 +1453,7 @@ const FIELD_FROM: &str = "FROM field_definitions f LEFT JOIN object_definitions 
 const RECORD_COLUMNS: &str =
     "r.id, r.object_id, r.public_id, r.name, r.owner_id, r.record_type_id, \
      r.data, r.version, r.created_at, r.created_by, r.updated_at, r.updated_by, r.touched_at, \
-     r.archived_at, r.deleted_at";
+     r.archived_at, r.deleted_at, r.notes";
 
 fn parse<T>(value: Option<T>) -> Result<T, ObjectError> {
     value.ok_or(ObjectError::Invariant)
@@ -1507,6 +1520,7 @@ fn object_from_row(row: &SqliteRow) -> Result<ObjectDefinition, ObjectError> {
         path_field: row.try_get("path_field")?,
         calendar_start: row.try_get("calendar_start")?,
         calendar_end: row.try_get("calendar_end")?,
+        notes_enabled: flag(row, "notes_enabled")?,
         name_from: name_from(row.try_get("name_from")?)?,
         name_auto: name_auto(row.try_get("name_auto")?)?,
         dormant: flag(row, "dormant")?,
@@ -1928,6 +1942,7 @@ fn record_from_row(row: &SqliteRow) -> Result<Record, ObjectError> {
         touched_at: time(row, "touched_at")?,
         archived_at: optional_time(row, "archived_at")?,
         deleted_at: optional_time(row, "deleted_at")?,
+        notes: row.try_get("notes")?,
     })
 }
 
@@ -2151,8 +2166,8 @@ impl ObjectTx for SqliteObjectTx {
             "INSERT INTO object_definitions (tenant_id, id, api_name, label, plural_label, description, \
                origin, owner_plugin, key_prefix, name_label, sharing_model, searchable, in_navigation, \
                status, version, created_at, created_by, updated_at, updated_by, grant_hierarchy, track_history, \
-               suspended, path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
+               suspended, path_field, dormant, name_from, resource, name_auto, calendar_start, calendar_end, notes_enabled) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
         )
         .bind(&self.tenant)
         .bind(object.id.to_string())
@@ -2183,6 +2198,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(name_auto_json(object))
         .bind(&object.calendar_start)
         .bind(&object.calendar_end)
+        .bind(object.notes_enabled)
         .execute(&mut *self.tx)
         .await
         .map_err(|error| conflict_on_unique(error, "objects.duplicate_api_name"))?;
@@ -2198,7 +2214,7 @@ impl ObjectTx for SqliteObjectTx {
             "UPDATE object_definitions SET label = ?4, plural_label = ?5, description = ?6, \
                name_label = ?7, sharing_model = ?8, searchable = ?9, in_navigation = ?10, \
                status = ?11, version = ?12, updated_at = ?13, updated_by = ?14, \
-               grant_hierarchy = ?15, track_history = ?16, suspended = ?17, path_field = ?18, dormant = ?19, name_from = ?20, resource = ?21, name_auto = ?22, calendar_start = ?23, calendar_end = ?24, \
+               grant_hierarchy = ?15, track_history = ?16, suspended = ?17, path_field = ?18, dormant = ?19, name_from = ?20, resource = ?21, name_auto = ?22, calendar_start = ?23, calendar_end = ?24, notes_enabled = ?25, \
                deleted_at = CASE WHEN ?11 = 'deleted' THEN coalesce(deleted_at, ?13) END \
              WHERE tenant_id = ?1 AND id = ?2 AND version = ?3",
         )
@@ -2226,6 +2242,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(name_auto_json(object))
         .bind(&object.calendar_start)
         .bind(&object.calendar_end)
+        .bind(object.notes_enabled)
         .execute(&mut *self.tx)
         .await?
         .rows_affected();
@@ -2531,8 +2548,8 @@ impl ObjectTx for SqliteObjectTx {
         sqlx::query(
             "INSERT INTO records (tenant_id, id, object_id, public_id, name, name_key, owner_id, \
                record_type_id, data, version, created_at, created_by, updated_at, updated_by, \
-               touched_at, archived_at, deleted_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+               touched_at, archived_at, deleted_at, notes) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         )
         .bind(&self.tenant)
         .bind(record.id.to_string())
@@ -2551,6 +2568,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(timestamp(record.touched_at))
         .bind(record.archived_at.map(timestamp))
         .bind(record.deleted_at.map(timestamp))
+        .bind(&record.notes)
         .execute(&mut *self.tx)
         .await?;
         Ok(())
@@ -2564,7 +2582,7 @@ impl ObjectTx for SqliteObjectTx {
         let updated = sqlx::query(
             "UPDATE records SET name = ?4, name_key = ?5, owner_id = ?6, record_type_id = ?7, \
                data = ?8, version = ?9, updated_at = ?10, updated_by = ?11, touched_at = ?12, \
-               archived_at = ?13, deleted_at = ?14 \
+               archived_at = ?13, deleted_at = ?14, notes = ?15 \
              WHERE tenant_id = ?1 AND id = ?2 AND version = ?3",
         )
         .bind(&self.tenant)
@@ -2581,6 +2599,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(timestamp(record.touched_at))
         .bind(record.archived_at.map(timestamp))
         .bind(record.deleted_at.map(timestamp))
+        .bind(&record.notes)
         .execute(&mut *self.tx)
         .await?
         .rows_affected();

@@ -478,15 +478,42 @@ impl<T: SyncTransport> SyncClient<T> {
         context: MutationContext,
     ) -> Result<(), SyncError> {
         let before = self.held_objects().await?;
+        let notes_before = self.notes_settings().await?;
         let applied = self.take_definitions().await?;
         if backfill {
-            for object in self.held_objects().await?.difference(&before) {
+            // Turning notes on leaves no log entry and changes no record's
+            // version, so the records of such an object are read again for
+            // the notes they hold (ADR 0051 §4). Turned off, the replica
+            // has already let them go.
+            let notes_after = self.notes_settings().await?;
+            let switched = notes_after
+                .iter()
+                .filter(|(object, enabled)| **enabled && notes_before.get(*object) == Some(&false));
+            let mut again: BTreeSet<String> = self
+                .held_objects()
+                .await?
+                .difference(&before)
+                .cloned()
+                .collect();
+            again.extend(switched.map(|(object, _)| object.clone()));
+            for object in &again {
                 self.resync_object(object, report, context).await?;
             }
         }
         report.definitions = Some(applied);
         self.revoke.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Whether each object the replica holds has notes turned on.
+    async fn notes_settings(&self) -> Result<BTreeMap<String, bool>, SyncError> {
+        Ok(self
+            .engine
+            .list_objects()
+            .await?
+            .into_iter()
+            .map(|(object, _)| (object.api_name, object.notes_enabled))
+            .collect())
     }
 
     async fn held_objects(&self) -> Result<BTreeSet<String>, SyncError> {

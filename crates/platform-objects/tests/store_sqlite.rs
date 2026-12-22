@@ -543,8 +543,14 @@ async fn sqlite_store_passes_the_formula_field_conformance_suite() {
     conformance::formulas::run(store, uuid::Uuid::now_v7()).await;
 }
 
-#[tokio::test]
-async fn sqlite_store_passes_the_automation_conformance_suite() {
+#[test]
+fn sqlite_store_passes_the_automation_conformance_suite() {
+    conformance::on_large_stack(automation_suite);
+}
+
+/// Saves nest through automations, which in debug builds takes more stack
+/// than a test thread's.
+async fn automation_suite() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(
         directory.path(),
@@ -809,8 +815,14 @@ async fn sqlite_store_passes_the_push_conformance_suite() {
     conformance::push::run(store).await;
 }
 
-#[tokio::test]
-async fn sqlite_store_passes_the_conflict_conformance_suite() {
+#[test]
+fn sqlite_store_passes_the_conflict_conformance_suite() {
+    conformance::on_large_stack(conflict_suite);
+}
+
+/// Settling nests saves, which in debug builds takes more stack than a
+/// test thread's.
+async fn conflict_suite() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(
         directory.path(),
@@ -1344,4 +1356,16 @@ fn sqlite_store_keeps_each_members_own_widgets() {
         .expect("details");
         assert_eq!(leaked, 0, "audit entries name no widget's name or query");
     });
+}
+
+#[tokio::test]
+async fn sqlite_store_passes_the_notes_conformance_suite() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::notes::run(store.clone(), uuid::Uuid::now_v7()).await;
+    conformance::notes::replica(store).await;
 }

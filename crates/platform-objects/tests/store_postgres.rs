@@ -293,9 +293,15 @@ async fn postgres_store_passes_the_automation_job_conformance_suite() {
     conformance::jobs::run(store, tenant).await;
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
-async fn postgres_store_passes_the_automation_conformance_suite() {
+fn postgres_store_passes_the_automation_conformance_suite() {
+    conformance::on_large_stack(automation_suite);
+}
+
+/// Saves nest through automations, which in debug builds takes more stack
+/// than a test thread's.
+async fn automation_suite() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
     let tenant = Uuid::now_v7();
@@ -2371,4 +2377,19 @@ async fn postgres_store_passes_the_phone_conformance_suite() {
         .expect("tenant");
     let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
     conformance::phones::run(store, tenant).await;
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_passes_the_notes_conformance_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Notes conformance')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::notes::run(store, tenant).await;
 }

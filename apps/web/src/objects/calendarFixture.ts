@@ -35,7 +35,7 @@ export function calendarFixtureObject(readOnly = false, ends?: CalendarFixtureOp
   return {
     ...(ends ? {calendarStart: STARTS_AT} : {}),
     ...(ends && ends !== 'hidden' ? {calendarEnd: ENDS_AT} : {}),
-    apiName: VISIT, label: 'Visit', pluralLabel: 'Visits', description: 'Site visits', origin: 'workspace', keyPrefix: 'vis', nameLabel: 'Subject', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: true, pathField: null, version: 1,
+    apiName: VISIT, label: 'Visit', pluralLabel: 'Visits', description: 'Site visits', origin: 'workspace', keyPrefix: 'vis', nameLabel: 'Subject', inNavigation: true, sharingModel: 'read_write', grantHierarchy: true, trackHistory: true, notesEnabled: true, pathField: null, version: 1,
     access: {read: true, create: true, edit: true, delete: true, view_all: true, modify_all: true},
     fields: [
       field(STARTS_AT, 'Starts at', 'date_time', {indexed: true, access}),

@@ -153,7 +153,7 @@ describe('the composite a guided create sends (ADR 0046 §6)', () => {
 describe('global New (ADR 0046 §1)', () => {
   it('offers a plugin object when the member is served its guided create', async () => {
     const {creatable} = await import('./GlobalNew');
-    const summary = (apiName: string, origin: 'plugin' | 'workspace', create = true) => ({apiName, label: apiName, pluralLabel: apiName, description: null, origin, keyPrefix: 'a00', nameLabel: 'Name', inNavigation: origin === 'workspace', sharingModel: 'private' as const, grantHierarchy: false, trackHistory: false, pathField: null, version: 1, access: {read: true, create, edit: true, delete: false, view_all: false, modify_all: false}});
+    const summary = (apiName: string, origin: 'plugin' | 'workspace', create = true) => ({apiName, label: apiName, pluralLabel: apiName, description: null, origin, keyPrefix: 'a00', nameLabel: 'Name', inNavigation: origin === 'workspace', sharingModel: 'private' as const, grantHierarchy: false, trackHistory: false, notesEnabled: true, pathField: null, version: 1, access: {read: true, create, edit: true, delete: false, view_all: false, modify_all: false}});
     const objects = [summary('example.service:request', 'plugin'), summary('example.service:job', 'plugin'), summary('custom:project', 'workspace'), summary('custom:locked', 'workspace', false)];
     expect(creatable(objects).map(object => object.apiName)).toEqual(['custom:project']);
     expect(creatable(objects, [parsed()]).map(object => object.apiName)).toEqual(['custom:project', 'example.service:request']);

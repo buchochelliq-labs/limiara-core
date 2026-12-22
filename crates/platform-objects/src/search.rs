@@ -51,10 +51,12 @@ pub fn tokens(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// The terms a record is found by: its name, then each searchable field.
+/// The terms a record is found by: its name, then each searchable field,
+/// then its notes while the object has them turned on (ADR 0051 §4).
 pub fn search_terms(
     object: &ObjectDefinition,
     name: &str,
+    notes: Option<&str>,
     values: &BTreeMap<String, Value>,
 ) -> Vec<SearchTerm> {
     let mut weights: BTreeMap<String, i16> = BTreeMap::new();
@@ -106,6 +108,13 @@ pub fn search_terms(
                     &mut order,
                 );
             }
+        }
+    }
+    // Notes are long text, searched as a searchable long-text field is;
+    // turned off, they are not indexed, so no search finds them.
+    if let Some(notes) = notes.filter(|_| object.notes_enabled) {
+        for term in tokens(notes) {
+            add(term, FIELD_WEIGHT, &mut order);
         }
     }
     order
@@ -393,6 +402,7 @@ mod tests {
             track_history: false,
             searchable: true,
             in_navigation: true,
+            notes_enabled: true,
             status: DefinitionStatus::Active,
             suspended: false,
             dormant: false,
@@ -432,7 +442,7 @@ mod tests {
             ("custom:secret".to_owned(), json!("hidden")),
             ("custom:acme".to_owned(), json!("acme")),
         ]);
-        let terms = search_terms(&account, "Acme Industries", &values);
+        let terms = search_terms(&account, "Acme Industries", None, &values);
         let pairs: Vec<(&str, i16)> = terms
             .iter()
             .map(|term| (term.term.as_str(), term.weight))
@@ -461,9 +471,33 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         let values = BTreeMap::from([("custom:notes".to_owned(), json!(notes))]);
-        let terms = search_terms(&account, "Name", &values);
+        let terms = search_terms(&account, "Name", None, &values);
         assert_eq!(terms.len(), TERMS_PER_RECORD);
         assert_eq!(terms[0].term, "name");
+    }
+
+    #[test]
+    fn notes_are_searched_only_while_turned_on() {
+        let mut account = object(Vec::new());
+        let notes = Some("Boiler pressure is LOW");
+        let terms = |object: &ObjectDefinition| -> Vec<(String, i16)> {
+            search_terms(object, "Acme", notes, &BTreeMap::new())
+                .into_iter()
+                .map(|term| (term.term, term.weight))
+                .collect()
+        };
+        assert_eq!(
+            terms(&account),
+            [
+                ("acme".to_owned(), NAME_WEIGHT),
+                ("boiler".to_owned(), FIELD_WEIGHT),
+                ("pressure".to_owned(), FIELD_WEIGHT),
+                ("is".to_owned(), FIELD_WEIGHT),
+                ("low".to_owned(), FIELD_WEIGHT),
+            ]
+        );
+        account.notes_enabled = false;
+        assert_eq!(terms(&account), [("acme".to_owned(), NAME_WEIGHT)]);
     }
 
     #[test]

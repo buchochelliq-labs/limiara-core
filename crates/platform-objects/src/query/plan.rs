@@ -295,10 +295,14 @@ pub enum Standard {
     DeletedAt,
     /// When the record was archived (ADR 0035 G1), or null.
     ArchivedAt,
+    /// The record's notes (ADR 0051 §4): long text, selected but never
+    /// filtered, sorted or grouped on, and unknown while the object has
+    /// notes turned off.
+    Notes,
 }
 
 impl Standard {
-    pub const ALL: [Standard; 12] = [
+    pub const ALL: [Standard; 13] = [
         Self::Id,
         Self::Name,
         Self::Owner,
@@ -311,6 +315,7 @@ impl Standard {
         Self::IsDeleted,
         Self::DeletedAt,
         Self::ArchivedAt,
+        Self::Notes,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -327,6 +332,7 @@ impl Standard {
             Self::IsDeleted => "is_deleted",
             Self::DeletedAt => "deleted_at",
             Self::ArchivedAt => "archived_at",
+            Self::Notes => "notes",
         }
     }
 
@@ -334,6 +340,13 @@ impl Standard {
         Self::ALL
             .into_iter()
             .find(|standard| standard.as_str() == name)
+    }
+
+    /// The standard field `name` names on `object`: notes only while the
+    /// object has them turned on, so turned off they read as a field it
+    /// does not have (ADR 0051 §4).
+    pub(crate) fn parse_on(name: &str, object: &ObjectDefinition) -> Option<Self> {
+        Self::parse(name).filter(|standard| *standard != Self::Notes || object.notes_enabled)
     }
 
     /// The column type reported to clients.
@@ -349,11 +362,14 @@ impl Standard {
             | Self::ArchivedAt => "date_time",
             Self::Version => "number",
             Self::IsDeleted => "boolean",
+            Self::Notes => "long_text",
         }
     }
 
-    pub fn column(self) -> Column {
-        match self {
+    /// The column filters and sorts use; notes have none, as long text is
+    /// not filterable.
+    pub fn column(self) -> Option<Column> {
+        Some(match self {
             Self::Id => Column::PublicId,
             Self::Name => Column::NameKey,
             Self::Owner => Column::Owner,
@@ -366,7 +382,8 @@ impl Standard {
             Self::IsDeleted => Column::IsDeleted,
             Self::DeletedAt => Column::DeletedAt,
             Self::ArchivedAt => Column::ArchivedAt,
-        }
+            Self::Notes => return None,
+        })
     }
 }
 
@@ -557,7 +574,7 @@ impl<'a> Catalog<'a> {
             hops.push((field, target, visibility.clone()));
             object = target;
         }
-        let leaf = match Standard::parse(last) {
+        let leaf = match Standard::parse_on(last, object) {
             Some(standard) => Leaf::Standard(standard),
             None => Leaf::Field(Box::new(object.field(last).cloned().ok_or_else(|| {
                 error(
@@ -637,8 +654,18 @@ fn category(
                 | Standard::ArchivedAt => Category::Time,
                 Standard::Version => Category::Int,
                 Standard::IsDeleted => Category::Deleted,
+                Standard::Notes => Category::Text,
             };
-            (category, Source::Column(standard.column()))
+            let column = standard.column().ok_or_else(|| {
+                error(
+                    "query.field_not_indexed",
+                    position,
+                    format!(
+                        "notes are long text, so they cannot be used in {clause}; search finds words in them"
+                    ),
+                )
+            })?;
+            (category, Source::Column(column))
         }
         Leaf::Field(field) => {
             if field.field_type.holds_reference() {
@@ -1816,6 +1843,7 @@ mod tests {
             track_history: false,
             searchable: true,
             in_navigation: true,
+            notes_enabled: true,
             status: DefinitionStatus::Active,
             suspended: false,
             dormant: false,

@@ -32,7 +32,7 @@ function field(apiName: string, label: string, type: ObjectField['type'], extra:
 }
 
 const visitDescription: ObjectDescription = {
-  apiName: visit, label: 'Visit', pluralLabel: 'Visits', description: null, origin: 'plugin', keyPrefix: 'vis', nameLabel: 'Visit', inNavigation: true, sharingModel: 'private', grantHierarchy: true, trackHistory: false, pathField: null, access: {read: true, create: true, edit: true, delete: false, view_all: false, modify_all: false}, version: 1,
+  apiName: visit, label: 'Visit', pluralLabel: 'Visits', description: null, origin: 'plugin', keyPrefix: 'vis', nameLabel: 'Visit', inNavigation: true, sharingModel: 'private', grantHierarchy: true, trackHistory: false, notesEnabled: true, pathField: null, access: {read: true, create: true, edit: true, delete: false, view_all: false, modify_all: false}, version: 1,
   fields: [
     field('platform.fieldservice:status', 'Status', 'picklist', {options: [{value: 'scheduled', label: 'Scheduled', active: true, default: true}, {value: 'in_progress', label: 'In progress', active: true, default: false}]}),
     field('platform.fieldservice:scheduled_start', 'Start', 'date_time'),

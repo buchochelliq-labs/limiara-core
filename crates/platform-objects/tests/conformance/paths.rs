@@ -30,6 +30,7 @@ fn update(version: i64, path_field: Option<Option<&str>>) -> UpdateObject {
         track_history: None,
         searchable: None,
         in_navigation: None,
+        notes_enabled: None,
     }
 }
 

@@ -19,7 +19,7 @@ function field(apiName: string, label: string, type: ObjectField['type']): Objec
 }
 
 function object(apiName: string, label: string, fields: ObjectField[]): ObjectDescription {
-  return {apiName, label, pluralLabel: `${label}s`, description: null, origin: 'plugin', keyPrefix: 'a00', nameLabel: `${label} name`, inNavigation: true, sharingModel: 'private', grantHierarchy: false, trackHistory: false, pathField: null, version: 1, access, fields};
+  return {apiName, label, pluralLabel: `${label}s`, description: null, origin: 'plugin', keyPrefix: 'a00', nameLabel: `${label} name`, inNavigation: true, sharingModel: 'private', grantHierarchy: false, trackHistory: false, notesEnabled: true, pathField: null, version: 1, access, fields};
 }
 
 function record(id: string, name: string): ObjectRecord {

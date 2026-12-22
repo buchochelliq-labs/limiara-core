@@ -38,6 +38,7 @@ pub mod import;
 pub mod jobs;
 pub mod lease;
 pub mod names;
+pub mod notes;
 pub mod numbered_names;
 pub mod optional_dependencies;
 pub mod paths;
@@ -148,6 +149,7 @@ fn object(name: &str, label: &str) -> CreateObject {
         track_history: None,
         searchable: None,
         in_navigation: None,
+        notes_enabled: None,
     }
 }
 
@@ -1217,6 +1219,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant_a: Uuid, tenant_b: Uuid) ->
                 track_history: None,
                 searchable: None,
                 in_navigation: None,
+                notes_enabled: None,
             },
             context(),
         )

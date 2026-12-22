@@ -689,6 +689,7 @@ fn object_json(object: &ObjectDefinition, access: Option<AccessFlags>, with_fiel
         "track_history": object.track_history,
         "searchable": object.searchable,
         "in_navigation": object.in_navigation,
+        "notes_enabled": object.notes_enabled,
         "path_field": object.path_field,
         "calendar_start": object.calendar_start,
         "calendar_end": object.calendar_end,
@@ -756,6 +757,11 @@ fn record_json(
         "deleted_at": record.deleted_at,
     });
     if let Some(map) = value.as_object_mut() {
+        // Notes the record has, only while its object has them turned on:
+        // the engine hides them otherwise (ADR 0051 §4).
+        if let Some(notes) = &record.notes {
+            map.insert("notes".into(), json!(notes));
+        }
         let mut related = Map::new();
         let mut related_objects = Map::new();
         for (key, field_value) in &record.values {
@@ -3618,6 +3624,7 @@ mod tests {
             object_id: Uuid::nil(),
             public_id: "000000000000001abc".into(),
             name: "Apollo".into(),
+            notes: Some("Call back on Monday".into()),
             owner_id: Some(Uuid::from_u128(1)),
             record_type_id: None,
             values: [("custom:status".to_owned(), json!("Won"))]
@@ -3637,10 +3644,18 @@ mod tests {
         assert_eq!(value["owner"]["id"], json!(Uuid::from_u128(1)));
         assert_eq!(value["custom:status"], "Won");
         assert_eq!(value["is_deleted"], false);
+        assert_eq!(value["notes"], "Call back on Monday");
         assert!(
             value.get("data").is_none(),
             "custom values are flat, not nested"
         );
+        // Notes the engine hides, or a record without any, leave no key.
+        let without = Record {
+            notes: None,
+            ..record
+        };
+        let value = record_json("custom:project", &without, &BTreeMap::new());
+        assert!(value.get("notes").is_none());
     }
 
     #[test]

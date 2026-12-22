@@ -534,6 +534,10 @@ pub struct ObjectDefinition {
     pub track_history: bool,
     pub searchable: bool,
     pub in_navigation: bool,
+    /// Whether records show and take the standard Notes field (ADR 0051
+    /// §4). Turned off, notes are hidden everywhere and cannot be written,
+    /// and what records hold is kept for when they are turned on again.
+    pub notes_enabled: bool,
     /// The picklist field whose values the record page shows as a path
     /// and the board groups by (ADR 0037 §2), by API name.
     pub path_field: Option<String>,
@@ -639,6 +643,10 @@ pub struct CreateObject {
     pub searchable: Option<bool>,
     #[serde(default)]
     pub in_navigation: Option<bool>,
+    /// Whether records have the standard Notes field; on by default (ADR
+    /// 0051 §4).
+    #[serde(default)]
+    pub notes_enabled: Option<bool>,
 }
 
 /// A partial change to an object definition.
@@ -664,6 +672,10 @@ pub struct UpdateObject {
     pub searchable: Option<bool>,
     #[serde(default)]
     pub in_navigation: Option<bool>,
+    /// Turns the standard Notes field on or off (ADR 0051 §4); turning it
+    /// off hides what records hold without clearing it.
+    #[serde(default)]
+    pub notes_enabled: Option<bool>,
     /// The path field's API name, or `null` to have none (ADR 0037 §2).
     #[serde(default, deserialize_with = "crate::model::present")]
     pub path_field: Option<Option<String>>,
@@ -1046,6 +1058,9 @@ pub struct Record {
     pub object_id: Uuid,
     pub public_id: String,
     pub name: String,
+    /// The standard Notes field (ADR 0051 §4): long text kept on the record
+    /// itself. Readers see it only while the object has notes turned on.
+    pub notes: Option<String>,
     pub owner_id: Option<Uuid>,
     pub record_type_id: Option<Uuid>,
     pub values: BTreeMap<String, Value>,

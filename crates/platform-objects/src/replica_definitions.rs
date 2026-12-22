@@ -33,6 +33,9 @@ pub struct RemoteObject {
     pub track_history: bool,
     pub searchable: bool,
     pub in_navigation: bool,
+    /// Whether records have notes (ADR 0051 §4); the server sends none
+    /// while they are off.
+    pub notes_enabled: bool,
     /// The picklist field the path and board use (ADR 0037 §2).
     pub path_field: Option<String>,
     /// The fields that say when a record is scheduled (ADR 0041 §4), so the
@@ -119,6 +122,7 @@ impl RemoteObject {
             track_history: object.track_history,
             searchable: object.searchable,
             in_navigation: object.in_navigation,
+            notes_enabled: object.notes_enabled,
             path_field: object.path_field.clone(),
             calendar_start: object.calendar_start.clone(),
             calendar_end: object.calendar_end.clone(),
@@ -371,8 +375,14 @@ impl ObjectService {
 
         // Objects first, so fields can point at any of them.
         let mut ids: BTreeMap<String, Uuid> = BTreeMap::new();
+        // Objects whose notes were turned on or off (ADR 0051 §4).
+        let mut notes_switched = BTreeSet::new();
         for remote in objects {
+            let before = tx.object_by_api_name(&remote.api_name).await?;
             let id = put_object(tx.as_mut(), remote, actor, &mut applied).await?;
+            if before.is_some_and(|before| before.notes_enabled != remote.notes_enabled) {
+                notes_switched.insert(id);
+            }
             ids.insert(remote.api_name.clone(), id);
         }
         let described: BTreeSet<&str> = objects.iter().map(|o| o.api_name.as_str()).collect();
@@ -504,6 +514,26 @@ impl ObjectService {
             put_assistant_policy(tx.as_mut(), &local, &policy, actor, &mut applied).await?;
         }
 
+        // Notes turned off leave the device: the server keeps them, and
+        // sends them again once they are turned back on (ADR 0051 §4).
+        for object_id in &notes_switched {
+            let Some(object) = tx.object_by_id(*object_id).await? else {
+                continue;
+            };
+            if !object.notes_enabled {
+                for id in tx.record_ids(object.id).await? {
+                    let Some(mut record) = tx.record_by_id(id).await? else {
+                        continue;
+                    };
+                    if record.notes.take().is_some()
+                        && !tx.update_record(&record, record.version).await?
+                    {
+                        return Err(ObjectError::VersionConflict);
+                    }
+                }
+            }
+        }
+        changed_objects.extend(notes_switched);
         // Index rows, search terms and stored formula values follow the
         // fields as they now are.
         for object_id in changed_objects {
@@ -555,6 +585,7 @@ async fn put_object(
                 track_history: remote.track_history,
                 searchable: remote.searchable,
                 in_navigation: remote.in_navigation,
+                notes_enabled: remote.notes_enabled,
                 path_field: remote.path_field.clone(),
                 calendar_start: remote.calendar_start.clone(),
                 calendar_end: remote.calendar_end.clone(),
@@ -592,6 +623,7 @@ async fn put_object(
             object.track_history = remote.track_history;
             object.searchable = remote.searchable;
             object.in_navigation = remote.in_navigation;
+            object.notes_enabled = remote.notes_enabled;
             object.path_field = remote.path_field.clone();
             object.calendar_start = remote.calendar_start.clone();
             object.calendar_end = remote.calendar_end.clone();
