@@ -1829,6 +1829,7 @@ mod tests {
             calendar_end: None,
             name_from: None,
             name_auto: None,
+            device_pin: None,
             id: Uuid::now_v7(),
             api_name: api.into(),
             label: api.into(),

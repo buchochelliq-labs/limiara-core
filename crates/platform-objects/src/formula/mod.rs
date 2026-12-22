@@ -174,6 +174,10 @@ pub enum Function {
     DateTimeValue,
     PicklistWeight,
     PicklistOutcome,
+    /// `RELATEDCOUNT('object', 'field', 'condition')`: how many records of
+    /// another object point at this one through `field`, outside the
+    /// recycle bin, that meet the condition. Validation rules only.
+    RelatedCount,
 }
 
 impl Function {
@@ -232,6 +236,7 @@ impl Function {
             "DATETIMEVALUE" => Self::DateTimeValue,
             "PICKLISTWEIGHT" => Self::PicklistWeight,
             "PICKLISTOUTCOME" => Self::PicklistOutcome,
+            "RELATEDCOUNT" => Self::RelatedCount,
             _ => return None,
         })
     }
@@ -275,6 +280,22 @@ pub enum Node {
     Call(Function, Vec<Node>),
     /// `REGEX(text, 'pattern')`.
     Matches(Box<Node>, Pattern),
+    /// `RELATEDCOUNT(...)`, counted by the environment.
+    Related(Box<Related>),
+}
+
+/// The records `RELATEDCOUNT` counts: those of the object `object` whose
+/// lookup `field` points at the record, outside the recycle bin, for which
+/// `condition` (checked on that object, current values only, without
+/// following lookups) is true; every one of them without a condition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Related {
+    pub object: Uuid,
+    /// The object's API name, for messages.
+    pub object_api_name: String,
+    /// API name of its lookup or master-detail field to the record.
+    pub field: String,
+    pub condition: Option<Formula>,
 }
 
 /// A parsed and type-checked formula, ready to evaluate.
@@ -307,6 +328,9 @@ impl Formula {
                     arguments.iter().for_each(|argument| walk(argument, out))
                 }
                 Node::Matches(subject, _) => walk(subject, out),
+                // The related records' conditions read only their own
+                // fields; the environment loads them itself.
+                Node::Related(_) => {}
             }
         }
         let mut chains = BTreeSet::new();
@@ -333,9 +357,35 @@ impl Formula {
                 Node::Binary(_, left, right) => walk(left, kind) || walk(right, kind),
                 Node::Call(_, arguments) => arguments.iter().any(|argument| walk(argument, kind)),
                 Node::Matches(subject, _) => walk(subject, kind),
+                Node::Related(_) => false,
             }
         }
         walk(&self.node, kind)
+    }
+
+    /// The `RELATEDCOUNT` calls the formula makes, so an environment can
+    /// count them before evaluating.
+    pub fn related(&self) -> Vec<&Related> {
+        fn walk<'a>(node: &'a Node, out: &mut Vec<&'a Related>) {
+            match node {
+                Node::Const(_) | Node::Field(_) | Node::Prior(_) | Node::Changed(_) => {}
+                Node::Unary(_, operand) => walk(operand, out),
+                Node::Binary(_, left, right) => {
+                    walk(left, out);
+                    walk(right, out);
+                }
+                Node::Call(_, arguments) => arguments.iter().for_each(|node| walk(node, out)),
+                Node::Matches(subject, _) => walk(subject, out),
+                Node::Related(related) => {
+                    if !out.contains(&related.as_ref()) {
+                        out.push(related);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.node, &mut out);
+        out
     }
 }
 
@@ -377,6 +427,11 @@ pub trait Env {
     /// Today's date where the formula runs: in the workspace's time zone.
     fn today(&self) -> chrono::NaiveDate {
         self.now().date_naive()
+    }
+    /// How many records `RELATEDCOUNT` counts, when this environment has
+    /// counted them; `None` where related records are not read.
+    fn related_count(&self, _related: &Related) -> Option<f64> {
+        None
     }
 }
 
@@ -542,6 +597,10 @@ fn eval(node: &Node, env: &dyn Env) -> Result<Value, EvalError> {
         Node::Matches(subject, pattern) => {
             Value::Bool(pattern.0.is_match(&as_text(&eval(subject, env)?)))
         }
+        Node::Related(related) => Value::Number(
+            env.related_count(related)
+                .ok_or(EvalError("related records cannot be counted here"))?,
+        ),
     })
 }
 
@@ -848,7 +907,8 @@ fn call(function: Function, arguments: &[Node], env: &dyn Env) -> Result<Value, 
         | Function::PriorValue
         | Function::Regex
         | Function::PicklistWeight
-        | Function::PicklistOutcome => Value::Null,
+        | Function::PicklistOutcome
+        | Function::RelatedCount => Value::Null,
         Function::IsNumber => Value::Bool(
             string(arg(0)?)
                 .is_some_and(|text| text.trim().parse::<f64>().is_ok_and(f64::is_finite)),

@@ -1,14 +1,16 @@
 import React, {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
-import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, Equals, LockSimple, MapPin, Minus, NavigationArrow, PencilSimple, Plus, PushPin, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
+import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, CheckCircle, Circle, Equals, LockSimple, MapPin, Minus, NavigationArrow, PencilSimple, Plus, PushPin, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
 import {Button, Modal, Select, Skeleton} from '../components/ui';
 import {quote, useT, type MessageId} from '../i18n';
 import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objects/address';
-import type {ObjectDescription, ObjectSummary, Report} from '../objects/api';
+import {ObjectsApiError, type ObjectDescription, type ObjectSummary, type Report, type ValidationIssue} from '../objects/api';
+import {issueMessage} from '../objects/issues';
+import {routeObject} from '../shell/apps';
 import {formatCell} from '../objects/QueryConsole';
 import {ReportChartView} from '../objects/Reports';
 import {personalWidgetId, workspaceCardReport} from '../shell/data';
 import type {AppCardContribution} from '../shell/types';
-import {DashboardCardsError, WorkspaceCardError, type CardCompare, type DashboardCardsClient, type WorkspaceCardFailure, type WorkspaceCardsClient} from './api';
+import {DashboardCardsError, WorkspaceCardError, type CardAction, type CardChecklist, type CardCompare, type DashboardCardsClient, type WorkspaceCardFailure, type WorkspaceCardsClient} from './api';
 import {countTrend, prepareCard, type CardLookups, type ShownCard, type ShownRecord} from './format';
 import {arrangeCards, insertionIndex, layoutOf, movableCards, moveCard, moveCardTo, readCardLayout, setCardHidden, setCardSize, widgetSizes, type ArrangedCard, type CardLayout, type CardLayoutScope, type WidgetRect} from './layout';
 import {createDashboardLayoutClient, createLayoutPersistence, type DashboardLayoutClient} from './layoutStore';
@@ -777,9 +779,12 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   const errorId = useId();
   const [state, setState] = useState<CardState>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
+  // A refresh after the member changed the card's record keeps what the card
+  // shows until the new answer is in, so it does not flash a skeleton.
+  const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setState({status: 'loading'});
+    setState(current => refresh > 0 && current.status === 'ready' ? current : {status: 'loading'});
     client.card(card.id, card.presentation, controller.signal)
       .then(body => prepareCard(body, lookups))
       .then(shown => { if (!controller.signal.aborted) setState({status: 'ready', shown}); })
@@ -788,8 +793,9 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
         setState({status: reason instanceof DashboardCardsError && reason.reason === 'missing' ? 'missing' : 'error'});
       });
     return () => controller.abort();
-  }, [client, card.id, card.presentation, lookups, attempt, revision]);
+  }, [client, card.id, card.presentation, lookups, attempt, revision, refresh]);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
+  const changed = useCallback(() => setRefresh(value => value + 1), []);
   // A card the member cannot use reads exactly like one that does not exist:
   // neither is shown, and the board leaves out its whole widget.
   const missing = state.status === 'missing';
@@ -808,11 +814,11 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
       <p id={errorId} role="status">{t('today.card.failed')}</p>
       <Button size="small" variant="secondary" aria-describedby={errorId} onClick={retry}>{t('common.try_again')}</Button>
     </div>}
-    {state.status === 'ready' && <CardBodyView card={card} shown={state.shown} onNavigate={onNavigate} />}
+    {state.status === 'ready' && <CardBodyView card={card} shown={state.shown} client={client} onNavigate={onNavigate} onChanged={changed} />}
   </section>;
 }
 
-function CardBodyView({card, shown, onNavigate}: {card: AppCardContribution; shown: ShownCard; onNavigate: Navigate}) {
+function CardBodyView({card, shown, client, onNavigate, onChanged}: {card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   switch (shown.presentation) {
     case 'count':
@@ -821,7 +827,7 @@ function CardBodyView({card, shown, onNavigate}: {card: AppCardContribution; sho
         {shown.compare && <CountCompare count={shown.count} compare={shown.compare} />}
       </div>;
     case 'next':
-      return shown.record ? <NextRecord record={shown.record} onNavigate={onNavigate} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>;
+      return shown.record ? <NextRecord record={shown.record} actions={shown.actions} checklist={shown.checklist} client={client} onNavigate={onNavigate} onChanged={onChanged} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>;
     case 'list':
       return shown.records.length === 0
         ? <p className="today-card__empty">{t('today.card.empty_list')}</p>
@@ -864,25 +870,161 @@ function Fields({record}: {record: ShownRecord}) {
   </dl>;
 }
 
-/** The `next` card's record: its name, its fields and, with an address, where it is and how to get there (ADR 0041 §3). */
-function NextRecord({record, onNavigate}: {record: ShownRecord; onNavigate: Navigate}) {
+/** Why running an action or ticking an item failed, said in the member's language, with the engine's issues. */
+type Refusal = {message: string; issues: ValidationIssue[]};
+
+function refusal(error: unknown, t: ReturnType<typeof useT>): Refusal {
+  if (!(error instanceof ObjectsApiError)) return {message: t('today.next.failed'), issues: []};
+  switch (error.reason) {
+    case 'invalid': return {message: t('today.next.refused'), issues: error.issues};
+    case 'conflict': return {message: t(error.code === 'quick_actions.not_offered' ? 'today.next.not_offered' : 'today.next.changed'), issues: []};
+    case 'denied': return {message: t('today.next.denied'), issues: []};
+    case 'missing': return {message: t('today.next.missing'), issues: []};
+    case 'unavailable': return {message: t('today.next.failed'), issues: []};
+  }
+}
+
+/** A start and end in the member's locale: the times alone when both fall today. */
+function periodText(period: {start: string; end: string}, t: ReturnType<typeof useT>): string {
+  const start = new Date(period.start);
+  const end = new Date(period.end);
+  const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const time = (value: Date) => t.intl.formatTime(value, {hour: '2-digit', minute: '2-digit'});
+  if (sameDay(start, end)) {
+    const times = `${time(start)} \u2013 ${time(end)}`;
+    return sameDay(start, new Date()) ? times : `${t.intl.formatDate(start, {day: 'numeric', month: 'short'})}, ${times}`;
+  }
+  const full = (value: Date) => t.intl.formatDate(value, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+  return `${full(start)} \u2013 ${full(end)}`;
+}
+
+/**
+ * The `next` card's record (ADR 0041 §8): its period, name, fields and
+ * address; Navigate, the handoff to the member's maps (ADR 0041 §3); the
+ * quick actions its object declares and the engine offers the member on it
+ * now; and, while the card shows one, its checklist to tick. Actions and
+ * ticks run as the member through the engine, which refuses what they may
+ * not do; the card then reads its record again.
+ */
+function NextRecord({record, actions, checklist, client, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; client: DashboardCardsClient; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   const newTabId = useId();
+  const formId = useId();
+  const failureId = useId();
+  const checklistId = useId();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [failed, setFailed] = useState<Refusal | null>(null);
+  const [said, setSaid] = useState('');
   const address = readAddress(record.address);
   const maps = address ? mapsWebUrl(address) : null;
   const directions = address ? mapsDirectionsUrl(address) : null;
+  const object = record.route ? routeObject(record.route) : undefined;
+  const version = record.version;
+  // Only what this host can run, on a record whose version the card read.
+  const offered = client.runAction && object && version !== undefined ? actions : [];
+  const tickable = client.tick ? checklist : undefined;
+  const opened = offered.find(action => action.name === open);
+  const fail = (error: unknown) => {
+    setFailed(refusal(error, t));
+    // A record that changed, or an action no longer offered: show it as it is now.
+    if (error instanceof ObjectsApiError && (error.reason === 'conflict' || error.reason === 'missing')) onChanged();
+  };
+  const run = async (action: CardAction) => {
+    if (!client.runAction || !object || version === undefined) return;
+    if (action.fields.length > 0 && open !== action.name) {
+      setOpen(action.name);
+      setFailed(null);
+      return;
+    }
+    setBusy(action.name);
+    setFailed(null);
+    setSaid('');
+    const given = Object.fromEntries(action.fields.flatMap(field => {
+      const value = (values[field.key] ?? '').trim();
+      return value ? [[field.key, value]] : [];
+    }));
+    try {
+      await client.runAction(object, record.id, action.name, version, given);
+      setOpen(null);
+      setValues({});
+      setSaid(t('today.next.ran', {action: action.label}));
+      onChanged();
+    } catch (error) {
+      fail(error);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const tick = async (item: CardChecklist['items'][number], done: boolean) => {
+    if (!client.tick || !tickable) return;
+    setBusy(`item:${item.id}`);
+    setFailed(null);
+    setSaid('');
+    try {
+      await client.tick(tickable.object, item.id, tickable.done, done, item.version);
+      setSaid(t(done ? 'today.next.ticked' : 'today.next.unticked', {item: item.name || t('today.card.unnamed')}));
+      onChanged();
+    } catch (error) {
+      fail(error);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const setValue = (key: string, value: string) => setValues(current => ({...current, [key]: value}));
+  const ticked = tickable?.items.filter(item => item.done).length ?? 0;
   return <div className="today-next">
+    {record.period && <p className="today-next__period">{periodText(record.period, t)}</p>}
     <p className="today-next__name"><RecordName record={record} onNavigate={onNavigate} /></p>
     {record.fields.length > 0 && <Fields record={record} />}
     {address && <address className="today-next__address" aria-label={t('today.card.address')}>
       <MapPin aria-hidden="true" weight="fill" />
       <span>{addressLines(address).map((line, index) => <span key={index} className="today-next__line">{line}</span>)}</span>
     </address>}
-    {(maps || directions) && <div className="today-next__actions">
-      {directions && <a className="ui-button ui-button--primary ui-button--medium today-action" href={directions} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><NavigationArrow aria-hidden="true" weight="fill" />{t('today.card.directions')}</span></a>}
-      {maps && <a className="ui-button ui-button--secondary ui-button--medium today-action" href={maps} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><MapPin aria-hidden="true" />{t('today.card.open_in_maps')}</span></a>}
-      <span id={newTabId} hidden>{t('today.card.new_tab')}</span>
+    {tickable && tickable.items.length > 0 && <div className="today-checklist" role="group" aria-labelledby={checklistId}>
+      <p className="today-checklist__title" id={checklistId}>{t('today.next.checklist', {done: t.intl.formatNumber(ticked), total: t.intl.formatNumber(tickable.items.length)})}</p>
+      <ul className="today-checklist__items">{tickable.items.map(item => {
+        const label = <span className="today-checklist__label"><span className="today-checklist__name">{item.name || t('today.card.unnamed')}</span>{item.required && <span className="today-checklist__required">{t('today.next.required')}</span>}</span>;
+        return <li key={item.id} className={`today-checklist__item${item.done ? ' today-checklist__item--done' : ''}`}>
+          {item.editable
+            ? <label className="today-checklist__tick">
+              <input type="checkbox" checked={item.done} disabled={busy !== null} aria-busy={busy === `item:${item.id}` || undefined} onChange={event => void tick(item, event.currentTarget.checked)} />
+              {label}
+            </label>
+            : <span className="today-checklist__tick today-checklist__tick--read-only">
+              {item.done ? <CheckCircle aria-hidden="true" weight="fill" /> : <Circle aria-hidden="true" />}
+              {label}
+              <span className="sr-only">{t(item.done ? 'today.next.item_done' : 'today.next.item_open')}</span>
+            </span>}
+        </li>;
+      })}</ul>
     </div>}
+    {opened && <div className="today-next__form" id={formId} role="group" aria-label={opened.label}>
+      {opened.fields.map(field => {
+        const id = `${formId}-${field.key}`;
+        return <div key={field.key} className="ui-field">
+          <label className="ui-field__label" htmlFor={id}>{field.label}</label>
+          {field.type === 'long_text'
+            ? <textarea id={id} className="ui-field__control today-next__notes" rows={3} value={values[field.key] ?? ''} disabled={busy !== null} onChange={event => setValue(field.key, event.currentTarget.value)} />
+            : <input id={id} className="ui-field__control" type="text" value={values[field.key] ?? ''} disabled={busy !== null} onChange={event => setValue(field.key, event.currentTarget.value)} />}
+        </div>;
+      })}
+    </div>}
+    {(directions || maps || offered.length > 0) && <div className={`today-next__actions${offered.length > 0 ? ' today-next__actions--quick' : ''}`}>
+      {directions && <a className="ui-button ui-button--primary ui-button--medium today-action today-action--navigate" href={directions} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><NavigationArrow aria-hidden="true" weight="fill" />{t(offered.length > 0 ? 'today.card.navigate' : 'today.card.directions')}</span></a>}
+      {maps && offered.length === 0 && <a className="ui-button ui-button--secondary ui-button--medium today-action" href={maps} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><MapPin aria-hidden="true" />{t('today.card.open_in_maps')}</span></a>}
+      {(directions || maps) && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}
+      {offered.length > 0 && <div className="today-next__quick">
+        {offered.map(action => <Button key={action.name} variant="secondary" size="medium" className="today-action" loading={busy === action.name} disabled={busy !== null && busy !== action.name} aria-describedby={failed ? failureId : undefined} aria-controls={action.fields.length > 0 && open === action.name ? formId : undefined} aria-expanded={action.fields.length > 0 ? open === action.name : undefined} onClick={() => void run(action)}>{open === action.name ? t('today.next.confirm', {action: action.label}) : action.label}</Button>)}
+        {opened && <Button variant="quiet" size="medium" className="today-action today-action--cancel" disabled={busy !== null} onClick={() => { setOpen(null); setFailed(null); }}>{t('common.cancel')}</Button>}
+      </div>}
+    </div>}
+    {failed && <div className="today-next__failure" id={failureId} role="alert">
+      <p>{failed.message}</p>
+      {failed.issues.length > 0 && <ul>{failed.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
+    </div>}
+    <p className="sr-only" aria-live="polite">{said}</p>
   </div>;
 }
 

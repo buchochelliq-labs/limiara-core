@@ -489,6 +489,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(next.card.presentation, "next");
     let CardBody::Next {
         record: Some(record),
+        ..
     } = &next.body
     else {
         panic!("a next visit: {next:?}")
@@ -519,11 +520,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     // Bob's next visit is his own, whoever installed the plugin.
     let next = answer(&bob, &plugins, "next_visit").await;
     assert!(
-        matches!(&next.body, CardBody::Next { record: Some(record) } if record.name == json!("Bob 00"))
+        matches!(&next.body, CardBody::Next { record: Some(record), .. } if record.name == json!("Bob 00"))
     );
     // Carol has none.
     let next = answer(&carol, &plugins, "next_visit").await;
-    assert!(matches!(next.body, CardBody::Next { record: None }));
+    assert!(matches!(next.body, CardBody::Next { record: None, .. }));
 
     // --- list: the member's records, as the query orders them --------------
     let mine = answer(&ana, &plugins, "my_visits").await;
