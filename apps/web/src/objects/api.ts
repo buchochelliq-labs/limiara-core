@@ -1081,13 +1081,15 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
     async updateRecord(apiName, id, version, values) {
       const found = record(apiName, id);
       if (found.version !== version) throw new ObjectsApiError('conflict', 'records.version_conflict');
-      const {name, ...rest} = values;
+      const {name, notes, ...rest} = values;
+      // Notes (ADR 0051 §4) are kept on the record like the name, within the long-text limit.
+      if (typeof notes === 'string' && [...notes.trim()].length > 32_768) throw new ObjectsApiError('invalid', 'validation.failed', [{field: 'notes', code: 'records.value_too_long', detail: 'use at most 32768 characters'}]);
       const next = {...found.values};
       for (const [key, value] of Object.entries(rest)) {
         if (value === null) delete next[key];
         else next[key] = value;
       }
-      stamp(found, {name: typeof name === 'string' ? name : found.name, values: next});
+      stamp(found, {name: typeof name === 'string' ? name : found.name, values: next, ...(notes === undefined ? {} : {notes: typeof notes === 'string' && notes.trim() ? notes.trim() : null})});
       return structuredClone(found);
     },
     async deleteRecord(apiName, id, version) {

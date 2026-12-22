@@ -277,6 +277,20 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .guided__links a { color: var(--text-link); }
 .guided__links span { color: var(--text-secondary); font-size: var(--text-sm); }
 .guided__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+/* A voice answer (ADR 0051 §3): the microphone beside the step's first field, and what was heard below it. */
+.guided__voice { display: grid; gap: var(--space-2); }
+.guided__voice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: end; }
+.guided__voice-field { min-width: 0; }
+.guided__voice-button { min-height: 44px; }
+.guided__voice-panel { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); }
+.guided__voice-panel .guided__actions { justify-content: flex-start; }
+.guided__voice-listening { display: flex; align-items: center; gap: var(--space-3); margin: 0; }
+.guided__voice-pulse { display: inline-grid; place-items: center; width: 2.5rem; height: 2.5rem; flex: none; border-radius: 50%; color: var(--text-danger, currentColor); background: var(--surface-danger, var(--surface-sunken)); animation: guided-voice-pulse 1.4s ease-in-out infinite; }
+@keyframes guided-voice-pulse { 50% { transform: scale(1.12); opacity: .75; } }
+@media (prefers-reduced-motion: reduce) { .guided__voice-pulse { animation: none; } }
+.guided__voice-text { min-height: 5rem; padding-block: var(--space-2); line-height: var(--leading-body); }
+.guided__voice-outcome { display: grid; gap: var(--space-1); }
+.guided__voice-left { display: grid; gap: var(--space-1); margin: 0; padding-left: var(--space-5); color: var(--text-secondary); font-size: var(--text-sm); }
 @media (max-width: 40rem) { .guided__actions .ui-button { flex: 1 1 auto; } }
 .guided__draft-status { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 /* A phone field with its check's answer under it: the number's kind and international form, or what is wrong. */
@@ -347,3 +361,24 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 @media (prefers-reduced-motion: reduce) {
   .record-row__content { transition: none; }
 }
+
+/* Notes on a record's page (ADR 0051 §4): the text as written, line breaks kept. */
+.record-notes__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.record-notes__text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--leading-body); max-height: 32rem; overflow-y: auto; }
+.record-notes__empty { color: var(--text-muted); }
+.record-notes__input { min-height: 12rem; }
+.record-notes__listening { display: flex; align-items: center; gap: var(--space-3); }
+.record-notes__pulse { display: inline-grid; place-items: center; width: 2.5rem; height: 2.5rem; flex: none; border-radius: 50%; color: var(--text-danger, currentColor); background: var(--surface-danger, var(--surface-sunken)); animation: record-notes-pulse 1.4s ease-in-out infinite; }
+@keyframes record-notes-pulse { 50% { transform: scale(1.12); opacity: .75; } }
+@media (prefers-reduced-motion: reduce) { .record-notes__pulse { animation: none; } }
+
+/* An on/off setting drawn as a switch; still a checkbox to assistive technology, announced as a switch. */
+.object-switch { display: flex; gap: var(--space-3); align-items: center; font-weight: 600; cursor: pointer; }
+.object-switch input { appearance: none; position: relative; flex: none; width: 2.75rem; height: 1.5rem; margin: 0; border-radius: 999px; background: var(--border-strong); cursor: pointer; transition: background var(--motion-fast) var(--ease-standard); }
+.object-switch input::after { content: ''; position: absolute; top: 3px; left: 3px; width: calc(1.5rem - 6px); height: calc(1.5rem - 6px); border-radius: 50%; background: var(--surface-raised); transition: transform var(--motion-fast) var(--ease-standard); }
+.object-switch input:checked { background: var(--border-selected); }
+.object-switch input:checked::after { transform: translateX(1.25rem); }
+.object-switch input:focus-visible { outline: 2px solid var(--border-selected); outline-offset: 2px; }
+.object-switch input:disabled { opacity: .6; cursor: progress; }
+.record-notes > .object-section__header { flex-wrap: wrap; }
+.record-notes textarea, .record-notes__voice textarea { padding-block: var(--space-2); line-height: var(--leading-body); }

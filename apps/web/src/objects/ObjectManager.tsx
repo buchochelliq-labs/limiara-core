@@ -4,6 +4,7 @@ import {Alert, Badge, Button, EmptyState, Select, Skeleton, TextField} from '../
 import {type AssistantPolicy, type AssistantSettings, type QuickAction, fieldTypes, holdsReference, isReference, ObjectsApiError, referenceObjectsMax, rollupFunctions, type RollupFunction, sharingModels, type FieldType, type SharingModel, type NewField, type ObjectAccess, type ObjectDescription, type ObjectField, type ObjectsClient, type ObjectSummary, type RolePermission, type ValidationIssue, type ValidationRule, canReadField, type FieldChanges, type FieldPermissionChoice, optionOutcome, type OptionOutcome, type PicklistOption} from './api';
 import {failed, objectRoute, useObject, type Load} from './ObjectPages';
 import {Automations} from './Automations';
+import {NotesSetting} from './NotesSetting';
 import {QuickActions} from './QuickActions';
 import {suggestName} from './names';
 import {Issues, issuesText} from './issues';
@@ -348,6 +349,7 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
       {canManage && <Automations client={client} object={object} onNotice={setNotice} />}
       {canManage && <AssistantAccess client={client} object={object} onNotice={setNotice} actionsRevision={actionsRevision} />}
       {canManage && <RecordAccessSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
+      {canManage && <NotesSetting client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
       {canManage && <PathSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
       {canManage && <CalendarSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
       {canManage && <ObjectPermissions client={client} object={object} />}

@@ -188,7 +188,7 @@ try {
 
   step('edit sends only the changed values');
   await page.getByRole('link', {name: 'Browser project'}).click();
-  await page.getByRole('button', {name: 'Edit'}).click();
+  await page.getByRole('button', {name: 'Edit', exact: true}).click();
   dialog = page.getByRole('dialog', {name: 'Edit Browser project'});
   await dialog.getByLabel('Code').fill('BR-2');
   await dialog.getByRole('button', {name: 'Save', exact: true}).click();
@@ -617,7 +617,7 @@ try {
   await page.getByRole('heading', {level: 1, name: 'Drafted project'}).waitFor();
 
   step('record drafts: an edit draft is offered when Edit opens, and restores onto the record');
-  await page.getByRole('button', {name: 'Edit'}).click();
+  await page.getByRole('button', {name: 'Edit', exact: true}).click();
   dialog = page.getByRole('dialog', {name: 'Edit Drafted project'});
   await dialog.getByLabel('Code').fill('DR-2');
   await saved(dialog);
