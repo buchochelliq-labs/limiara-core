@@ -1572,8 +1572,8 @@ and one it describes again.
 - **Leaving.** The replica retires the field and, in the same transaction,
   removes its values from the object's records, their merge bases, held
   conflicts, queued changes (values and field names), history entries,
-  cleared lookups, index rows, search terms and the form and kept drafts
-  of the object. Formula fields over it leave the same way, since the
+  cleared lookups, the ids its lookups waited for, index rows, search
+  terms and the form and kept drafts of the object. Formula fields over it leave the same way, since the
   server hides them with it. The values go once, when the field is
   retired; a device that retired fields before this was so removes theirs
   with the next definitions it takes, once. Still held: the retired
