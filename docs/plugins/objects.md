@@ -748,8 +748,9 @@ A `next` card's record carries its `version`. Its answer also carries:
   or a field hidden from them gives nothing, and cut to 280 characters with
   an ellipsis. The card clamps a long note to four lines.
 - On each action, `confirm`: whether it asks for a second press. The card
-  then shows Confirm (named "Confirm <action>" for assistive technology)
-  and Cancel after the first press, whatever the action asks for. Only the
+  then shows Confirm (named "Confirm" and the action's label for
+  assistive technology) and Cancel after the first press, whatever the
+  action asks for. Only the
   plugin's own actions of the card's names are offered, never a workspace
   action of the same name.
 - `checklist`, when the card declares one and its `shown_when` holds: the
