@@ -4019,6 +4019,68 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
+    // Drafts on the server are a later slice (ADR 0036 §12), with their own
+    // review: the server keeps none.
+    async fn local_drafts(&mut self, _: Uuid) -> Result<Vec<crate::LocalDraft>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn local_draft(
+        &mut self,
+        _: Uuid,
+        _: Uuid,
+    ) -> Result<Option<crate::LocalDraft>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn count_local_form_drafts(&mut self, _: Uuid) -> Result<i64, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn put_local_draft(
+        &mut self,
+        _: Uuid,
+        _: &crate::LocalDraft,
+        _: i64,
+    ) -> Result<bool, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn delete_local_drafts(
+        &mut self,
+        _: Uuid,
+        _: crate::local_drafts::DraftScope<'_>,
+    ) -> Result<u64, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn add_local_draft_notices(
+        &mut self,
+        _: Uuid,
+        _: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn local_draft_notices(
+        &mut self,
+        _: Uuid,
+    ) -> Result<crate::LocalDraftNotices, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn acknowledge_local_draft_notices(
+        &mut self,
+        _: Uuid,
+        _: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn clamp_local_drafts(&mut self, _: Uuid, _: i64) -> Result<u64, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
     async fn sync_positions(&mut self) -> Result<SyncPositions, ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }

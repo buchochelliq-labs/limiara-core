@@ -1399,7 +1399,48 @@ CREATE TABLE replica_conflicts (
 CREATE INDEX replica_conflicts_tenant_held_idx ON replica_conflicts (tenant_id, held_at);
 "#,
     },
+    // Record drafts on the device (ADR 0036 §10): each member's unfinished
+    // input to record forms, and the unsent edits kept when a record left
+    // the replica (`kept`), inside the workspace's encrypted file so the
+    // lease and the wipe cover them. Never record changes: no change log,
+    // push queue, change feed or backup copy holds them. Times are the
+    // device's, in milliseconds since the epoch.
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0070_replica_drafts",
+        sql: r#"
+CREATE TABLE replica_drafts (
+  tenant_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  draft_id TEXT NOT NULL,
+  draft_key TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('edit', 'action', 'create', 'kept')),
+  object TEXT NOT NULL,
+  changed_at_ms INTEGER NOT NULL CHECK (changed_at_ms >= 0),
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  writer TEXT NOT NULL,
+  size INTEGER NOT NULL CHECK (size >= 0),
+  document TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, member_id, draft_id)
+);
+CREATE INDEX replica_drafts_key_idx ON replica_drafts (tenant_id, member_id, draft_key);
+CREATE INDEX replica_drafts_changed_idx ON replica_drafts (tenant_id, member_id, changed_at_ms);
+-- Counts for the member's next notice (ADR 0036 §8), with no content.
+CREATE TABLE replica_draft_notices (
+  tenant_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  expired INTEGER NOT NULL DEFAULT 0 CHECK (expired >= 0),
+  kept INTEGER NOT NULL DEFAULT 0 CHECK (kept >= 0),
+  PRIMARY KEY (tenant_id, member_id)
+);
+"#,
+    },
 ];
+
+/// Tables a backup copy of a workspace's file never holds (ADR 0036 §10):
+/// the member's drafts are not workspace data, so a copy is made without
+/// them ([`SqliteTenantDatabases::clearing_in_copies`]).
+pub const COPY_CLEARED_TABLES: &[&str] = &["replica_drafts", "replica_draft_notices"];
 
 #[derive(Clone)]
 pub struct SqliteObjectStore {
@@ -1411,6 +1452,22 @@ impl SqliteObjectStore {
     pub fn new(databases: Arc<SqliteTenantDatabases>) -> Self {
         Self { databases }
     }
+}
+
+fn local_draft_row(row: &SqliteRow) -> Result<crate::LocalDraft, ObjectError> {
+    let id: String = row.try_get("draft_id")?;
+    let document: String = row.try_get("document")?;
+    Ok(crate::LocalDraft {
+        id: Uuid::parse_str(&id).map_err(|_| ObjectError::Invariant)?,
+        key: row.try_get("draft_key")?,
+        kind: row.try_get("kind")?,
+        object: row.try_get("object")?,
+        changed_at: row.try_get("changed_at_ms")?,
+        revision: row.try_get("revision")?,
+        writer: row.try_get("writer")?,
+        size: row.try_get("size")?,
+        document: serde_json::from_str(&document).map_err(|_| ObjectError::Invariant)?,
+    })
 }
 
 fn storage(error: SqliteStoreError) -> ObjectError {
@@ -5608,6 +5665,198 @@ impl ObjectTx for SqliteObjectTx {
         Ok(())
     }
 
+    async fn local_drafts(&mut self, member: Uuid) -> Result<Vec<crate::LocalDraft>, ObjectError> {
+        let rows = sqlx::query(
+            "SELECT draft_id, draft_key, kind, object, changed_at_ms, revision, writer, size, \
+             document FROM replica_drafts WHERE tenant_id = ?1 AND member_id = ?2 \
+             ORDER BY changed_at_ms DESC, draft_id",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter().map(local_draft_row).collect()
+    }
+
+    async fn local_draft(
+        &mut self,
+        member: Uuid,
+        id: Uuid,
+    ) -> Result<Option<crate::LocalDraft>, ObjectError> {
+        let row = sqlx::query(
+            "SELECT draft_id, draft_key, kind, object, changed_at_ms, revision, writer, size, \
+             document FROM replica_drafts WHERE tenant_id = ?1 AND member_id = ?2 \
+             AND draft_id = ?3",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.as_ref().map(local_draft_row).transpose()
+    }
+
+    async fn count_local_form_drafts(&mut self, member: Uuid) -> Result<i64, ObjectError> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM replica_drafts WHERE tenant_id = ?1 AND member_id = ?2 \
+             AND kind <> 'kept'",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .fetch_one(&mut *self.tx)
+        .await?)
+    }
+
+    async fn put_local_draft(
+        &mut self,
+        member: Uuid,
+        draft: &crate::LocalDraft,
+        expected_revision: i64,
+    ) -> Result<bool, ObjectError> {
+        let document = draft.document.to_string();
+        // One statement writes the whole row: a new id inserts, an existing
+        // one updates only at the revision the writer read.
+        let written = sqlx::query(
+            "INSERT INTO replica_drafts (tenant_id, member_id, draft_id, draft_key, kind, object, \
+             changed_at_ms, revision, writer, size, document) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             ON CONFLICT (tenant_id, member_id, draft_id) DO UPDATE SET \
+             draft_key = excluded.draft_key, kind = excluded.kind, object = excluded.object, \
+             changed_at_ms = excluded.changed_at_ms, revision = excluded.revision, \
+             writer = excluded.writer, size = excluded.size, document = excluded.document \
+             WHERE replica_drafts.revision = ?12",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .bind(draft.id.to_string())
+        .bind(&draft.key)
+        .bind(&draft.kind)
+        .bind(&draft.object)
+        .bind(draft.changed_at)
+        .bind(draft.revision)
+        .bind(&draft.writer)
+        .bind(draft.size)
+        .bind(document)
+        .bind(expected_revision)
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(written == 1)
+    }
+
+    async fn delete_local_drafts(
+        &mut self,
+        member: Uuid,
+        scope: crate::local_drafts::DraftScope<'_>,
+    ) -> Result<u64, ObjectError> {
+        use crate::local_drafts::DraftScope;
+        let member = member.to_string();
+        let query = match scope {
+            DraftScope::One(id) => sqlx::query(
+                "DELETE FROM replica_drafts WHERE tenant_id = ?1 AND member_id = ?2 \
+                 AND draft_id = ?3",
+            )
+            .bind(&self.tenant)
+            .bind(member)
+            .bind(id.to_string()),
+            DraftScope::Key(key) => sqlx::query(
+                "DELETE FROM replica_drafts WHERE tenant_id = ?1 AND member_id = ?2 \
+                 AND draft_key = ?3",
+            )
+            .bind(&self.tenant)
+            .bind(member)
+            .bind(key.to_owned()),
+            DraftScope::ChangedBefore(at) => sqlx::query(
+                "DELETE FROM replica_drafts WHERE tenant_id = ?1 AND member_id = ?2 \
+                 AND changed_at_ms <= ?3",
+            )
+            .bind(&self.tenant)
+            .bind(member)
+            .bind(at),
+            DraftScope::All => {
+                sqlx::query("DELETE FROM replica_drafts WHERE tenant_id = ?1 AND member_id = ?2")
+                    .bind(&self.tenant)
+                    .bind(member)
+            }
+        };
+        Ok(query.execute(&mut *self.tx).await?.rows_affected())
+    }
+
+    async fn add_local_draft_notices(
+        &mut self,
+        member: Uuid,
+        notices: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "INSERT INTO replica_draft_notices (tenant_id, member_id, expired, kept) \
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (tenant_id, member_id) DO UPDATE SET \
+             expired = expired + excluded.expired, kept = kept + excluded.kept",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .bind(notices.expired)
+        .bind(notices.kept)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn local_draft_notices(
+        &mut self,
+        member: Uuid,
+    ) -> Result<crate::LocalDraftNotices, ObjectError> {
+        let found: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT expired, kept FROM replica_draft_notices \
+             WHERE tenant_id = ?1 AND member_id = ?2",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        Ok(found.map_or_else(Default::default, |(expired, kept)| {
+            crate::LocalDraftNotices { expired, kept }
+        }))
+    }
+
+    async fn acknowledge_local_draft_notices(
+        &mut self,
+        member: Uuid,
+        seen: crate::LocalDraftNotices,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "UPDATE replica_draft_notices SET expired = max(expired - ?3, 0), \
+             kept = max(kept - ?4, 0) WHERE tenant_id = ?1 AND member_id = ?2",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .bind(seen.expired.max(0))
+        .bind(seen.kept.max(0))
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM replica_draft_notices WHERE tenant_id = ?1 AND member_id = ?2 \
+             AND expired = 0 AND kept = 0",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn clamp_local_drafts(&mut self, member: Uuid, now_ms: i64) -> Result<u64, ObjectError> {
+        let moved = sqlx::query(
+            "UPDATE replica_drafts SET changed_at_ms = ?3 \
+             WHERE tenant_id = ?1 AND member_id = ?2 AND changed_at_ms > ?3",
+        )
+        .bind(&self.tenant)
+        .bind(member.to_string())
+        .bind(now_ms.max(0))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(moved.rows_affected())
+    }
+
     async fn sync_positions(&mut self) -> Result<SyncPositions, ObjectError> {
         let row: Option<(i64, Option<i64>, Option<i64>)> = sqlx::query_as(
             "SELECT pushed_position, pulled_position, metadata_version FROM replica_sync \
@@ -6200,4 +6449,30 @@ fn sqlite_personal_widget(
         created_at: time(row, "created_at")?,
         updated_at: time(row, "updated_at")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SQLITE_MIGRATIONS;
+
+    /// Each tenant step's id starts with its number, and the numbers are
+    /// unique and increase in the order the steps run: two branches that
+    /// took the same number fail here once both are merged.
+    #[test]
+    fn sqlite_migration_ids_are_unique_and_increasing() {
+        let mut last = 0_u32;
+        for migration in SQLITE_MIGRATIONS {
+            let number: u32 = migration
+                .id
+                .split_once('_')
+                .and_then(|(number, _)| number.parse().ok())
+                .unwrap_or_else(|| panic!("{} starts with its number", migration.id));
+            assert!(
+                number > last,
+                "{} comes after {last:04} and must be numbered above it",
+                migration.id
+            );
+            last = number;
+        }
+    }
 }

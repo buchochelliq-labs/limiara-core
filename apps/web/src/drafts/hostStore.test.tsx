@@ -1,0 +1,286 @@
+// @vitest-environment happy-dom
+import {act} from 'react';
+import {createRoot, type Root} from 'react-dom/client';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {createFixtureObjectsClient} from '../objects/api';
+import {RecordForm} from '../objects/ObjectPages';
+import {DraftsPage, keptText, type KeptWords} from './DraftsPage';
+import {HostDraftStore} from './hostStore';
+import {createDraftRuntime, DraftsContext, type DraftRuntime} from './runtime';
+import type {DraftDocument, DraftKey} from './types';
+
+(globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
+
+const member = '018f0000-0000-7000-8000-000000000101';
+const workspace = '018f0000-0000-7000-8000-000000000001';
+const apollo = '0000000000000001';
+const editKey: DraftKey = {kind: 'edit', object: 'custom:project', record: apollo};
+const contribution = {store: 'host' as const, expiryDays: 7, maxDrafts: 50, maxBytes: 1_048_576};
+
+type Row = {id: string; key: string; kind: string; object: string; changed_at: number; revision: number; writer: string; size: number; document: unknown};
+
+/**
+ * The bridge's draft routes, as `crates/platform-device/src/drafts.rs`
+ * answers them, for one member: notices are read with GET and
+ * acknowledged with POST, and `refuseDelete` answers deletes as a locked
+ * lease does.
+ */
+function fakeBridge(rows: Row[] = [], notices = {expired: 0, kept: 0}, options: {refuseDelete?: boolean} = {}) {
+  const calls: string[] = [];
+  const answer = (status: number, body?: unknown) => new Response(body === undefined ? null : JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    calls.push(`${method} ${url}`);
+    const base = `/api/v1/workspaces/${workspace}/drafts`;
+    if (!url.startsWith(base)) return answer(404, {code: 'workspace.not_found'});
+    const rest = url.slice(base.length);
+    if (rest === '' && method === 'GET') return answer(200, {data: rows});
+    if (rest === '' && method === 'DELETE') { rows.splice(0); return answer(204); }
+    if (rest === '/sweep') return answer(200, {expired: 0});
+    if (rest === '/notices' && method === 'GET') return answer(200, {...notices, dropped: 0});
+    if (rest === '/notices') {
+      const seen = JSON.parse(String(init?.body)) as {expired?: number; kept?: number};
+      notices.expired = Math.max(0, notices.expired - (seen.expired ?? 0));
+      notices.kept = Math.max(0, notices.kept - (seen.kept ?? 0));
+      return answer(200, {...notices, dropped: 0});
+    }
+    const id = decodeURIComponent(rest.slice(1));
+    const found = rows.find(row => row.id === id);
+    if (method === 'GET') return found ? answer(200, found) : answer(404, {code: 'drafts.not_found'});
+    if (method === 'DELETE') {
+      if (options.refuseDelete) return answer(409, {code: 'sync.lease_expired'});
+      if (found) rows.splice(rows.indexOf(found), 1);
+      return answer(204);
+    }
+    const body = JSON.parse(String(init?.body)) as {key: string; kind: string; object: string; document: unknown; expected_revision: number; writer: string};
+    if (found && found.revision !== body.expected_revision) return answer(409, {code: 'drafts.revision_conflict'});
+    if (!found && rows.length >= 50) return answer(422, {code: 'drafts.limit'});
+    const row: Row = {id, key: body.key, kind: body.kind, object: body.object, changed_at: Date.now(), revision: (found?.revision ?? 0) + 1, writer: body.writer, size: JSON.stringify(body.document).length, document: body.document};
+    if (found) Object.assign(found, row); else rows.push(row);
+    return answer(200, row);
+  }) as unknown as typeof fetch;
+  return {fetcher, calls, rows, notices};
+}
+
+function editDraft(code: string): DraftDocument {
+  return {format: 1, key: editKey, object: 'custom:project', objectLabel: 'Project', record: {id: apollo, version: 1, name: 'Apollo'}, fields: {'custom:code': {start: 'AP-1', value: code, type: 'text'}}, startedAt: Date.now(), changedAt: Date.now()};
+}
+
+const editRow = (code: string): Row => ({id: '018f0000-0000-7000-8000-00000000d001', key: JSON.stringify(['edit', 'custom:project', apollo]), kind: 'edit', object: 'custom:project', changed_at: Date.now(), revision: 1, writer: 'tab-b', size: 100, document: editDraft(code)});
+
+const keptRow = (): Row => ({
+  id: '018f0000-0000-7000-8000-00000000c001',
+  key: '["kept","custom:visit","0000000000000009"]',
+  kind: 'kept',
+  object: 'custom:visit',
+  changed_at: Date.now(),
+  revision: 1,
+  writer: 'replica',
+  size: 200,
+  document: {
+    format: 1,
+    key: {kind: 'kept', object: 'custom:visit', record: '0000000000000009'},
+    object: 'custom:visit',
+    objectLabel: 'Visit',
+    fields: {},
+    kept: {reason: 'access_lost', values: {
+      notes: {label: null, type: 'long_text', value: '<b>Gate code 4411</b>; client wants a call first'},
+      'custom:arrived': {label: 'Arrived', type: 'boolean', value: true},
+      'custom:visit_on': {label: 'Visit on', type: 'date', value: '2026-12-23'},
+      'custom:outcome': {label: 'Outcome', type: 'picklist', value: 'needs_parts', options: {needs_parts: 'Needs parts'}},
+      'custom:site': {label: 'Site', type: 'lookup', value: 'sit0000000000042'},
+    }},
+    startedAt: Date.now(),
+    changedAt: Date.now(),
+  },
+});
+
+const words: KeptWords = {yes: 'Yes', no: 'No', record: 'A record'};
+/** Text without the isolates quoted values carry for right-to-left text. */
+const plain = (value: string | null | undefined) => (value ?? '').replace(/[\u2066-\u2069]/g, '');
+
+describe('the device draft store', () => {
+  it('writes, reads and discards drafts through the bridge, with the browser store\'s refusals', async () => {
+    const bridge = fakeBridge();
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    const id = '018f0000-0000-7000-8000-00000000d001';
+    expect((await store.put(id, editDraft('AP-2'), 0)).ok).toBe(true);
+    expect(await store.put(id, editDraft('AP-3'), 0)).toEqual({ok: false, reason: 'other_tab'});
+    expect((await store.put(id, editDraft('AP-3'), 1)).ok).toBe(true);
+    const [draft] = await store.list();
+    expect(draft?.document.fields['custom:code']?.value).toBe('AP-3');
+    expect(draft?.meta.kind).toBe('edit');
+    // The member is the bridge's signed-in member: no request names one.
+    expect(bridge.calls.every(call => !call.includes(member))).toBe(true);
+    // A form never writes the device's own kind.
+    const kept = {...editDraft('x'), key: {kind: 'kept', object: 'custom:visit', record: '9'} as DraftKey};
+    expect(await store.put('018f0000-0000-7000-8000-00000000d002', kept, 0)).toEqual({ok: false, reason: 'failed'});
+    await store.delete(id);
+    expect(await store.get(id)).toBeNull();
+  });
+
+  it('refuses a document over the limit before it reaches the bridge', async () => {
+    const bridge = fakeBridge();
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    const huge = editDraft('x'.repeat(1_048_577));
+    expect(await store.put('018f0000-0000-7000-8000-00000000d003', huge, 0)).toEqual({ok: false, reason: 'too_large'});
+    expect(bridge.calls.some(call => call.startsWith('PUT'))).toBe(false);
+  });
+
+  it('drops a document it cannot read and counts it', async () => {
+    const bridge = fakeBridge([{...keptRow(), id: 'bad', document: {format: 9}}]);
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    expect(await store.list()).toEqual([]);
+    expect(bridge.rows).toEqual([]);
+    expect((await store.takeNotices()).dropped).toBe(1);
+  });
+
+  it('acknowledges only the counts it was asked for, after reading them', async () => {
+    const bridge = fakeBridge([], {expired: 2, kept: 1});
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    expect(await store.takeNotices(['expired', 'dropped'])).toEqual({expired: 2, dropped: 0, kept: 0});
+    expect(bridge.notices).toEqual({expired: 0, kept: 1});
+    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 1});
+    expect(bridge.notices).toEqual({expired: 0, kept: 0});
+  });
+
+  it('is what a host contribution builds, without a browser key', async () => {
+    const bridge = fakeBridge();
+    const runtime = await createDraftRuntime({contribution, member, workspace, drafts: null, fetcher: bridge.fetcher});
+    expect(runtime?.status).toBe('ready');
+    expect(bridge.calls.some(call => call.includes('draft-key'))).toBe(false);
+  });
+});
+
+describe('kept values as text', () => {
+  it('formats by the type they were kept with, never as markup', () => {
+    expect(keptText({type: 'text', value: 'a'}, words)).toBe('a');
+    expect(keptText({type: 'boolean', value: false}, {...words, no: 'Não'})).toBe('Não');
+    expect(keptText({type: 'date', value: '2026-12-23'}, words, 'en-GB')).toBe('23 December 2026');
+    expect(keptText({type: 'date', value: '2026-12-23'}, words, 'pt-PT')).toBe('23 de dezembro de 2026');
+    expect(keptText({type: 'date_time', value: '2026-12-23T10:00:00Z'}, words, 'en-GB')).not.toContain('T10');
+    expect(keptText({type: 'picklist', value: 'needs_parts', options: {needs_parts: 'Needs parts'}}, words)).toBe('Needs parts');
+    expect(keptText({type: 'multi_picklist', value: ['a', 'b'], options: {a: 'Alpha', b: 'Beta'}}, words)).toBe('Alpha, Beta');
+    expect(keptText({type: 'lookup', value: 'sit0000000000042'}, words)).toBe('A record');
+    expect(keptText({type: 'related_to', value: 'per0000000000001'}, words)).toBe('A record');
+    expect(keptText({type: 'address', value: {line1: 'Rua Augusta 12', locality: 'Lisboa', postcode: '1100-053', country: 'PT'}}, words, 'pt-PT')).toContain('Rua Augusta 12');
+    expect(keptText({type: 'address', value: {line1: 'Rua Augusta 12', locality: 'Lisboa', postcode: '1100-053', country: 'PT'}}, words, 'pt-PT')).toContain('Lisboa');
+    expect(keptText({type: 'text_list', value: ['x', 'y']}, words)).toBe('x, y');
+    expect(keptText({type: 'text', value: null}, words)).toBe('');
+  });
+});
+
+describe('the Drafts page on a device', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  const text = () => plain(container.textContent);
+  async function until(check: () => boolean) {
+    for (let attempt = 0; attempt < 200 && !check(); attempt += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    }
+    expect(check()).toBe(true);
+  }
+  const buttons = () => Array.from(container.querySelectorAll('button'));
+  const named = (name: string) => buttons().find(button => button.getAttribute('aria-label') === name);
+  const labelled = (label: string) => buttons().find(button => button.textContent?.trim() === label);
+
+  async function renderPage(bridge: ReturnType<typeof fakeBridge>) {
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    const runtime: DraftRuntime = {status: 'ready', store, contribution, member, workspace};
+    const client = createFixtureObjectsClient();
+    const describe = vi.spyOn(client, 'describe');
+    await act(async () => root.render(<DraftsContext.Provider value={runtime}><DraftsPage client={client} onNavigate={() => undefined} /></DraftsContext.Provider>));
+    return {describe, runtime, client};
+  }
+
+  it('shows only what the member typed, formatted as text, and discards it once confirmed', async () => {
+    const bridge = fakeBridge([keptRow()], {expired: 0, kept: 1});
+    const {describe} = await renderPage(bridge);
+    await until(() => text().includes('Unsent changes to a record you no longer have (Visit)'));
+    expect(text()).toContain('1 record is no longer available to you.');
+    expect(text()).not.toMatch(/office/i);
+    expect(text()).toContain('Notes<b>Gate code');
+    expect(text()).toContain('ArrivedYes');
+    expect(text()).toContain('OutcomeNeeds parts');
+    expect(text()).toContain('SiteA record');
+    expect(text()).not.toContain('sit0000000000042');
+    expect(text()).not.toContain('needs_parts');
+    expect(text()).not.toContain('2026-12-23');
+    // Values are inert text, never markup.
+    expect(container.querySelector('dd b')).toBeNull();
+    expect(text()).toContain('<b>Gate code 4411</b>; client wants a call first');
+    // The record is gone: it is never looked up, and there is nothing to open.
+    expect(describe).not.toHaveBeenCalled();
+    expect(labelled('Open')).toBeUndefined();
+    // Default-sized controls, not the small ones.
+    expect(labelled('Copy text')?.className).not.toContain('ui-button--small');
+    const discard = named('Discard your unsent changes (Visit)');
+    expect(discard?.className).not.toContain('ui-button--small');
+    // Discard asks first; nothing is deleted until the member confirms.
+    await act(async () => { discard?.click(); });
+    expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain('Discard your unsent changes to this record');
+    expect(bridge.rows).toHaveLength(1);
+    await act(async () => { labelled('Cancel')?.click(); });
+    expect(bridge.rows).toHaveLength(1);
+    await act(async () => { named('Discard your unsent changes (Visit)')?.click(); });
+    const confirm = Array.from(container.querySelectorAll('[role="alertdialog"] button')).find(button => button.textContent === 'Discard') as HTMLButtonElement | undefined;
+    await act(async () => { confirm?.click(); });
+    await until(() => bridge.rows.length === 0);
+    await until(() => !text().includes('Gate code'));
+  });
+
+  it('keeps a draft the device refused to discard, and says so', async () => {
+    const bridge = fakeBridge([keptRow(), editRow('AP-9')], {expired: 0, kept: 0}, {refuseDelete: true});
+    await renderPage(bridge);
+    await until(() => text().includes('Gate code') && named('Discard Apollo') !== undefined);
+    await act(async () => { named('Discard Apollo')?.click(); });
+    await until(() => text().includes('The draft could not be discarded.'));
+    expect(named('Discard Apollo')).toBeDefined();
+    await act(async () => { named('Discard your unsent changes (Visit)')?.click(); });
+    const confirm = Array.from(container.querySelectorAll('[role="alertdialog"] button')).find(button => button.textContent === 'Discard') as HTMLButtonElement | undefined;
+    await act(async () => { confirm?.click(); });
+    await until(() => container.querySelector('.kept-draft [role="alert"], .kept-draft .ui-alert') !== null || text().split('The draft could not be discarded.').length > 2);
+    expect(text()).toContain('Gate code');
+    expect(bridge.rows).toHaveLength(2);
+  });
+
+  it('names each row\'s controls with the draft\'s title, as people say and tests find them', async () => {
+    const bridge = fakeBridge([editRow('AP-9')]);
+    await renderPage(bridge);
+    await until(() => named('Open Apollo') !== undefined);
+    const row = named('Open Apollo')?.closest('tr');
+    expect(row?.querySelector('th[scope="row"]')?.textContent).toBe('Apollo');
+    // No bidirectional isolates inside an accessible name.
+    for (const button of buttons()) expect(button.getAttribute('aria-label') ?? '').not.toMatch(/[\u2066-\u2069]/);
+    expect(named('Discard Apollo')).toBeDefined();
+    // An action draft with no label reads "Action", not "Action: ".
+    expect(text()).not.toContain('Action:');
+  });
+
+  it('still announces kept drafts after a form has shown its own prompt', async () => {
+    const bridge = fakeBridge([editRow('AP-9'), keptRow()], {expired: 1, kept: 1});
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    const runtime: DraftRuntime = {status: 'ready', store, contribution, member, workspace};
+    const client = createFixtureObjectsClient();
+    const object = await client.describe('custom:project');
+    const record = await client.getRecord('custom:project', apollo);
+    await act(async () => {
+      root.render(<DraftsContext.Provider value={runtime}><RecordForm client={client} object={object} record={record} draft={{key: editKey}} onCancel={() => undefined} onSaved={() => undefined} /></DraftsContext.Provider>);
+    });
+    await until(() => text().includes('You have an unsaved draft'));
+    expect(text()).toContain('1 draft expired');
+    await act(async () => root.render(<DraftsContext.Provider value={runtime}><DraftsPage client={client} onNavigate={() => undefined} /></DraftsContext.Provider>));
+    await until(() => text().includes('1 record is no longer available to you.'));
+    expect(bridge.notices).toEqual({expired: 0, kept: 0});
+  });
+});

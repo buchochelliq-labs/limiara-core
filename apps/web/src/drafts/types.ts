@@ -10,7 +10,7 @@ export type DraftInput = string | boolean | string[];
 
 /** The `drafts` block of the host's UI contributions (ADR 0036 §3). A host that sends none keeps no drafts. */
 export type DraftsContribution = {
-  /** `browser`: IndexedDB, encrypted with a server-held key. `host`: the device bridge's routes (a later slice). */
+  /** `browser`: IndexedDB, encrypted with a server-held key. `host`: the device bridge's routes, in the replica (ADR 0036 §10). */
   store: 'browser' | 'host';
   expiryDays: number;
   maxDrafts: number;
@@ -32,7 +32,8 @@ export function draftsContributionFromApi(value: unknown): DraftsContribution | 
   return {store, expiryDays: expiryDays as number, maxDrafts: maxDrafts as number, maxBytes: maxBytes as number};
 }
 
-export type DraftKind = 'edit' | 'action' | 'create';
+/** `kept`: a record's unsent edits the device kept when the member lost the record (ADR 0041 §8); only the device writes these. */
+export type DraftKind = 'edit' | 'action' | 'create' | 'kept';
 
 /** The parent a new record starts under, such as New on a related list. Ids only; the parent's name is in the encrypted document. */
 export type DraftParent = {object: string; id: string; field: string};
@@ -45,7 +46,9 @@ export type DraftKey =
   | {kind: 'edit'; object: string; record: string}
   | {kind: 'action'; object: string; record: string; action: string}
   /** `guided`: the guided create the draft belongs to (ADR 0046 §1), whose wizard continues it. */
-  | {kind: 'create'; object: string; draft: string; parent?: DraftParent; action?: string; guided?: string};
+  | {kind: 'create'; object: string; draft: string; parent?: DraftParent; action?: string; guided?: string}
+  /** Unsent edits to a record the member no longer has; it can only be read or discarded. */
+  | {kind: 'kept'; object: string; record: string};
 
 /** One changed field: where the member started and what they typed. */
 export type DraftField = {
@@ -75,9 +78,17 @@ export type DraftDocument = {
   fields: Record<string, DraftField>;
   /** A guided create's answers besides the record's own fields (ADR 0046 §1). */
   guided?: GuidedDraft;
+  /** A `kept` draft's edits: only what the member typed, never the record's other values. */
+  kept?: KeptEdits;
   startedAt: number;
   changedAt: number;
 };
+
+/** One field the member changed on a record they no longer have: its label when kept (`null` for the name and notes), its type and the value they typed, as the record API writes values. */
+export type KeptValue = {label: string | null; type: string; value: unknown; options?: Record<string, string>};
+
+/** Why a record's unsent edits were kept, and what they were. */
+export type KeptEdits = {reason: 'access_lost'; values: Record<string, KeptValue>};
 
 /** What one step of a guided create was answered with, as typed. Values are re-checked on restore. */
 export type GuidedDraftStep =
@@ -124,13 +135,15 @@ export type DraftRefusal = 'limit' | 'too_large' | 'quota' | 'other_tab' | 'fail
 
 export type PutResult = {ok: true; meta: DraftMeta} | {ok: false; reason: DraftRefusal};
 
-/** Counts of drafts that expired or could not be restored since the member last looked. */
-export type DraftNotices = {expired: number; dropped: number};
+/** Counts of drafts that expired or could not be restored since the member last looked, and, on a device, records whose unsent edits were kept. */
+export type DraftNotices = {expired: number; dropped: number; kept?: number};
+
+export type NoticeKind = 'expired' | 'dropped' | 'kept';
 
 /**
  * The one interface the shell writes drafts through (ADR 0036 §3). A store
  * is bound to one member and one workspace; the browser implementation
- * encrypts, the device implementation (a later slice) calls the bridge.
+ * encrypts, the device implementation calls the bridge.
  */
 export interface DraftStore {
   /** Every readable draft of this member and workspace, newest first. Unreadable ones are deleted and counted as dropped. */
@@ -147,8 +160,13 @@ export interface DraftStore {
   clear(): Promise<void>;
   /** Deletes drafts older than the expiry, counting them for the next notice. */
   sweep(expiryDays: number): Promise<number>;
-  /** Reads and resets the notice counts. */
-  takeNotices(): Promise<DraftNotices>;
+  /**
+   * Reads the notice counts named in `only` (all of them when left out)
+   * and resets just those, once read: a form's prompt shows expired and
+   * dropped drafts, and leaves kept ones for the Drafts page, which shows
+   * them.
+   */
+  takeNotices(only?: readonly NoticeKind[]): Promise<DraftNotices>;
 }
 
 const dayMs = 86_400_000;
@@ -162,6 +180,7 @@ export const expiresSoon = (changedAt: number, expiryDays: number, now = Date.no
 export function serialiseKey(key: DraftKey): string {
   switch (key.kind) {
     case 'edit': return JSON.stringify(['edit', key.object, key.record]);
+    case 'kept': return JSON.stringify(['kept', key.object, key.record]);
     case 'action': return JSON.stringify(['action', key.object, key.record, key.action]);
     case 'create': {
       const parts = ['create', key.object, key.draft, key.parent?.object ?? null, key.parent?.id ?? null, key.parent?.field ?? null, key.action ?? null];

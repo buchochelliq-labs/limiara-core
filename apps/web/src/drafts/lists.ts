@@ -14,6 +14,7 @@ export function parseKey(text: string): DraftKey | null {
   const [kind, object, second, third, fourth, fifth, sixth, seventh] = value as unknown[];
   if (typeof object !== 'string' || typeof second !== 'string') return null;
   if (kind === 'edit') return {kind, object, record: second};
+  if (kind === 'kept') return {kind, object, record: second};
   if (kind === 'action' && typeof third === 'string') return {kind, object, record: second, action: third};
   if (kind === 'create') {
     const parent: DraftParent | undefined = typeof third === 'string' && typeof fourth === 'string' && typeof fifth === 'string' ? {object: third, id: fourth, field: fifth} : undefined;

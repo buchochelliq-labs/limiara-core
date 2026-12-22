@@ -48,6 +48,7 @@ pub mod auto_backup;
 pub mod backup;
 pub mod capabilities;
 mod conflicts;
+mod drafts;
 pub mod energy_share;
 pub mod feed;
 pub mod marks;
@@ -88,7 +89,8 @@ pub fn device_databases(
             directory,
             platform_objects::store::sqlite::SQLITE_MIGRATIONS,
         )
-        .with_keys(keys),
+        .with_keys(keys)
+        .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES),
     )
 }
 
@@ -476,6 +478,11 @@ fn reaches_the_server(method: &Method, path: &str) -> bool {
         // The member's appearance, kept here and sent by the sync loop
         // (ADR 0047 §8).
         (&Method::PUT, ["me", "appearance"]) => true,
+        // The member's record drafts, kept here and never sent: they are
+        // not record changes (ADR 0036 §10).
+        (&Method::PUT | &Method::DELETE, ["drafts", _])
+        | (&Method::DELETE, ["drafts"])
+        | (&Method::POST, ["drafts", "sweep" | "notices"]) => true,
         _ => false,
     }
 }
@@ -526,6 +533,11 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         // The member's own arrangement of an app's Today (ADR 0048 §10,
         // slice 1), kept in the workspace's file.
         ["apps", _, "layout"] => get || *method == Method::PUT || delete,
+        // The owner's record drafts (ADR 0036 §10), kept in the file.
+        ["drafts"] => get || delete,
+        ["drafts", "sweep"] => post,
+        ["drafts", "notices"] => get || post,
+        ["drafts", _] => get || *method == Method::PUT || delete,
         // The member's own widgets on an app's Today (ADR 0048 §10, slice
         // 1), kept in the workspace's file.
         ["apps", _, "widgets"] => get || post,
@@ -829,6 +841,8 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     // The owner of a local workspace chooses its default (§8).
     let default_theme = platform_objects_http::workspace_default_theme(&host, host.caller()).await;
     let themes = platform_objects_http::theme_contributions(&themed, default_theme.as_deref());
+    // Record drafts are kept in this host (ADR 0036 §10).
+    let drafts = drafts::contribution(&host).await;
     let revision = format!(
         "device.{:016x}",
         stable_hash(
@@ -838,6 +852,7 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
                 apps,
                 guided_creates,
                 platform_objects_http::themes_revision_part(&themes),
+                drafts,
                 host.0.mode.as_str()
             ])
             .to_string()
@@ -856,6 +871,9 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     // contributions never do, so the web shell sends none there.
     if host.0.routes.is_some() {
         contributions["route_context"] = Value::Bool(true);
+    }
+    if let Some(drafts) = drafts {
+        contributions["drafts"] = drafts;
     }
     // A replica holds the member's sync conflicts for review (ADR 0036
     // slice 2); the server's contributions never say so, and a local
@@ -1185,6 +1203,25 @@ impl Bridge {
             .route(
                 "/api/v1/workspaces/:workspace_id/ui/route",
                 post(route_message),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/drafts",
+                get(drafts::list).delete(drafts::clear),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/drafts/sweep",
+                post(drafts::sweep),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/drafts/notices",
+                get(drafts::notices).post(drafts::acknowledge_notices),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/drafts/:draft_id",
+                get(drafts::get_one)
+                    .put(drafts::put)
+                    .delete(drafts::delete)
+                    .layer(axum::extract::DefaultBodyLimit::max(drafts::PUT_BODY_MAX)),
             )
             .route("/api/v1/workspaces/:workspace_id/users", get(users))
             .route("/api/v1/workspaces/:workspace_id/users/:user_id", get(user))
