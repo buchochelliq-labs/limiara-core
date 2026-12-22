@@ -822,9 +822,22 @@ async fn a_suspended_workspace_closes_its_file_and_reopens_once_the_phone_unlock
             .any(|path| path.to_string_lossy().ends_with("-wal"))
     };
     assert!(wal(&phone), "an open file keeps its write-ahead log");
+    // Whether this process holds the workspace's files open. Linux lists a
+    // process's open files; elsewhere the write-ahead log stands in, though
+    // a connection closed in the middle of a query can leave the log behind
+    // as a file that nothing holds open.
+    let workspace = local.id.as_hyphenated().to_string();
+    let open = |phone: &Phone| match std::fs::read_dir("/proc/self/fd") {
+        Ok(entries) => entries
+            .flatten()
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .any(|target| target.to_string_lossy().contains(&workspace)),
+        Err(_) => wal(phone),
+    };
+    assert!(open(&phone), "an open workspace holds its file");
 
     controller.suspend_local().await;
-    assert!(!wal(&phone), "the file was left open");
+    assert!(!open(&phone), "the file was left open");
     assert_eq!(controller.status().await.phase, Phase::Local);
 
     let path = format!(
@@ -836,7 +849,7 @@ async fn a_suspended_workspace_closes_its_file_and_reopens_once_the_phone_unlock
     let (status, body) = call(&controller, "GET", &path, None).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["code"], "storage.workspace_locked");
-    assert!(!wal(&phone), "a request reopened a suspended file");
+    assert!(!open(&phone), "a request reopened a suspended file");
 
     controller.resume_local().await;
     let (status, body) = call(&controller, "GET", &path, None).await;
