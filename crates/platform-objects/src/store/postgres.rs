@@ -3991,6 +3991,14 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
+    async fn set_notes_reload(&mut self, _: Uuid, _: bool) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn notes_reloads(&mut self) -> Result<Vec<Uuid>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
     async fn replica_lease(&mut self) -> Result<ReplicaLease, ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }

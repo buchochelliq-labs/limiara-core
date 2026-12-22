@@ -1289,11 +1289,25 @@ ALTER TABLE object_definitions ADD COLUMN notes_enabled INTEGER NOT NULL DEFAULT
   CHECK (notes_enabled IN (0, 1));
 "#,
     },
+    // Objects whose notes were turned back on and whose records the device
+    // has not finished reading again for them: kept until it has, so a
+    // sync that is cut off carries on at the next one (ADR 0051 §4).
+    TenantMigration {
+        owner: ENGINE_CONTEXT,
+        id: "0063_replica_notes_reloads",
+        sql: r#"
+CREATE TABLE replica_notes_reloads (
+  tenant_id TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, object_id)
+);
+"#,
+    },
     // Allow Add to Contacts (ADR 0052 §2): 1 on, 0 off, and off by
     // default.
     TenantMigration {
         owner: ENGINE_CONTEXT,
-        id: "0064_workspace_contacts_export",
+        id: "0065_workspace_contacts_export",
         sql: r#"
 ALTER TABLE workspace_settings ADD COLUMN contacts_export_ios INTEGER NOT NULL DEFAULT 0
   CHECK (contacts_export_ios IN (0, 1));
@@ -5508,6 +5522,37 @@ impl ObjectTx for SqliteObjectTx {
         .execute(&mut *self.tx)
         .await?;
         Ok(())
+    }
+
+    async fn set_notes_reload(
+        &mut self,
+        object_id: Uuid,
+        pending: bool,
+    ) -> Result<(), ObjectError> {
+        let statement = if pending {
+            "INSERT INTO replica_notes_reloads (tenant_id, object_id) VALUES (?1, ?2) \
+             ON CONFLICT (tenant_id, object_id) DO NOTHING"
+        } else {
+            "DELETE FROM replica_notes_reloads WHERE tenant_id = ?1 AND object_id = ?2"
+        };
+        sqlx::query(statement)
+            .bind(&self.tenant)
+            .bind(object_id.to_string())
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    async fn notes_reloads(&mut self) -> Result<Vec<Uuid>, ObjectError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT object_id FROM replica_notes_reloads WHERE tenant_id = ?1 ORDER BY object_id",
+        )
+        .bind(&self.tenant)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.into_iter()
+            .map(|(id,)| Uuid::parse_str(&id).map_err(|_| ObjectError::Invariant))
+            .collect()
     }
 
     async fn replica_lease(&mut self) -> Result<ReplicaLease, ObjectError> {

@@ -399,6 +399,8 @@ impl ObjectService {
                 if !tx.update_object(&retired, local.version).await? {
                     return Err(ObjectError::VersionConflict);
                 }
+                // Nothing of a retired object is read again.
+                tx.set_notes_reload(local.id, false).await?;
                 retired_objects.push(crate::RetiredObject {
                     api_name: local.api_name.clone(),
                     owner_plugin: local.owner_plugin.clone(),
@@ -516,10 +518,14 @@ impl ObjectService {
 
         // Notes turned off leave the device: the server keeps them, and
         // sends them again once they are turned back on (ADR 0051 §4).
+        // Turning them on moves no record's version, so the object is marked
+        // here, with the setting, for its records to be read again; the mark
+        // stays until that reading finishes, however many syncs it takes.
         for object_id in &notes_switched {
             let Some(object) = tx.object_by_id(*object_id).await? else {
                 continue;
             };
+            tx.set_notes_reload(object.id, object.notes_enabled).await?;
             if !object.notes_enabled {
                 for id in tx.record_ids(object.id).await? {
                     let Some(mut record) = tx.record_by_id(id).await? else {
@@ -548,6 +554,42 @@ impl ObjectService {
             });
         }
         Ok(applied)
+    }
+
+    /// The objects whose notes were turned back on and whose records the
+    /// replica has still to read again for them, by API name. A mark on an
+    /// object the replica no longer holds, retired or with notes off, is
+    /// dropped instead.
+    pub async fn pending_notes_reloads(&self) -> Result<Vec<String>, ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let mut objects = Vec::new();
+        for id in tx.notes_reloads().await? {
+            match tx.object_by_id(id).await? {
+                Some(object) if object.is_active() && object.notes_enabled => {
+                    objects.push(object.api_name);
+                }
+                _ => tx.set_notes_reload(id, false).await?,
+            }
+        }
+        tx.commit().await?;
+        Ok(objects)
+    }
+
+    /// Marks an object's records as read again for their notes, once every
+    /// page of them is stored.
+    pub async fn finish_notes_reload(&self, api_name: &str) -> Result<(), ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        if let Some(object) = tx.object_by_api_name(api_name).await? {
+            tx.set_notes_reload(object.id, false).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 }
 

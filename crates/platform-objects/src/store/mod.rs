@@ -812,6 +812,14 @@ pub trait ObjectTx: Send {
 
     async fn set_sync_positions(&mut self, positions: SyncPositions) -> Result<(), ObjectError>;
 
+    /// Marks an object whose notes were turned back on as still to be read
+    /// again for them (`true`), or as done (`false`). Replica only.
+    async fn set_notes_reload(&mut self, object_id: Uuid, pending: bool)
+        -> Result<(), ObjectError>;
+
+    /// The objects still to be read again for their notes. Replica only.
+    async fn notes_reloads(&mut self) -> Result<Vec<Uuid>, ObjectError>;
+
     /// The replica's offline lease; empty before a limit or contact is set.
     async fn replica_lease(&mut self) -> Result<ReplicaLease, ObjectError>;
 
