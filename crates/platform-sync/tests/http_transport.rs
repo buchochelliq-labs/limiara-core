@@ -144,6 +144,29 @@ async fn revocations(Json(request): Json<Value>) -> Response {
     Json(json!({"revoked": {"custom:deal": ["a0B2"]}})).into_response()
 }
 
+/// The settings are at version 3: a request naming it is answered `304`,
+/// and one naming version 99 as a server without the route answers.
+async fn workspace_settings(headers: HeaderMap) -> Response {
+    assert!(authorised(&headers));
+    match headers
+        .get("if-none-match")
+        .and_then(|value| value.to_str().ok())
+    {
+        Some("W/\"3\"") => (StatusCode::NOT_MODIFIED, [("etag", "W/\"3\"")]).into_response(),
+        Some("W/\"99\"") => problem(StatusCode::NOT_FOUND, "resource.unavailable"),
+        Some("W/\"0\"") => (
+            [("etag", "W/\"3\"")],
+            Json(json!({
+                "time_zone": "Europe/Lisbon", "default_theme": null,
+                "address_lookup": {"ios": false}, "effective_time_zone": "Europe/Lisbon",
+                "version": 3, "updated_at": "2026-11-01T10:00:00Z", "updated_by": null
+            })),
+        )
+            .into_response(),
+        other => panic!("If-None-Match: {other:?}"),
+    }
+}
+
 async fn transport() -> (HttpTransport, Shared) {
     let seen = Shared::default();
     let base = "/api/v1/workspaces/:workspace";
@@ -161,6 +184,10 @@ async fn transport() -> (HttpTransport, Shared) {
         .route(&format!("{base}/objects/changes/stream"), get(stream))
         .route(&format!("{base}/composite"), post(composite))
         .route(&format!("{base}/sync/revocations"), post(revocations))
+        .route(
+            &format!("{base}/objects/workspace-settings"),
+            get(workspace_settings),
+        )
         .with_state(seen.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -246,6 +273,25 @@ async fn the_transport_speaks_the_workspace_api() {
         .await
         .expect("revocations");
     assert_eq!(revoked.get("custom:deal"), Some(&vec!["a0B2".to_owned()]));
+}
+
+#[tokio::test]
+async fn the_transport_asks_for_the_settings_by_the_version_it_holds() {
+    let (transport, _) = transport().await;
+    let sent = transport
+        .workspace_settings(0)
+        .await
+        .expect("settings")
+        .expect("changed");
+    assert_eq!(sent["time_zone"], json!("Europe/Lisbon"));
+    assert_eq!(sent["version"], json!(3));
+    // Unchanged: nothing is sent again.
+    assert_eq!(
+        transport.workspace_settings(3).await.expect("unchanged"),
+        None
+    );
+    // A server without the route leaves the replica's settings as they are.
+    assert_eq!(transport.workspace_settings(99).await.expect("older"), None);
 }
 
 #[tokio::test]

@@ -170,6 +170,13 @@ struct LocalTransport {
     appearance: std::sync::Mutex<Option<MemberAppearanceChoice>>,
     /// The server has no `/me/appearance`, like one older than the route.
     no_appearance: AtomicBool,
+    /// The server has no `/objects/workspace-settings`, like an older one.
+    no_settings: AtomicBool,
+    /// Workspace settings sent in full, rather than answered unchanged.
+    settings_sent: std::sync::atomic::AtomicUsize,
+    /// After the next settings request is answered, an administrator makes
+    /// this change to the settings, while the sync runs.
+    settings_during_sync: std::sync::Mutex<Option<(ObjectService, Value)>>,
 }
 
 impl LocalTransport {
@@ -245,6 +252,45 @@ impl SyncTransport for LocalTransport {
             Err(ObjectError::PermissionDenied | ObjectError::NotFound) => Ok(None),
             Err(error) => Err(server_error(error)),
         }
+    }
+
+    async fn workspace_settings(&self, known_version: i64) -> Result<Option<Value>, SyncError> {
+        self.check()?;
+        if self.no_settings.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        // Read as the member, as `GET .../objects/workspace-settings` is:
+        // `If-None-Match` naming the version answers `304`.
+        let settings = self
+            .server
+            .workspace_settings()
+            .await
+            .map_err(server_error)?;
+        let during = self.settings_during_sync.lock().expect("hook").take();
+        if let Some((admin, mut change)) = during {
+            let version = admin.workspace_settings().await.expect("read").version;
+            change["expected_version"] = json!(version);
+            admin
+                .update_workspace_settings(
+                    serde_json::from_value(change).expect("change"),
+                    context(),
+                )
+                .await
+                .expect("changed during the sync");
+        }
+        if settings.version == known_version {
+            return Ok(None);
+        }
+        self.settings_sent.fetch_add(1, Ordering::Relaxed);
+        Ok(Some(json!({
+            "time_zone": settings.time_zone,
+            "default_theme": settings.default_theme,
+            "address_lookup": settings.address_lookup,
+            "effective_time_zone": settings.zone().name(),
+            "version": settings.version,
+            "updated_at": settings.updated_at,
+            "updated_by": user_reference(settings.updated_by),
+        })))
     }
 
     async fn quick_actions(&self, api_name: &str) -> Result<Option<Vec<Value>>, SyncError> {
@@ -646,6 +692,9 @@ impl World {
                 }),
                 appearance: std::sync::Mutex::new(None),
                 no_appearance: AtomicBool::new(false),
+                no_settings: AtomicBool::new(false),
+                settings_sent: std::sync::atomic::AtomicUsize::new(0),
+                settings_during_sync: std::sync::Mutex::new(None),
             },
         ));
         Self {
@@ -2170,4 +2219,328 @@ async fn a_choice_made_while_following_goes_with_the_next_push() {
     .await;
     // Still only the one stream: no full sync carried it.
     assert_eq!(world.client.transport().streams.load(Ordering::Relaxed), 1);
+}
+
+/// An administrator who may change each workspace setting.
+fn settings_admin(world: &World) -> ObjectService {
+    ObjectService::new(
+        world.store.clone(),
+        caller(
+            world.tenant,
+            world.admin.caller().user_id(),
+            &[
+                OBJECTS_MANAGE_PERMISSION,
+                WORKSPACE_SETTINGS_MANAGE_PERMISSION,
+                MAPS_SETTINGS_MANAGE_PERMISSION,
+            ],
+            &[],
+        ),
+    )
+}
+
+/// The workspace's settings, changed on the server by an administrator who
+/// may change each of them.
+async fn change_settings(world: &World, change: Value) -> WorkspaceSettings {
+    let settings_admin = settings_admin(world);
+    let version = settings_admin
+        .workspace_settings()
+        .await
+        .expect("settings")
+        .version;
+    let mut change = change;
+    change["expected_version"] = json!(version);
+    settings_admin
+        .update_workspace_settings(serde_json::from_value(change).expect("change"), context())
+        .await
+        .expect("changed")
+}
+
+#[tokio::test]
+async fn a_time_zone_changed_on_the_server_reaches_the_device() {
+    let world = World::new().await;
+    world.sync().await;
+    assert_eq!(
+        world
+            .device()
+            .workspace_settings()
+            .await
+            .expect("read")
+            .time_zone,
+        None
+    );
+
+    change_settings(&world, json!({"time_zone": "Pacific/Auckland"})).await;
+    world.sync().await;
+    let read = world.device().workspace_settings().await.expect("read");
+    assert_eq!(read.time_zone.as_deref(), Some("Pacific/Auckland"));
+    assert_eq!(read.zone().name(), "Pacific/Auckland");
+}
+
+#[tokio::test]
+async fn every_workspace_setting_reaches_the_device_once_per_change() {
+    let world = World::new().await;
+    // The server's default: nothing is sent, and the device reads the
+    // default.
+    world.sync().await;
+    assert_eq!(
+        world
+            .client
+            .transport()
+            .settings_sent
+            .load(Ordering::Relaxed),
+        0
+    );
+    assert_eq!(
+        world.device().workspace_settings().await.expect("read"),
+        WorkspaceSettings::default()
+    );
+
+    let changed = change_settings(
+        &world,
+        json!({
+            "time_zone": "Europe/Lisbon",
+            "default_theme": "platform.themes:tuga",
+            "address_lookup": {"ios": false, "web": true},
+        }),
+    )
+    .await;
+    let report = world.sync().await;
+    assert_eq!(report.workspace_settings, Some(changed.version));
+    let read = world.device().workspace_settings().await.expect("read");
+    assert_eq!(read.time_zone.as_deref(), Some("Europe/Lisbon"));
+    assert_eq!(read.default_theme.as_deref(), Some("platform.themes:tuga"));
+    assert!(!read.address_lookup.on("ios"));
+    assert!(read.address_lookup.on("android"));
+    assert!(read.address_lookup.on("web"));
+    assert_eq!(read.version, changed.version);
+    assert_eq!(read.updated_by, changed.updated_by);
+    // Workspace-wide, from the server's copy: every setting the server
+    // holds, as the server holds it.
+    assert_eq!(
+        WorkspaceSettings {
+            updated_at: None,
+            ..read.clone()
+        },
+        WorkspaceSettings {
+            updated_at: None,
+            ..changed.clone()
+        }
+    );
+    assert_eq!(
+        world
+            .client
+            .transport()
+            .settings_sent
+            .load(Ordering::Relaxed),
+        1
+    );
+
+    // An unchanged version: nothing is sent again, nothing is written.
+    let report = world.sync().await;
+    assert_eq!(report.workspace_settings, None);
+    assert_eq!(
+        world
+            .client
+            .transport()
+            .settings_sent
+            .load(Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        world.device().workspace_settings().await.expect("read"),
+        read
+    );
+
+    // A change back to the defaults reaches the device too.
+    let reset = change_settings(
+        &world,
+        json!({"time_zone": null, "default_theme": null, "address_lookup": null}),
+    )
+    .await;
+    let report = world.sync().await;
+    assert_eq!(report.workspace_settings, Some(reset.version));
+    let read = world.device().workspace_settings().await.expect("read");
+    assert_eq!(
+        (read.time_zone, read.default_theme, read.address_lookup),
+        (None, None, AddressLookup::default())
+    );
+}
+
+#[tokio::test]
+async fn workspace_settings_changed_while_the_stream_is_open_arrive() {
+    let world = World::new().await;
+    world.sync().await;
+    following(&world, async {
+        // Let the stream open before the settings change.
+        eventually("the stream opens", || async {
+            world.client.transport().streams.load(Ordering::Relaxed) == 1
+        })
+        .await;
+        change_settings(&world, json!({"time_zone": "Asia/Tokyo"})).await;
+        eventually("the time zone on the device", || async {
+            world
+                .device()
+                .workspace_settings()
+                .await
+                .expect("read")
+                .time_zone
+                .as_deref()
+                == Some("Asia/Tokyo")
+        })
+        .await;
+    })
+    .await;
+    // Taken from the stream, not by a sync that reopened it.
+    assert_eq!(world.client.transport().streams.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_server_that_sends_no_settings_leaves_the_defaults() {
+    let world = World::new().await;
+    world
+        .client
+        .transport()
+        .no_settings
+        .store(true, Ordering::Relaxed);
+    change_settings(&world, json!({"time_zone": "Europe/Lisbon"})).await;
+    let report = world.sync().await;
+    assert_eq!(report.workspace_settings, None);
+    assert_eq!(
+        world.device().workspace_settings().await.expect("read"),
+        WorkspaceSettings::default()
+    );
+}
+
+#[tokio::test]
+async fn a_synced_device_never_changes_the_workspace_settings_itself() {
+    let world = World::new().await;
+    change_settings(&world, json!({"time_zone": "Europe/Lisbon"})).await;
+    world.sync().await;
+    let held = world.device().workspace_settings().await.expect("read");
+
+    // Even a device engine whose member holds every permission refuses.
+    let device = ObjectService::new(
+        world.store.clone(),
+        caller(
+            world.device().caller().tenant_id(),
+            world.member_id,
+            &[
+                OBJECTS_MANAGE_PERMISSION,
+                WORKSPACE_SETTINGS_MANAGE_PERMISSION,
+                MAPS_SETTINGS_MANAGE_PERMISSION,
+            ],
+            &[],
+        ),
+    )
+    .with_replica();
+    let refused = device
+        .update_workspace_settings(
+            serde_json::from_value(json!({
+                "time_zone": "Asia/Tokyo",
+                "expected_version": held.version,
+            }))
+            .expect("change"),
+            context(),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(ObjectError::PermissionDenied)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        world.device().workspace_settings().await.expect("read"),
+        held
+    );
+    // And the server's engine never takes settings as a replica does.
+    assert!(matches!(
+        world.admin.apply_remote_workspace_settings(&held).await,
+        Err(ObjectError::PermissionDenied)
+    ));
+}
+
+#[tokio::test]
+async fn settings_the_server_would_refuse_are_taken_as_their_defaults() {
+    let world = World::new().await;
+    let odd = WorkspaceSettings {
+        time_zone: Some("Mars/Olympus".to_owned()),
+        default_theme: Some("tuga;color:red".to_owned()),
+        address_lookup: AddressLookup {
+            ios: Some(false),
+            ..AddressLookup::default()
+        },
+        version: 2,
+        ..WorkspaceSettings::default()
+    };
+    assert!(world
+        .device()
+        .apply_remote_workspace_settings(&odd)
+        .await
+        .expect("taken"));
+    let read = world.device().workspace_settings().await.expect("read");
+    assert_eq!((read.time_zone, read.default_theme), (None, None));
+    assert_eq!(read.address_lookup.ios, Some(false));
+    assert_eq!(read.version, 2);
+    // The same version again writes nothing.
+    assert!(!world
+        .device()
+        .apply_remote_workspace_settings(&odd)
+        .await
+        .expect("unchanged"));
+}
+
+/// Settings changed after the sync took them, but before its pull records
+/// the metadata version they moved, still reach the device in that sync:
+/// the stream that follows opens past that version and would never
+/// announce it again.
+#[tokio::test]
+async fn settings_changed_during_a_sync_are_taken_before_its_version_is_recorded() {
+    let world = World::new().await;
+    world.sync().await;
+    *world
+        .client
+        .transport()
+        .settings_during_sync
+        .lock()
+        .expect("hook") = Some((settings_admin(&world), json!({"time_zone": "Asia/Tokyo"})));
+    world.sync().await;
+    let server = world.admin.workspace_settings().await.expect("server");
+    assert_eq!(server.time_zone.as_deref(), Some("Asia/Tokyo"));
+    // The sync recorded the version the change moved as taken.
+    let probe = world
+        .client
+        .transport()
+        .changes(None, 1)
+        .await
+        .expect("probe");
+    let positions = world.device().sync_positions().await.expect("positions");
+    assert_eq!(positions.metadata_version, Some(probe.metadata_version));
+    let read = world.device().workspace_settings().await.expect("read");
+    assert_eq!(read.time_zone.as_deref(), Some("Asia/Tokyo"));
+    assert_eq!(read.version, server.version);
+}
+
+/// A server restored to an older copy of the settings: the device takes
+/// whichever version the server holds, older ones included.
+#[tokio::test]
+async fn the_device_takes_an_older_version_of_the_settings_too() {
+    let world = World::new().await;
+    let at = |version: i64, zone: &str| WorkspaceSettings {
+        time_zone: Some(zone.to_owned()),
+        version,
+        ..WorkspaceSettings::default()
+    };
+    let device = world.device();
+    assert!(device
+        .apply_remote_workspace_settings(&at(5, "Asia/Tokyo"))
+        .await
+        .expect("newer"));
+    assert!(device
+        .apply_remote_workspace_settings(&at(3, "Europe/Lisbon"))
+        .await
+        .expect("older"));
+    let read = device.workspace_settings().await.expect("read");
+    assert_eq!(
+        (read.time_zone.as_deref(), read.version),
+        (Some("Europe/Lisbon"), 3)
+    );
 }

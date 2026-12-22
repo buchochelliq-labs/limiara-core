@@ -21,7 +21,14 @@ const TIME_ZONE_MAX: usize = 64;
 
 /// A workspace's settings. Version 0, without a change time, is the
 /// default no administrator has changed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+///
+/// Every member reads every setting here, and a synced device takes them
+/// as the server's `GET .../objects/workspace-settings` sends them, each by
+/// its own name: one the server leaves out keeps its default, so a setting
+/// added here travels to synced devices with no change to the sync. A
+/// value only administrators may read does not belong here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorkspaceSettings {
     /// An IANA time zone name (`Europe/Lisbon`); `None` uses the system's.
     pub time_zone: Option<String>,
@@ -45,7 +52,8 @@ pub const ADDRESS_LOOKUP_PLATFORMS: [&str; 3] = ["ios", "android", "web"];
 /// is `None` until an administrator changes it, which is on; `Some(true)`
 /// is on and `Some(false)` off. A platform left out of the JSON keeps the
 /// default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AddressLookup {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ios: Option<bool>,
@@ -261,6 +269,11 @@ impl ObjectService {
         input: UpdateWorkspaceSettings,
         context: MutationContext,
     ) -> Result<WorkspaceSettings, ObjectError> {
+        // A synced device takes the server's settings and never changes
+        // them itself: a change made there would never reach the server.
+        if self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
         if input.time_zone.is_some() {
             self.caller().require_manage()?;
         }
@@ -369,6 +382,59 @@ impl ObjectService {
         Ok(settings)
     }
 
+    /// Takes the workspace's settings as the server sends them to a synced
+    /// device (ADR 0024 §3), so the device reads them as the server does:
+    /// its time zone, default theme, address lookup and every other
+    /// setting. Only a replica's engine may, and it needs no permission:
+    /// the server already decided, and every member reads them. `false`
+    /// when the replica already holds that version, which writes nothing.
+    ///
+    /// A time zone the device's time zone database does not know, or a
+    /// default theme that is no theme id, is taken as its default, as a
+    /// change on the server would have been refused. Nothing is logged and
+    /// the metadata version does not move.
+    pub async fn apply_remote_workspace_settings(
+        &self,
+        remote: &WorkspaceSettings,
+    ) -> Result<bool, ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut next = remote.clone();
+        next.time_zone = next
+            .time_zone
+            .filter(|name| name.len() <= TIME_ZONE_MAX && name.parse::<Tz>().is_ok());
+        next.default_theme = next.default_theme.filter(|id| {
+            plugin_contract::themes::valid_theme_id(id)
+                && id != plugin_contract::themes::BUILT_IN_THEME
+        });
+        next.updated_at = Some(remote.updated_at.unwrap_or_else(Utc::now).trunc_subsecs(6));
+        let mut tx = self.begin().await?;
+        let local = tx.workspace_settings().await?;
+        let expected = local.as_ref().map_or(0, |local| local.version);
+        match &local {
+            // The server's default on a replica that holds none: the
+            // replica reads the default already.
+            None if remote.version < 1 => return Ok(false),
+            // A server whose settings went back to the default, as only a
+            // restore does: the default is kept under the replica's own
+            // version, since a stored version never goes back to 0.
+            Some(local) if remote.version < 1 => next.version = local.version,
+            _ => {}
+        }
+        if local
+            .as_ref()
+            .is_some_and(|local| same_settings(local, &next))
+        {
+            return Ok(false);
+        }
+        if !tx.put_workspace_settings(&next, expected).await? {
+            return Err(ObjectError::VersionConflict);
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Now, in the workspace's time zone.
     pub(crate) async fn clock(&self, tx: &mut dyn ObjectTx) -> Result<Clock, ObjectError> {
         let zone = tx
@@ -377,6 +443,17 @@ impl ObjectService {
             .map_or_else(system_time_zone, |settings| settings.zone());
         Ok(Clock::new(Utc::now(), zone))
     }
+}
+
+/// Whether two copies hold the same settings at the same version, whoever
+/// changed them and when.
+fn same_settings(one: &WorkspaceSettings, other: &WorkspaceSettings) -> bool {
+    let unstamped = |settings: &WorkspaceSettings| WorkspaceSettings {
+        updated_at: None,
+        updated_by: None,
+        ..settings.clone()
+    };
+    unstamped(one) == unstamped(other)
 }
 
 #[cfg(test)]

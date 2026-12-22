@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use platform_objects::{
     AccessFlags, DeleteBehaviour, FieldType, Origin, PicklistOption, QuickActionKind,
     RemoteAssistantPolicy, RemoteAssistantSettings, RemoteField, RemoteObject, RemoteQuickAction,
-    RemoteRecord, RemoteRollup, RemoteRule, RollupFunction, SharingModel,
+    RemoteRecord, RemoteRollup, RemoteRule, RollupFunction, SharingModel, WorkspaceSettings,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -426,6 +426,22 @@ pub fn assistant_policy(
     ))
 }
 
+/// The workspace's settings as `GET /objects/workspace-settings` renders
+/// them, each by its own name: a setting the server leaves out, as an
+/// older one does, keeps its default. `updated_by` is a user reference.
+pub fn workspace_settings(body: &Value) -> Result<WorkspaceSettings, SyncError> {
+    let mut map = body
+        .as_object()
+        .cloned()
+        .ok_or_else(|| SyncError::protocol("workspace settings are an object"))?;
+    let updated_by = user(&map, "updated_by")?;
+    map.remove("updated_by");
+    let mut settings: WorkspaceSettings = serde_json::from_value(Value::Object(map))
+        .map_err(|error| SyncError::protocol(format!("workspace settings: {error}")))?;
+    settings.updated_by = updated_by;
+    Ok(settings)
+}
+
 #[derive(Deserialize)]
 struct ChangesBody {
     data: Vec<EntryBody>,
@@ -711,6 +727,51 @@ mod tests {
         ));
         assert!(matches!(
             remote_record(&json!([])),
+            Err(SyncError::Protocol(_))
+        ));
+    }
+
+    #[test]
+    fn workspace_settings_are_read_by_name_and_missing_ones_keep_their_default() {
+        let settings = workspace_settings(&json!({
+            "time_zone": "Europe/Lisbon",
+            "default_theme": "platform.themes:tuga",
+            "address_lookup": {"ios": false, "web": true},
+            "effective_time_zone": "Europe/Lisbon",
+            "version": 4,
+            "updated_at": "2026-11-01T10:00:00Z",
+            "updated_by": {"id": "0190a6f2-27f8-7c55-a2a9-8e6a1e0f4b10", "name": "Ada"},
+            "a_setting_this_device_does_not_know": true
+        }))
+        .expect("settings");
+        assert_eq!(settings.time_zone.as_deref(), Some("Europe/Lisbon"));
+        assert_eq!(
+            settings.default_theme.as_deref(),
+            Some("platform.themes:tuga")
+        );
+        assert_eq!(settings.address_lookup.ios, Some(false));
+        assert_eq!(settings.address_lookup.android, None);
+        assert!(!settings.address_lookup.on("ios"));
+        assert!(settings.address_lookup.on("android"));
+        assert_eq!(settings.version, 4);
+        assert_eq!(
+            settings.updated_by.map(|id| id.to_string()).as_deref(),
+            Some("0190a6f2-27f8-7c55-a2a9-8e6a1e0f4b10")
+        );
+
+        // An older server that sends fewer settings: the rest keep their
+        // defaults.
+        let older = workspace_settings(&json!({
+            "time_zone": null, "version": 0, "updated_at": null, "updated_by": null
+        }))
+        .expect("older settings");
+        assert_eq!(older, WorkspaceSettings::default());
+        assert!(matches!(
+            workspace_settings(&json!(["Europe/Lisbon"])),
+            Err(SyncError::Protocol(_))
+        ));
+        assert!(matches!(
+            workspace_settings(&json!({"version": "four"})),
             Err(SyncError::Protocol(_))
         ));
     }

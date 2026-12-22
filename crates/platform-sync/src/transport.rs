@@ -93,6 +93,13 @@ pub trait SyncTransport: Send + Sync {
     /// assistant access off.
     async fn assistant_policy(&self) -> Result<Option<Value>, SyncError>;
 
+    /// `GET /objects/workspace-settings` with `If-None-Match` naming
+    /// `known_version`, the version the replica holds: the workspace's
+    /// settings, which every member may read, or `None` when they have not
+    /// changed (`304`) or the server does not serve them (an older one),
+    /// which leaves the replica's as they are.
+    async fn workspace_settings(&self, known_version: i64) -> Result<Option<Value>, SyncError>;
+
     /// `POST /composite`, with each operation's result in order.
     async fn composite(
         &self,

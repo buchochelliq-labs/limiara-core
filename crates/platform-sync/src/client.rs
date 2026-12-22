@@ -64,6 +64,8 @@ pub struct SyncReport {
     /// The members and roles taken into the offline directory, as
     /// `(members, roles)`.
     pub directory: Option<(usize, usize)>,
+    /// The version of the workspace settings taken, when they changed.
+    pub workspace_settings: Option<i64>,
 }
 
 /// Clears a background sync's deadline when dropped.
@@ -201,6 +203,7 @@ impl<T: SyncTransport> SyncClient<T> {
         let directory = self.net(self.transport.directory()).await?;
         self.engine.apply_directory(&directory).await?;
         report.directory = Some((directory.members.len(), directory.roles.len()));
+        self.take_workspace_settings(&mut report).await?;
         self.sync_appearance().await?;
         if self.revoke.load(Ordering::Relaxed) {
             report.revoked = self.revocations().await?;
@@ -415,6 +418,9 @@ impl<T: SyncTransport> SyncClient<T> {
                             if metadata_version.is_none_or(|known| known < version) {
                                 let mut report = SyncReport::default();
                                 self.refresh_definitions(true, &mut report, context).await?;
+                                // A settings change moves the metadata
+                                // version too.
+                                self.take_workspace_settings(&mut report).await?;
                                 if self.revoke.swap(false, Ordering::Relaxed) {
                                     report.revoked = self.revocations().await?;
                                 }
@@ -556,6 +562,28 @@ impl<T: SyncTransport> SyncClient<T> {
             .await?)
     }
 
+    /// The workspace's settings (its time zone, default theme, address
+    /// lookup and the rest), asked for with the version the replica holds,
+    /// so the server sends them only when they changed. A server that does
+    /// not serve them leaves the replica's as they are, which is the
+    /// default until a server sends them. The device never changes them
+    /// itself: they change on the server.
+    async fn take_workspace_settings(&self, report: &mut SyncReport) -> Result<(), SyncError> {
+        let known = self.engine.workspace_settings().await?.version;
+        let Some(body) = self.net(self.transport.workspace_settings(known)).await? else {
+            return Ok(());
+        };
+        let settings = crate::wire::workspace_settings(&body)?;
+        if self
+            .engine
+            .apply_remote_workspace_settings(&settings)
+            .await?
+        {
+            report.workspace_settings = Some(settings.version);
+        }
+        Ok(())
+    }
+
     async fn revocations(&self) -> Result<usize, SyncError> {
         let manifest = self.engine.replica_manifest().await?;
         let mut forgotten = 0;
@@ -689,6 +717,9 @@ impl<T: SyncTransport> SyncClient<T> {
                     // the pull.
                     if metadata_version.is_none_or(|known| known < probe.metadata_version) {
                         self.refresh_definitions(false, report, context).await?;
+                        // Before the version is recorded as taken: a
+                        // settings change moves it too.
+                        self.take_workspace_settings(report).await?;
                     }
                     self.resync(report, context).await?;
                     self.engine
@@ -702,6 +733,9 @@ impl<T: SyncTransport> SyncClient<T> {
             };
             if metadata_version.is_none_or(|known| known < page.metadata_version) {
                 self.refresh_definitions(true, report, context).await?;
+                // The settings may have moved it since this sync took them,
+                // and the version is about to be recorded as taken.
+                self.take_workspace_settings(report).await?;
                 metadata_version = Some(page.metadata_version);
             }
             // Each record once a page, as the server has it now.
