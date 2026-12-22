@@ -190,6 +190,9 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
   const cardIds = cards.map(item => item.id).join('\n');
   useEffect(() => { setMissing(current => (current.size === 0 ? current : new Set())); }, [cardIds, client]);
+  /** Bumped when the member saves a change to a widget of their own, whose card id stays the same. */
+  const [personalRevision, setPersonalRevision] = useState(0);
+  const onPersonalSaved = useCallback(() => setPersonalRevision(value => value + 1), []);
   const onMissing = useCallback((id: string) => setMissing(current => (current.has(id) ? current : new Set([...current, id]))), []);
   const stored = useMemo(() => arrangeCards(cards, draft ? draft.layout : saved), [cards, draft, saved]);
   // What is shown and moved: the arrangement with the unavailable cards
@@ -468,7 +471,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
             <div className="today-widget__card" inert={editing}>
               {item.card.available === false
                 ? <UnavailableWidget card={item.card} widgets={widgets} onAnnounce={setAnnouncement} />
-                : <TodayCard card={item.card} client={client} lookups={lookups} onNavigate={onNavigate} onMissing={onMissing} />}
+                : <TodayCard card={item.card} client={client} lookups={lookups} onNavigate={onNavigate} onMissing={onMissing} revision={item.card.personal ? personalRevision : 0} />}
             </div>
             {editing && <>
               <button type="button" className="today-widget__select" aria-pressed={selected === id} aria-label={t.accessibleName('today.edit.select', {card: label})}
@@ -509,7 +512,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
       </ol>}
     {editing && <span id={pinnedId} hidden>{t('today.edit.pinned')}</span>}
     {sheetOpen && <Modal title={t('today.edit.add')} onClose={() => setSheetOpen(false)}>
-      <AddWidgetSheet hidden={hidden} arranged={arranged} manage={manage} widgets={widgets} describe={describe}
+      <AddWidgetSheet hidden={hidden} arranged={arranged} manage={manage} widgets={widgets} describe={describe} onPersonalSaved={onPersonalSaved}
         onAdd={item => change(setCardHidden(arranged, item.card.id, false), t('today.add.added', {card: item.card.label}))}
         onReset={() => change(undefined, t('today.add.reset_done'))}
         onAnnounce={setAnnouncement} />
@@ -524,7 +527,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
  * reports the workspace shows everyone. Making widgets of one's own (the
  * pick-and-filter builder) comes with a later slice.
  */
-function AddWidgetSheet({hidden, arranged, manage, widgets, describe, onAdd, onReset, onAnnounce}: {hidden: ArrangedCard<AppCardContribution>[]; arranged: ArrangedCard<AppCardContribution>[]; manage?: WorkspaceCardsManagement; widgets?: PersonalWidgetsManagement; describe: TodayCardsProps['describe']; onAdd: (item: ArrangedCard<AppCardContribution>) => void; onReset: () => void; onAnnounce: (message: string) => void}) {
+function AddWidgetSheet({hidden, arranged, manage, widgets, describe, onPersonalSaved, onAdd, onReset, onAnnounce}: {hidden: ArrangedCard<AppCardContribution>[]; arranged: ArrangedCard<AppCardContribution>[]; manage?: WorkspaceCardsManagement; widgets?: PersonalWidgetsManagement; describe: TodayCardsProps['describe']; onPersonalSaved: () => void; onAdd: (item: ArrangedCard<AppCardContribution>) => void; onReset: () => void; onAnnounce: (message: string) => void}) {
   const t = useT();
   const [building, setBuilding] = useState<{widget?: PersonalWidget} | undefined>();
   if (widgets && building) {
@@ -534,6 +537,8 @@ function AddWidgetSheet({hidden, arranged, manage, widgets, describe, onAdd, onR
       else await widgets.client.create(widgets.appId, input);
       onAnnounce(t(widget ? 'today.widget.saved' : 'today.widget.created', {card: input.label}));
       setBuilding(undefined);
+      // The card keeps its id and the contributions may not change, so its answer is asked again here.
+      if (widget) onPersonalSaved();
       widgets.onChanged();
     };
     return <WidgetBuilder objects={widgets.objects} describe={describe} widget={widget} onSave={save} onCancel={() => setBuilding(undefined)} />;
@@ -765,7 +770,7 @@ function UnavailableWidget({card, widgets, onAnnounce}: {card: AppCardContributi
 
 type CardState = {status: 'loading'} | {status: 'missing'} | {status: 'error'} | {status: 'ready'; shown: ShownCard};
 
-function TodayCard({card, client, lookups, onNavigate, onMissing}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate; onMissing: (id: string) => void}) {
+function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
   const t = useT();
   const {active} = useAppearance();
   const headingId = useId();
@@ -783,7 +788,7 @@ function TodayCard({card, client, lookups, onNavigate, onMissing}: {card: AppCar
         setState({status: reason instanceof DashboardCardsError && reason.reason === 'missing' ? 'missing' : 'error'});
       });
     return () => controller.abort();
-  }, [client, card.id, card.presentation, lookups, attempt]);
+  }, [client, card.id, card.presentation, lookups, attempt, revision]);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
   // A card the member cannot use reads exactly like one that does not exist:
   // neither is shown, and the board leaves out its whole widget.

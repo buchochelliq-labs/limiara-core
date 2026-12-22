@@ -38,6 +38,7 @@ const jobDescription = {
   fields: [
     field('platform.fieldservice:status', 'Status', 'picklist', {options: [{value: 'unscheduled', label: 'Unscheduled', active: true, default: true}, {value: 'done', label: 'Done', active: true, default: false}]}),
     field('platform.fieldservice:client_name', 'Client', 'text'),
+    field('platform.fieldservice:hours', 'Hours', 'number'),
   ],
 } as unknown as ObjectDescription;
 
@@ -216,6 +217,39 @@ describe('making widgets of one\'s own (ADR 0048 §4)', () => {
     expect(plain(sheet()?.textContent)).toContain('This widget can\'t be changed here');
     expect(sheet()?.querySelector('pre')?.textContent).toBe(other.query);
     expect(button('Save widget', sheet())).toBeUndefined();
+  });
+
+  it('shows each number condition\'s own value after an earlier one is removed', async () => {
+    const widgets = management();
+    await mount([], widgets);
+    await openAddWidget();
+    await click(button('Make a widget', sheet()));
+    await choose('Records of', job);
+    for (const [position, value] of [[1, '5'], [2, '7']] as const) {
+      await click(button('Add a condition', sheet()));
+      await choose(`Field of condition ${position}`, 'platform.fieldservice:hours');
+      await choose(`Comparison of condition ${position}`, 'gt');
+      await type(`Value of condition ${position}`, value);
+    }
+    await click(button('Remove condition 1', sheet()));
+    expect(labelled<HTMLInputElement>('Value of condition 1')?.value).toBe('7');
+    await type('Widget name', 'Long');
+    await click(button('Make widget', sheet()));
+    expect(vi.mocked(widgets.client.create).mock.calls[0]?.[1].query).toBe(`SELECT COUNT() FROM ${job} WHERE platform.fieldservice:hours > 7`);
+  });
+
+  it('asks the widget\'s answer again once a change to it is saved', async () => {
+    const mine: PersonalWidget = {id: uuid(1), kind: 'count', label: 'Mine', query: `SELECT COUNT() FROM ${job} WHERE owner = $me`, fields: [], compare: null};
+    const widgets = management(widgetsClient([mine]));
+    vi.mocked(cardsClient.card).mockClear();
+    await mount([{id: `@widget:${uuid(1)}`, plugin: 'platform.fieldservice', label: 'Mine', presentation: 'count', route: null, personal: true}], widgets);
+    const asked = vi.mocked(cardsClient.card).mock.calls.length;
+    expect(asked).toBeGreaterThan(0);
+    await openAddWidget();
+    await click(button('Edit Mine', sheet()));
+    await choose('Comparison of condition 1', 'not_me');
+    await click(button('Save widget', sheet()));
+    expect(vi.mocked(cardsClient.card).mock.calls.length).toBeGreaterThan(asked);
   });
 
   it('deletes one of the member\'s widgets', async () => {

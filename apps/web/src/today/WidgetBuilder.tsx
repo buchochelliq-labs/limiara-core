@@ -300,6 +300,11 @@ function NumberValue({condition, position, disabled, onChange}: {condition: Extr
   const t = useT();
   const [text, setText] = useState(String(condition.number));
   const valid = /^-?\d+(\.\d+)?$/.test(text.trim());
+  // Rows are reused when one before is removed: the text follows the condition shown.
+  const shown = valid ? Number(text.trim()) : Number.NaN;
+  useEffect(() => {
+    if (Number.isFinite(condition.number) && condition.number !== shown) setText(String(condition.number));
+  }, [condition.number]);
   return <TextField label={t('today.widget.condition_value')} inputMode="decimal" value={text} disabled={disabled}
     error={valid ? undefined : t('today.widget.condition_number_invalid')}
     onChange={event => {
