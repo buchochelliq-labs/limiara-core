@@ -698,11 +698,7 @@ const ROUTES: &[(&str, &str, bool)] = &[
         "/api/v1/workspaces/:workspace_id/sync/revocations",
         false,
     ),
-    (
-        "GET",
-        "/api/v1/workspaces/:workspace_id/sync/pins",
-        false,
-    ),
+    ("GET", "/api/v1/workspaces/:workspace_id/sync/pins", false),
     (
         "GET",
         "/api/v1/workspaces/:workspace_id/objects/:object/before-save-automations",
