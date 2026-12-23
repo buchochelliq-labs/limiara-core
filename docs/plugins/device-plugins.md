@@ -57,6 +57,18 @@ status with the iOS 14 API where it exists, and sets time-sensitive
 delivery on iOS 15 and later. It is built by CI's iOS job but has not
 yet run on an iPhone.
 
+A place asked about is not asked about again until the phone has left it
+and come back after its circle's start. The holder owns that memory and
+keeps it across a restart of the app, because it is the half that runs
+when the OS reports an entry or a leave behind a locked phone; the rule
+is `platform_device::arrival::AskedPlaces`. What is kept for each place
+asked about and still watched is its token, whether the phone has left
+since, and the end of its window: no position and no time of arriving.
+Each watch list makes it hold only the places on the list, so an empty
+list forgets everything, and a launch forgets only the places whose
+window is over. On iOS it is a file of the app's own, left out of
+backups, and the calls it uses need no more than iOS 13.
+
 ## The replica change feed
 
 A `ChangeSubscription` yields `FeedEvent`s: a sequence number, the

@@ -325,6 +325,11 @@ answers a position.
   now, read as the member), or `204`. Saying yes is the page's ordinary
   quick-action call; these routes write no record.
 
+A place asked about is not put to the page again until the phone has
+left it and come back, across a restart of the app too. The phone's
+native half keeps what that needs itself (ADR 0041 §13, "What was asked
+outlasts the app"); no route reads or changes it.
+
 ## Speech on a device
 
 Voice answers and voice notes (ADR 0051) turn what the member says into

@@ -35,14 +35,20 @@
 //!   record the action would run on resolves to no record.
 //! - **Asked once**: a place the member was asked about, whatever they
 //!   answered, is not asked about again until they have left it and come
-//!   back after its first record's start. What was asked is remembered in
-//!   memory only, by token, and forgotten when the app ends.
+//!   back after its first record's start. The native plugin owns that
+//!   memory and keeps it across a restart of the app ([`AskedPlaces`]): it
+//!   is the half that runs when the OS reports an entry or a leave behind
+//!   a locked phone. The watch list is what makes it forget: it holds only
+//!   the places still watched, so everything that empties the list empties
+//!   it. The service keeps a guard of its own for one run of the app, in
+//!   memory only, so an entry reported twice is asked once; after a
+//!   restart it remembers nothing and takes the plugin's word.
 
 use chrono::{DateTime, Duration as Span, Utc};
 use platform_objects::arrival_prompts::{arrival_texts, ArrivalCandidate};
 use platform_objects::{ObjectError, ObjectService};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -333,6 +339,146 @@ pub fn asks_again(left: bool, starts: Option<i64>, now: i64) -> bool {
     left && starts.is_none_or(|starts| now >= starts)
 }
 
+/// The least time between two questions about one place, in seconds.
+pub const ASK_AGAIN_AFTER_SECONDS: i64 = 5 * 60;
+/// The most places a native half remembers at once: iOS's circles twice
+/// over, since a list about to be replaced may still be remembered.
+pub const ASKED_PLACES_MAX: usize = 2 * MAX_CIRCLES;
+
+/// One place the member was asked about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskedPlace {
+    /// Whether the phone has left the circle since.
+    left: bool,
+    /// Seconds since the Unix epoch: the end of the circle's window, as its
+    /// identifier already carries it. The place is forgotten after it.
+    until: i64,
+    /// When it was asked about, for the spacing of two questions. Never
+    /// stored: a time written beside a place's token would say when the
+    /// phone was there.
+    #[serde(skip)]
+    at: Option<i64>,
+}
+
+/// What a native half holding `device.arrival` remembers of the places it
+/// asked about, and the rule it follows with it. The native half owns this
+/// memory and keeps it itself, because it must read and change it when the
+/// OS wakes the app behind a locked phone, where the shell can read
+/// nothing of its own: an entry there has to be answered, and a leave
+/// recorded, at once. It cannot call this code at that moment either, so
+/// it follows the rule by hand; the rule is written and tested here.
+///
+/// What is kept, as [`Self::to_stored`] writes it, is for each place asked
+/// about and still watched: its circle's token, whether the phone has left
+/// since, and the end of the circle's window. No position, no time of
+/// arriving or leaving, no record, no name.
+///
+/// - Kept across a restart of the app; a launch removes only the places
+///   whose window is over ([`Self::expire`]).
+/// - Made to hold only what is watched each time the app says what that is
+///   ([`Self::watched`]): an empty list forgets everything, which is how
+///   signing out, a wipe, a locked lease, turning the prompt off, a
+///   disabled plugin and a closed or deleted workspace forget it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AskedPlaces(BTreeMap<String, AskedPlace>);
+
+impl AskedPlaces {
+    /// The memory as it was kept. Bytes that are not one read as nothing
+    /// remembered.
+    pub fn stored(bytes: &[u8]) -> Self {
+        serde_json::from_slice(bytes).unwrap_or_default()
+    }
+
+    /// The memory as it is kept: `{"<token>":{"left":false,"until":0}}`.
+    pub fn to_stored(&self) -> Vec<u8> {
+        serde_json::to_vec(self).unwrap_or_default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether the place of `token` was asked about and the phone has not
+    /// left it since: the phone was inside its circle when last known.
+    pub fn inside(&self, token: &str) -> bool {
+        self.0.get(token).is_some_and(|place| !place.left)
+    }
+
+    /// The phone entered `circle` at `now` (seconds since the Unix epoch).
+    /// Answers whether the member is asked, and remembers that they were:
+    /// inside the circle's window, the first time, or once the phone has
+    /// left and come back after the circle's start, and not within
+    /// [`ASK_AGAIN_AFTER_SECONDS`] of the last question this launch.
+    pub fn enters(&mut self, circle: &Circle, now: i64) -> bool {
+        if now < circle.not_before || now > circle.not_after {
+            return false;
+        }
+        self.expire(now);
+        if let Some(place) = self.0.get(&circle.token) {
+            let spaced = place
+                .at
+                .is_none_or(|at| now - at >= ASK_AGAIN_AFTER_SECONDS);
+            if !(spaced && asks_again(place.left, Some(circle.starts), now)) {
+                return false;
+            }
+        }
+        while self.0.len() >= ASKED_PLACES_MAX && !self.0.contains_key(&circle.token) {
+            // The place whose window ends first goes.
+            let Some(first) = self
+                .0
+                .iter()
+                .min_by_key(|(_, place)| place.until)
+                .map(|(token, _)| token.clone())
+            else {
+                break;
+            };
+            self.0.remove(&first);
+        }
+        self.0.insert(
+            circle.token.clone(),
+            AskedPlace {
+                left: false,
+                until: circle.not_after,
+                at: Some(now),
+            },
+        );
+        true
+    }
+
+    /// The phone left the circle `token`. Answers whether anything changed:
+    /// only a place asked about remembers it.
+    pub fn leaves(&mut self, token: &str) -> bool {
+        match self.0.get_mut(token) {
+            Some(place) if !place.left => {
+                place.left = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The app said what is watched: a place no longer watched is
+    /// forgotten, and the others end with their circle's window as it is
+    /// now.
+    pub fn watched(&mut self, circles: &[Circle]) {
+        self.0.retain(|token, place| {
+            let Some(circle) = circles.iter().find(|circle| circle.token == *token) else {
+                return false;
+            };
+            place.until = circle.not_after;
+            true
+        });
+    }
+
+    /// Forgets the places whose window was over at `now`. It needs no list
+    /// from the app, so a native half runs it at every launch.
+    pub fn expire(&mut self, now: i64) {
+        self.0.retain(|_, place| place.until >= now);
+    }
+}
+
 /// A record the member is asked about, as the web shell needs it to ask
 /// and to run the action through the ordinary quick-action route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -377,7 +523,8 @@ struct Pending {
     at: DateTime<Utc>,
 }
 
-/// A place the member was asked about, kept in memory only.
+/// A place the member was asked about, for this run of the app only: what
+/// outlasts it is the native plugin's ([`AskedPlaces`]).
 struct Asked {
     at: DateTime<Utc>,
     /// Whether the phone has left the circle since.
@@ -803,8 +950,9 @@ impl ArrivalService {
             .or_else(|| state.places.first().map(|place| place.prompt.clone()));
         let texts =
             prompt_id.and_then(|id| arrival_texts(&plugins, &id, state.settings.language()));
-        // The member is asked now, or has answered: remembered until the
-        // app ends, so the place is not asked about again while they stay.
+        // The member is asked now, or has answered: remembered here until
+        // the app ends, and by the native plugin beyond it, so the place
+        // is not asked about again while they stay.
         let remembered = now - Span::hours(ASKED_FOR_HOURS);
         state.asked.retain(|_, asked| asked.at >= remembered);
         state.asked.insert(
@@ -1092,6 +1240,106 @@ mod tests {
         let places = plan(&candidates, at(8, 30), 150, None, KEY);
         assert_eq!(places.len(), 1);
         assert_eq!(places[0].circle.starts, starts);
+    }
+
+    fn circle(token: &str, opens: DateTime<Utc>, starts: DateTime<Utc>, hours: i64) -> Circle {
+        Circle {
+            token: token.into(),
+            latitude: 38.7,
+            longitude: -9.14,
+            radius_m: 150,
+            not_before: opens.timestamp(),
+            not_after: (starts + Span::hours(hours)).timestamp(),
+            starts: starts.timestamp(),
+            prompt: 0,
+        }
+    }
+
+    #[test]
+    fn what_a_native_half_remembers_of_a_place_it_asked_about() {
+        let here = circle("aa", at(8, 0), at(9, 0), 1);
+        let mut places = AskedPlaces::default();
+        // Outside the circle's window nothing is asked or remembered.
+        assert!(!places.enters(&here, at(7, 59).timestamp()));
+        assert!(!places.enters(&here, at(10, 1).timestamp()));
+        assert!(places.is_empty() && !places.inside("aa"));
+        // Asked the first time, and not again while the phone stays.
+        assert!(places.enters(&here, at(8, 30).timestamp()));
+        assert!(places.inside("aa"));
+        assert!(!places.enters(&here, at(8, 31).timestamp()));
+        assert!(!places.enters(&here, at(9, 30).timestamp()));
+        // Kept: the token, that the phone has not left, the window's end.
+        let kept = String::from_utf8(places.to_stored()).expect("text");
+        assert_eq!(
+            kept,
+            format!(r#"{{"aa":{{"left":false,"until":{}}}}}"#, here.not_after)
+        );
+        // Left: remembered once, and only for a place asked about.
+        assert!(places.leaves("aa"));
+        assert!(!places.leaves("aa") && !places.leaves("bb"));
+        assert!(!places.inside("aa"));
+        // Back before the start: too early. After it: asked again.
+        assert!(!places.enters(&here, at(8, 50).timestamp()));
+        assert!(places.enters(&here, at(9, 5).timestamp()));
+        // Two questions are five minutes apart, whatever else holds.
+        assert!(places.leaves("aa"));
+        assert!(!places.enters(&here, at(9, 9).timestamp()));
+        assert!(places.enters(&here, at(9, 10).timestamp()));
+
+        // After a restart the same holds, but for the five minutes: when
+        // the member was asked is never kept.
+        assert!(places.leaves("aa"));
+        let mut again = AskedPlaces::stored(&places.to_stored());
+        assert!(!again.inside("aa"));
+        assert!(again.enters(&here, at(9, 11).timestamp()));
+        let mut again = AskedPlaces::stored(&again.to_stored());
+        assert!(again.inside("aa"));
+        assert!(!again.enters(&here, at(9, 30).timestamp()));
+        // Bytes that are not a memory read as nothing remembered.
+        for bad in [&b""[..], b"null", b"[]", b"{\"aa\":{\"left\":false}}"] {
+            assert!(AskedPlaces::stored(bad).is_empty());
+        }
+        assert!(
+            AskedPlaces::stored(br#"{"aa":{"left":false,"until":1,"at":2}}"#).is_empty(),
+            "nothing else is read"
+        );
+    }
+
+    #[test]
+    fn what_was_asked_is_forgotten_with_its_circle_and_never_grows() {
+        let mut places = AskedPlaces::default();
+        let one = circle("aa", at(8, 0), at(9, 0), 1);
+        let two = circle("bb", at(8, 0), at(9, 0), 3);
+        assert!(places.enters(&one, at(8, 30).timestamp()));
+        assert!(places.enters(&two, at(8, 30).timestamp()));
+        // A launch forgets only what is over.
+        places.expire(at(9, 59).timestamp());
+        assert!(places.inside("aa") && places.inside("bb"));
+        places.expire(at(10, 1).timestamp());
+        assert!(!places.inside("aa") && places.inside("bb"));
+        // The list the app hands over: what it does not watch is
+        // forgotten, and a window that moved is the place's from then on.
+        let moved = circle("bb", at(8, 0), at(9, 0), 1);
+        places.watched(std::slice::from_ref(&moved));
+        places.expire(at(10, 1).timestamp());
+        assert!(places.is_empty(), "the window ended with its circle");
+        assert!(places.enters(&two, at(9, 0).timestamp()));
+        places.watched(std::slice::from_ref(&one));
+        assert!(places.is_empty(), "no longer watched");
+        assert!(places.enters(&two, at(9, 0).timestamp()));
+        places.watched(&[]);
+        assert!(places.is_empty(), "an empty list forgets everything");
+        assert_eq!(places.to_stored(), b"{}");
+
+        // Never more than the limit: the place that ends first goes.
+        let mut places = AskedPlaces::default();
+        for index in 0..=ASKED_PLACES_MAX {
+            let hours = i64::try_from(index).expect("small") + 1;
+            let place = circle(&format!("t{index:02}"), at(8, 0), at(9, 0), hours);
+            assert!(places.enters(&place, at(8, 30).timestamp()));
+        }
+        assert_eq!(places.0.len(), ASKED_PLACES_MAX);
+        assert!(!places.inside("t00") && places.inside("t01"));
     }
 
     #[test]

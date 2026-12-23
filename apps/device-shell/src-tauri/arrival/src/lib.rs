@@ -18,7 +18,14 @@
 //!
 //! A place asked about once is not asked about again until the phone has
 //! left it and come back after the start its circle carries. The Swift
-//! half remembers what it asked in memory only, by token.
+//! half owns what was asked and keeps it itself, in a file of the app's
+//! own that is left out of backups: for each place asked about and still
+//! watched, the circle's token, whether the phone has left since, and the
+//! end of the circle's window. It outlasts the app, which iOS ends and
+//! starts again for each entry and leave; [`Arrival::watch`] makes it hold
+//! only what is watched, so an empty list forgets everything. The rule is
+//! `platform_device::arrival::AskedPlaces`, which the Swift half follows
+//! by hand.
 //!
 //! Elsewhere the plugin registers nothing, and `Arrival` does not exist:
 //! the shell answers "not available".
