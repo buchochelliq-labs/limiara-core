@@ -107,6 +107,9 @@ device() {
     output=$(adb shell "cd $remote && chmod 755 ./$name && TMPDIR=$remote/tmp ./$name; echo \"exit=\$?\"" </dev/null)
     printf '%s\n' "$output"
     grep -q '^exit=0' <<<"$(tr -d '\r' <<<"$output")" || fail "$name failed on the emulator"
+    # Each debug test binary is large, and the emulator's data partition is
+    # small: left in place, they leave no room to install the app afterwards.
+    adb shell "rm -f $remote/$name && rm -rf $remote/tmp && mkdir -p $remote/tmp" </dev/null
   done <"$tests_list"
 
   apk=$(cat "$work_root/apk.txt")
