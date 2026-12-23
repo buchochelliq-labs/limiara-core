@@ -49,18 +49,25 @@ jobs:
           IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
           IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
           IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+          IOS_ACTIVITY_EXTENSION_PROFILE_BASE64: ${{ secrets.IOS_ACTIVITY_EXTENSION_PROFILE_BASE64 }}
         run: |
           # Names only: no value is ever printed.
           missing=()
           for name in APPLE_TEAM_ID APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID APP_STORE_CONNECT_API_KEY_P8_BASE64; do
             [[ -n "${!name}" ]] || missing+=("$name")
           done
-          # Manual signing is all three secrets or none of them.
-          manual=(IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64 IOS_DISTRIBUTION_CERTIFICATE_PASSWORD IOS_APP_STORE_PROFILE_BASE64)
+          # Manual signing is all four secrets or none of them: the app's
+          # widget extension (the activity in progress, ADR 0054) is signed
+          # with a profile of its own.
+          manual=(IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64 IOS_DISTRIBUTION_CERTIFICATE_PASSWORD IOS_APP_STORE_PROFILE_BASE64 IOS_ACTIVITY_EXTENSION_PROFILE_BASE64)
           present=0
           for name in "${manual[@]}"; do [[ -n "${!name}" ]] && present=$((present + 1)); done
           if ((present > 0 && present < ${#manual[@]})); then
-            for name in "${manual[@]}"; do [[ -n "${!name}" ]] || missing+=("$name"); done
+            partial=()
+            for name in "${manual[@]}"; do [[ -n "${!name}" ]] || { partial+=("$name"); missing+=("$name"); }; done
+            # Named one by one: an environment set up before the widget
+            # extension existed has three of the four.
+            echo "::error title=Manual signing is incomplete::Manual signing needs all four of ${manual[*]}. Not set: ${partial[*]}. Add what is not set, or remove all four to sign automatically. See docs/operations/testflight.md, Manual signing."
           fi
           if ((${#missing[@]} > 0)); then
             echo "::error title=Missing secrets::The testflight environment is missing: ${missing[*]}. See docs/operations/testflight.md."
@@ -246,6 +253,9 @@ jobs:
           bash ../../../scripts/ios-app-icon.sh
           # The app's page in the Settings app (ADR 0024).
           bash ../../../scripts/ios-settings-bundle.sh
+          # The widget extension that draws the activity in progress
+          # (ADR 0054), as a second target signed by the same team.
+          bash ../../../scripts/ios-activity-extension.sh
           # Checked here, before the build: the release check after it
           # finds a missing push entitlement only once the IPA exists.
           aps=$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$entitlements" 2>/dev/null || true)
@@ -261,8 +271,46 @@ jobs:
           CERTIFICATE_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
           CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
           PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+          EXTENSION_PROFILE_BASE64: ${{ secrets.IOS_ACTIVITY_EXTENSION_PROFILE_BASE64 }}
         run: |
           cd "$APP_DIR"
+          # The extension carries the app's build number: the App Store
+          # wants the two equal. Set here, by name, and kept even if the
+          # build's own versioning turns out to reach every target: Tauri
+          # writes the number into the app's Info.plist, and nothing here
+          # shows that it also reaches a target Tauri did not generate.
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" gen/apple/ActivityExtension/Info.plist
+          if [[ "$SIGNING_MODE" == manual ]]; then
+            # The extension's own profile. Tauri knows one profile, the
+            # app's, and adds it to the profiles already named in the
+            # export options, so the extension's is installed and named
+            # there first. Only its identifier is written; nothing of it
+            # is printed.
+            mkdir -p "$SIGNING_DIR"
+            extension_profile="$SIGNING_DIR/activity-extension.mobileprovision"
+            base64 --decode <<<"$EXTENSION_PROFILE_BASE64" >"$extension_profile" 2>/dev/null ||
+              { echo "::error::IOS_ACTIVITY_EXTENSION_PROFILE_BASE64 is not base64"; exit 1; }
+            security cms -D -i "$extension_profile" -o "$SIGNING_DIR/activity-extension.plist" 2>/dev/null ||
+              { echo "::error::IOS_ACTIVITY_EXTENSION_PROFILE_BASE64 is not a provisioning profile"; exit 1; }
+            extension_uuid=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$SIGNING_DIR/activity-extension.plist")
+            [[ "$extension_uuid" =~ ^[0-9A-Fa-f-]{36}$ ]] ||
+              { echo "::error::the extension's provisioning profile has no identifier"; exit 1; }
+            extension_app_id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$SIGNING_DIR/activity-extension.plist")
+            [[ "$extension_app_id" == *.app.limiara.shell.activity ]] ||
+              { echo "::error::IOS_ACTIVITY_EXTENSION_PROFILE_BASE64 is not a profile for app.limiara.shell.activity"; exit 1; }
+            for profiles in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+              mkdir -p "$profiles"
+              cp "$extension_profile" "$profiles/$extension_uuid.mobileprovision"
+            done
+            rm -f "$extension_profile" "$SIGNING_DIR/activity-extension.plist"
+            export_options=gen/apple/ExportOptions.plist
+            [[ -f "$export_options" ]] || { echo "::error::the generated iOS project has no ExportOptions.plist"; exit 1; }
+            /usr/libexec/PlistBuddy -c 'Print :provisioningProfiles' "$export_options" >/dev/null 2>&1 ||
+              /usr/libexec/PlistBuddy -c 'Add :provisioningProfiles dict' "$export_options"
+            /usr/libexec/PlistBuddy -c 'Delete :provisioningProfiles:app.limiara.shell.activity' "$export_options" >/dev/null 2>&1 || true
+            /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:app.limiara.shell.activity string $extension_uuid" "$export_options"
+          fi
+          unset EXTENSION_PROFILE_BASE64
           if [[ "$SIGNING_MODE" == manual ]]; then
             # Tauri's manual signing (tauri-cli 2.12.5): it decodes the
             # base64 .p12 into a temporary keychain, writes its identity
@@ -274,8 +322,9 @@ jobs:
           fi
           unset CERTIFICATE_BASE64 CERTIFICATE_PASSWORD PROFILE_BASE64
           # Automatic signing: with the API key, Xcode creates or reuses
-          # the distribution certificate and profile itself
-          # (-allowProvisioningUpdates with the authentication key).
+          # the distribution certificate and the profiles, the app's and
+          # its extension's, itself (-allowProvisioningUpdates with the
+          # authentication key).
           config=$(jq -cn --arg build "$BUILD_NUMBER" '{bundle: {iOS: {bundleVersion: $build}}}')
           cargo tauri ios build --ci --target aarch64 --export-method app-store-connect --config "$config"
           ipa=$(find gen/apple/build -name '*.ipa' -type f | head -n 1)
@@ -285,6 +334,8 @@ jobs:
           contents=$(unzip -l "$ipa")
           grep -q 'Payload/[^/]*\.app/Settings\.bundle/Root\.plist$' <<<"$contents" ||
             { echo "::error::the .ipa has no Settings bundle"; exit 1; }
+          grep -q 'Payload/[^/]*\.app/PlugIns/ActivityExtension\.appex/Info\.plist$' <<<"$contents" ||
+            { echo "::error::the .ipa has no widget extension"; exit 1; }
           echo "IPA_PATH=$PWD/$ipa" >>"$GITHUB_ENV"
 
       - name: Check the release build

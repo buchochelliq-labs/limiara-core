@@ -739,6 +739,40 @@ answer) and that a plugin declares at most four
 (`ManifestError::InvalidArrivalPrompt`). A text has no merge field, so it
 cannot name a record.
 
+## Activities in progress
+
+A plugin may declare, at the top level of its manifest, which of its
+records a phone may show as in progress on its lock screen
+([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2):
+
+```toml
+[[progress_activities]]
+name = "visit_in_progress"
+object = "visit"
+when = { field = "status", values = ["in_progress"] }
+since = "started_at"             # a date-and-time field
+[progress_activities.label]      # on the lock screen: names nothing
+en = "Visit in progress"
+[progress_activities.setting]    # the member's switch
+en = "Show the visit in progress on the lock screen"
+```
+
+The declaration is inert: it grants nothing, and nothing is shown until a
+member turns it on, on their own phone. The phone then shows the label
+and the time since `since` for the member's own record whose `when` field
+holds one of the values, the earliest started when there are several. A
+member who may not read either field is offered nothing.
+
+Reading a manifest checks that the object and both fields are the
+plugin's own, that `when` is a picklist and names one to 50 of the values
+it offers, each once, that `since` is a date-and-time field, that each
+text has an `en` entry of at most 120 plain characters with no brace, and
+that a plugin declares at most two
+(`ManifestError::InvalidProgressActivity`). A text takes no argument and
+has no merge field, so it cannot name a record. A workspace cannot
+relabel it: the words on a lock screen are only ever the plugin's, in the
+member's language where the plugin has it and in English otherwise.
+
 ## Dashboard cards
 
 A plugin may declare dashboard cards (ADR 0041 §5) at the top level of its

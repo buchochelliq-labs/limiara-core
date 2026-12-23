@@ -42,6 +42,7 @@
 //! host accepts it. The route message is the one device-local write; it
 //! never reaches the server.
 
+pub mod activity;
 pub mod app;
 pub mod arrival;
 pub mod assistant;

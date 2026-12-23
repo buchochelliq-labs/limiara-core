@@ -11,21 +11,32 @@ The API key, the certificate and their passwords are credentials for the Apple D
 - **When it runs:** only when asked, from **Actions → testflight → Run workflow**, or when a tag such as `ios-v0.1.0` is pushed. It never runs for pull requests or ordinary pushes, so code from a fork can never reach the signing secrets.
 - **Where the secrets live:** in the GitHub environment `testflight`. The job names that environment, so any protection on it, such as required reviewers, applies before the job receives a secret.
 - **Missing secrets:** the first step fails at once with the names of any missing secrets. It never prints a value.
-- **Signing:** by default the workflow uses automatic signing with the App Store Connect API key: Xcode creates or reuses the distribution certificate and the App Store profile itself, so no certificate or profile secret is needed. If that is not possible for the account, three optional secrets switch it to manual signing with a distribution certificate and profile (see [Manual signing](#manual-signing)).
+- **Signing:** by default the workflow uses automatic signing with the App Store Connect API key: Xcode creates or reuses the distribution certificate and the App Store profile itself, so no certificate or profile secret is needed. If that is not possible for the account, four optional secrets switch it to manual signing with a distribution certificate and two profiles (see [Manual signing](#manual-signing)).
+- **Two targets:** the app carries a widget extension, `app.limiara.shell.activity`, which draws what is in progress on the lock screen and in the Dynamic Island ([ADR 0054](../adr/0054-notifications-the-phone-writes.md)). `scripts/ios-activity-extension.sh` adds it to the Xcode project Tauri generates, with the same team, the app's two version numbers and no entitlement. It is signed with the app: automatically by default, or with a profile of its own under manual signing.
 - **Versions:** the marketing version (`CFBundleShortVersionString`) is the `version` in `apps/device-shell/src-tauri/tauri.conf.json`. The build number (`CFBundleVersion`) is the workflow's run number, so each run uploads a new build; a re-run of the same run uses `<run number>.<attempt>`. A pushed tag must match the marketing version: `ios-v0.1.0` builds `0.1.0`.
 - **Xcode:** the workflow runs on GitHub's `macos-26` image and builds with the newest Xcode 27 or later installed there (`scripts/select-xcode.sh`), because from April 2027 App Store Connect accepts only builds made with the iOS 27 SDK (warning 90725, #452). Until 1 April 2027, an image without Xcode 27 builds with its newest release Xcode and the run shows a warning; from that date the run stops at **Select Xcode** before anything is built. The `ios` simulator workflow uses the same image and Xcode.
 - **Languages:** a manual run also offers the languages `apps/web/src/locales/catalogues.json` lists as previews, before their translation review, marked "(preview)" in Settings → Language (ADR 0042 §10). A pushed `ios-v*` tag offers reviewed languages only. Submit only a tag's build to the App Store, never a manual run's.
-- **Release checks:** before uploading, the workflow checks that the web build and the app contain no debug-only code (the `/__ui` showcase, the forced-state probes, the Contacts fixture client and the debug simulator's push hook), that the app is signed for distribution with production push notifications, and that its versions and export compliance key are as expected. The script is `scripts/check-ios-release-build.sh`.
+- **Privacy manifest:** the app carries `PrivacyInfo.xcprivacy` (`apps/device-shell/src-tauri/PrivacyInfo.xcprivacy`), which the same script copies into the Xcode project as a resource of the app. See [The privacy manifest](#the-privacy-manifest).
+- **Release checks:** before uploading, the workflow checks that the web build and the app contain no debug-only code (the `/__ui` showcase, the forced-state probes, the Contacts fixture client and the debug simulator's push hook), that the app is signed for distribution with production push notifications, that its versions and export compliance key are as expected, and that the widget extension is inside it with the identifier `app.limiara.shell.activity`, the app's versions, a distribution signature and neither a push nor an App Group entitlement, and that the app carries its privacy manifest, declaring no tracking. The script is `scripts/check-ios-release-build.sh`.
 - **Clean-up:** the key file and any decoded certificate sit in the runner's temporary directory with owner-only permissions. With manual signing, the Tauri CLI imports the certificate into a temporary keychain and deletes it when it exits. The last step deletes the files, any keychain left behind and the installed provisioning profiles, even when the build fails.
 
-## 1. Register the App ID
+## 1. Register the App IDs
 
 In the [Apple Developer portal](https://developer.apple.com/account/resources/identifiers/list), under **Certificates, Identifiers & Profiles → Identifiers**:
 
 1. Add an identifier of type **App IDs**, then **App**.
 2. Description: `Limiara`. Bundle ID: **Explicit**, `app.limiara.shell`.
 3. Under **Capabilities**, enable **Push Notifications**. This matches the app's only entitlement, `aps-environment` (`apps/device-shell/src-tauri/Entitlements.ios.plist`); the workflow sets it to `production` for distribution builds.
-4. Leave every other capability off. Background pushes (`remote-notification`) are declared in the app's `Info.plist` and need no App ID capability, and the app's keychain items use the app's default access group.
+4. **Time Sensitive Notifications** may be enabled too. Nothing uses it yet: it is for the reminder ADR 0054 builds next, and the app does not carry its entitlement until then.
+5. Leave every other capability off. Background pushes (`remote-notification`) are declared in the app's `Info.plist` and need no App ID capability, the app's keychain items use the app's default access group, and Live Activities need no capability: the app declares them in its `Info.plist` (`NSSupportsLiveActivities`) and takes no push token for them.
+
+Then add a second identifier for the widget extension, in the same way:
+
+1. Type **App IDs**, then **App**.
+2. Description: `Limiara activity`. Bundle ID: **Explicit**, `app.limiara.shell.activity`. It must start with the app's own identifier.
+3. Enable no capability. The extension has no entitlement, no App Group and no push.
+
+The extension needs no app record of its own in App Store Connect: it ships inside the app.
 
 The APNs authentication key the server uses to send pushes is separate from this workflow; see [ADR 0030](../adr/0030-push-notifications.md).
 
@@ -89,25 +100,30 @@ Clear the clipboard afterwards by copying something else. Encode the file exactl
 
 ### Manual signing
 
-Use manual signing only if automatic signing cannot be used, for example because the API key must not have the Admin role. Add all three of these secrets; the workflow rejects a partial set and names what is missing:
+Use manual signing only if automatic signing cannot be used, for example because the API key must not have the Admin role. Add all four of these secrets; the workflow rejects a partial set and names each one that is not set. An environment that already has the first three, from before the widget extension existed, must add the fourth, `IOS_ACTIVITY_EXTENSION_PROFILE_BASE64`, before its next run, or remove all three to sign automatically:
 
 | Secret | Value |
 | --- | --- |
 | `IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64` | An **Apple Distribution** certificate with its private key, exported from Keychain Access as a `.p12`, base64-encoded. |
 | `IOS_DISTRIBUTION_CERTIFICATE_PASSWORD` | The password chosen when exporting the `.p12`. |
 | `IOS_APP_STORE_PROFILE_BASE64` | An **App Store Connect** provisioning profile for `app.limiara.shell` that includes that certificate, base64-encoded. |
+| `IOS_ACTIVITY_EXTENSION_PROFILE_BASE64` | An **App Store Connect** provisioning profile for `app.limiara.shell.activity`, the widget extension, that includes the same certificate, base64-encoded. |
 
 To create them:
 
 1. In the Developer portal, **Certificates → +**, choose **Apple Distribution**, upload a certificate signing request made with Keychain Access (**Certificate Assistant → Request a Certificate From a Certificate Authority**), download the certificate and open it to add it to the login keychain.
 2. In Keychain Access, expand the certificate, select it with its private key, choose **File → Export Items**, save it as a `.p12` and set a strong password.
 3. In the Developer portal, **Profiles → +**, choose **App Store Connect**, select the App ID `app.limiara.shell` and the certificate from step 1, and download the `.mobileprovision` file.
-4. Encode both files in the same way as the key:
+4. Do the same again for the App ID `app.limiara.shell.activity`, with the same certificate.
+5. Encode the three files in the same way as the key:
 
 ```sh
 base64 -i distribution.p12 | pbcopy
 base64 -i Limiara_App_Store.mobileprovision | pbcopy
+base64 -i Limiara_Activity_App_Store.mobileprovision | pbcopy
 ```
+
+The workflow checks that the extension's profile is one for `app.limiara.shell.activity`, installs it beside the app's and names it in the export options, so the export signs each target with its own profile. It logs nothing of either.
 
 Before building, the workflow checks that the certificate opens with its password, is an Apple Distribution certificate and belongs to `APPLE_TEAM_ID`; it logs only the certificate's expiry date. The Tauri CLI then imports it into a temporary keychain for the build and deletes it afterwards, and the workflow's clean-up step deletes any keychain that is left. A profile expires with its certificate, after a year; renew both and replace the secrets before then.
 
@@ -149,11 +165,33 @@ What this means in practice:
 2. **A change in the app's encryption**, such as a proprietary algorithm or encryption offered to users as a feature, means answering the questions again and reviewing this declaration.
 3. Using standard encryption can also require a yearly self-classification report to the US Bureau of Industry and Security. Apple's guidance covers when; the account holder, with legal advice if needed, decides whether it applies.
 
+## The privacy manifest
+
+Apple asks every app to say, in a file named `PrivacyInfo.xcprivacy` inside it, whether it tracks, what data it collects, and why it calls certain system APIs ("required reason APIs"). The categories and reason codes below are Apple's, read on developer.apple.com on 2026-12-23 (*Describing use of required reason API* and the `NSPrivacyAccessedAPIType` reference).
+
+| Declared | Value | Why |
+| --- | --- | --- |
+| Tracking | `false`, no tracking domains | The app has no advertising, no analytics and no third-party SDK that tracks. |
+| Collected data types | none | Nothing is collected by the app's publisher: what a member enters goes to the server their own workspace names, or stays on the phone. The account holder answers the App Store's privacy questions for the service as a whole, and should add types here if those answers name any. |
+| User defaults | `CA92.1` | The native plugins keep the app's own settings in its own defaults: the Settings page's values and what the arrival prompt has asked. No App Group shares them. |
+| File timestamps | `C617.1` | Files in the app's own container only: the app's code and its database engine read the size and times of their own files, the energy reports are listed with their creation dates, and the arrival prompt dates a file of its own. |
+
+Not declared, and to check when a build exists:
+
+- **System boot time** and **active keyboards**: nothing the app's own Swift or Rust calls. Whether a library it links names `mach_absolute_time` is not known from the sources alone.
+- **Disk space**: the app never reads the free or total space. The database engine built into it does call `statfs`, which Apple lists in this category, to learn what kind of volume a file is on. None of Apple's reasons for the category describes that, so none is declared; see the roadmap for the choice.
+- CI's iOS simulator job prints which of the listed C calls the built executable names ("required-reason C calls the executable names"). If App Store Connect answers an upload with a notice about a missing API declaration, it names the category: add it to the file with a reason that is true, or remove the call.
+
+The widget extension has no manifest of its own: it calls none of these APIs.
+
 ## What only a real run can confirm
 
 The workflow cannot be exercised without the Apple account, so the first run confirms:
 
-- that automatic signing can create the distribution certificate and profile with the API key, or that the manual secrets match each other;
+- that automatic signing can create the distribution certificate and both profiles, the app's and the widget extension's, with the API key, or that the manual secrets match each other;
+- that the build signs the app with the extension inside it. Tauri builds without signing when it has an API key and signs the app itself before the export; the extension is signed ad hoc by a build phase of its own so that step does not stop at unsigned code inside the app, and the export then signs both for distribution. None of this has run yet;
+- that the privacy manifest lands at the top of the app (CI's simulator build checks this first) and that App Store Connect asks for no further API declaration;
+- that App Store Connect accepts an app whose extension needs a newer iOS (16.1) than the app itself;
 - that the exported app carries `aps-environment` set to `production` and the expected versions, which `scripts/check-ios-release-build.sh` checks before the upload;
 - that `altool` accepts the upload and App Store Connect processes the build.
 

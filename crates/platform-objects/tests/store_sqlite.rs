@@ -105,6 +105,17 @@ async fn sqlite_store_passes_the_arrival_prompts_conformance_suite() {
 }
 
 #[tokio::test]
+async fn sqlite_store_passes_the_progress_activities_conformance_suite() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::progress_activities::run(store, uuid::Uuid::now_v7()).await;
+}
+
+#[tokio::test]
 async fn sqlite_store_keeps_the_earliest_pinned_records_under_the_cap() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(

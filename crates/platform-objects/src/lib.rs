@@ -52,6 +52,7 @@ pub mod personal_widgets;
 pub mod phone;
 pub mod plugin_objects;
 pub mod plugin_reports;
+pub mod progress_activities;
 pub mod push;
 pub mod query;
 pub mod quick_actions;

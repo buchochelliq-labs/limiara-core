@@ -327,6 +327,33 @@ nobody can turn it on for you.
 - The circles are removed when you turn it off, sign out or close the
   workspace, and when a visit is done, cancelled or no longer yours.
 
+## The visit in progress on the lock screen
+
+In the iPhone app (iOS 16.1 or later), Settings → Lock screen lets you
+have the phone show "Visit in progress" and the time since you started,
+on the lock screen and, on an iPhone that has one, in the Dynamic Island.
+It is off until you turn it on, for that workspace on that phone only;
+nobody can turn it on for you, and it works the same in a workspace that
+lives only on the phone.
+
+- It shows those words and the time, and nothing else: no client, no
+  address and no name of the visit. Anyone who sees the phone sees that
+  you are on a visit and since when.
+- It starts when you tap Start with the app open. A visit started
+  somewhere else appears when you next open the app.
+- Done ends it. So does turning it off, signing out, closing the
+  workspace, and the visit being cancelled, deleted or no longer yours.
+- With two visits in progress it shows the one started first, then the
+  other.
+- The phone stops showing it after eight hours. If the visit is still in
+  progress it comes back, counting from the same start, the next time you
+  open the app.
+- Tapping it opens the app at the Jobs home, after the phone is unlocked.
+- The same count is on the visit's own page in the app while it is in
+  progress. It is a display only, not time tracking.
+- If Live Activities are off for the app in the iPhone's Settings, the
+  switch says so; turn them on there first.
+
 ## Not yet
 
 These parts of ADR 0041 §7 follow in later slices, as the engine learns to

@@ -10,7 +10,7 @@ description = "The Limiara app shell for desktop and mobile: the web shell over 
 # Its own workspace: it links the platform's GUI libraries (WebKitGTK on
 # Linux), which the server workspace must not need.
 [workspace]
-members = ["arrival", "browser", "contacts", "keystore", "places", "push", "route-probe", "speech", "system"]
+members = ["arrival", "browser", "contacts", "keystore", "notices", "places", "push", "route-probe", "speech", "system"]
 
 [lib]
 name = "device_shell"
@@ -28,6 +28,7 @@ tauri-build = { version = "2", features = [] }
 async-trait = "0.1"
 chrono = "0.4"
 device-arrival = { path = "arrival" }
+device-notices = { path = "notices" }
 device-browser = { path = "browser" }
 device-contacts = { path = "contacts" }
 device-keystore = { path = "keystore" }

@@ -88,25 +88,31 @@ pub struct ArrivalPromptDecl {
     pub decline: BTreeMap<String, String>,
 }
 
+/// One of a declaration's texts in `language`, or in its base language,
+/// or in English: `pt-PT`, then `pt`, then `en`. Shared by every
+/// declaration whose texts are written per language in the manifest.
+pub fn text_in<'a>(texts: &'a BTreeMap<String, String>, language: &str) -> &'a str {
+    let base = language.split('-').next().unwrap_or(language);
+    texts
+        .get(language)
+        .or_else(|| texts.get(base))
+        .or_else(|| {
+            // A regional text serves its base language (`pt` reads
+            // `pt-PT`) before English does.
+            texts
+                .iter()
+                .find(|(tag, _)| tag.split('-').next() == Some(base))
+                .map(|(_, text)| text)
+        })
+        .or_else(|| texts.get(MESSAGE_FALLBACK_LOCALE))
+        .map(String::as_str)
+        .unwrap_or_default()
+}
+
 impl ArrivalPromptDecl {
-    /// `text` in `language`, or in its base language, or in English:
-    /// `pt-PT`, then `pt`, then `en`.
+    /// `text` in `language`: see [`text_in`].
     pub fn text<'a>(texts: &'a BTreeMap<String, String>, language: &str) -> &'a str {
-        let base = language.split('-').next().unwrap_or(language);
-        texts
-            .get(language)
-            .or_else(|| texts.get(base))
-            .or_else(|| {
-                // A regional text serves its base language (`pt` reads
-                // `pt-PT`) before English does.
-                texts
-                    .iter()
-                    .find(|(tag, _)| tag.split('-').next() == Some(base))
-                    .map(|(_, text)| text)
-            })
-            .or_else(|| texts.get(MESSAGE_FALLBACK_LOCALE))
-            .map(String::as_str)
-            .unwrap_or_default()
+        text_in(texts, language)
     }
 }
 
@@ -119,7 +125,7 @@ pub struct ArrivalDeclIssue {
 
 /// Whether `c` may appear in a prompt's text: nothing a lock screen would
 /// draw as anything but the character itself.
-fn plain_char(c: char) -> bool {
+pub(crate) fn plain_char(c: char) -> bool {
     !(c.is_control()
         || matches!(
             c,
@@ -131,7 +137,7 @@ fn plain_char(c: char) -> bool {
         ))
 }
 
-fn check_texts(
+pub(crate) fn check_texts(
     texts: &BTreeMap<String, String>,
     longest: usize,
     reasons: (&'static str, &'static str, &'static str),

@@ -119,6 +119,16 @@ export function appForRoute(apps: readonly ShellApp[], current: ShellApp | undef
 }
 
 /**
+ * The app whose home opens after a tap on what the lock screen shows
+ * (ADR 0054 §2): the current app when it lists `object`, else the first
+ * that does. Undefined when none lists it.
+ */
+export function appListingObject(apps: readonly ShellApp[], current: ShellApp | undefined, object: string): ShellApp | undefined {
+  const lists = (app: ShellApp) => app.items.some(item => item.object === object);
+  return current && lists(current) ? current : apps.find(lists);
+}
+
+/**
  * The item of `app` the route shows: for an object, the item of the view the
  * address asks for, else its plain item; otherwise the item whose route is the
  * longest prefix of it.

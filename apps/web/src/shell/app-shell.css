@@ -397,6 +397,13 @@
 .arrival-settings__explain { display: grid; gap: var(--space-3); padding: var(--space-5); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
 .arrival-settings__explain h2 { margin: 0; font-size: var(--text-md); }
 .arrival-settings__explain ul { display: grid; gap: var(--space-2); margin: 0; padding-inline-start: var(--space-5); }
+.activity-settings { display: grid; gap: var(--space-4); max-width: 36rem; margin-block-start: var(--space-6); }
+.activity-settings__list { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.activity-settings__item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
+.activity-settings__item > div { display: grid; gap: var(--space-1); flex: 1 1 14rem; min-width: 0; }
+.activity-settings__item h2 { margin: 0; font-size: var(--text-md); overflow-wrap: anywhere; }
+.activity-settings__item p { margin: 0; }
+.activity-settings__item p:last-child, .activity-settings__note { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
 .arrival-prompt { display: grid; gap: var(--space-4); }
 .arrival-prompt p { margin: 0; }
 .arrival-prompt__question { font-weight: 600; }

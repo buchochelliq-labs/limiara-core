@@ -330,6 +330,41 @@ left it and come back, across a restart of the app too. The phone's
 native half keeps what that needs itself (ADR 0041 §13, "What was asked
 outlasts the app"); no route reads or changes it.
 
+## The activity in progress on a device
+
+What is in progress on the phone's lock screen and in its Dynamic Island
+([ADR 0054](../adr/0054-notifications-the-phone-writes.md)). It is the app
+shell's, on the iPhone app on iOS 16.1 or later; elsewhere `available` is
+false and a change answers `503 activity.unavailable`. No route takes or
+answers a record.
+
+- `GET /api/device/activity` answers `available`, `system` (`ready`, or
+  `off_in_system` when the member turned Live Activities off for the app
+  in the phone's settings), `language` (the lock screen's), `showing`
+  (whether the phone is asked to show one now) and `activities`: what the
+  open workspace declares for this member, each with `id`, `setting` and
+  `label` (the plugin's words), `enabled`, and `object`, `when_field`,
+  `when_values` and `since_field`, which a record's page uses to show
+  the same time. `activities` is answered on every device, so that page
+  works where the lock screen does not. With `?language=<tag>` the words
+  are in that language; any other query answers `400 activity.invalid`.
+- `PUT /api/device/activity` takes `{"activity", "enabled"}` together,
+  `{"language"}`, or all three. Turning one on while Live Activities are
+  off for the app answers `403 activity.off_in_system` and leaves it off;
+  a declaration the workspace does not have for the member answers `404
+  activity.not_offered`, anything else unexpected `400 activity.invalid`,
+  no open workspace `409 activity.no_workspace`, more turned on than the
+  device keeps (16) `409 activity.too_many`, and a setting the device
+  could not keep `500 activity.not_saved`. Turning one off always ends
+  what the phone shows.
+- `GET /api/device/activity/opened` waits up to 25 seconds for the member
+  to tap the activity: `200` with `object`, the API name of the object
+  whose list the page opens, or `204`. It never names a record.
+
+The setting is the member's, for the open workspace on this device: it is
+kept with the session or with the local workspace's entry, and starts off
+for whoever signs in next.
+
 ## Speech on a device
 
 Voice answers and voice notes (ADR 0051) turn what the member says into

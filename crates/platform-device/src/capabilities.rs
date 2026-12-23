@@ -18,7 +18,13 @@
 //! opt-in on this device made the shell compute. Their centres come from
 //! the member's records, so the capability is the shell's own
 //! ([`LocalCapability::shell_only`]): a plugin an app adds cannot hold it.
+//! `device.activity` (ADR 0054 §2) is the same: it works in a local
+//! workspace after the member's opt-in on this device, it carries a label,
+//! a start time and a token and never a record, and it is the shell's own,
+//! since what it shows comes from the member's records and a tap it
+//! reports is taken as the member's.
 
+use crate::activity::{ActivityHandle, ActivityService};
 use crate::arrival::{ArrivalHandle, ArrivalService};
 use crate::assistant::confirm::{AssistantClock, SystemClock};
 use crate::assistant::{AssistantBridge, AssistantService};
@@ -44,20 +50,26 @@ pub enum LocalCapability {
     /// records, and an answer it reports is taken as the member's, so only
     /// the shell's own plugin holds it.
     Arrival,
+    /// `device.activity`: the activity in progress the phone shows on its
+    /// lock screen (ADR 0054 §2), and saying it was tapped. It reads no
+    /// record; what it shows comes from the member's records, so only the
+    /// shell's own plugin holds it.
+    Activity,
 }
 
 impl LocalCapability {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::ReplicaChanges,
         Self::RouteContext,
         Self::Assistant,
         Self::Arrival,
+        Self::Activity,
     ];
 
     /// Whether only the shell's own plugins may declare the capability:
     /// the shell refuses it in a plugin an app adds.
     pub fn shell_only(self) -> bool {
-        matches!(self, Self::Arrival)
+        matches!(self, Self::Arrival | Self::Activity)
     }
 
     /// The capability's stable name.
@@ -67,6 +79,7 @@ impl LocalCapability {
             Self::RouteContext => "device.route_context",
             Self::Assistant => "device.assistant",
             Self::Arrival => "device.arrival",
+            Self::Activity => "device.activity",
         }
     }
 }
@@ -159,6 +172,7 @@ pub struct LocalServices {
     routes: RouteContext,
     assistant: AssistantService,
     arrival: ArrivalService,
+    activity: ActivityService,
 }
 
 impl Default for LocalServices {
@@ -188,7 +202,22 @@ impl LocalServices {
             routes,
             assistant,
             arrival: ArrivalService::default(),
+            activity: ActivityService::default(),
         }
+    }
+
+    /// The services with `activity` in place of the default activity
+    /// service, for tests that set its clock.
+    pub fn with_activity(mut self, activity: ActivityService) -> Self {
+        self.activity = activity;
+        self
+    }
+
+    /// The activity in progress's service (ADR 0054): opened and closed
+    /// with the workspace, a local one included, with the member's device
+    /// setting.
+    pub fn activity(&self) -> &ActivityService {
+        &self.activity
     }
 
     /// The services with `arrival` in place of the default arrival
@@ -225,7 +254,9 @@ impl LocalServices {
     /// the assistant nothing: its host feeds no changes, reports no route
     /// and never opens the assistant (ADR 0024, "Standalone workspaces").
     /// The arrival handle works there too, once its member turned the
-    /// prompt on: it carries circles and tokens, never a record.
+    /// prompt on: it carries circles and tokens, never a record. So does
+    /// the activity handle, once its member turned an activity on: it
+    /// carries a label, a start time and a token.
     pub fn grant(&self, declaration: &PluginDeclaration) -> PluginGrant {
         let declared = |capability| declaration.capabilities.contains(&capability);
         PluginGrant {
@@ -235,6 +266,7 @@ impl LocalServices {
             assistant: declared(LocalCapability::Assistant)
                 .then(|| self.assistant.bridge_for(&declaration.plugin)),
             arrival: declared(LocalCapability::Arrival).then(|| self.arrival.clone()),
+            activity: declared(LocalCapability::Activity).then(|| self.activity.clone()),
         }
     }
 }
@@ -248,6 +280,7 @@ pub struct PluginGrant {
     routes: Option<RouteContext>,
     assistant: Option<AssistantBridge>,
     arrival: Option<ArrivalService>,
+    activity: Option<ActivityService>,
 }
 
 impl PluginGrant {
@@ -262,6 +295,7 @@ impl PluginGrant {
             LocalCapability::RouteContext => self.routes.is_some(),
             LocalCapability::Assistant => self.assistant.is_some(),
             LocalCapability::Arrival => self.arrival.is_some(),
+            LocalCapability::Activity => self.activity.is_some(),
         }
     }
 
@@ -278,6 +312,15 @@ impl PluginGrant {
             .clone()
             .map(ArrivalHandle::new)
             .ok_or_else(|| self.refused(LocalCapability::Arrival))
+    }
+
+    /// What the phone shows as in progress, and its taps
+    /// (`device.activity`).
+    pub fn activity(&self) -> Result<ActivityHandle, CapabilityError> {
+        self.activity
+            .clone()
+            .map(ActivityHandle::new)
+            .ok_or_else(|| self.refused(LocalCapability::Activity))
     }
 
     /// Subscribes to the replica change feed (`device.replica_changes`).
@@ -322,11 +365,17 @@ mod tests {
             "device.route_context"
         );
         assert_eq!(LocalCapability::Arrival.as_str(), "device.arrival");
-        // Only the arrival prompt's is kept to the shell's own plugin.
+        assert_eq!(LocalCapability::Activity.as_str(), "device.activity");
+        // What comes from the member's records is kept to the shell's own
+        // plugins: the arrival prompt's circles and the activity in
+        // progress.
         for capability in LocalCapability::ALL {
             assert_eq!(
                 capability.shell_only(),
-                capability == LocalCapability::Arrival
+                matches!(
+                    capability,
+                    LocalCapability::Arrival | LocalCapability::Activity
+                )
             );
         }
     }
@@ -406,5 +455,14 @@ mod tests {
         assert!(arrival.arrival().is_ok());
         assert!(arrival.replica_changes().is_err() && arrival.route_context().is_err());
         assert!(arrival.assistant().is_err());
+        // Nor does what the lock screen shows.
+        assert_eq!(
+            arrival.activity().map(|_| ()).map_err(|error| error.code()),
+            Err("device.capability_not_granted")
+        );
+        let activity = services
+            .grant(&PluginDeclaration::new("notices", &["device.activity"]).expect("declaration"));
+        assert!(activity.activity().is_ok() && activity.holds(LocalCapability::Activity));
+        assert!(activity.arrival().is_err() && activity.replica_changes().is_err());
     }
 }

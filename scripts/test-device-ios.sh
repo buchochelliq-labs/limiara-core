@@ -142,6 +142,9 @@ pnpm --filter web build
   cp Entitlements.ios.plist "$entitlements"
   bash ../../../scripts/ios-app-icon.sh
   bash ../../../scripts/ios-settings-bundle.sh
+  # The widget extension that draws the activity in progress (ADR 0054):
+  # this build is the first place its Swift is compiled.
+  bash ../../../scripts/ios-activity-extension.sh
   cargo tauri ios build --ci --debug --target aarch64-sim
 )
 app=$(find apps/device-shell/src-tauri/gen/apple/build -type d -name '*.app' -path '*sim*' | head -n 1)
@@ -153,6 +156,35 @@ plutil -lint "$app/Settings.bundle/Root.plist" >/dev/null ||
   { echo "the app has no Settings bundle" >&2; exit 1; }
 /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' "$app/Info.plist" >/dev/null ||
   { echo "the app's Info.plist has no Face ID usage description" >&2; exit 1; }
+# The privacy manifest: the committed file, at the top of the app.
+# Compared as XML: Xcode may rewrite a property list as binary when it
+# copies it into the app.
+[[ -f "$app/PrivacyInfo.xcprivacy" ]] ||
+  { echo "the app has no PrivacyInfo.xcprivacy" >&2; exit 1; }
+plutil -lint "$app/PrivacyInfo.xcprivacy" >/dev/null
+[[ "$(plutil -convert xml1 -o - "$app/PrivacyInfo.xcprivacy")" == "$(plutil -convert xml1 -o - apps/device-shell/src-tauri/PrivacyInfo.xcprivacy)" ]] ||
+  { echo "the app's PrivacyInfo.xcprivacy is not the committed one" >&2; exit 1; }
+# Told, not asserted: which of the C calls Apple asks a reason for the
+# app's executable names, so the manifest can be kept true to the binary.
+# A simulator build links what a device build links.
+executable="$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
+named=$(nm -u "$executable" 2>/dev/null |
+  grep -Eo '_(mach_absolute_time|statfs|statvfs|fstatfs|fstatvfs|stat|fstat|lstat|fstatat|getattrlist|getattrlistbulk|fgetattrlist|getattrlistat)(\$[A-Z0-9]+)?$' |
+  sort -u | tr '\n' ' ' || true)
+echo "required-reason C calls the executable names: ${named:-none}"
+# The activity in progress (ADR 0054): the app says it has Live Activities,
+# and carries the widget extension that draws them, named after the app.
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$app/Info.plist" 2>/dev/null)" == true ]] ||
+  { echo "the app's Info.plist does not declare Live Activities" >&2; exit 1; }
+extension="$app/PlugIns/ActivityExtension.appex"
+[[ -d "$extension" && -f "$extension/ActivityExtension" ]] ||
+  { echo "the app has no widget extension in PlugIns" >&2; exit 1; }
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$extension/Info.plist")" == "$bundle_id.activity" ]] ||
+  { echo "the widget extension's identifier is not $bundle_id.activity" >&2; exit 1; }
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$extension/Info.plist")" == com.apple.widgetkit-extension ]] ||
+  { echo "the app's extension is not a widget extension" >&2; exit 1; }
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$extension/Info.plist")" == 16.1 ]] ||
+  { echo "the widget extension's minimum iOS is not 16.1" >&2; exit 1; }
 
 log "installing and launching $(basename "$app")"
 xcrun simctl install "$simulator" "$app"

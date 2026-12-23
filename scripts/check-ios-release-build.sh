@@ -15,7 +15,10 @@
 #     distribution entitlements (production APNs, no debugger attachment)
 #     and no trace of the debug simulator's push hook,
 #     which `#if DEBUG && targetEnvironment(simulator)` keeps out of device
-#     builds.
+#     builds. The app's widget extension (the activity in progress,
+#     ADR 0054) is checked too: its identifier, the app's two versions, a
+#     distribution signature with no push or shared-storage entitlement,
+#     and that the app declares Live Activities.
 #
 #   check-ios-release-build.sh self-test
 #     Checks the marker scan itself, anywhere: a marker followed by a
@@ -108,6 +111,39 @@ self_test() {
 
 plist_value() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null || true; }
 
+# The widget extension that draws the activity in progress: inside the
+# app, named after it, with the app's versions, signed for distribution,
+# and holding nothing that would let anything but the app change what it
+# shows.
+check_extension() {
+  local app=$1 expected_build=$2 expected_short=$3 work=$4
+  local extension="$app/PlugIns/ActivityExtension.appex"
+  [[ -d "$extension" ]] || { fail "the app has no PlugIns/ActivityExtension.appex"; return; }
+  local info="$extension/Info.plist" value
+  value=$(plist_value "$info" CFBundleIdentifier)
+  [[ "$value" == "$bundle_identifier.activity" ]] ||
+    fail "the extension's CFBundleIdentifier is '$value', expected $bundle_identifier.activity"
+  value=$(plist_value "$info" CFBundleVersion)
+  [[ "$value" == "$expected_build" ]] || fail "the extension's CFBundleVersion is '$value', expected $expected_build"
+  value=$(plist_value "$info" CFBundleShortVersionString)
+  [[ "$value" == "$expected_short" ]] || fail "the extension's CFBundleShortVersionString is '$value', expected $expected_short"
+  value=$(plist_value "$info" NSExtension:NSExtensionPointIdentifier)
+  [[ "$value" == com.apple.widgetkit-extension ]] || fail "the extension's point is '$value', expected com.apple.widgetkit-extension"
+  value=$(plist_value "$info" MinimumOSVersion)
+  [[ "$value" == 16.1 ]] || fail "the extension's MinimumOSVersion is '$value', expected 16.1"
+  local entitlements="$work/extension-entitlements.plist"
+  codesign -d --entitlements - --xml "$extension" >"$entitlements" 2>/dev/null ||
+    { fail "could not read the extension's code signature"; return; }
+  value=$(plist_value "$entitlements" get-task-allow)
+  [[ "$value" != true ]] || fail "the extension's get-task-allow is true: it is signed for development"
+  local key
+  for key in aps-environment com.apple.security.application-groups; do
+    value=$(plist_value "$entitlements" "$key")
+    [[ -z "$value" ]] || fail "the extension has the entitlement $key, expected none"
+  done
+  [[ -f "$extension/embedded.mobileprovision" ]] || fail "the extension has no embedded provisioning profile"
+}
+
 check_ipa() {
   local ipa=$1 expected_build=$2 expected_short=$3 before=$failures
   [[ "$(uname -s)" == Darwin ]] || { fail "checking an IPA needs macOS"; return; }
@@ -149,6 +185,20 @@ check_ipa() {
   value=$(plist_value "$entitlements" get-task-allow)
   [[ "$value" != true ]] || fail "get-task-allow is true: the app is signed for development, not distribution"
   [[ -f "$app/embedded.mobileprovision" ]] || fail "the app has no embedded provisioning profile"
+
+  value=$(plist_value "$info" NSSupportsLiveActivities)
+  [[ "$value" == true ]] || fail "NSSupportsLiveActivities is '$value', expected true"
+  check_extension "$app" "$expected_build" "$expected_short" "$work"
+  # The privacy manifest: present, and it declares no tracking.
+  local privacy="$app/PrivacyInfo.xcprivacy"
+  if [[ -f "$privacy" ]]; then
+    value=$(plist_value "$privacy" NSPrivacyTracking)
+    [[ "$value" == false ]] || fail "the privacy manifest's NSPrivacyTracking is '$value', expected false"
+    value=$(plist_value "$privacy" NSPrivacyAccessedAPITypes:0:NSPrivacyAccessedAPIType)
+    [[ -n "$value" ]] || fail "the privacy manifest declares no required-reason API"
+  else
+    fail "the app has no PrivacyInfo.xcprivacy"
+  fi
 
   local executable
   executable="$app/$(plist_value "$info" CFBundleExecutable)"
