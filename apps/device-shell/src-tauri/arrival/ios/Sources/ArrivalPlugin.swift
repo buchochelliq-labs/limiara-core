@@ -100,7 +100,8 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     private var waiting: Invoke?
 
     // Everything below is read and written on the main thread only.
-    private var manager: CLLocationManager?
+    /// Not `manager`: the plugin's base class has a property of that name.
+    private var locations: CLLocationManager?
     private var circles: [CircleArgs] = []
     /// Whether the app has said what to watch since this launch. Until it
     /// has, `circles` is not a list but its absence, and what iOS holds is
@@ -134,7 +135,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
             guard let self = self else { return }
             let manager = CLLocationManager()
             manager.delegate = self
-            self.manager = manager
+            self.locations = manager
             self.prune()
         }
         observers.append(
@@ -223,7 +224,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     /// Reconciles iOS's monitored regions with `circles`. Before the app
     /// has said what to watch there is nothing to reconcile with.
     private func register() {
-        guard known, let manager = manager else { return }
+        guard known, let manager = locations else { return }
         var wanted: [String: CircleArgs] = [:]
         for circle in circles {
             wanted[prefix + circle.id] = circle
@@ -259,7 +260,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     /// from the app, so it runs at every launch, in the background too:
     /// a centre does not stay with iOS past the next time the app runs.
     private func prune() {
-        guard let manager = manager else { return }
+        guard let manager = locations else { return }
         let now = Date().timeIntervalSince1970
         for region in manager.monitoredRegions where region.identifier.hasPrefix(prefix) {
             if let circle = CircleId(region.identifier), circle.notAfter >= now {
@@ -460,7 +461,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     /// A position is used for that comparison only: it is not kept, logged
     /// or handed to the app.
     private func compareWhileInFront() {
-        guard let manager = manager else { return }
+        guard let manager = locations else { return }
         let wanted =
             !circles.isEmpty && location(manager) == "when_in_use"
             && UIApplication.shared.applicationState == .active
@@ -479,7 +480,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
         comparing = false
         // Which circles the phone was inside is kept: back in front, an
         // entry or a leave since then is told once.
-        manager?.stopUpdatingLocation()
+        locations?.stopUpdatingLocation()
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -530,7 +531,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     }
 
     private func answer(_ invoke: Invoke) {
-        let location = manager.map { self.location($0) } ?? "denied"
+        let location = locations.map { self.location($0) } ?? "denied"
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             var allowed = settings.authorizationStatus == .authorized
                 || settings.authorizationStatus == .provisional
@@ -557,7 +558,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     /// each of its own questions once.
     @objc public func request(_ invoke: Invoke) {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, let manager = self.manager else {
+            guard let self = self, let manager = self.locations else {
                 invoke.reject("the plugin is gone")
                 return
             }
@@ -581,7 +582,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
 
     /// The member answered iOS's first question, or had before.
     private func answered(givingUp: Bool = false) {
-        guard let manager = manager, !asking.isEmpty else { return }
+        guard let manager = locations, !asking.isEmpty else { return }
         let state = location(manager)
         if state == "not_determined" && !givingUp {
             return
