@@ -35,6 +35,8 @@ struct Phone {
     places: Mutex<AskedPlaces>,
     /// How many times more the phone fails to make it follow a list.
     failing: Mutex<usize>,
+    /// While held by a test, the permission question is on screen.
+    question: Mutex<()>,
 }
 
 impl Phone {
@@ -45,6 +47,7 @@ impl Phone {
             handed: Mutex::new(Vec::new()),
             places: Mutex::new(AskedPlaces::default()),
             failing: Mutex::new(0),
+            question: Mutex::new(()),
         })
     }
 
@@ -88,6 +91,7 @@ impl Circles for Phone {
 
     fn request(&self) -> Result<device_arrival::Permission, device_arrival::ArrivalError> {
         *self.asked.lock().expect("asked") += 1;
+        let _answered = self.question.lock().expect("question");
         Ok(self.permission_now())
     }
 }
@@ -472,4 +476,107 @@ async fn a_list_the_phone_could_not_forget_by_is_handed_again() {
     assert_eq!(*phone.failing.lock().expect("failing"), 0);
     shell.controller().close_local().await;
     shell.controller().shut_down().await;
+}
+
+/// The permission question can stay on screen while other things happen.
+/// Its answer turns the prompt on only if the member still wants it, and
+/// only in the workspace they were asked in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_permission_answer_never_undoes_a_turn_off_or_reaches_another_workspace() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(device_arrival::Location::Always);
+    let shell = Arc::new(shell(directory.path(), Some(phone.clone())));
+    let controller = shell.controller().clone();
+    controller.resume().await;
+    let plugins = ["platform.fieldservice".to_owned()];
+    controller
+        .create_local_with("Tuga", "Ada", &plugins)
+        .await
+        .expect("created");
+    let turn_on = || {
+        let shell = shell.clone();
+        tokio::spawn(async move {
+            call(
+                &shell,
+                "PUT",
+                arrival::ARRIVAL_PATH,
+                Some(json!({"enabled": true})),
+            )
+            .await
+        })
+    };
+    let asked = |times: usize| {
+        let phone = phone.clone();
+        async move {
+            while *phone.asked.lock().expect("asked") < times {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    // Holds the question on screen from a thread of its own, so no lock
+    // is kept across an await.
+    let on_screen = || {
+        let phone = phone.clone();
+        let (shown, is_shown) = std::sync::mpsc::channel();
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _question = phone.question.lock().expect("question");
+            shown.send(()).expect("shown");
+            let _ = answered.recv();
+        });
+        is_shown.recv().expect("shown");
+        answer
+    };
+
+    // Turned off while the question was on screen.
+    let answer = on_screen();
+    let asking = turn_on();
+    asked(1).await;
+    let (status, _) = call(
+        &shell,
+        "PUT",
+        arrival::ARRIVAL_PATH,
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    drop(answer);
+    let (status, refused) = asking.await.expect("ran");
+    assert_eq!(status, 409, "{refused}");
+    assert!(!controller.arrival_settings().on);
+
+    // A change of language meanwhile is no reason to refuse.
+    let answer = on_screen();
+    let asking = turn_on();
+    asked(2).await;
+    let (status, _) = call(
+        &shell,
+        "PUT",
+        arrival::ARRIVAL_PATH,
+        Some(json!({"language": "pt-PT"})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    drop(answer);
+    let (status, state) = asking.await.expect("ran");
+    assert_eq!(status, 200, "{state}");
+    let settings = controller.arrival_settings();
+    assert!(settings.on);
+    assert_eq!(settings.language.as_deref(), Some("pt-PT"));
+
+    // Another workspace is open when the answer comes.
+    let answer = on_screen();
+    let asking = turn_on();
+    asked(3).await;
+    controller.close_local().await;
+    controller
+        .create_local_with("Second", "Grace", &plugins)
+        .await
+        .expect("created");
+    drop(answer);
+    let (status, refused) = asking.await.expect("ran");
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["code"], "arrival.no_workspace");
+    assert!(!controller.arrival_settings().on);
+    controller.shut_down().await;
 }
