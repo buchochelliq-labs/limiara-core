@@ -653,6 +653,47 @@ struct Sink {
     /// Set before the workspace is forgotten, so a refresh still in flight
     /// cannot store the session again after sign-out or a wipe.
     closed: std::sync::atomic::AtomicBool,
+    /// Held while the member's profile is reread and applied, so two
+    /// rereadings never apply the older answer last.
+    profile: tokio::sync::Mutex<()>,
+    /// Where the sync loop takes a new engine from, once it exists.
+    handoff: std::sync::OnceLock<platform_sync::EngineHandoff>,
+}
+
+/// Rereads the member's profile for the sync loop when the server says
+/// their access changed (ADR 0024, "Access that changes without a
+/// definition"): the bridge and the loop then act as the member the server
+/// describes before the loop takes the definitions again.
+struct ProfileRefresh {
+    controller: std::sync::Weak<Controller>,
+    /// The workspace's opening, set once it has one; nothing is reread
+    /// before then.
+    generation: std::sync::OnceLock<u64>,
+    session: Arc<DeviceSession>,
+    sink: Arc<Sink>,
+    store: Arc<dyn ObjectStore>,
+    tap: FeedTap,
+}
+
+#[async_trait]
+impl platform_sync::MemberRefresh for ProfileRefresh {
+    async fn refresh(&self, _handoff: &platform_sync::EngineHandoff) -> Result<(), SyncError> {
+        let (Some(controller), Some(generation)) =
+            (self.controller.upgrade(), self.generation.get())
+        else {
+            return Ok(());
+        };
+        controller
+            .reread_profile(
+                *generation,
+                &self.session,
+                &self.sink,
+                &self.store,
+                &self.tap,
+            )
+            .await
+            .map_err(SyncError::from)
+    }
 }
 
 #[async_trait]
@@ -1384,6 +1425,8 @@ impl Controller {
             engine: engine.clone(),
             stored: tokio::sync::Mutex::new(stored.clone()),
             closed: std::sync::atomic::AtomicBool::new(false),
+            profile: tokio::sync::Mutex::new(()),
+            handoff: std::sync::OnceLock::new(),
         });
         let session = Arc::new(match &tokens {
             Some(tokens) => DeviceSession::new(client, tokens, sink.clone()),
@@ -1396,7 +1439,18 @@ impl Controller {
         });
         let transport = HttpTransport::new(stored.server.clone(), workspace, session.clone())
             .map_err(|error| error.to_string())?;
-        let mut sync = SyncClient::new(engine.clone(), transport);
+        let members = Arc::new(ProfileRefresh {
+            controller: Arc::downgrade(self),
+            generation: std::sync::OnceLock::new(),
+            session: session.clone(),
+            sink: sink.clone(),
+            store: store.clone(),
+            tap: tap.clone(),
+        });
+        let mut sync =
+            SyncClient::new(engine.clone(), transport).with_member_refresh(members.clone());
+        // A profile reread hands the loop the member's engine from here on.
+        let _ = sink.handoff.set(sync.handoff());
         if let Some(marks) = self.marks.get() {
             sync = sync.with_marks(Arc::new(crate::marks::SyncMarks(marks.clone())));
         }
@@ -1426,6 +1480,7 @@ impl Controller {
             self.set_bridge(Some(bridge.clone()));
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = members.generation.set(generation);
         let (stop, stopped) = watch::channel(false);
         let mut active = self.active.lock().await;
         self.local.feed().activate(&tap);
@@ -1618,12 +1673,10 @@ impl Controller {
             }
             // Small, so it runs even while syncing waits for another
             // network: lost permissions apply without waiting for Wi-Fi.
-            if let Ok(token) = session.access().await {
-                if let Ok(profile) = session.client().profile(&token, session.workspace()).await {
-                    self.apply_profile(generation, &sink, &store, &tap, profile)
-                        .await;
-                }
-            }
+            // Offline, the stored profile stays in force.
+            let _ = self
+                .reread_profile(generation, &session, &sink, &store, &tap)
+                .await;
             tokio::select! {
                 _ = stopped.wait_for(|stop| *stop) => return,
                 () = tokio::time::sleep(PROFILE_EVERY) => {}
@@ -1647,14 +1700,31 @@ impl Controller {
                 active.tap.clone(),
             )
         };
-        let token = session.access().await.map_err(|error| error.to_string())?;
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files));
+        self.reread_profile(generation, &session, &sink, &store, &tap)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Reads the member's profile from the server and applies it. One
+    /// rereading at a time: the timer, the app coming to the foreground
+    /// and the sync loop all come here, and the answer read last is the
+    /// one applied last.
+    async fn reread_profile(
+        &self,
+        generation: u64,
+        session: &DeviceSession,
+        sink: &Sink,
+        store: &Arc<dyn ObjectStore>,
+        tap: &FeedTap,
+    ) -> Result<(), AuthError> {
+        let _one_at_a_time = sink.profile.lock().await;
+        let token = session.access().await?;
         let profile = session
             .client()
             .profile(&token, session.workspace())
-            .await
-            .map_err(|error| error.to_string())?;
-        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files));
-        self.apply_profile(generation, &sink, &store, &tap, profile)
+            .await?;
+        self.apply_profile(generation, sink, store, tap, profile)
             .await;
         Ok(())
     }
@@ -1674,9 +1744,22 @@ impl Controller {
         {
             return;
         }
+        // The sync loop acts as the member too: when their permissions or
+        // roles changed, it gets an engine for them. It takes it up once
+        // the step in flight has finished, and then takes the definitions
+        // again as that member (ADR 0024, "Access that changes without a
+        // definition"). Whatever it pushes meanwhile as the member they
+        // were, the server judges as the member they are.
+        let caller_changed = stored.profile.member.permissions != profile.member.permissions
+            || stored.profile.member.role_ids != profile.member.role_ids;
         stored.profile = profile.clone();
         if let Err(error) = self.services.vault.save(&stored).await {
             tracing::warn!(%error, "the refreshed profile was not stored");
+        }
+        if caller_changed {
+            if let Some(handoff) = sink.handoff.get() {
+                handoff.set(replica_engine(store.clone(), &profile, tap));
+            }
         }
         drop(stored);
         let bridge = bridge_for(

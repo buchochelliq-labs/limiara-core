@@ -400,6 +400,12 @@ impl ObjectsHost for DeviceHost {
     }
 
     /// A replica holds what the sync brought, not every record.
+    /// A device's bridge is no sync server: its change feed names no
+    /// access version.
+    fn sends_access_version(&self) -> bool {
+        false
+    }
+
     fn holds_part_of_the_workspace(&self) -> bool {
         self.0.mode == Mode::Replica
     }

@@ -31,6 +31,11 @@ pub struct ChangesPage {
     /// How many recycle-bin purges removed records on the server; 0 from a
     /// server that does not say (ADR 0035 G2).
     pub purges: i64,
+    /// The member's access version: an opaque text that differs whenever
+    /// what the server describes to this member may differ with no
+    /// definition having moved (a role of theirs, or a role's permissions,
+    /// changed). `None` from a server that does not say.
+    pub access_version: Option<String>,
 }
 
 /// One event of `GET /objects/changes/stream`.
@@ -38,9 +43,13 @@ pub struct ChangesPage {
 pub enum StreamEvent {
     /// A change, with the same fields as a page entry.
     Change(ChangeEntry),
-    /// The workspace metadata version: sent before the first changes and
-    /// whenever definitions move.
-    Metadata(i64),
+    /// The workspace metadata version and the member's access version
+    /// ([`ChangesPage::access_version`]): sent before the first changes and
+    /// whenever either moves.
+    Metadata {
+        version: i64,
+        access_version: Option<String>,
+    },
     /// The position the stream resumed from has expired; the stream ends.
     Expired,
 }

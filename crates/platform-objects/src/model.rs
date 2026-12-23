@@ -1473,6 +1473,21 @@ pub struct SyncPositions {
     pub metadata_version: Option<i64>,
 }
 
+/// What a replica's definitions were last taken under (ADR 0024, "Access
+/// that changes without a definition"). `None` before the first taking, and
+/// on a device that took its definitions before it kept these.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DefinitionsAccess {
+    /// The access version the server sent with them, as it sent it: the
+    /// device only ever compares it with the next one. `None` too when the
+    /// server sends none.
+    pub server: Option<String>,
+    /// The access version of the replica's own caller then
+    /// ([`crate::ObjectCaller::access_version`]): the object permissions
+    /// the definitions grant are granted to that caller's roles.
+    pub caller: Option<String>,
+}
+
 /// One page of the change log, visible to the caller.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChangePage {

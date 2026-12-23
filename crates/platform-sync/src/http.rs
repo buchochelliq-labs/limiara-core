@@ -658,7 +658,10 @@ fn stream_event(event: &SseEvent) -> Option<Result<StreamEvent, SyncError>> {
             value
                 .get("metadata_version")
                 .and_then(Value::as_i64)
-                .map(StreamEvent::Metadata)
+                .map(|version| StreamEvent::Metadata {
+                    version,
+                    access_version: crate::wire::access_version(value.get("access_version")),
+                })
                 .ok_or_else(|| SyncError::protocol("a metadata event has `metadata_version`"))
         })),
         "expired" => Some(Ok(StreamEvent::Expired)),
@@ -684,7 +687,10 @@ mod tests {
         );
         assert_eq!(
             stream_event(&events[0]).expect("used").expect("valid"),
-            StreamEvent::Metadata(3)
+            StreamEvent::Metadata {
+                version: 3,
+                access_version: None
+            }
         );
         buffer.push_str(" \"object\": \"custom:deal\", \"record\": \"a0B1\", \"kind\": \"updated\"}\r\n\r\nevent: expired\ndata: {}\n\n");
         let events = take_events(&mut buffer);
@@ -719,6 +725,32 @@ mod tests {
             data: String::new()
         })
         .is_none());
+    }
+
+    #[test]
+    fn a_metadata_event_carries_the_access_version_when_the_server_sends_one() {
+        let event = |data: &str| {
+            stream_event(&SseEvent {
+                event: "metadata".into(),
+                data: data.into(),
+            })
+            .expect("used")
+            .expect("valid")
+        };
+        assert_eq!(
+            event("{\"metadata_version\": 3, \"access_version\": \"0f3a\"}"),
+            StreamEvent::Metadata {
+                version: 3,
+                access_version: Some("0f3a".into())
+            }
+        );
+        assert_eq!(
+            event("{\"metadata_version\": 3, \"access_version\": 9, \"later\": true}"),
+            StreamEvent::Metadata {
+                version: 3,
+                access_version: None
+            }
+        );
     }
 
     #[test]

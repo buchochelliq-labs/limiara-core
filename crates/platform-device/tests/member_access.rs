@@ -1,0 +1,840 @@
+//! A member's access that changes with no definition moving (ADR 0024,
+//! "Access that changes without a definition"), through the device's own
+//! controller: its sync loop, its profile refresh and its bridge, against
+//! the server's real object routes over HTTP. A role that gains or loses a
+//! permission, and a member put in or taken out of a role, reach the
+//! replica's file, the bridge and the loop's pushes in the same session.
+
+use async_trait::async_trait;
+use axum::extract::{Request, State};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use platform_device::app::{
+    AppSettings, Browser, Controller, DeviceProfile, LoopbackRedirects, MemoryVault, ProfileMember,
+    ProfileWorkspace, Services, SessionVault, StoredSession,
+};
+use platform_device::{device_databases, MemoryKeys};
+use platform_objects::store::sqlite::{SqliteObjectStore, SQLITE_MIGRATIONS};
+use platform_objects::{
+    ObjectCaller, ObjectService, ObjectStore, OBJECTS_MANAGE_PERMISSION,
+    RECORDS_MODIFY_ALL_PERMISSION,
+};
+use platform_objects_http::{Caller, ObjectsHost};
+use platform_storage::sqlite::SqliteTenantDatabases;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tower::ServiceExt;
+use tower_http::request_id::{MakeRequestUuid, SetRequestIdLayer};
+use uuid::Uuid;
+
+const TIER_READ: &str = "pricing.tier.read";
+const TIER_WRITE: &str = "pricing.tier.write";
+
+/// What the server holds of one member: the permissions their roles give
+/// them and the roles they are in.
+#[derive(Clone, Default)]
+struct Access {
+    permissions: BTreeSet<String>,
+    roles: Vec<Uuid>,
+}
+
+type Members = Arc<Mutex<BTreeMap<Uuid, Access>>>;
+
+#[derive(Clone)]
+struct Server {
+    store: Arc<dyn ObjectStore>,
+    members: Members,
+    workspace: Uuid,
+    role: Uuid,
+    device: Uuid,
+    /// How many times a device read the object list: once each time it
+    /// takes the definitions.
+    definitions_read: Arc<AtomicUsize>,
+    /// How many times a device read its profile.
+    profiles_read: Arc<AtomicUsize>,
+}
+
+impl Server {
+    fn access(&self, user: Uuid) -> Access {
+        self.members
+            .lock()
+            .expect("members")
+            .get(&user)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+#[async_trait]
+impl ObjectsHost for Server {
+    /// Like the workspace API: the request's permissions, and the member's
+    /// roles as they are when the engine is built.
+    async fn engine(&self, caller: &Caller) -> Result<ObjectService, Response> {
+        Ok(ObjectService::new(
+            self.store.clone(),
+            ObjectCaller::new(
+                caller.tenant_id,
+                caller.user_id,
+                caller.permissions.clone(),
+                self.access(caller.user_id).roles,
+            ),
+        ))
+    }
+
+    async fn name_users(&self, _tenant_id: Uuid, _value: &mut Value) {}
+
+    async fn workspace_roles(&self, _tenant_id: Uuid) -> Result<BTreeMap<Uuid, String>, Response> {
+        Ok(BTreeMap::from([(self.role, "Sales".to_owned())]))
+    }
+
+    async fn member_names(&self, _tenant_id: Uuid, _users: &[Uuid]) -> BTreeMap<Uuid, String> {
+        BTreeMap::new()
+    }
+
+    async fn is_member(&self, _tenant_id: Uuid, _user_id: Uuid) -> Result<bool, Response> {
+        Ok(true)
+    }
+}
+
+/// The access token is the member's id; their permissions are the server's
+/// when the request arrives, as a principal's are.
+async fn authenticate(State(server): State<Server>, mut request: Request, next: Next) -> Response {
+    let user = request
+        .headers()
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|value| Uuid::parse_str(value).ok());
+    let Some(user_id) = user else {
+        return axum::http::StatusCode::UNAUTHORIZED.into_response();
+    };
+    if request.method() == axum::http::Method::GET && request.uri().path().ends_with("/objects") {
+        server.definitions_read.fetch_add(1, Ordering::SeqCst);
+    }
+    request.extensions_mut().insert(Caller {
+        tenant_id: server.workspace,
+        user_id,
+        permissions: server.access(user_id).permissions,
+        source: platform_objects::MutationSource::device(Some(server.device)),
+    });
+    next.run(request).await
+}
+
+struct NoBrowser;
+
+impl Browser for NoBrowser {
+    fn open(&self, _url: &str) -> Result<(), String> {
+        Err("no browser in tests".into())
+    }
+}
+
+struct World {
+    _server_directory: tempfile::TempDir,
+    device_directory: tempfile::TempDir,
+    server_files: Arc<SqliteTenantDatabases>,
+    server: Server,
+    app: axum::Router,
+    address: std::net::SocketAddr,
+    workspace: Uuid,
+    role: Uuid,
+    admin: Uuid,
+    member: Uuid,
+    keys: Arc<MemoryKeys>,
+}
+
+fn set(values: &[&str]) -> BTreeSet<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+impl World {
+    /// A server with an account object the role may read and change, a
+    /// `tier` field, and a member in the role holding `permissions`.
+    async fn new(permissions: &[&str]) -> Self {
+        let server_directory = tempfile::tempdir().expect("server dir");
+        let server_files = Arc::new(SqliteTenantDatabases::new(
+            server_directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(server_files.clone()));
+        let workspace = Uuid::now_v7();
+        let role = Uuid::now_v7();
+        let (admin, member) = (Uuid::now_v7(), Uuid::now_v7());
+        let members: Members = Arc::new(Mutex::new(BTreeMap::from([
+            (
+                admin,
+                Access {
+                    permissions: set(&[
+                        OBJECTS_MANAGE_PERMISSION,
+                        RECORDS_MODIFY_ALL_PERMISSION,
+                        TIER_READ,
+                        TIER_WRITE,
+                    ]),
+                    roles: Vec::new(),
+                },
+            ),
+            (
+                member,
+                Access {
+                    permissions: set(permissions),
+                    roles: vec![role],
+                },
+            ),
+        ])));
+        let server = Server {
+            store,
+            members,
+            workspace,
+            role,
+            device: Uuid::now_v7(),
+            definitions_read: Arc::new(AtomicUsize::new(0)),
+            profiles_read: Arc::new(AtomicUsize::new(0)),
+        };
+        let users = json!({"data": [
+            {"id": member, "name": "Ada Lovelace", "manager_id": null},
+        ], "can_manage": false});
+        let roles = json!({"data": [{"id": role, "name": "Sales"}]});
+        let profiles = server.clone();
+        let app = platform_objects_http::routes::<Server>()
+            .route(
+                "/api/v1/workspaces/:workspace_id/users",
+                axum::routing::get(move || async move { axum::Json(users) }),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/roles",
+                axum::routing::get(move || async move { axum::Json(roles) }),
+            )
+            // `GET /devices/current`: the member as the server holds them
+            // now, with the same permissions and role ids its engine uses.
+            .route(
+                "/api/v1/workspaces/:workspace_id/devices/current",
+                axum::routing::get(move || {
+                    let server = profiles.clone();
+                    async move {
+                        server.profiles_read.fetch_add(1, Ordering::SeqCst);
+                        let access = server.access(member);
+                        axum::Json(json!({
+                            "device": {"id": server.device},
+                            "member": {
+                                "id": member,
+                                "display_name": "Ada Lovelace",
+                                "email": null,
+                                "permissions": access.permissions,
+                                "roles": if access.roles.is_empty() { json!([]) } else { json!(["Sales"]) },
+                                "role_ids": access.roles,
+                            },
+                            "workspace": {"id": server.workspace, "name": "Analytical Engines"},
+                        }))
+                    }
+                }),
+            )
+            .layer(middleware::from_fn_with_state(server.clone(), authenticate))
+            .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+            .with_state(server.clone())
+            .route(
+                "/oauth/token",
+                axum::routing::post(move || async move {
+                    axum::Json(json!({
+                        "access_token": member.to_string(),
+                        "refresh_token": "refresh-1",
+                        "token_type": "Bearer",
+                        "expires_in": 900,
+                        "workspace_id": workspace,
+                        "device_id": Uuid::now_v7(),
+                        "offline_limit_seconds": 3_600,
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port");
+        let address = listener.local_addr().expect("address");
+        let served = app.clone();
+        tokio::spawn(async move { axum::serve(listener, served).await });
+        let world = Self {
+            _server_directory: server_directory,
+            device_directory: tempfile::tempdir().expect("device dir"),
+            server_files,
+            server,
+            app,
+            address,
+            workspace,
+            role,
+            admin,
+            member,
+            keys: Arc::new(MemoryKeys::new()),
+        };
+        world.define().await;
+        world
+    }
+
+    /// One request to the server as `user`.
+    async fn call(
+        &self,
+        user: Uuid,
+        method: &str,
+        rest: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/workspaces/{}{rest}", self.workspace))
+            .header("authorization", format!("Bearer {user}"));
+        let bytes = match body {
+            Some(body) => {
+                request = request.header("content-type", "application/json");
+                serde_json::to_vec(&body).expect("body")
+            }
+            None => Vec::new(),
+        };
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                request
+                    .body(axum::body::Body::from(bytes))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).expect("JSON response")
+        };
+        (status, value)
+    }
+
+    async fn define(&self) {
+        let (status, body) = self
+            .call(
+                self.admin,
+                "POST",
+                "/objects",
+                Some(json!({"name": "account", "label": "Account", "plural_label": "Accounts"})),
+            )
+            .await;
+        assert_eq!(status, 201, "{body}");
+        for field in ["tier", "notes"] {
+            let (status, body) = self
+                .call(
+                    self.admin,
+                    "POST",
+                    "/objects/custom:account/fields",
+                    Some(json!({"name": field, "label": field, "field_type": "text"})),
+                )
+                .await;
+            assert_eq!(status, 201, "{body}");
+        }
+        let (status, body) = self
+            .call(
+                self.admin,
+                "PUT",
+                &format!("/objects/custom:account/permissions/{}", self.role),
+                Some(
+                    json!({"read": true, "create": true, "edit": true, "delete": true,
+                            "view_all": true, "modify_all": true}),
+                ),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    /// A setting of the `tier` field changes, as an administrator's does.
+    async fn tier_needs(&self, change: Value) {
+        let (_, described) = self
+            .call(self.admin, "GET", "/objects/custom:account", None)
+            .await;
+        let version = described["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .find(|field| field["api_name"] == json!("custom:tier"))
+            .expect("tier")["version"]
+            .clone();
+        let mut change = change;
+        change["expected_version"] = version;
+        let (status, body) = self
+            .call(
+                self.admin,
+                "PATCH",
+                "/objects/custom:account/fields/custom:tier",
+                Some(change),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    /// An account on the server; its id.
+    async fn account(&self, values: Value) -> String {
+        let (status, record) = self
+            .call(
+                self.admin,
+                "POST",
+                "/objects/custom:account/records",
+                Some(values),
+            )
+            .await;
+        assert_eq!(status, 201, "{record}");
+        record["id"].as_str().expect("id").to_owned()
+    }
+
+    /// The member's roles' permissions, and the roles they are in, change
+    /// on the server: no definition and no record moves.
+    fn member_becomes(&self, permissions: &[&str], roles: &[Uuid]) {
+        self.server.members.lock().expect("members").insert(
+            self.member,
+            Access {
+                permissions: set(permissions),
+                roles: roles.to_vec(),
+            },
+        );
+    }
+
+    /// The device's controller for the member as the device last knew
+    /// them, opened and syncing.
+    async fn device(&self, permissions: &[&str]) -> Arc<Controller> {
+        let vault = Arc::new(MemoryVault::default());
+        vault
+            .save(&StoredSession {
+                server: format!("http://{}", self.address),
+                refresh_token: "refresh".into(),
+                offline_limit_seconds: 3_600,
+                profile: DeviceProfile {
+                    device_id: self.server.device,
+                    member: ProfileMember {
+                        id: self.member,
+                        display_name: "Ada Lovelace".into(),
+                        email: None,
+                        permissions: set(permissions),
+                        roles: set(&["Sales"]),
+                        role_ids: vec![self.role],
+                    },
+                    workspace: ProfileWorkspace {
+                        id: self.workspace,
+                        name: "Analytical Engines".into(),
+                    },
+                },
+                assistant: Default::default(),
+                energy: Default::default(),
+            })
+            .await
+            .expect("saved");
+        let controller = Controller::new(
+            self.device_directory.path(),
+            AppSettings {
+                redirect_uri: "http://127.0.0.1:47185/callback".into(),
+                device_name: "Test".into(),
+                platform: "desktop".into(),
+            },
+            Services {
+                vault,
+                keys: self.keys.clone(),
+                local_workspaces: Arc::new(platform_device::app::MemoryLocalWorkspaces::default()),
+                local_keys: Arc::new(platform_device::app::MemoryLocalKeys::default()),
+                backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+                backup_folders: Arc::new(platform_device::auto_backup::NoBackupFolders),
+                browser: Arc::new(NoBrowser),
+                redirects: Arc::new(
+                    LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
+                ),
+            },
+        );
+        controller.resume().await;
+        controller
+    }
+
+    /// One request to the device's bridge, as the shell makes it.
+    async fn on_device(
+        &self,
+        controller: &Controller,
+        method: &str,
+        rest: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let bridge = controller.bridge().expect("the replica is open");
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/workspaces/{}{rest}", self.workspace));
+        let bytes = match body {
+            Some(body) => {
+                request = request.header("content-type", "application/json");
+                serde_json::to_vec(&body).expect("body")
+            }
+            None => Vec::new(),
+        };
+        let response = bridge.handle(request.body(bytes).expect("request")).await;
+        let status = response.status().as_u16();
+        let value = if response.body().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(response.body()).expect("JSON response")
+        };
+        (status, value)
+    }
+
+    async fn device_record(&self, controller: &Controller, id: &str) -> (u16, Value) {
+        self.on_device(
+            controller,
+            "GET",
+            &format!("/objects/custom:account/records/{id}"),
+            None,
+        )
+        .await
+    }
+
+    /// Every cell of the replica's own file that holds `needle`, as
+    /// `table.column`, read from the encrypted file beside the controller.
+    async fn replica_cells_holding(&self, needle: &str) -> Vec<String> {
+        let files = device_databases(self.device_directory.path(), self.keys.clone());
+        let pool = files.pool(self.workspace).await.expect("replica file");
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("tables");
+        let mut found = Vec::new();
+        for table in tables {
+            let columns: Vec<String> =
+                sqlx::query_scalar(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                    .fetch_all(&pool)
+                    .await
+                    .expect("columns");
+            for column in columns {
+                let hits: i64 = sqlx::query_scalar(&format!(
+                    "SELECT count(*) FROM \"{table}\" WHERE instr(lower(CAST(\"{column}\" AS TEXT)), lower(?1)) > 0"
+                ))
+                .bind(needle)
+                .fetch_one(&pool)
+                .await
+                .expect("scan");
+                if hits > 0 {
+                    found.push(format!("{table}.{column}"));
+                }
+            }
+        }
+        files.close_all().await;
+        found
+    }
+
+    fn definitions_read(&self) -> usize {
+        self.server.definitions_read.load(Ordering::SeqCst)
+    }
+
+    async fn finish(&self, controller: &Controller) {
+        controller.shut_down().await;
+        self.server_files.close_all().await;
+    }
+}
+
+async fn eventually<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !check().await {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Waits until the device shows the record with `tier` as given.
+async fn device_shows_tier(world: &World, controller: &Controller, id: &str, tier: Option<&str>) {
+    eventually(&format!("the device shows tier {tier:?}"), || async {
+        let (status, record) = world.device_record(controller, id).await;
+        status == 200 && record.get("custom:tier").and_then(Value::as_str) == tier
+    })
+    .await;
+}
+
+/// A sync now, as when the OS wakes the app or the member pulls to refresh.
+async fn sync_now(controller: &Controller) {
+    let outcome = controller.wake(Duration::from_secs(30)).await;
+    assert!(outcome.is_ok(), "{outcome:?}");
+}
+
+/// A role of the member's loses a field's read permission. The device's
+/// next sync hears that the member's access changed, rereads their profile,
+/// takes the definitions and removes every value of the field from the
+/// replica's file. The member's unsent edit to the field goes with it and
+/// is counted for the notice. With no further change, nothing more is
+/// fetched.
+#[tokio::test]
+async fn a_field_lost_through_a_role_leaves_the_device_at_the_next_sync() {
+    let world = World::new(&[TIER_READ]).await;
+    world
+        .tier_needs(json!({"read_permission": TIER_READ}))
+        .await;
+    let id = world
+        .account(json!({"name": "Acme", "custom:tier": "Sapphire", "custom:notes": "Back door"}))
+        .await;
+    let controller = world.device(&[TIER_READ]).await;
+    device_shows_tier(&world, &controller, &id, Some("Sapphire")).await;
+    assert!(!world.replica_cells_holding("Sapphire").await.is_empty());
+
+    // The role loses the permission. The device has not heard: the member
+    // changes the field, and the server refuses the change.
+    world.member_becomes(&[], &[world.role]);
+    let (status, body) = world
+        .on_device(
+            &controller,
+            "PATCH",
+            &format!("/objects/custom:account/records/{id}"),
+            Some(json!({"expected_version": 1, "custom:tier": "Emerald"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!world.replica_cells_holding("Emerald").await.is_empty());
+    let before = world.definitions_read();
+
+    sync_now(&controller).await;
+    for gem in ["Sapphire", "Emerald"] {
+        let cells = world.replica_cells_holding(gem).await;
+        assert!(cells.is_empty(), "{gem} is still held in {cells:?}");
+    }
+    assert_eq!(world.definitions_read(), before + 1);
+    // The bridge acts as the member they are now, and the rest stayed.
+    let (status, record) = world.device_record(&controller, &id).await;
+    assert_eq!(status, 200, "{record}");
+    assert_eq!(record.get("custom:tier"), None, "{record}");
+    assert_eq!(record["custom:notes"], json!("Back door"));
+    let (_, me) = world
+        .on_device(&controller, "GET", "/ui/contributions", None)
+        .await;
+    assert!(
+        !me.to_string().contains(TIER_READ),
+        "the bridge still holds the permission: {me}"
+    );
+    let (status, notices) = world
+        .on_device(&controller, "GET", "/drafts/notices", None)
+        .await;
+    assert_eq!(status, 200, "{notices}");
+    assert_eq!(notices["dropped"], json!(1), "{notices}");
+    // The server kept its value.
+    let (_, server) = world
+        .call(
+            world.admin,
+            "GET",
+            &format!("/objects/custom:account/records/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(server["custom:tier"], json!("Sapphire"));
+
+    // Nothing changed since: another sync takes no definitions.
+    let profiles = world.server.profiles_read.load(Ordering::SeqCst);
+    sync_now(&controller).await;
+    sync_now(&controller).await;
+    assert_eq!(world.definitions_read(), before + 1);
+    assert_eq!(world.server.profiles_read.load(Ordering::SeqCst), profiles);
+    world.finish(&controller).await;
+}
+
+/// A role gains a field's read permission, and the app comes back to the
+/// foreground: its profile refresh hands the sync loop the member's engine,
+/// and the loop syncs at once, taking the field and its values, though no
+/// definition and no record moved.
+#[tokio::test]
+async fn a_field_gained_through_a_role_arrives_when_the_profile_is_reread() {
+    let world = World::new(&[]).await;
+    world
+        .tier_needs(json!({"read_permission": TIER_READ}))
+        .await;
+    let id = world
+        .account(json!({"name": "Acme", "custom:tier": "Sapphire"}))
+        .await;
+    let controller = world.device(&[]).await;
+    device_shows_tier(&world, &controller, &id, None).await;
+    assert!(world.replica_cells_holding("Sapphire").await.is_empty());
+
+    world.member_becomes(&[TIER_READ], &[world.role]);
+    controller.refresh_profile().await.expect("profile");
+    device_shows_tier(&world, &controller, &id, Some("Sapphire")).await;
+    world.finish(&controller).await;
+}
+
+/// A member taken out of a role loses the object it alone let them read.
+/// The open stream announces it, since the server looks the member's roles
+/// up as it polls: the object and every record of it leave the replica's
+/// file. Put back in the role, the member gets them again.
+#[tokio::test]
+async fn leaving_a_role_takes_its_object_off_the_device_and_joining_brings_it_back() {
+    let world = World::new(&[]).await;
+    let id = world
+        .account(
+            json!({"name": "Acme Holdings", "custom:tier": "Sapphire", "custom:notes": "Back door"}),
+        )
+        .await;
+    let controller = world.device(&[]).await;
+    device_shows_tier(&world, &controller, &id, Some("Sapphire")).await;
+
+    world.member_becomes(&[], &[]);
+    eventually("the object's records leave the device", || async {
+        world
+            .replica_cells_holding("Acme Holdings")
+            .await
+            .is_empty()
+    })
+    .await;
+    for gone in ["Acme Holdings", "Sapphire", "Back door", id.as_str()] {
+        let cells = world.replica_cells_holding(gone).await;
+        assert!(cells.is_empty(), "{gone} is still held in {cells:?}");
+    }
+    let (status, _) = world.device_record(&controller, &id).await;
+    assert_eq!(status, 404);
+    let (status, objects) = world.on_device(&controller, "GET", "/objects", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(objects["data"], json!([]), "{objects}");
+
+    world.member_becomes(&[], &[world.role]);
+    device_shows_tier(&world, &controller, &id, Some("Sapphire")).await;
+    world.finish(&controller).await;
+}
+
+/// A role gains a field's write permission. Once the app has reread the
+/// member's profile, the bridge lets them change the field, and the sync
+/// loop, which acts as the same member, sends the change in the same
+/// session: a loop that kept the engine it opened with would leave the
+/// field out of every push.
+#[tokio::test]
+async fn a_write_permission_gained_through_a_role_is_pushed_in_the_same_session() {
+    let world = World::new(&[]).await;
+    world
+        .tier_needs(json!({"write_permission": TIER_WRITE}))
+        .await;
+    let id = world
+        .account(json!({"name": "Acme", "custom:tier": "silver"}))
+        .await;
+    let controller = world.device(&[]).await;
+    device_shows_tier(&world, &controller, &id, Some("silver")).await;
+    let change = json!({"expected_version": 1, "custom:tier": "gold"});
+    let (status, body) = world
+        .on_device(
+            &controller,
+            "PATCH",
+            &format!("/objects/custom:account/records/{id}"),
+            Some(change.clone()),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+
+    world.member_becomes(&[TIER_WRITE], &[world.role]);
+    controller.refresh_profile().await.expect("profile");
+    let (status, body) = world
+        .on_device(
+            &controller,
+            "PATCH",
+            &format!("/objects/custom:account/records/{id}"),
+            Some(change),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    eventually("the change reaches the server", || async {
+        let (_, server) = world
+            .call(
+                world.admin,
+                "GET",
+                &format!("/objects/custom:account/records/{id}"),
+                None,
+            )
+            .await;
+        server["custom:tier"] == json!("gold")
+    })
+    .await;
+    world.finish(&controller).await;
+}
+
+/// The change feed tells each member their own access version and nothing
+/// of anyone else's: two members of one workspace get different values, a
+/// member's value follows their own permissions and roles only, and it is
+/// the same from one request to the next. A client that does not know the
+/// field finds everything else where it was. A device's own bridge sends
+/// none.
+#[tokio::test]
+async fn the_change_feed_names_each_members_own_access_version() {
+    let world = World::new(&[TIER_READ]).await;
+    let version = |body: &Value| body["access_version"].as_str().map(str::to_owned);
+    let changes = "/objects/changes?limit=1";
+    let (status, ada) = world.call(world.member, "GET", changes, None).await;
+    assert_eq!(status, 200, "{ada}");
+    for field in ["data", "next_after", "head", "metadata_version", "purges"] {
+        assert!(ada.get(field).is_some(), "{field} is missing: {ada}");
+    }
+    let ada = version(&ada).expect("an access version");
+    assert_eq!(ada.len(), 32);
+    assert!(ada.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    // It is the digest of the member's own profile, and of nothing else.
+    assert_eq!(
+        ada,
+        ObjectCaller::new(
+            world.workspace,
+            world.member,
+            set(&[TIER_READ]),
+            vec![world.role]
+        )
+        .access_version()
+    );
+    let (_, again) = world.call(world.member, "GET", changes, None).await;
+    assert_eq!(version(&again).as_deref(), Some(ada.as_str()));
+    let (_, admin) = world.call(world.admin, "GET", changes, None).await;
+    let admin = version(&admin).expect("an access version");
+    assert_ne!(admin, ada);
+
+    // Another member's role changes, and an administrator changes what
+    // every role may do with the object: this member's value stays.
+    let other = Uuid::now_v7();
+    world.server.members.lock().expect("members").insert(
+        other,
+        Access {
+            permissions: set(&[TIER_READ]),
+            roles: vec![world.role],
+        },
+    );
+    let (_, theirs) = world.call(other, "GET", changes, None).await;
+    assert_ne!(version(&theirs).as_deref(), Some(ada.as_str()));
+    world.server.members.lock().expect("members").insert(
+        other,
+        Access {
+            permissions: set(&[]),
+            roles: Vec::new(),
+        },
+    );
+    world
+        .tier_needs(json!({"read_permission": TIER_READ}))
+        .await;
+    let (_, after) = world.call(world.member, "GET", changes, None).await;
+    assert_eq!(version(&after).as_deref(), Some(ada.as_str()));
+    let (_, same_admin) = world.call(world.admin, "GET", changes, None).await;
+    assert_eq!(version(&same_admin).as_deref(), Some(admin.as_str()));
+
+    // Their own permissions, then their own roles, change it.
+    world.member_becomes(&[], &[world.role]);
+    let (_, fewer) = world.call(world.member, "GET", changes, None).await;
+    let fewer = version(&fewer).expect("an access version");
+    assert_ne!(fewer, ada);
+    world.member_becomes(&[], &[]);
+    let (_, none) = world.call(world.member, "GET", changes, None).await;
+    assert_ne!(version(&none).as_deref(), Some(fewer.as_str()));
+    world.member_becomes(&[TIER_READ], &[world.role]);
+    let (_, back) = world.call(world.member, "GET", changes, None).await;
+    assert_eq!(version(&back).as_deref(), Some(ada.as_str()));
+
+    // The device's bridge is no sync server.
+    let controller = world.device(&[TIER_READ]).await;
+    eventually("the device has synced", || async {
+        controller.status().await.last_synced_at.is_some()
+    })
+    .await;
+    let (status, local) = world.on_device(&controller, "GET", changes, None).await;
+    assert_eq!(status, 200, "{local}");
+    assert!(local.get("access_version").is_none(), "{local}");
+    world.finish(&controller).await;
+}

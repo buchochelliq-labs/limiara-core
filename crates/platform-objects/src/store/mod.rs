@@ -919,6 +919,15 @@ pub trait ObjectTx: Send {
 
     async fn set_sync_positions(&mut self, positions: SyncPositions) -> Result<(), ObjectError>;
 
+    /// What the replica's definitions were last taken under. Replica only.
+    async fn definitions_access(&mut self) -> Result<crate::DefinitionsAccess, ObjectError>;
+
+    /// Stores what the definitions were taken under. Replica only.
+    async fn set_definitions_access(
+        &mut self,
+        access: &crate::DefinitionsAccess,
+    ) -> Result<(), ObjectError>;
+
     /// Marks an object whose records are still to be read in full (`true`),
     /// or as done (`false`). Replica only.
     async fn set_record_load(&mut self, object_id: Uuid, pending: bool) -> Result<(), ObjectError>;

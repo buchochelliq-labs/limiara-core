@@ -160,7 +160,7 @@ async fn a_device_syncs_with_the_real_api() {
         .expect("an event within ten seconds")
         .expect("an event")
         .expect("a valid event");
-    assert!(matches!(first, StreamEvent::Metadata(_)), "{first:?}");
+    assert!(matches!(first, StreamEvent::Metadata { .. }), "{first:?}");
     drop(stream);
     let woken = client
         .wake(

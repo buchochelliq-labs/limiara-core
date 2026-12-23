@@ -85,6 +85,14 @@ pub trait ObjectsHost: Clone + Send + Sync + 'static {
         false
     }
 
+    /// Whether the change feed tells the caller their access version
+    /// (`ObjectCaller::access_version`, ADR 0024), as a server does for the
+    /// devices that sync with it. A device's own bridge does not: nothing
+    /// syncs from it.
+    fn sends_access_version(&self) -> bool {
+        true
+    }
+
     /// The permissions roles in the workspace can be given, by id with
     /// their descriptions, for field permissions (G5); `None` when the
     /// host keeps no catalog, as a device's replica does.

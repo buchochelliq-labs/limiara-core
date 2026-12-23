@@ -141,6 +141,7 @@ fn problem(error: &ObjectError) -> (u16, Value) {
         ObjectError::Validation(_) => (400, "validation.failed"),
         ObjectError::VersionConflict => (409, "records.version_conflict"),
         ObjectError::Conflict(code) => (409, *code),
+        ObjectError::Refused(code, _) => (403, *code),
         _ => (500, "platform.unexpected"),
     };
     (status, json!({"status": status, "code": code}))
@@ -150,7 +151,9 @@ fn problem(error: &ObjectError) -> (u16, Value) {
 struct LocalTransport {
     /// The member as the server sees them now; swapped when a test changes
     /// their permissions, as a change to their roles does.
-    server: std::sync::Mutex<ObjectService>,
+    server: Arc<std::sync::Mutex<ObjectService>>,
+    /// The server's store, for the engine a stream builds at each poll.
+    store: Arc<dyn ObjectStore>,
     /// The next resumed change page answers `410 changes.position_expired`.
     expire: AtomicBool,
     /// Every call answers `401 auth.device_wipe_required`.
@@ -197,11 +200,22 @@ struct LocalTransport {
     lose_answer: AtomicBool,
     /// Saves to Contacts answer `500`, like a server failing only there.
     exports_fail: AtomicBool,
+    /// The server sends no access version, like one older than it.
+    no_access_version: AtomicBool,
+    /// How many times the object list was read: once each time the
+    /// definitions are taken.
+    definitions_read: std::sync::atomic::AtomicUsize,
 }
 
 impl LocalTransport {
     fn server(&self) -> ObjectService {
         self.server.lock().expect("server").clone()
+    }
+
+    /// The member's access version as the change feed sends it: the
+    /// server's digest of the caller it built for the request.
+    fn access_version(&self, server: &ObjectService) -> Option<String> {
+        (!self.no_access_version.load(Ordering::Relaxed)).then(|| server.caller().access_version())
     }
 
     fn check(&self) -> Result<(), SyncError> {
@@ -228,6 +242,7 @@ fn server_error(error: ObjectError) -> SyncError {
 impl SyncTransport for LocalTransport {
     async fn objects(&self) -> Result<Vec<Value>, SyncError> {
         self.check()?;
+        self.definitions_read.fetch_add(1, Ordering::Relaxed);
         let objects = self.server().list_objects().await.map_err(server_error)?;
         Ok(objects
             .iter()
@@ -462,12 +477,13 @@ impl SyncTransport for LocalTransport {
         if after.is_some() && self.expire.swap(false, Ordering::Relaxed) {
             return Err(SyncError::PositionExpired);
         }
-        let page = self
-            .server()
+        let server = self.server();
+        let page = server
             .list_changes(after, Some(limit), None)
             .await
             .map_err(server_error)?;
         Ok(ChangesPage {
+            access_version: self.access_version(&server),
             entries: page
                 .changes
                 .iter()
@@ -486,8 +502,10 @@ impl SyncTransport for LocalTransport {
     }
 
     /// The server's stream, as `stream_changes` produces it: a `metadata`
-    /// event whenever the version moves, then each visible change, polling
-    /// until the stream's lifetime ends.
+    /// event whenever the version or the member's access version moves,
+    /// then each visible change, polling until the stream's lifetime ends.
+    /// Like the server's, it resolves the member's roles at every poll but
+    /// keeps the permissions the request began with.
     async fn stream(&self, after: Option<i64>) -> Result<EventStream, SyncError> {
         use futures_util::StreamExt;
         self.check()?;
@@ -503,19 +521,41 @@ impl SyncTransport for LocalTransport {
         // Like the server, a task of its own produces the events, so a
         // client that stops reading for a while holds no server transaction.
         let (events, received) = tokio::sync::mpsc::channel(64);
-        let server = self.server().clone();
+        let began = self.server();
+        let live = self.server.clone();
+        let store = self.store.clone();
+        let says_access = !self.no_access_version.load(Ordering::Relaxed);
         tokio::spawn(async move {
             let deadline = tokio::time::Instant::now() + lifetime;
             let mut after = after;
             let mut metadata = None;
+            let mut access = None;
             while tokio::time::Instant::now() < deadline {
+                // The host builds the engine again at every poll: the
+                // request's permissions, and the member's roles as they
+                // are now.
+                let roles = live.lock().expect("server").caller().role_ids().to_vec();
+                let server = ObjectService::new(
+                    store.clone(),
+                    ObjectCaller::new(
+                        began.caller().tenant_id(),
+                        began.caller().user_id(),
+                        began.caller().permissions().clone(),
+                        roles,
+                    ),
+                );
                 let Ok(page) = server.list_changes(after, Some(200), None).await else {
                     return;
                 };
                 let mut batch = Vec::new();
-                if metadata != Some(page.metadata_version) {
+                let now = says_access.then(|| server.caller().access_version());
+                if metadata != Some(page.metadata_version) || access != now {
                     metadata = Some(page.metadata_version);
-                    batch.push(StreamEvent::Metadata(page.metadata_version));
+                    access.clone_from(&now);
+                    batch.push(StreamEvent::Metadata {
+                        version: page.metadata_version,
+                        access_version: now,
+                    });
                 }
                 for (object, change) in &page.changes {
                     batch.push(StreamEvent::Change(ChangeEntry {
@@ -809,7 +849,8 @@ impl World {
         let client = configure(SyncClient::new(
             device,
             LocalTransport {
-                server: std::sync::Mutex::new(member.clone()),
+                server: Arc::new(std::sync::Mutex::new(member.clone())),
+                store: store.clone(),
                 expire: AtomicBool::new(false),
                 wipe: AtomicBool::new(false),
                 define_during_push: std::sync::Mutex::new(None),
@@ -834,6 +875,8 @@ impl World {
                 sent: std::sync::Mutex::new(Vec::new()),
                 lose_answer: AtomicBool::new(false),
                 exports_fail: AtomicBool::new(false),
+                no_access_version: AtomicBool::new(false),
+                definitions_read: std::sync::atomic::AtomicUsize::new(0),
             },
         ));
         Self {
@@ -850,7 +893,7 @@ impl World {
         }
     }
 
-    fn device(&self) -> &ObjectService {
+    fn device(&self) -> Arc<ObjectService> {
         self.client.engine()
     }
 
@@ -863,17 +906,24 @@ impl World {
         );
     }
 
+    /// The member's permissions and roles change on the server.
+    fn member_is(&self, permissions: &[&str], roles: &[Uuid]) {
+        *self.client.transport().server.lock().expect("server") = ObjectService::new(
+            self.store.clone(),
+            caller(self.tenant, self.member_id, permissions, roles),
+        );
+    }
+
     /// The device's engine for a member holding `permissions`, as the app
     /// makes one when it rereads the member's profile.
     fn device_as(&self, permissions: &[&str]) -> ObjectService {
+        self.device_as_roles(permissions, self.device().caller().role_ids())
+    }
+
+    fn device_as_roles(&self, permissions: &[&str], roles: &[Uuid]) -> ObjectService {
         ObjectService::new(
             self.store.clone(),
-            caller(
-                self.device_tenant,
-                self.member_id,
-                permissions,
-                self.device().caller().role_ids(),
-            ),
+            caller(self.device_tenant, self.member_id, permissions, roles),
         )
         .with_replica()
         .with_client_ids()
@@ -1010,14 +1060,14 @@ async fn offline_records_push_with_their_ids_and_server_edits_pull() {
 
     let acme = world
         .create(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             json!({"name": "Acme", "custom:tier": "gold"}),
         )
         .await;
     let ada = world
         .create(
-            world.device(),
+            &world.device(),
             CONTACT,
             json!({"name": "Ada", "custom:employer": acme.public_id}),
         )
@@ -1077,7 +1127,7 @@ async fn conflicts_merge_on_their_own_or_wait_for_the_member() {
     // again in the same sync.
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &acme.public_id,
             json!({"custom:tier": "silver"}),
@@ -1105,7 +1155,7 @@ async fn conflicts_merge_on_their_own_or_wait_for_the_member() {
     // The same field: the member chooses.
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &acme.public_id,
             json!({"custom:tier": "bronze"}),
@@ -1210,7 +1260,7 @@ async fn definitions_that_move_during_a_sync_are_taken_before_the_pull() {
     world.sync().await;
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &other.public_id,
             json!({"custom:tier": "gold"}),
@@ -1249,7 +1299,7 @@ async fn an_expired_position_takes_new_definitions_before_reading_again() {
     world.sync().await;
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &other.public_id,
             json!({"custom:tier": "gold"}),
@@ -1605,7 +1655,7 @@ async fn a_change_the_server_refuses_waits_for_the_member() {
         .expect("rule");
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &acme.public_id,
             json!({"custom:tier": "unknown"}),
@@ -1757,7 +1807,7 @@ async fn local_changes_push_after_a_short_pause() {
         for value in ["silver", "gold", "platinum"] {
             world
                 .edit(
-                    world.device(),
+                    &world.device(),
                     ACCOUNT,
                     &acme.public_id,
                     json!({"custom:tier": value}),
@@ -2313,7 +2363,7 @@ async fn each_sync_step_is_marked_while_it_runs() {
         .await;
         world
             .edit(
-                world.device(),
+                &world.device(),
                 ACCOUNT,
                 &acme.public_id,
                 json!({"custom:tier": "gold"}),
@@ -2845,7 +2895,7 @@ async fn a_save_for_a_record_made_offline_is_audited_once_the_record_arrives() {
 
     world.client.transport().down.store(true, Ordering::Relaxed);
     let made = world
-        .create(world.device(), ACCOUNT, json!({"name": "Made offline"}))
+        .create(&world.device(), ACCOUNT, json!({"name": "Made offline"}))
         .await;
     export(&world, &made.public_id).await;
     // Not ready while the server does not have the record.
@@ -2876,7 +2926,7 @@ async fn a_save_whose_record_the_server_refused_waits_for_it() {
     world.client.transport().down.store(true, Ordering::Relaxed);
     let made = world
         .create(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             json!({"name": "Refused", "custom:tier": "unknown"}),
         )
@@ -2939,7 +2989,7 @@ async fn a_failing_audit_send_does_not_hold_back_the_records() {
     export(&world, &acme.public_id).await;
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &acme.public_id,
             json!({"custom:tier": "gold"}),
@@ -3072,7 +3122,7 @@ async fn reassigned_with_unsent_notes(world: &World) -> Record {
     // Offline, the member writes notes on the copy the device still holds.
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &visit.public_id,
             json!({"custom:notes": "Gate code 4411; client wants a call first"}),
@@ -3288,7 +3338,7 @@ async fn a_kept_draft_never_holds_a_composed_name_or_the_servers_values() {
     // Offline, the member changes only the first name.
     world
         .edit(
-            world.device(),
+            &world.device(),
             CONTACT,
             &contact.public_id,
             json!({"custom:first": "Beatriz"}),
@@ -3322,7 +3372,7 @@ async fn a_field_hidden_from_the_member_is_left_out_of_a_kept_draft() {
     world.sync().await;
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:bonus": "Paid in cash", "custom:notes": "Back door"}),
@@ -3370,7 +3420,7 @@ async fn a_field_the_member_may_no_longer_change_is_left_out_of_a_kept_draft() {
     world.sync().await;
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:rate": "Rate typed", "custom:notes": "Back door"}),
@@ -3858,7 +3908,7 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
     let status = fs("status");
     world
         .edit(
-            world.device(),
+            &world.device(),
             VISIT,
             &visit.public_id,
             json!({status.clone(): "on_the_way"}),
@@ -3866,7 +3916,7 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
         .await;
     let started = world
         .edit(
-            world.device(),
+            &world.device(),
             VISIT,
             &visit.public_id,
             json!({status.clone(): "in_progress"}),
@@ -3879,7 +3929,7 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
         .expect("Start sets the start on the device, with its clock");
     world
         .edit(
-            world.device(),
+            &world.device(),
             CHECKLIST_ITEM,
             &item.public_id,
             json!({fs("done"): true}),
@@ -3887,7 +3937,7 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
         .await;
     world
         .edit(
-            world.device(),
+            &world.device(),
             CHECKLIST_ITEM,
             &item.public_id,
             json!({fs("note"): "Pressure was low"}),
@@ -3896,7 +3946,7 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     let done = world
         .edit(
-            world.device(),
+            &world.device(),
             VISIT,
             &visit.public_id,
             json!({status.clone(): "done", fs("completion_notes"): "Serviced"}),
@@ -4011,7 +4061,7 @@ async fn a_visit_the_office_cancelled_offline_waits_for_the_member_field_by_fiel
     world.client.transport().down.store(true, Ordering::Relaxed);
     world
         .edit(
-            world.device(),
+            &world.device(),
             VISIT,
             &visit.public_id,
             json!({fs("status"): "in_progress", fs("completion_notes"): "Gate code 4411"}),
@@ -4143,7 +4193,7 @@ async fn an_automation_that_reads_what_it_sets_runs_once_on_the_server() {
 
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:notes": "Called"}),
@@ -4176,7 +4226,7 @@ async fn a_clock_call_however_spaced_marks_the_devices_time() {
     world.client.transport().down.store(true, Ordering::Relaxed);
     let edited = world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:tier": "gold"}),
@@ -4223,7 +4273,7 @@ async fn a_time_the_server_set_itself_is_never_labelled_the_devices() {
     world.client.transport().down.store(true, Ordering::Relaxed);
     let edited = world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:tier": "silver"}),
@@ -4425,7 +4475,7 @@ async fn a_time_the_member_cannot_write_is_the_servers_at_push() {
     world.client.transport().down.store(true, Ordering::Relaxed);
     let edited = world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:tier": "gold"}),
@@ -4543,7 +4593,7 @@ async fn each_offline_status_change_reaches_the_server_as_its_own_update() {
             values[fs("completion_notes")] = json!(note);
         }
         world
-            .edit(world.device(), VISIT, &visit.public_id, values)
+            .edit(&world.device(), VISIT, &visit.public_id, values)
             .await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
@@ -4611,7 +4661,7 @@ async fn later_steps_wait_behind_a_first_step_that_conflicts() {
     for step in ["on_the_way", "in_progress"] {
         world
             .edit(
-                world.device(),
+                &world.device(),
                 VISIT,
                 &visit.public_id,
                 json!({status.clone(): step}),
@@ -4697,7 +4747,7 @@ async fn failing_pins_never_stop_the_push_of_merged_edits() {
     world.client.transport().down.store(true, Ordering::Relaxed);
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:notes": "Called"}),
@@ -4749,7 +4799,7 @@ fn online(world: &World) {
 async fn move_on_device(world: &World, visit: &str, statuses: &[&str]) {
     for status in statuses {
         world
-            .edit(world.device(), VISIT, visit, json!({fs("status"): status}))
+            .edit(&world.device(), VISIT, visit, json!({fs("status"): status}))
             .await;
     }
 }
@@ -4792,11 +4842,11 @@ async fn a_lookup_set_between_steps_to_a_record_made_offline_reaches_the_server(
     offline(&world);
     move_on_device(&world, &visit.public_id, &["in_progress"]).await;
     let job = world
-        .create(world.device(), JOB, json!({"name": "Follow-up"}))
+        .create(&world.device(), JOB, json!({"name": "Follow-up"}))
         .await;
     world
         .edit(
-            world.device(),
+            &world.device(),
             VISIT,
             &visit.public_id,
             json!({fs("job"): job.public_id}),
@@ -5038,7 +5088,7 @@ async fn a_step_answer_another_record_moved_on_still_sends_the_next_steps() {
     move_on_device(&world, &visit.public_id, &["on_the_way"]).await;
     world
         .edit(
-            world.device(),
+            &world.device(),
             CHECKLIST_ITEM,
             &item.public_id,
             json!({fs("done"): true}),
@@ -5105,7 +5155,7 @@ async fn a_refused_step_goes_as_one_update_the_member_can_fix() {
     // The member fixes the visit as it stands.
     world
         .edit(
-            world.device(),
+            &world.device(),
             VISIT,
             &visit.public_id,
             json!({fs("completion_notes"): "Serviced"}),
@@ -5241,7 +5291,7 @@ async fn automations_chained_by_their_conditions_end_where_an_online_save_does()
     offline(&world);
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:tier": "a"}),
@@ -5288,6 +5338,7 @@ async fn an_assistant_step_never_marks_the_members_earlier_step() {
     move_on_device(&world, &visit.public_id, &["in_progress"]).await;
     let assistant = world
         .device()
+        .as_ref()
         .clone()
         .with_assistant_marker(AssistantMarker {
             assistant: Assistant::Siri,
@@ -5388,7 +5439,7 @@ async fn a_time_set_once_offline_is_the_devices_and_stays() {
     offline(&world);
     let started = world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:tier": "started"}),
@@ -5403,7 +5454,7 @@ async fn a_time_set_once_offline_is_the_devices_and_stays() {
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     let later = world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"name": "Acme Ltd"}),
@@ -5445,7 +5496,7 @@ async fn a_time_set_once_already_on_the_server_stays_the_servers() {
     offline(&world);
     world
         .edit(
-            world.device(),
+            &world.device(),
             ACCOUNT,
             &account.public_id,
             json!({"custom:tier": "started"}),
@@ -6243,20 +6294,137 @@ async fn a_returned_field_never_shows_a_value_left_from_before() {
     );
 }
 
+// --- Access that changes without a definition (ADR 0024) -----------------
+
+const TIER_WRITE: &str = "pricing.tier.write";
+
+/// The app's side of the loop: what the server's profile route says of the
+/// member, and the replica engine the app builds from it. Like the app, it
+/// hands the loop an engine only when the member's permissions or roles
+/// differ from the one it last handed over.
+#[derive(Default)]
+struct Profile(std::sync::Mutex<Option<ProfileState>>);
+
+struct ProfileState {
+    store: Arc<dyn ObjectStore>,
+    device_tenant: Uuid,
+    member_id: Uuid,
+    permissions: Vec<String>,
+    roles: Vec<Uuid>,
+    handed: Option<String>,
+    reads: usize,
+    fails: bool,
+}
+
+impl Profile {
+    /// What the profile route answers from now on.
+    fn says(&self, world: &World, permissions: &[&str], roles: &[Uuid]) {
+        let mut state = self.0.lock().expect("profile");
+        let (handed, reads) = state
+            .as_ref()
+            .map_or((None, 0), |state| (state.handed.clone(), state.reads));
+        *state = Some(ProfileState {
+            store: world.store.clone(),
+            device_tenant: world.device_tenant,
+            member_id: world.member_id,
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            roles: roles.to_vec(),
+            handed,
+            reads,
+            fails: false,
+        });
+    }
+
+    fn fails(&self, fails: bool) {
+        if let Some(state) = self.0.lock().expect("profile").as_mut() {
+            state.fails = fails;
+        }
+    }
+
+    /// How many times the loop asked who the member is.
+    fn reads(&self) -> usize {
+        self.0
+            .lock()
+            .expect("profile")
+            .as_ref()
+            .map_or(0, |state| state.reads)
+    }
+}
+
+#[async_trait]
+impl MemberRefresh for Profile {
+    async fn refresh(&self, handoff: &EngineHandoff) -> Result<(), SyncError> {
+        let mut state = self.0.lock().expect("profile");
+        let Some(state) = state.as_mut() else {
+            return Ok(());
+        };
+        state.reads += 1;
+        if state.fails {
+            return Err(SyncError::Transport("the profile was not read".into()));
+        }
+        let permissions: Vec<&str> = state.permissions.iter().map(String::as_str).collect();
+        let engine = ObjectService::new(
+            state.store.clone(),
+            caller(
+                state.device_tenant,
+                state.member_id,
+                &permissions,
+                &state.roles,
+            ),
+        )
+        .with_replica()
+        .with_client_ids();
+        let version = engine.caller().access_version();
+        if state.handed.as_deref() != Some(version.as_str()) {
+            state.handed = Some(version);
+            handoff.set(engine);
+        }
+        Ok(())
+    }
+}
+
+/// A world whose loop asks the app who the member is, as the device's does.
+async fn world_with_profile(permissions: &[&str]) -> (World, Arc<Profile>) {
+    let profile = Arc::new(Profile::default());
+    let asked = profile.clone();
+    let world = World::build_as(permissions, move |client| client.with_member_refresh(asked)).await;
+    profile.says(&world, permissions, &[world.role]);
+    (world, profile)
+}
+
+/// The member's permissions and roles change on the server, and its
+/// profile route says so: no definition and no record moves.
+fn member_becomes(world: &World, profile: &Profile, permissions: &[&str], roles: &[Uuid]) {
+    world.member_is(permissions, roles);
+    profile.says(world, permissions, roles);
+}
+
+fn definitions_read(world: &World) -> usize {
+    world
+        .client
+        .transport()
+        .definitions_read
+        .load(Ordering::Relaxed)
+}
+
 /// A role of the member's losing a field's read permission moves no
-/// definition. The device's engine hides the field as soon as the app has
-/// reread the member's profile, and the server sends no value of it. The
-/// values the device already holds stay in its file until the record or
-/// the definitions next move (`docs/roadmap/README.md`, G5 follow-ups).
+/// definition. The server's access version for the member differs, so the
+/// next sync takes the definitions again: the field is retired and nothing
+/// of it stays in the replica's file (ADR 0024 §4), whatever the device's
+/// own engine still believes the member holds. An edit to it the member had
+/// not sent goes with it, and is counted for the notice (ADR 0036 §5.5).
 #[tokio::test]
-async fn a_read_permission_lost_through_a_role_hides_the_field_on_the_device() {
+async fn a_field_lost_through_a_role_leaves_the_replica_at_the_next_sync() {
     let world = World::build_as(&[TIER_READ], |client| client).await;
     change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
     let acme = world
         .create(
             &world.member,
             ACCOUNT,
-            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+            json!({"name": "Acme", "custom:tier": "Sapphire", "custom:notes": "Back door"}),
         )
         .await;
     world.sync().await;
@@ -6269,33 +6437,48 @@ async fn a_read_permission_lost_through_a_role_hides_the_field_on_the_device() {
         ),
         Some("Sapphire")
     );
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "Emerald"}))
+        .await
+        .expect("offline edit");
+    let taken = definitions_read(&world);
 
     world.member_holds(&[]);
-    world.client.reconnected();
     let report = world.sync().await;
-    assert!(report.definitions.is_none(), "no definition moved");
-    let device = world.device_as(&[]);
-    let held = device
+    let applied = report
+        .definitions
+        .expect("the definitions were taken again");
+    assert!(
+        applied.fields.contains(&format!("{ACCOUNT}.custom:tier")),
+        "{applied:?}"
+    );
+    assert_eq!(definitions_read(&world), taken + 1);
+    for gem in ["Sapphire", "Emerald"] {
+        let cells = replica_cells_holding(&world, gem).await;
+        assert!(cells.is_empty(), "{gem} is still held in {cells:?}");
+    }
+    assert!(device_field(&world, "custom:tier").await.is_none());
+    let notices = world.device().local_draft_notices().await.expect("notices");
+    assert_eq!(notices.dropped, 1);
+    // Nothing of the edit was sent, and the rest of the record stayed.
+    let server = privileged(&world, &[TIER_READ])
         .get_record(ACCOUNT, &acme.public_id, true)
         .await
+        .expect("server record");
+    assert_eq!(tier(&server), Some("Sapphire"));
+    assert!(world
+        .client
+        .transport()
+        .sent
+        .lock()
+        .expect("sent")
+        .is_empty());
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
         .expect("held");
-    assert_eq!(tier(&held), None);
-    let (_, _, access) = device
-        .describe_with_field_access(ACCOUNT)
-        .await
-        .expect("definition");
-    assert!(!access["custom:tier"].read);
-    assert!(device
-        .update_record(
-            ACCOUNT,
-            &acme.public_id,
-            held.version,
-            &body(json!({"custom:tier": "Emerald"})),
-            context(),
-        )
-        .await
-        .is_err());
-    // A later value never arrives.
+    assert_eq!(held.values.get("custom:notes"), Some(&json!("Back door")));
+
+    // A later value never arrives, and nothing more is fetched.
     world
         .edit(
             &privileged(&world, &[TIER_READ]),
@@ -6304,8 +6487,493 @@ async fn a_read_permission_lost_through_a_role_hides_the_field_on_the_device() {
             json!({"custom:tier": "Ruby"}),
         )
         .await;
-    world.sync().await;
+    let report = world.sync().await;
+    assert!(report.definitions.is_none(), "{report:?}");
+    assert_eq!(definitions_read(&world), taken + 1);
     assert!(replica_cells_holding(&world, "Ruby").await.is_empty());
+}
+
+/// A role gaining a field's read permission brings the field and its
+/// values with the next sync, though no record's version moved.
+#[tokio::test]
+async fn a_field_gained_through_a_role_arrives_with_its_values() {
+    let (world, profile) = world_with_profile(&[]).await;
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    world
+        .edit(
+            &privileged(&world, &[TIER_READ]),
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    assert!(device_field(&world, "custom:tier").await.is_none());
+    assert!(replica_cells_holding(&world, "Sapphire").await.is_empty());
+
+    member_becomes(&world, &profile, &[TIER_READ], &[world.role]);
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
+    assert!(world.device().caller().has(TIER_READ));
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &acme.public_id)
+                .await
+                .expect("held")
+        ),
+        Some("Sapphire")
+    );
+}
+
+/// A member taken out of a role loses the objects it alone let them read:
+/// the server describes none of them, the device retires them, and the
+/// revocation set takes their records off the device (ADR 0024 §4). Put
+/// back in the role, the member gets the objects and every record again.
+#[tokio::test]
+async fn leaving_a_role_takes_its_objects_off_the_device_and_joining_brings_them_back() {
+    let (world, profile) = world_with_profile(&[]).await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme Holdings", "custom:tier": "Sapphire", "custom:notes": "Back door"}),
+        )
+        .await;
+    let ada = world
+        .create(
+            &world.member,
+            CONTACT,
+            json!({"name": "Countess Lovelace", "custom:employer": acme.public_id}),
+        )
+        .await;
+    world.sync().await;
+    assert!(world.on_device(ACCOUNT, &acme.public_id).await.is_some());
+    assert!(world.on_device(CONTACT, &ada.public_id).await.is_some());
+    for held in [
+        "Acme Holdings",
+        "Sapphire",
+        "Back door",
+        "Countess Lovelace",
+    ] {
+        assert!(
+            !replica_cells_holding(&world, held).await.is_empty(),
+            "{held}"
+        );
+    }
+
+    member_becomes(&world, &profile, &[], &[]);
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
+    assert_eq!(report.revoked, 2, "{report:?}");
+    assert!(world.device().caller().role_ids().is_empty());
+    for gone in [
+        "Acme Holdings",
+        "Sapphire",
+        "Back door",
+        "Countess Lovelace",
+        acme.public_id.as_str(),
+        ada.public_id.as_str(),
+    ] {
+        let cells = replica_cells_holding(&world, gone).await;
+        assert!(cells.is_empty(), "{gone} is still held in {cells:?}");
+    }
+    assert!(world
+        .device()
+        .list_objects()
+        .await
+        .expect("objects")
+        .is_empty());
+
+    member_becomes(&world, &profile, &[], &[world.role]);
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
+    assert_eq!(world.device().caller().role_ids(), [world.role]);
+    let back = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held again");
+    assert_eq!(tier(&back), Some("Sapphire"));
+    assert!(world.on_device(CONTACT, &ada.public_id).await.is_some());
+}
+
+/// A role gaining a field's write permission: the app's engine lets the
+/// member change the field once it has reread their profile, and the loop,
+/// which acts as the same member from then on, sends the change in the
+/// same session. A loop that kept the engine it was opened with would
+/// leave the field out of every push.
+#[tokio::test]
+async fn a_write_permission_gained_through_a_role_is_pushed_in_the_same_session() {
+    let (world, profile) = world_with_profile(&[]).await;
+    change_field(
+        &world,
+        "custom:tier",
+        json!({"write_permission": TIER_WRITE}),
+    )
+    .await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:notes": "Back door"}),
+        )
+        .await;
+    world.sync().await;
+    assert!(not_writable(
+        device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"})).await
+    ));
+
+    member_becomes(&world, &profile, &[TIER_WRITE], &[world.role]);
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
+    assert!(world.device().caller().has(TIER_WRITE));
+    // The app's engine after the same profile, as its bridge holds it.
+    let bridge = world.device_as(&[TIER_WRITE]);
+    world
+        .edit(
+            &bridge,
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:tier": "gold"}),
+        )
+        .await;
+    let report = world.sync().await;
+    assert!(report.definitions.is_none(), "{report:?}");
+    assert_eq!(
+        tier(&world.on_server(ACCOUNT, &acme.public_id).await),
+        Some("gold")
+    );
+}
+
+/// While the member's access stays as it was, no sync, no page and no
+/// stream event takes the definitions again or asks who the member is.
+#[tokio::test]
+async fn access_that_did_not_change_takes_no_definitions() {
+    let (world, profile) = world_with_profile(&[]).await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    world.sync().await;
+    assert_eq!(definitions_read(&world), 1);
+    // The first sync asks once who the member is.
+    assert_eq!(profile.reads(), 1);
+
+    world
+        .edit(
+            &world.member,
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:tier": "gold"}),
+        )
+        .await;
+    world.client.reconnected();
+    assert!(world.sync().await.definitions.is_none());
+    assert!(world.sync().await.definitions.is_none());
+    *world
+        .client
+        .transport()
+        .stream_lifetime
+        .lock()
+        .expect("lifetime") = std::time::Duration::from_millis(150);
+    following(&world, async {
+        eventually("the stream opens three times", || async {
+            world.client.transport().streams.load(Ordering::Relaxed) >= 3
+        })
+        .await;
+    })
+    .await;
+    assert_eq!(definitions_read(&world), 1);
+    assert_eq!(profile.reads(), 1);
+    let taken = world
+        .device()
+        .definitions_access()
+        .await
+        .expect("definitions access");
+    assert_eq!(
+        taken.server,
+        Some(world.client.transport().server().caller().access_version())
+    );
+    assert_eq!(taken.caller, Some(world.device().caller().access_version()));
+}
+
+/// A server older than the access version sends none. The device syncs as
+/// before: definitions follow the metadata version alone, nothing is asked
+/// of the app, and a change to the member's permissions reaches the loop
+/// when the app's own profile refresh hands it the engine.
+#[tokio::test]
+async fn a_server_that_sends_no_access_version_syncs_as_before() {
+    let (world, profile) = world_with_profile(&[TIER_READ]).await;
+    world
+        .client
+        .transport()
+        .no_access_version
+        .store(true, Ordering::Relaxed);
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    assert_eq!(definitions_read(&world), 1);
+    assert_eq!(profile.reads(), 0);
+    assert_eq!(
+        world
+            .device()
+            .definitions_access()
+            .await
+            .expect("access")
+            .server,
+        None
+    );
+
+    // A role change the server does not announce.
+    member_becomes(&world, &profile, &[], &[world.role]);
+    let report = world.sync().await;
+    assert!(report.definitions.is_none(), "{report:?}");
+    assert!(!replica_cells_holding(&world, "Sapphire").await.is_empty());
+    // A definition that moves is still taken.
+    change_field(&world, "custom:notes", json!({"label": "Remarks"})).await;
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
+    assert_eq!(profile.reads(), 0);
+    assert!(replica_cells_holding(&world, "Sapphire").await.is_empty());
+    let _ = acme;
+
+    // The app's profile refresh hands the loop the member's engine: the
+    // next sync takes it up and the definitions with it.
+    member_becomes(&world, &profile, &[TIER_READ], &[world.role]);
+    world
+        .client
+        .handoff()
+        .set(world.device_as_roles(&[TIER_READ], &[world.role]));
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
+    assert!(world.device().caller().has(TIER_READ));
+    assert!(!replica_cells_holding(&world, "Sapphire").await.is_empty());
+    assert!(world.sync().await.definitions.is_none());
+}
+
+/// The app hands the loop a new engine while a sync is in flight: the sync
+/// finishes as the member it began as, the engine is taken up when it
+/// ends, and the next sync takes the definitions as the member they are
+/// now. What the earlier sync pushed as the member they were, the server
+/// judged as the member they are: an edit to a field they may no longer
+/// change is refused there and never stored.
+#[tokio::test]
+async fn an_engine_handed_over_during_a_sync_is_taken_up_when_it_ends() {
+    let world = World::build_as(&[TIER_WRITE], |client| client).await;
+    change_field(
+        &world,
+        "custom:tier",
+        json!({"write_permission": TIER_WRITE}),
+    )
+    .await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "silver"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"}))
+        .await
+        .expect("offline edit");
+
+    // The role loses the permission on the server while the device, which
+    // has not heard, starts a sync.
+    world.member_holds(&[]);
+    *world.client.transport().slow.lock().expect("slow") = std::time::Duration::from_millis(150);
+    let (report, ()) = tokio::join!(world.sync(), async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        world.client.handoff().set(world.device_as(&[]));
+        // Not taken up while the sync runs.
+        assert!(world.device().caller().has(TIER_WRITE));
+    });
+    *world.client.transport().slow.lock().expect("slow") = std::time::Duration::ZERO;
+    // The sync pushed the edit as the member it began as, and the server
+    // refused it as the member they are.
+    let failed: Vec<&(String, String, String)> = report
+        .pushed
+        .iter()
+        .flat_map(|pushed| pushed.failed.iter())
+        .collect();
+    assert_eq!(failed.len(), 1, "{report:?}");
+    assert_eq!(failed[0].2, "records.field_not_writable", "{report:?}");
+    assert_eq!(
+        tier(&world.on_server(ACCOUNT, &acme.public_id).await),
+        Some("silver")
+    );
+    // Taken up once the sync ended, and the next one takes the definitions
+    // as that member.
+    assert!(!world.device().caller().has(TIER_WRITE));
+    let taken = definitions_read(&world);
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
+    assert_eq!(definitions_read(&world), taken + 1);
+    assert_eq!(
+        tier(&world.on_server(ACCOUNT, &acme.public_id).await),
+        Some("silver")
+    );
+    assert!(world.sync().await.definitions.is_none());
+}
+
+/// While the stream is open, a member taken out of a role is announced by
+/// a `metadata` event, since the server looks their roles up at every poll:
+/// the device takes the definitions and the revocation set at once.
+#[tokio::test]
+async fn a_role_the_member_leaves_is_announced_on_the_stream() {
+    let (world, profile) = world_with_profile(&[]).await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme Holdings"}))
+        .await;
+    following(&world, async {
+        eventually("the record arrives", || async {
+            world.on_device(ACCOUNT, &acme.public_id).await.is_some()
+        })
+        .await;
+        member_becomes(&world, &profile, &[], &[]);
+        eventually("the object's records leave", || async {
+            replica_cells_holding(&world, "Acme Holdings")
+                .await
+                .is_empty()
+        })
+        .await;
+    })
+    .await;
+    assert_eq!(world.client.transport().streams.load(Ordering::Relaxed), 1);
+    assert!(world.device().caller().role_ids().is_empty());
+}
+
+/// A stream keeps the permissions its request began with, so a change to
+/// what a role holds is not announced on it. The request that confirms
+/// contact while the stream stays open carries the member's access version
+/// as it is now, and a sync follows when it differs.
+#[tokio::test]
+async fn a_permission_a_role_loses_is_found_while_the_stream_stays_open() {
+    let profile = Arc::new(Profile::default());
+    let asked = profile.clone();
+    let world = World::build_as(&[TIER_READ], move |client| {
+        client
+            .with_member_refresh(asked)
+            .with_renew_every(std::time::Duration::from_millis(100))
+    })
+    .await;
+    profile.says(&world, &[TIER_READ], &[world.role]);
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    following(&world, async {
+        eventually("the record arrives", || async {
+            world.on_device(ACCOUNT, &acme.public_id).await.is_some()
+        })
+        .await;
+        member_becomes(&world, &profile, &[], &[world.role]);
+        eventually("the field's values leave", || async {
+            replica_cells_holding(&world, "Sapphire").await.is_empty()
+        })
+        .await;
+    })
+    .await;
+    assert!(!world.device().caller().has(TIER_READ));
+}
+
+/// The app's own profile refresh hands the loop an engine while the stream
+/// is open: the loop syncs at once rather than wait for the stream to end.
+#[tokio::test]
+async fn an_engine_handed_over_while_following_is_taken_up_at_once() {
+    let world = World::build_as(&[TIER_READ], |client| client).await;
+    world
+        .client
+        .transport()
+        .no_access_version
+        .store(true, Ordering::Relaxed);
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    following(&world, async {
+        eventually("the record arrives", || async {
+            world.on_device(ACCOUNT, &acme.public_id).await.is_some()
+        })
+        .await;
+        world.member_holds(&[]);
+        world.client.handoff().set(world.device_as(&[]));
+        eventually("the field's values leave", || async {
+            replica_cells_holding(&world, "Sapphire").await.is_empty()
+        })
+        .await;
+    })
+    .await;
+    assert!(!world.device().caller().has(TIER_READ));
+}
+
+/// When the app cannot say who the member is, the sync stops before it
+/// takes the definitions or pushes anything, and the next one asks again.
+#[tokio::test]
+async fn a_profile_that_cannot_be_read_stops_the_sync_until_it_can() {
+    let (world, profile) = world_with_profile(&[TIER_READ]).await;
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(
+        &world,
+        &acme.public_id,
+        json!({"custom:notes": "Side door"}),
+    )
+    .await
+    .expect("offline edit");
+    let taken = definitions_read(&world);
+
+    member_becomes(&world, &profile, &[], &[world.role]);
+    profile.fails(true);
+    let stopped = world.client.sync_once(context()).await;
+    assert!(
+        matches!(stopped, Err(SyncError::Transport(_))),
+        "{stopped:?}"
+    );
+    assert_eq!(definitions_read(&world), taken);
+    assert!(world
+        .client
+        .transport()
+        .sent
+        .lock()
+        .expect("sent")
+        .is_empty());
+
+    profile.fails(false);
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
+    assert!(replica_cells_holding(&world, "Sapphire").await.is_empty());
+    assert_eq!(
+        world
+            .on_server(ACCOUNT, &acme.public_id)
+            .await
+            .values
+            .get("custom:notes"),
+        Some(&json!("Side door"))
+    );
 }
 
 /// A field returns to the device, and the connection drops before the

@@ -3018,16 +3018,31 @@ pub async fn list_changes<H: ObjectsHost>(
         .list_changes(query.after, query.limit, query.object.as_deref())
         .await
     {
-        Ok(page) => Json(json!({
-            "data": page.changes.iter().map(|(object, change)| change_json(object, change)).collect::<Vec<_>>(),
-            "next_after": page.next_after,
-            "head": page.head,
-            "metadata_version": page.metadata_version,
-            "purges": page.purges,
-        }))
-        .into_response(),
+        Ok(page) => {
+            let mut body = json!({
+                "data": page.changes.iter().map(|(object, change)| change_json(object, change)).collect::<Vec<_>>(),
+                "next_after": page.next_after,
+                "head": page.head,
+                "metadata_version": page.metadata_version,
+                "purges": page.purges,
+            });
+            if let Some(access) = access_version(&state, &service) {
+                body["access_version"] = json!(access);
+            }
+            Json(body).into_response()
+        }
         Err(error) => error_response(error),
     }
+}
+
+/// The caller's access version for the change feed (ADR 0024, "Access that
+/// changes without a definition"): a digest of the caller the host built
+/// for this request, so it costs no query, and of nothing the member's own
+/// profile does not already tell them.
+fn access_version<H: ObjectsHost>(state: &H, service: &ObjectService) -> Option<String> {
+    state
+        .sends_access_version()
+        .then(|| service.caller().access_version())
 }
 
 /// How often an idle stream looks for new changes.
@@ -3040,7 +3055,9 @@ const STREAM_LIFETIME: std::time::Duration = std::time::Duration::from_secs(15 *
 /// resuming after `after` or the `Last-Event-ID` header. Each event's id is
 /// its position; a position that has expired ends the stream with an
 /// `expired` event. Visibility is checked per change with the caller's
-/// current access, which the stream re-resolves on every poll.
+/// current access, which the stream re-resolves on every poll. A `metadata`
+/// event carries the workspace metadata version and the caller's access
+/// version, and is sent again whenever either differs from the last sent.
 pub async fn stream_changes<H: ObjectsHost>(
     State(state): State<H>,
     Path(_workspace): Path<Uuid>,
@@ -3077,6 +3094,8 @@ pub async fn stream_changes<H: ObjectsHost>(
         /// The metadata version last sent; a `metadata` event announces
         /// each move, starting with the first page (ADR 0024 §3).
         metadata: Option<i64>,
+        /// The caller's access version last sent, announced with it.
+        access: Option<String>,
         pending: std::collections::VecDeque<Event>,
         done: bool,
         deadline: tokio::time::Instant,
@@ -3087,6 +3106,7 @@ pub async fn stream_changes<H: ObjectsHost>(
         object: query.object,
         after,
         metadata: None,
+        access: None,
         pending: std::collections::VecDeque::new(),
         done: false,
         deadline: tokio::time::Instant::now() + STREAM_LIFETIME,
@@ -3099,12 +3119,13 @@ pub async fn stream_changes<H: ObjectsHost>(
             if cursor.done || tokio::time::Instant::now() >= cursor.deadline {
                 return None;
             }
-            let page = match service(&cursor.state, &cursor.caller).await {
-                Ok(service) => {
+            let (page, access) = match service(&cursor.state, &cursor.caller).await {
+                Ok(service) => (
                     service
                         .list_changes(cursor.after, Some(200), cursor.object.as_deref())
-                        .await
-                }
+                        .await,
+                    access_version(&cursor.state, &service),
+                ),
                 Err(_) => {
                     tokio::time::sleep(STREAM_POLL).await;
                     continue;
@@ -3114,14 +3135,19 @@ pub async fn stream_changes<H: ObjectsHost>(
                 Ok(page) => {
                     let moved = Some(page.next_after) != cursor.after;
                     // Definitions first: a device refreshes them before it
-                    // applies records made under them.
-                    if cursor.metadata != Some(page.metadata_version) {
+                    // applies records made under them. The member's access
+                    // version goes with them, since what they are described
+                    // follows it too.
+                    if cursor.metadata != Some(page.metadata_version) || cursor.access != access {
                         cursor.metadata = Some(page.metadata_version);
-                        cursor.pending.push_back(
-                            Event::default().event("metadata").data(
-                                json!({"metadata_version": page.metadata_version}).to_string(),
-                            ),
-                        );
+                        let mut data = json!({"metadata_version": page.metadata_version});
+                        if let Some(access) = &access {
+                            data["access_version"] = json!(access);
+                        }
+                        cursor.access = access;
+                        cursor
+                            .pending
+                            .push_back(Event::default().event("metadata").data(data.to_string()));
                     }
                     for (object, change) in &page.changes {
                         cursor.pending.push_back(

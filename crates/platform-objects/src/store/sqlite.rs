@@ -6270,6 +6270,40 @@ impl ObjectTx for SqliteObjectTx {
         Ok(())
     }
 
+    async fn definitions_access(&mut self) -> Result<crate::DefinitionsAccess, ObjectError> {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT definitions_server_access, definitions_caller_access FROM replica_sync \
+             WHERE tenant_id = ?1",
+        )
+        .bind(&self.tenant)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        Ok(
+            row.map_or_else(crate::DefinitionsAccess::default, |(server, caller)| {
+                crate::DefinitionsAccess { server, caller }
+            }),
+        )
+    }
+
+    async fn set_definitions_access(
+        &mut self,
+        access: &crate::DefinitionsAccess,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "INSERT INTO replica_sync \
+               (tenant_id, pushed_position, definitions_server_access, definitions_caller_access) \
+             VALUES (?1, 0, ?2, ?3) ON CONFLICT (tenant_id) DO UPDATE SET \
+             definitions_server_access = excluded.definitions_server_access, \
+             definitions_caller_access = excluded.definitions_caller_access",
+        )
+        .bind(&self.tenant)
+        .bind(&access.server)
+        .bind(&access.caller)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
     async fn set_record_load(&mut self, object_id: Uuid, pending: bool) -> Result<(), ObjectError> {
         let statement = if pending {
             "INSERT INTO replica_record_loads (tenant_id, object_id) VALUES (?1, ?2) \
