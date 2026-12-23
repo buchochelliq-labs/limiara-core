@@ -36,6 +36,8 @@ An operation must move into a separate internal specification instead of weakeni
 
 Chromium checks representative home, search, API, article/navigation, and 404 behavior at desktop and 320 CSS pixels—the reflow width equivalent to zooming a 1280-pixel viewport to 400%. They cover skip-link focus, main/navigation landmarks, local search, mobile navigation, colour schemes, reduced-motion CSS, heading structure, and horizontal overflow.
 
+Local search indexes the full text of every page except decision records, which it finds by title only: they are long, and their text was most of the index.
+
 These checks are a regression floor, not a complete accessibility audit. New component families need focused keyboard and assistive-technology review before publication.
 
 ## CI artifacts and failures

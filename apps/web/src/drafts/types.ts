@@ -135,10 +135,15 @@ export type DraftRefusal = 'limit' | 'too_large' | 'quota' | 'other_tab' | 'fail
 
 export type PutResult = {ok: true; meta: DraftMeta} | {ok: false; reason: DraftRefusal};
 
-/** Counts of drafts that expired or could not be restored since the member last looked, and, on a device, records whose unsent edits were kept. */
-export type DraftNotices = {expired: number; dropped: number; kept?: number};
+/**
+ * Counts of drafts that expired or could not be restored since the member
+ * last looked, and, on a device, records whose unsent edits were kept and
+ * the member's unsent changes that went with a field that left the device
+ * (`changes`, ADR 0036 §5.5): a count only, shown as one sentence.
+ */
+export type DraftNotices = {expired: number; dropped: number; kept?: number; changes?: number};
 
-export type NoticeKind = 'expired' | 'dropped' | 'kept';
+export type NoticeKind = 'expired' | 'dropped' | 'kept' | 'changes';
 
 /**
  * The one interface the shell writes drafts through (ADR 0036 §3). A store

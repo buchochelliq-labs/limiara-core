@@ -215,7 +215,7 @@ pub(crate) async fn sweep(State(host): State<DeviceHost>) -> Response {
 }
 
 fn notices_json(notices: LocalDraftNotices) -> Value {
-    json!({"expired": notices.expired, "dropped": 0, "kept": notices.kept})
+    json!({"expired": notices.expired, "dropped": notices.dropped, "kept": notices.kept})
 }
 
 /// The member's notice counts, unchanged.
@@ -237,8 +237,9 @@ pub(crate) struct Seen {
     expired: i64,
     #[serde(default)]
     kept: i64,
-    /// The shell's own count of drafts it could not read; the device has
-    /// none of its own.
+    /// The member's unsent changes that went with a field that left the
+    /// device (ADR 0036 §5.5). The shell's own count of drafts it could
+    /// not read never comes here.
     #[serde(default)]
     dropped: i64,
 }
@@ -269,6 +270,7 @@ pub(crate) async fn acknowledge_notices(
     let seen = LocalDraftNotices {
         expired: seen.expired,
         kept: seen.kept,
+        dropped: seen.dropped,
     };
     match host.engine().acknowledge_local_draft_notices(seen).await {
         Ok(left) => Json(notices_json(left)).into_response(),

@@ -2,6 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {LanguageProvider, loadMessages} from '../i18n';
 import {createFixtureObjectsClient, type ObjectsClient} from '../objects/api';
 import {RecordForm} from '../objects/ObjectPages';
 import {DraftsPage, keptText, type KeptWords} from './DraftsPage';
@@ -25,7 +26,7 @@ type Row = {id: string; key: string; kind: string; object: string; changed_at: n
  * acknowledged with POST, and `refuseDelete` answers deletes as a locked
  * lease does.
  */
-function fakeBridge(rows: Row[] = [], notices = {expired: 0, kept: 0}, options: {refuseDelete?: boolean} = {}) {
+function fakeBridge(rows: Row[] = [], notices: {expired: number; kept: number; dropped?: number} = {expired: 0, kept: 0}, options: {refuseDelete?: boolean} = {}) {
   const calls: string[] = [];
   const answer = (status: number, body?: unknown) => new Response(body === undefined ? null : JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
@@ -37,12 +38,13 @@ function fakeBridge(rows: Row[] = [], notices = {expired: 0, kept: 0}, options: 
     if (rest === '' && method === 'GET') return answer(200, {data: rows});
     if (rest === '' && method === 'DELETE') { rows.splice(0); return answer(204); }
     if (rest === '/sweep') return answer(200, {expired: 0});
-    if (rest === '/notices' && method === 'GET') return answer(200, {...notices, dropped: 0});
+    if (rest === '/notices' && method === 'GET') return answer(200, {dropped: 0, ...notices});
     if (rest === '/notices') {
-      const seen = JSON.parse(String(init?.body)) as {expired?: number; kept?: number};
+      const seen = JSON.parse(String(init?.body)) as {expired?: number; kept?: number; dropped?: number};
       notices.expired = Math.max(0, notices.expired - (seen.expired ?? 0));
       notices.kept = Math.max(0, notices.kept - (seen.kept ?? 0));
-      return answer(200, {...notices, dropped: 0});
+      if (notices.dropped !== undefined) notices.dropped = Math.max(0, notices.dropped - (seen.dropped ?? 0));
+      return answer(200, {dropped: 0, ...notices});
     }
     const id = decodeURIComponent(rest.slice(1));
     const found = rows.find(row => row.id === id);
@@ -138,10 +140,28 @@ describe('the device draft store', () => {
   it('acknowledges only the counts it was asked for, after reading them', async () => {
     const bridge = fakeBridge([], {expired: 2, kept: 1});
     const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
-    expect(await store.takeNotices(['expired', 'dropped'])).toEqual({expired: 2, dropped: 0, kept: 0});
+    expect(await store.takeNotices(['expired', 'dropped'])).toEqual({expired: 2, dropped: 0, kept: 0, changes: 0});
     expect(bridge.notices).toEqual({expired: 0, kept: 1});
-    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 1});
+    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 1, changes: 0});
     expect(bridge.notices).toEqual({expired: 0, kept: 0});
+  });
+
+  it('reads the device’s count of changes that went with a field, apart from drafts it could not read', async () => {
+    const bridge = fakeBridge([{...keptRow(), id: 'bad', document: {format: 9}}], {expired: 0, kept: 1, dropped: 3});
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    await store.list();
+    // A form's prompt shows it, and leaves the kept count for the Drafts page.
+    expect(await store.takeNotices(['expired', 'dropped', 'changes'])).toEqual({expired: 0, dropped: 1, kept: 0, changes: 3});
+    expect(bridge.notices).toEqual({expired: 0, kept: 1, dropped: 0});
+    // Shown once.
+    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 1, changes: 0});
+  });
+
+  it('leaves the device’s count for the next reader when it was not asked for', async () => {
+    const bridge = fakeBridge([], {expired: 1, kept: 0, dropped: 2});
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    expect(await store.takeNotices(['expired'])).toEqual({expired: 1, dropped: 0, kept: 0, changes: 0});
+    expect(bridge.notices).toEqual({expired: 0, kept: 0, dropped: 2});
   });
 
   it('is what a host contribution builds, without a browser key', async () => {
@@ -317,6 +337,25 @@ describe('the Drafts page on a device', () => {
     await until(() => container.querySelector('.kept-draft [role="alert"], .kept-draft .ui-alert') !== null || text().split('The draft could not be discarded.').length > 2);
     expect(text()).toContain('Gate code');
     expect(bridge.rows).toHaveLength(2);
+  });
+
+  it('says once that changes went with fields no longer available, with no count, field or value', async () => {
+    const bridge = fakeBridge([], {expired: 0, kept: 0, dropped: 4});
+    await renderPage(bridge);
+    await until(() => text().includes('Some changes were dropped because those fields no longer exist or are not available to you.'));
+    expect(text()).not.toContain('could not be restored');
+    expect(text()).not.toContain('4');
+    expect(bridge.notices).toEqual({expired: 0, kept: 0, dropped: 0});
+  });
+
+  it('says it in Portuguese', async () => {
+    const bridge = fakeBridge([], {expired: 0, kept: 0, dropped: 1});
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    const runtime: DraftRuntime = {status: 'ready', store, contribution, member, workspace};
+    const client = createFixtureObjectsClient();
+    const messages = await loadMessages('pt-PT');
+    await act(async () => root.render(<LanguageProvider preferred={['pt-PT']} initial={{language: 'pt-PT', messages}}><DraftsContext.Provider value={runtime}><DraftsPage client={client} onNavigate={() => undefined} /></DraftsContext.Provider></LanguageProvider>));
+    await until(() => text().includes('Algumas alterações foram descartadas porque esses campos já não existem ou não estão disponíveis para si.'));
   });
 
   it('names each row\'s controls with the draft\'s title, as people say and tests find them', async () => {

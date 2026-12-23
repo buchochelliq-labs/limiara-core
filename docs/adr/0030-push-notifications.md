@@ -135,6 +135,9 @@ Android's half comes with a deployment's Firebase project: the FCM SDK, its `goo
   pull after waking costs one request and keeps sharing on the server.
 - **Visible notifications with text.** They need content, and a member's
   phone would show workspace data on the lock screen.
+  *(2026-12-23: this rejects text in a push, not a notification the phone
+  schedules and writes for itself, which carries no record content; see
+  [ADR 0054](0054-notifications-the-phone-writes.md).)*
 - **A third-party push service.** It adds another processor of device
   identifiers and is not needed: both providers have direct APIs.
 - **The `a2` and `fcm` crates.** Each brings its own HTTP stack and token

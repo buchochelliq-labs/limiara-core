@@ -481,6 +481,13 @@ describe('draft experience (ADR 0036 §8)', () => {
     expect(html.indexOf('Restore')).toBeLessThan(html.indexOf('Discard'));
   });
 
+  it('tells the member in the prompt that changes went with fields no longer available', () => {
+    expect(noticeLines({expired: 0, dropped: 0, changes: 2})).toEqual(['Some changes were dropped because those fields no longer exist or are not available to you.']);
+    expect(noticeLines({expired: 0, dropped: 0, changes: 0})).toEqual([]);
+    const html = renderToStaticMarkup(<RestorePrompt draft={stored} notices={{expired: 0, dropped: 0, changes: 2}} expiryDays={7} onRestore={() => undefined} onDiscard={() => undefined} />);
+    expect(html).toContain('Some changes were dropped because those fields no longer exist or are not available to you.');
+  });
+
   it('asks on Cancel with Keep draft first', () => {
     const html = renderToStaticMarkup(<CancelChoice onKeep={() => undefined} onDiscard={() => undefined} onBack={() => undefined} />);
     expect(html.indexOf('Keep draft')).toBeLessThan(html.indexOf('Discard draft'));

@@ -78,6 +78,9 @@ pub struct LocalDraftNotices {
     pub expired: i64,
     /// Drafts kept from records that left the device.
     pub kept: i64,
+    /// The member's unsent changes that went with a field that left the
+    /// device: counted, never kept or named (ADR 0036 §5.5).
+    pub dropped: i64,
 }
 
 /// Which of a member's drafts a deletion covers.
@@ -329,8 +332,14 @@ impl ObjectService {
             .await?;
         let expired = i64::try_from(expired).map_err(|_| ObjectError::Invariant)?;
         if expired > 0 {
-            tx.add_local_draft_notices(member, LocalDraftNotices { expired, kept: 0 })
-                .await?;
+            tx.add_local_draft_notices(
+                member,
+                LocalDraftNotices {
+                    expired,
+                    ..LocalDraftNotices::default()
+                },
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(expired)
@@ -523,8 +532,8 @@ impl ObjectService {
         tx.add_local_draft_notices(
             member,
             LocalDraftNotices {
-                expired: 0,
                 kept: 1,
+                ..LocalDraftNotices::default()
             },
         )
         .await?;

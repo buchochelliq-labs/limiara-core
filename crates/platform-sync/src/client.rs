@@ -231,15 +231,8 @@ impl<T: SyncTransport> SyncClient<T> {
         self.engine.record_contact().await?;
         let mut metadata_version = positions.metadata_version;
         if metadata_version.is_none_or(|known| known < probe.metadata_version) {
-            // The first sync reads every record below anyway.
-            let backfill = positions.pulled.is_some();
-            self.refresh_definitions(backfill, &mut report, context)
-                .await?;
+            self.refresh_definitions(&mut report).await?;
             metadata_version = Some(probe.metadata_version);
-        } else if positions.pulled.is_some() {
-            // A full reading of an object that an earlier sync did not
-            // finish.
-            self.load_pending_records(&mut report, context).await?;
         }
         self.note_purges(probe.purges);
         // Members and roles change without the metadata version moving, so
@@ -274,6 +267,14 @@ impl<T: SyncTransport> SyncClient<T> {
             self.revoke.store(false, Ordering::Relaxed);
         }
         self.push(&mut report, context).await?;
+        if positions.pulled.is_some() {
+            // The full reading of an object the definitions marked, now or
+            // at an earlier sync that did not finish it. It comes after the
+            // push, so a reading that is cut off, or starts again at every
+            // sync, never keeps the member's edits on the device. The first
+            // sync reads every record below anyway.
+            self.load_pending_records(&mut report, context).await?;
+        }
         let pulled = match positions.pulled {
             Some(pulled) => Some(pulled),
             None => {
@@ -508,7 +509,11 @@ impl<T: SyncTransport> SyncClient<T> {
                             let _marked = self.mark(SyncStep::Definitions);
                             if metadata_version.is_none_or(|known| known < version) {
                                 let mut report = SyncReport::default();
-                                self.refresh_definitions(true, &mut report, context).await?;
+                                self.refresh_definitions(&mut report).await?;
+                                // The member's edits go before any full
+                                // reading the definitions asked for.
+                                self.push(&mut report, context).await?;
+                                self.load_pending_records(&mut report, context).await?;
                                 // A settings change moves the metadata
                                 // version too.
                                 self.take_workspace_settings(&mut report).await?;
@@ -569,19 +574,12 @@ impl<T: SyncTransport> SyncClient<T> {
 
     /// Takes the server's definitions. Objects the member can read only
     /// now have records the log already passed while they were hidden, and
-    /// a permission change leaves no log entry, so with `backfill` their
-    /// records are read in full. The revocation set is asked for next, since
-    /// access may have narrowed too.
-    async fn refresh_definitions(
-        &self,
-        backfill: bool,
-        report: &mut SyncReport,
-        context: MutationContext,
-    ) -> Result<(), SyncError> {
+    /// a permission change leaves no log entry, so the replica marks them
+    /// for a full reading: [`Self::load_pending_records`], which the caller
+    /// runs once the member's edits are pushed. The revocation set is asked
+    /// for next, since access may have narrowed too.
+    async fn refresh_definitions(&self, report: &mut SyncReport) -> Result<(), SyncError> {
         let applied = self.take_definitions().await?;
-        if backfill {
-            self.load_pending_records(report, context).await?;
-        }
         report.definitions = Some(applied);
         self.revoke.store(true, Ordering::Relaxed);
         Ok(())
@@ -591,9 +589,10 @@ impl<T: SyncTransport> SyncClient<T> {
     /// took the definitions: one it newly holds, whose records the change
     /// log has already passed, or one whose notes were turned back on,
     /// which leaves no log entry and changes no record's version (ADR 0051
-    /// §4). The mark goes only once every page is stored, so a sync cut off
-    /// on the way carries on at the next one, before its pull moves the
-    /// position on.
+    /// §4), or one that gained a field whose values the device holds none
+    /// of (ADR 0024). The mark goes only once every page is stored, so a
+    /// sync cut off on the way reads again at the next one, after its push
+    /// and before its pull moves the position on.
     async fn load_pending_records(
         &self,
         report: &mut SyncReport,
@@ -939,7 +938,7 @@ impl<T: SyncTransport> SyncClient<T> {
                     // were made under, and their version is stored with
                     // the pull.
                     if metadata_version.is_none_or(|known| known < probe.metadata_version) {
-                        self.refresh_definitions(false, report, context).await?;
+                        self.refresh_definitions(report).await?;
                         // Before the version is recorded as taken: a
                         // settings change moves it too.
                         self.take_workspace_settings(report).await?;
@@ -955,7 +954,10 @@ impl<T: SyncTransport> SyncClient<T> {
                 Err(error) => return Err(error),
             };
             if metadata_version.is_none_or(|known| known < page.metadata_version) {
-                self.refresh_definitions(true, report, context).await?;
+                self.refresh_definitions(report).await?;
+                // This sync has pushed already, and the records are read
+                // before the position moves past them.
+                self.load_pending_records(report, context).await?;
                 // The settings may have moved it since this sync took them,
                 // and the version is about to be recorded as taken.
                 self.take_workspace_settings(report).await?;

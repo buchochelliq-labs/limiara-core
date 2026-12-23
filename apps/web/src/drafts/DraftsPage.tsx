@@ -289,6 +289,7 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
     notices.expired > 0 ? t('drafts.page.notice_expired', {count: notices.expired}) : null,
     notices.dropped > 0 ? t('drafts.page.notice_dropped', {count: notices.dropped}) : null,
     (notices.kept ?? 0) > 0 ? t('drafts.page.notice_kept', {count: notices.kept ?? 0}) : null,
+    (notices.changes ?? 0) > 0 ? t('drafts.page.notice_changes') : null,
   ].filter((line): line is string => line !== null);
   return <div className="content-canvas">
     {header}

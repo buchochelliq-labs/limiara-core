@@ -206,6 +206,7 @@
   "drafts.page.loading": "A carregar os rascunhos",
   "drafts.page.not_kept": "Esta área de trabalho não mantém rascunhos neste dispositivo.",
   "drafts.page.not_kept_title": "Os rascunhos não são mantidos aqui",
+  "drafts.page.notice_changes": "Algumas alterações foram descartadas porque esses campos já não existem ou não estão disponíveis para si.",
   "drafts.page.notice_dropped": "{count, plural, one {Não foi possível restaurar # rascunho} other {Não foi possível restaurar # rascunhos}}",
   "drafts.page.notice_expired": "{count, plural, one {# rascunho expirou} other {# rascunhos expiraram}}",
   "drafts.page.notice_kept": "{count, plural, one {# registo já não está disponível para si. As alterações que não enviou estão guardadas abaixo.} other {# registos já não estão disponíveis para si. As alterações que não enviou estão guardadas abaixo.}}",

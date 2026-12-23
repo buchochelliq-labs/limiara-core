@@ -40,7 +40,14 @@ changes to fields they may no longer read are counted and reported with
 §5.5's sentence. Taking the office's copy keeps none of the member's
 changes, so it always settles. The web shell's Changes to review page,
 reached from Today and the record page, shows each field's start, office
-and member values with a choice per field. A record no longer available
+and member values with a choice per field. (Corrected 2026-12-22: a
+change to a field the member may no longer read is not counted by the
+review any more. The field leaves the device with its values and the
+member's unsent changes to it, ADR 0024 "Fields that leave and return",
+so the review's `hidden` is 0 for it. The changes that went are counted
+in the `dropped` of the drafts notices, §8, and §5.5's sentence is shown
+from that count, once, on the Drafts page and in a form's restore
+prompt.) A record no longer available
 shows nothing of itself; the member's changes to it were not sent, and it
 can be removed from the list once the member confirms. With slice 3 the
 changes are kept as the member's `kept` draft as the record leaves, and

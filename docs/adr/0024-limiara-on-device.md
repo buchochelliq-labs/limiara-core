@@ -743,6 +743,9 @@ engine and host are built, and cannot change afterwards:
   assistant, and grants no local capability (`device.assistant`,
   `device.route_context`, `device.replica_changes`): native plugins get
   empty handles. A test checks both.
+  *(2026-12-23: [ADR 0054](0054-notifications-the-phone-writes.md) §2
+  proposes that a local workspace grant the capabilities that reach no
+  record and no network.)*
 - `/api/v1/workspaces` reports the workspace's mode, and the UI
   contributions leave out what a local workspace does not serve, so the
   shell hides those actions instead of failing on them. The shell keeps
@@ -1562,6 +1565,53 @@ the phone, not a replacement for a server.
 - **A PWA only.** It is easy to ship, but browser storage can be evicted,
   it is weak for encryption keys, and it can't link the Rust engine without
   WebAssembly limits. A PWA can still serve the web on phones.
+
+## Fields that leave and return (2026-12-22)
+
+An amendment to §4 and to the sync loop above, for a field the server
+stops describing to the member (deleted, or one they may no longer read)
+and one it describes again.
+
+- **Leaving.** The replica retires the field and, in the same transaction,
+  removes its values from the object's records, their merge bases, held
+  conflicts, queued changes (values and field names), history entries,
+  cleared lookups, the ids its lookups waited for, index rows, search
+  terms and the form and kept drafts of the object. Formula fields over it leave the same way, since the
+  server hides them with it. The values go once, when the field is
+  retired; a device that retired fields before this was so removes theirs
+  with the next definitions it takes, once. Still held: the retired
+  definition; the field's name, without values, in the audit entries and
+  events of the member's own edits; and an answer typed for the field in a
+  guided create's draft, which does not say which object each step makes,
+  so it stays until the draft is restored (the form drops it then, ADR
+  0036 §5.5), discarded or expired.
+- **The member's unsent edits to it** go with it and are not kept as a
+  draft. They are counted, with no field and no value: one for each field
+  of a record the member had changed, and one for each draft that held a
+  value of it. The count is the `dropped` of the drafts notices (ADR 0036
+  §8), and the member next reads ADR 0036 §5.5's sentence, once. A
+  conflict held for the member's review that was over that field alone
+  is released, so no card is left with nothing to choose; the record's
+  other unsent edits merge on their own at the next sync.
+- **Returning, or first held.** The replica brings a retired field back
+  under its name, with no values, and marks the object's records to be
+  read again whenever a field arrives in an object it already held: making
+  a field readable moves no record's version. The reading comes after the
+  push, so one that is cut off, or that starts again at each short sync,
+  never keeps the member's edits on the device. A copy at the server's
+  version takes the values it lacks, merged with the member's unsent
+  edits; a field counts as lacking only when the copy holds no value of it
+  and the member has not changed it (a field they emptied and have not
+  sent is theirs). A roll-up's value arrives the same way on a copy with
+  no unsent edits. When the reading meets a value the member wrote into
+  the returned field before the server's arrived, both stand as a conflict
+  for the member; when that edit was pushed first, the server took it as
+  any edit made at the version the device held.
+- **Whole-record pushes** clear on the server only the fields the member
+  changed, so a field whose values have not arrived is left alone.
+- **Not covered:** a role gaining or losing a field's permission moves no
+  definition, so it reaches the device only with the profile and the next
+  change to the definitions or the record (roadmap, G5 follow-ups).
 
 ## Consequences
 

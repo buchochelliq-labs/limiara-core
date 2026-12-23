@@ -94,6 +94,7 @@ fn field_json(field: &FieldDefinition) -> Value {
         "rollup": field.rollup,
         "read_permission": field.read_permission,
         "write_permission": field.write_permission,
+        "read_only": field.read_only,
         "position": field.position,
         "version": field.version,
     })
@@ -147,7 +148,9 @@ fn problem(error: &ObjectError) -> (u16, Value) {
 
 /// The workspace API for one member, in process.
 struct LocalTransport {
-    server: ObjectService,
+    /// The member as the server sees them now; swapped when a test changes
+    /// their permissions, as a change to their roles does.
+    server: std::sync::Mutex<ObjectService>,
     /// The next resumed change page answers `410 changes.position_expired`.
     expire: AtomicBool,
     /// Every call answers `401 auth.device_wipe_required`.
@@ -197,6 +200,10 @@ struct LocalTransport {
 }
 
 impl LocalTransport {
+    fn server(&self) -> ObjectService {
+        self.server.lock().expect("server").clone()
+    }
+
     fn check(&self) -> Result<(), SyncError> {
         if self.down.load(Ordering::Relaxed) {
             return Err(SyncError::Transport("no connection".into()));
@@ -221,7 +228,7 @@ fn server_error(error: ObjectError) -> SyncError {
 impl SyncTransport for LocalTransport {
     async fn objects(&self) -> Result<Vec<Value>, SyncError> {
         self.check()?;
-        let objects = self.server.list_objects().await.map_err(server_error)?;
+        let objects = self.server().list_objects().await.map_err(server_error)?;
         Ok(objects
             .iter()
             .filter(|(_, access)| access.read)
@@ -231,7 +238,7 @@ impl SyncTransport for LocalTransport {
 
     async fn describe(&self, api_name: &str) -> Result<Option<Value>, SyncError> {
         self.check()?;
-        match self.server.describe(api_name).await {
+        match self.server().describe(api_name).await {
             Ok((object, access)) => Ok(Some(object_json(&object, access, true))),
             Err(ObjectError::NotFound) => Ok(None),
             Err(error) => Err(server_error(error)),
@@ -240,7 +247,7 @@ impl SyncTransport for LocalTransport {
 
     async fn validation_rules(&self, api_name: &str) -> Result<Option<Vec<Value>>, SyncError> {
         self.check()?;
-        match self.server.validation_rules(api_name).await {
+        match self.server().validation_rules(api_name).await {
             Ok(rules) => Ok(Some(
                 rules
                     .iter()
@@ -264,7 +271,7 @@ impl SyncTransport for LocalTransport {
 
     async fn assistant_policy(&self) -> Result<Option<Value>, SyncError> {
         self.check()?;
-        match self.server.assistant_policy().await {
+        match self.server().assistant_policy().await {
             Ok(policy) => Ok(Some(json!(policy))),
             Err(ObjectError::PermissionDenied | ObjectError::NotFound) => Ok(None),
             Err(error) => Err(server_error(error)),
@@ -279,7 +286,7 @@ impl SyncTransport for LocalTransport {
         // Read as the member, as `GET .../objects/workspace-settings` is:
         // `If-None-Match` naming the version answers `304`.
         let settings = self
-            .server
+            .server()
             .workspace_settings()
             .await
             .map_err(server_error)?;
@@ -320,13 +327,13 @@ impl SyncTransport for LocalTransport {
             });
         }
         // Read as the member, as `GET .../objects/draft-settings` is.
-        let settings = self.server.draft_settings().await.map_err(server_error)?;
+        let settings = self.server().draft_settings().await.map_err(server_error)?;
         Ok(Some(settings.expiry_days))
     }
 
     async fn quick_actions(&self, api_name: &str) -> Result<Option<Vec<Value>>, SyncError> {
         self.check()?;
-        match self.server.quick_actions(api_name).await {
+        match self.server().quick_actions(api_name).await {
             Ok(actions) => Ok(Some(
                 actions
                     .iter()
@@ -381,7 +388,7 @@ impl SyncTransport for LocalTransport {
             .collect();
         // The workspace API names the device its token verified.
         let outcomes = self
-            .server
+            .server()
             .composite(
                 &request,
                 context().with_source(MutationSource::device(Some(DEVICE_ID))),
@@ -398,11 +405,11 @@ impl SyncTransport for LocalTransport {
                 .await
                 .expect("late field");
             let current = self
-                .server
+                .server()
                 .get_record(ACCOUNT, &id, false)
                 .await
                 .expect("record");
-            self.server
+            self.server()
                 .update_record(
                     ACCOUNT,
                     &id,
@@ -436,7 +443,7 @@ impl SyncTransport for LocalTransport {
 
     async fn record(&self, api_name: &str, public_id: &str) -> Result<Option<Value>, SyncError> {
         self.check()?;
-        match self.server.get_record(api_name, public_id, true).await {
+        match self.server().get_record(api_name, public_id, true).await {
             Ok(record) => Ok(Some(record_json(api_name, &record))),
             Err(ObjectError::NotFound | ObjectError::PermissionDenied) => Ok(None),
             Err(error) => Err(server_error(error)),
@@ -456,7 +463,7 @@ impl SyncTransport for LocalTransport {
             return Err(SyncError::PositionExpired);
         }
         let page = self
-            .server
+            .server()
             .list_changes(after, Some(limit), None)
             .await
             .map_err(server_error)?;
@@ -487,7 +494,7 @@ impl SyncTransport for LocalTransport {
         if after.is_some() && self.expire.swap(false, Ordering::Relaxed) {
             return Err(SyncError::PositionExpired);
         }
-        self.server
+        self.server()
             .list_changes(after, Some(1), None)
             .await
             .map_err(server_error)?;
@@ -496,7 +503,7 @@ impl SyncTransport for LocalTransport {
         // Like the server, a task of its own produces the events, so a
         // client that stops reading for a while holds no server transaction.
         let (events, received) = tokio::sync::mpsc::channel(64);
-        let server = self.server.clone();
+        let server = self.server().clone();
         tokio::spawn(async move {
             let deadline = tokio::time::Instant::now() + lifetime;
             let mut after = after;
@@ -554,7 +561,7 @@ impl SyncTransport for LocalTransport {
             *left -= 1;
         }
         let page = self
-            .server
+            .server()
             .list_records(
                 api_name,
                 ListRecords {
@@ -617,7 +624,7 @@ impl SyncTransport for LocalTransport {
                 code: "internal".into(),
             });
         }
-        self.server
+        self.server()
             .record_device_contacts_export(
                 &export.object,
                 &export.record,
@@ -635,7 +642,10 @@ impl SyncTransport for LocalTransport {
     ) -> Result<BTreeMap<String, Vec<String>>, SyncError> {
         self.check()?;
         assert!(records.values().map(Vec::len).sum::<usize>() <= 1_000);
-        self.server.revocations(records).await.map_err(server_error)
+        self.server()
+            .revocations(records)
+            .await
+            .map_err(server_error)
     }
 
     async fn before_save_automations(
@@ -643,7 +653,7 @@ impl SyncTransport for LocalTransport {
         api_name: &str,
     ) -> Result<Option<Vec<Value>>, SyncError> {
         self.check()?;
-        match self.server.replica_automations(api_name).await {
+        match self.server().replica_automations(api_name).await {
             Ok(automations) => Ok(Some(
                 automations
                     .iter()
@@ -669,7 +679,7 @@ impl SyncTransport for LocalTransport {
         if self.no_pins.load(Ordering::Relaxed) {
             return Err(server_error(ObjectError::Invariant));
         }
-        self.server
+        self.server()
             .pinned_records()
             .await
             .map(Some)
@@ -703,6 +713,15 @@ impl World {
     }
 
     async fn build(
+        configure: impl FnOnce(SyncClient<LocalTransport>) -> SyncClient<LocalTransport>,
+    ) -> Self {
+        Self::build_as(&[], configure).await
+    }
+
+    /// A world whose member holds `permissions`, on the server and on the
+    /// device.
+    async fn build_as(
+        permissions: &[&str],
         configure: impl FnOnce(SyncClient<LocalTransport>) -> SyncClient<LocalTransport>,
     ) -> Self {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -776,18 +795,21 @@ impl World {
             .expect("employer");
 
         let member_id = Uuid::now_v7();
-        let member = ObjectService::new(store.clone(), caller(tenant, member_id, &[], &[role]));
+        let member = ObjectService::new(
+            store.clone(),
+            caller(tenant, member_id, permissions, &[role]),
+        );
         let device_tenant = Uuid::now_v7();
         let device = ObjectService::new(
             store.clone(),
-            caller(device_tenant, member_id, &[], &[Uuid::now_v7()]),
+            caller(device_tenant, member_id, permissions, &[Uuid::now_v7()]),
         )
         .with_replica()
         .with_client_ids();
         let client = configure(SyncClient::new(
             device,
             LocalTransport {
-                server: ObjectService::new(store.clone(), caller(tenant, member_id, &[], &[role])),
+                server: std::sync::Mutex::new(member.clone()),
                 expire: AtomicBool::new(false),
                 wipe: AtomicBool::new(false),
                 define_during_push: std::sync::Mutex::new(None),
@@ -830,6 +852,31 @@ impl World {
 
     fn device(&self) -> &ObjectService {
         self.client.engine()
+    }
+
+    /// The member's permissions change on the server, as when a role of
+    /// theirs gains or loses one: no definition and no record moves.
+    fn member_holds(&self, permissions: &[&str]) {
+        *self.client.transport().server.lock().expect("server") = ObjectService::new(
+            self.store.clone(),
+            caller(self.tenant, self.member_id, permissions, &[self.role]),
+        );
+    }
+
+    /// The device's engine for a member holding `permissions`, as the app
+    /// makes one when it rereads the member's profile.
+    fn device_as(&self, permissions: &[&str]) -> ObjectService {
+        ObjectService::new(
+            self.store.clone(),
+            caller(
+                self.device_tenant,
+                self.member_id,
+                permissions,
+                self.device().caller().role_ids(),
+            ),
+        )
+        .with_replica()
+        .with_client_ids()
     }
 
     async fn sync(&self) -> SyncReport {
@@ -3161,7 +3208,7 @@ async fn kept_drafts_expire_with_the_workspaces_setting_after_a_sync() {
         .device()
         .acknowledge_local_draft_notices(LocalDraftNotices {
             expired: 1,
-            kept: 0,
+            ..LocalDraftNotices::default()
         })
         .await
         .expect("acknowledge");
@@ -3329,8 +3376,8 @@ async fn a_field_the_member_may_no_longer_change_is_left_out_of_a_kept_draft() {
             json!({"custom:rate": "Rate typed", "custom:notes": "Back door"}),
         )
         .await;
-    // Set on the device's copy of the definitions directly: the sync does
-    // not carry a field's write permission to members yet (a follow-up).
+    // Set on the device's copy of the definitions directly, so the push
+    // queue still holds the edit when the record leaves.
     let pool = world
         .databases
         .pool(world.device().caller().tenant_id())
@@ -4088,7 +4135,7 @@ async fn an_automation_that_reads_what_it_sets_runs_once_on_the_server() {
     let listed = world
         .client
         .transport()
-        .server
+        .server()
         .replica_automations(ACCOUNT)
         .await
         .expect("listed");
@@ -5462,4 +5509,1466 @@ async fn only_the_exact_set_once_form_runs_on_the_device() {
         .collect();
     names.sort();
     assert_eq!(names, vec!["exact", "spelled"]);
+}
+
+/// Changes `field` of the account object on the server.
+async fn change_field(world: &World, field: &str, change: Value) {
+    let (object, _) = world.admin.describe(ACCOUNT).await.expect("describe");
+    let version = object.field(field).expect("field").version;
+    let mut change = change;
+    change["expected_version"] = json!(version);
+    world
+        .admin
+        .update_field(
+            ACCOUNT,
+            field,
+            serde_json::from_value(change).expect("change"),
+            context(),
+        )
+        .await
+        .expect("field changed");
+}
+
+/// What the device's own definition says of `field`: read-only, its write
+/// permission, and whether the member may change it. `None` once the device
+/// no longer defines the field.
+async fn device_field(world: &World, field: &str) -> Option<(bool, Option<String>, bool)> {
+    let (object, _, access) = world
+        .device()
+        .describe_with_field_access(ACCOUNT)
+        .await
+        .expect("device definition");
+    let definition = object.field(field)?;
+    Some((
+        definition.read_only,
+        definition.write_permission.clone(),
+        access.get(field).is_some_and(|access| access.edit),
+    ))
+}
+
+fn not_writable(result: Result<Record, ObjectError>) -> bool {
+    matches!(
+        result,
+        Err(ObjectError::Refused("records.field_not_writable", _))
+    )
+}
+
+async fn device_edit(world: &World, id: &str, values: Value) -> Result<Record, ObjectError> {
+    let current = world
+        .device()
+        .get_record(ACCOUNT, id, true)
+        .await
+        .expect("record");
+    world
+        .device()
+        .update_record(ACCOUNT, id, current.version, &body(values), context())
+        .await
+}
+
+/// A field made read-only on the server is read-only on the device after
+/// the next sync, and editable again once the server says so.
+#[tokio::test]
+async fn a_field_made_read_only_reaches_the_device() {
+    let world = World::new().await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    world.sync().await;
+    assert_eq!(
+        device_field(&world, "custom:tier").await,
+        Some((false, None, true))
+    );
+
+    change_field(&world, "custom:tier", json!({"read_only": true})).await;
+    let report = world.sync().await;
+    let applied = report.definitions.expect("definitions taken");
+    assert!(
+        applied
+            .fields
+            .contains(&"custom:account.custom:tier".to_owned()),
+        "{applied:?}"
+    );
+    assert_eq!(
+        device_field(&world, "custom:tier").await,
+        Some((true, None, false))
+    );
+    assert!(not_writable(
+        device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"})).await
+    ));
+
+    change_field(&world, "custom:tier", json!({"read_only": false})).await;
+    world.sync().await;
+    assert_eq!(
+        device_field(&world, "custom:tier").await,
+        Some((false, None, true))
+    );
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"}))
+        .await
+        .expect("editable again");
+}
+
+/// A write permission set, changed and removed on the server follows to the
+/// device each time.
+#[tokio::test]
+async fn a_fields_write_permission_reaches_the_device() {
+    let world = World::new().await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    world.sync().await;
+
+    change_field(
+        &world,
+        "custom:tier",
+        json!({"write_permission": "pricing.tier.write"}),
+    )
+    .await;
+    assert!(world.sync().await.definitions.is_some());
+    assert_eq!(
+        device_field(&world, "custom:tier").await,
+        Some((false, Some("pricing.tier.write".into()), false))
+    );
+    assert!(not_writable(
+        device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"})).await
+    ));
+
+    change_field(
+        &world,
+        "custom:tier",
+        json!({"write_permission": "pricing.tier.change"}),
+    )
+    .await;
+    assert!(world.sync().await.definitions.is_some());
+    assert_eq!(
+        device_field(&world, "custom:tier").await,
+        Some((false, Some("pricing.tier.change".into()), false))
+    );
+    // The same replica, read by a member who holds the new permission.
+    let holder = ObjectService::new(
+        world.store.clone(),
+        caller(
+            world.device_tenant,
+            world.member_id,
+            &["pricing.tier.change"],
+            world.device().caller().role_ids(),
+        ),
+    )
+    .with_replica();
+    let (_, _, access) = holder
+        .describe_with_field_access(ACCOUNT)
+        .await
+        .expect("holder");
+    assert!(access["custom:tier"].edit);
+
+    change_field(&world, "custom:tier", json!({"write_permission": null})).await;
+    assert!(world.sync().await.definitions.is_some());
+    assert_eq!(
+        device_field(&world, "custom:tier").await,
+        Some((false, None, true))
+    );
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"}))
+        .await
+        .expect("writable again");
+}
+
+/// A read permission the member lacks takes the field off the device: the
+/// replica retires its definition, so no read shows its value and no write
+/// names it.
+#[tokio::test]
+async fn a_field_made_unreadable_leaves_the_device_with_its_values() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire", "custom:notes": "Back door"}),
+        )
+        .await;
+    world.sync().await;
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &acme.public_id)
+                .await
+                .expect("held")
+        ),
+        Some("Sapphire")
+    );
+
+    change_field(
+        &world,
+        "custom:tier",
+        json!({"read_permission": "pricing.tier.read"}),
+    )
+    .await;
+    assert!(world.sync().await.definitions.is_some());
+    assert_eq!(device_field(&world, "custom:tier").await, None);
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(tier(&held), None);
+    assert_eq!(held.values.get("custom:notes"), Some(&json!("Back door")));
+    assert!(
+        device_edit(&world, &acme.public_id, json!({"custom:tier": "x"}))
+            .await
+            .is_err()
+    );
+
+    // Not even a member who holds the permission reads it from this
+    // replica: the device no longer defines the field.
+    let holder = ObjectService::new(
+        world.store.clone(),
+        caller(
+            world.device_tenant,
+            world.member_id,
+            &["pricing.tier.read"],
+            world.device().caller().role_ids(),
+        ),
+    )
+    .with_replica();
+    let held = holder
+        .get_record(ACCOUNT, &acme.public_id, true)
+        .await
+        .expect("held");
+    assert_eq!(tier(&held), None);
+
+    // Nothing in the replica's file still holds the value.
+    let pool = world
+        .databases
+        .pool(world.device_tenant)
+        .await
+        .expect("pool");
+    let data: Vec<String> = sqlx::query_scalar("SELECT data FROM records")
+        .fetch_all(&pool)
+        .await
+        .expect("records");
+    assert!(
+        data.iter().all(|data| !data.contains("Sapphire")),
+        "{data:?}"
+    );
+
+    // The server's value moves while the member cannot read it, and the
+    // device takes the record without it.
+    let reader = ObjectService::new(
+        world.store.clone(),
+        caller(
+            world.tenant,
+            Uuid::now_v7(),
+            &[RECORDS_MODIFY_ALL_PERMISSION, "pricing.tier.read"],
+            &[],
+        ),
+    );
+    world
+        .edit(
+            &reader,
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:tier": "Ruby"}),
+        )
+        .await;
+    world.sync().await;
+
+    // Readable again, the field comes back with the server's values, though
+    // no record's version moved.
+    change_field(&world, "custom:tier", json!({"read_permission": null})).await;
+    let report = world.sync().await;
+    assert!(report.definitions.is_some());
+    assert_eq!(
+        device_field(&world, "custom:tier").await,
+        Some((false, None, true))
+    );
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &acme.public_id)
+                .await
+                .expect("held")
+        ),
+        Some("Ruby")
+    );
+    assert!(world
+        .device()
+        .pending_record_loads()
+        .await
+        .expect("loads")
+        .is_empty());
+}
+
+/// An offline edit to a field made read-only before it was pushed never
+/// reaches the server, and the device takes no further change to the
+/// field. The member is not told. Here the record's other change goes, and
+/// the server's answer replaces the device's copy, the unsent value with
+/// it; when the field was the record's only change nothing is sent and the
+/// device keeps showing the value until the server's next copy arrives.
+/// Telling the member is a follow-up (`docs/roadmap/README.md`, G5).
+#[tokio::test]
+async fn an_offline_edit_to_a_field_since_made_read_only_never_reaches_the_server() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "silver"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(
+        &world,
+        &acme.public_id,
+        json!({"custom:tier": "gold", "custom:notes": "Back door"}),
+    )
+    .await
+    .expect("offline edit");
+    change_field(&world, "custom:tier", json!({"read_only": true})).await;
+
+    let report = world.sync().await;
+    assert!(
+        report.pushed.iter().all(|pushed| pushed.failed.is_empty()),
+        "{report:?}"
+    );
+    let sent = world.client.transport().sent.lock().expect("sent").clone();
+    assert!(
+        !serde_json::to_string(&sent)
+            .expect("sent")
+            .contains("custom:tier"),
+        "{sent:?}"
+    );
+    let server = world.on_server(ACCOUNT, &acme.public_id).await;
+    assert_eq!(tier(&server), Some("silver"));
+    assert_eq!(server.values.get("custom:notes"), Some(&json!("Back door")));
+    assert!(not_writable(
+        device_edit(&world, &acme.public_id, json!({"custom:tier": "platinum"})).await
+    ));
+}
+
+/// Every cell of the replica's file that holds `needle`, as `table.column`.
+async fn replica_cells_holding(world: &World, needle: &str) -> Vec<String> {
+    let pool = world
+        .databases
+        .pool(world.device_tenant)
+        .await
+        .expect("pool");
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("tables");
+    let mut found = Vec::new();
+    for table in tables {
+        let columns: Vec<String> =
+            sqlx::query_scalar(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .fetch_all(&pool)
+                .await
+                .expect("columns");
+        for column in columns {
+            let hits: i64 = sqlx::query_scalar(&format!(
+                "SELECT count(*) FROM \"{table}\" WHERE instr(lower(CAST(\"{column}\" AS TEXT)), lower(?1)) > 0"
+            ))
+            .bind(needle)
+            .fetch_one(&pool)
+            .await
+            .expect("scan");
+            if hits > 0 {
+                found.push(format!("{table}.{column}"));
+            }
+        }
+    }
+    found
+}
+
+fn remote_of(record: &Record) -> RemoteRecord {
+    RemoteRecord {
+        public_id: record.public_id.clone(),
+        name: record.name.clone(),
+        notes: record.notes.clone(),
+        owner_id: record.owner_id,
+        values: record.values.clone().into_iter().collect(),
+        version: record.version,
+        created_at: record.created_at,
+        created_by: record.created_by,
+        updated_at: record.updated_at,
+        updated_by: record.updated_by,
+        touched_at: record.touched_at,
+        archived_at: record.archived_at,
+        deleted_at: record.deleted_at,
+    }
+}
+
+/// A server member who holds `permissions` and may change every record.
+fn privileged(world: &World, permissions: &[&str]) -> ObjectService {
+    let mut held = vec![RECORDS_MODIFY_ALL_PERMISSION];
+    held.extend(permissions);
+    ObjectService::new(
+        world.store.clone(),
+        caller(world.tenant, Uuid::now_v7(), &held, &[]),
+    )
+}
+
+const TIER_READ: &str = "pricing.tier.read";
+
+/// Nothing of a field the member may no longer read stays in the replica's
+/// file (ADR 0024 §4): not its values in the records, their merge bases,
+/// the queued changes, a held conflict, history, the search terms, the
+/// index rows or the member's drafts.
+#[tokio::test]
+async fn nothing_of_a_field_made_unreadable_stays_in_the_replica() {
+    let world = World::new().await;
+    let (object, _) = world.admin.describe(ACCOUNT).await.expect("describe");
+    world
+        .admin
+        .update_object(
+            ACCOUNT,
+            serde_json::from_value(json!({
+                "expected_version": object.version, "track_history": true,
+            }))
+            .expect("change"),
+            context(),
+        )
+        .await
+        .expect("tracked object");
+    change_field(
+        &world,
+        "custom:tier",
+        json!({"track_history": true, "searchable": true}),
+    )
+    .await;
+    // A formula over the field is hidden with it.
+    let mut copy = field("tier_copy", FieldType::Formula);
+    copy.formula = Some("custom:tier".into());
+    copy.formula_type = Some(FieldType::Text);
+    world
+        .admin
+        .create_field(ACCOUNT, copy, context())
+        .await
+        .expect("formula");
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire", "custom:notes": "Back door"}),
+        )
+        .await;
+    world.sync().await;
+    assert!(device_field(&world, "custom:tier_copy").await.is_some());
+
+    // The member's unsent edit: a merge base (Sapphire), a queued change
+    // with its values (Emerald), a history entry, an index row and search
+    // terms.
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "Emerald"}))
+        .await
+        .expect("offline edit");
+    // A server copy held for the member's review.
+    let mut held = remote_of(&world.on_server(ACCOUNT, &acme.public_id).await);
+    held.values.insert("custom:tier".into(), json!("Amethyst"));
+    world
+        .device()
+        .hold_conflict(ACCOUNT, &held)
+        .await
+        .expect("held");
+    // A form draft of the record, and a kept one as a record that left
+    // leaves behind.
+    let key = json!(["edit", ACCOUNT, acme.public_id]).to_string();
+    world
+        .device()
+        .put_local_draft(
+            Uuid::now_v7(),
+            form_draft(
+                &key,
+                "edit",
+                ACCOUNT,
+                json!({
+                    "format": 1,
+                    "key": {"kind": "edit", "object": ACCOUNT, "record": acme.public_id},
+                    "object": ACCOUNT,
+                    "record": {"id": acme.public_id, "version": 1, "name": "Acme"},
+                    "fields": {
+                        "custom:tier": {"start": "Sapphire", "value": "Topaz", "type": "text"},
+                        "custom:notes": {"start": "Back door", "value": "Side door", "type": "text"},
+                    },
+                    "startedAt": 1, "changedAt": 1,
+                }),
+            ),
+        )
+        .await
+        .expect("draft");
+    let pool = world
+        .databases
+        .pool(world.device_tenant)
+        .await
+        .expect("pool");
+    sqlx::query(
+        "INSERT INTO replica_drafts (tenant_id, member_id, draft_id, draft_key, kind, object, \
+           changed_at_ms, revision, writer, size, document) \
+         SELECT tenant_id, member_id, ?1, 'kept-one', 'kept', object, changed_at_ms, 1, \
+           'replica', 1, json_object('format', 1, 'fields', json_object(), 'kept', json_object( \
+             'reason', 'access_lost', 'values', json_object( \
+               'custom:tier', json_object('value', 'Garnet'), \
+               'custom:notes', json_object('value', 'Kept note')))) \
+         FROM replica_drafts LIMIT 1",
+    )
+    .bind(Uuid::now_v7().to_string())
+    .execute(&pool)
+    .await
+    .expect("kept draft");
+    let gems = ["Sapphire", "Emerald", "Amethyst", "Topaz", "Garnet"];
+    for (gem, table) in [
+        ("Sapphire", "replica_bases.value"),
+        ("Sapphire", "record_history.old_value"),
+        ("Emerald", "records.data"),
+        ("Emerald", "replica_change_values.change"),
+        ("Emerald", "record_history.new_value"),
+        ("Emerald", "record_search_terms.term"),
+        ("Amethyst", "replica_conflicts.remote"),
+        ("Topaz", "replica_drafts.document"),
+        ("Garnet", "replica_drafts.document"),
+    ] {
+        let cells = replica_cells_holding(&world, gem).await;
+        assert!(cells.contains(&table.to_owned()), "{gem}: {cells:?}");
+    }
+    let named = replica_cells_holding(&world, "custom:tier").await;
+    assert!(
+        named.contains(&"record_changes.fields".to_owned()),
+        "{named:?}"
+    );
+
+    assert_eq!(
+        world.device().held_conflicts().await.expect("held").len(),
+        1
+    );
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    world.sync().await;
+
+    for gem in gems {
+        let cells = replica_cells_holding(&world, gem).await;
+        assert!(cells.is_empty(), "{gem} is still held in {cells:?}");
+    }
+    // The member is told by a count alone: their unsent edit and the two
+    // drafts that held a value of the field. The conflict, which was over
+    // that field only, leaves no card with nothing to choose.
+    let notices = world.device().local_draft_notices().await.expect("notices");
+    assert_eq!(notices.dropped, 3);
+    assert!(world
+        .device()
+        .held_conflicts()
+        .await
+        .expect("held")
+        .is_empty());
+    // Acknowledged once shown, and not counted again by a later sync.
+    change_field(&world, "custom:notes", json!({"label": "Remarks"})).await;
+    world.sync().await;
+    let left = world
+        .device()
+        .acknowledge_local_draft_notices(LocalDraftNotices {
+            dropped: 3,
+            ..LocalDraftNotices::default()
+        })
+        .await
+        .expect("acknowledged");
+    assert_eq!(left, LocalDraftNotices::default());
+    assert_eq!(device_field(&world, "custom:tier_copy").await, None);
+    // Only the retired definitions still name the field, the formula in
+    // its text, with the audit entry and the event of the member's own
+    // edit, which hold no value.
+    assert_eq!(
+        replica_cells_holding(&world, "custom:tier").await,
+        [
+            "audit_log.metadata",
+            "outbox.envelope",
+            "field_definitions.api_name",
+            "field_definitions.formula"
+        ]
+    );
+    let index_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM record_index WHERE field_id IN \
+         (SELECT id FROM field_definitions WHERE api_name = 'custom:tier')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("index");
+    assert_eq!(index_rows, 0);
+    // What the member may still read is untouched.
+    let drafts = world.device().local_drafts().await.expect("drafts");
+    assert_eq!(drafts.len(), 2);
+    for draft in &drafts {
+        let text = draft.document.to_string();
+        assert!(text.contains("note") || text.contains("door"), "{text}");
+        assert_eq!(
+            usize::try_from(draft.size).expect("size"),
+            text.len(),
+            "the size follows the document"
+        );
+    }
+    assert_eq!(
+        world
+            .on_device(ACCOUNT, &acme.public_id)
+            .await
+            .expect("held")
+            .values
+            .get("custom:notes"),
+        Some(&json!("Back door"))
+    );
+}
+
+/// The member's unsent edit to a field goes when the field leaves the
+/// device. When the field comes back, nothing of it is pushed: not the
+/// value typed, and not a clearing of the server's value.
+#[tokio::test]
+async fn an_unsent_edit_to_a_field_made_unreadable_is_never_pushed_later() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "Emerald"}))
+        .await
+        .expect("offline edit");
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    world.sync().await;
+    change_field(&world, "custom:tier", json!({"read_permission": null})).await;
+    world.sync().await;
+    world.sync().await;
+
+    let sent = world.client.transport().sent.lock().expect("sent").clone();
+    assert!(
+        !serde_json::to_string(&sent)
+            .expect("sent")
+            .contains("custom:tier"),
+        "{sent:?}"
+    );
+    assert_eq!(
+        tier(&world.on_server(ACCOUNT, &acme.public_id).await),
+        Some("Sapphire")
+    );
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &acme.public_id)
+                .await
+                .expect("held")
+        ),
+        Some("Sapphire")
+    );
+    assert!(world
+        .device()
+        .push_queue()
+        .await
+        .expect("queue")
+        .operations
+        .is_empty());
+}
+
+/// A device that retired a field before retiring removed its values still
+/// holds them. They go with the first definitions it takes under this
+/// build, once, also when the field comes back in that same pass: the
+/// record then takes the server's value though its version is the one the
+/// device holds.
+#[tokio::test]
+async fn a_returned_field_never_shows_a_value_left_from_before() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    world.sync().await;
+    world
+        .edit(
+            &privileged(&world, &[TIER_READ]),
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:tier": "Ruby"}),
+        )
+        .await;
+    world.sync().await;
+    // As an older build left it: the retired field's value still in place,
+    // and the pass that removes such values not yet run.
+    let pool = world
+        .databases
+        .pool(world.device_tenant)
+        .await
+        .expect("pool");
+    let caught_up = || async {
+        sqlx::query_scalar::<_, bool>("SELECT retired_fields_scrubbed FROM replica_sync")
+            .fetch_one(&pool)
+            .await
+            .expect("flag")
+    };
+    assert!(caught_up().await, "the pass ran with the first definitions");
+    let older_build = || async {
+        let seeded = sqlx::query(
+            "UPDATE records SET data = json_set(data, '$.\"custom:tier\"', 'Sapphire') \
+             WHERE public_id = ?1",
+        )
+        .bind(&acme.public_id)
+        .execute(&pool)
+        .await
+        .expect("seed");
+        assert_eq!(seeded.rows_affected(), 1);
+        sqlx::query("UPDATE replica_sync SET retired_fields_scrubbed = 0")
+            .execute(&pool)
+            .await
+            .expect("flag");
+    };
+    older_build().await;
+
+    // The next taking of definitions removes it, the field still retired,
+    // and that pass does not run again.
+    change_field(&world, "custom:notes", json!({"label": "Remarks"})).await;
+    world.sync().await;
+    assert!(replica_cells_holding(&world, "Sapphire").await.is_empty());
+    assert!(caught_up().await);
+
+    // And a field that returns in that same pass starts with none.
+    older_build().await;
+    change_field(&world, "custom:tier", json!({"read_permission": null})).await;
+    world.sync().await;
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &acme.public_id)
+                .await
+                .expect("held")
+        ),
+        Some("Ruby")
+    );
+}
+
+/// A role of the member's losing a field's read permission moves no
+/// definition. The device's engine hides the field as soon as the app has
+/// reread the member's profile, and the server sends no value of it. The
+/// values the device already holds stay in its file until the record or
+/// the definitions next move (`docs/roadmap/README.md`, G5 follow-ups).
+#[tokio::test]
+async fn a_read_permission_lost_through_a_role_hides_the_field_on_the_device() {
+    let world = World::build_as(&[TIER_READ], |client| client).await;
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &acme.public_id)
+                .await
+                .expect("held")
+        ),
+        Some("Sapphire")
+    );
+
+    world.member_holds(&[]);
+    world.client.reconnected();
+    let report = world.sync().await;
+    assert!(report.definitions.is_none(), "no definition moved");
+    let device = world.device_as(&[]);
+    let held = device
+        .get_record(ACCOUNT, &acme.public_id, true)
+        .await
+        .expect("held");
+    assert_eq!(tier(&held), None);
+    let (_, _, access) = device
+        .describe_with_field_access(ACCOUNT)
+        .await
+        .expect("definition");
+    assert!(!access["custom:tier"].read);
+    assert!(device
+        .update_record(
+            ACCOUNT,
+            &acme.public_id,
+            held.version,
+            &body(json!({"custom:tier": "Emerald"})),
+            context(),
+        )
+        .await
+        .is_err());
+    // A later value never arrives.
+    world
+        .edit(
+            &privileged(&world, &[TIER_READ]),
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:tier": "Ruby"}),
+        )
+        .await;
+    world.sync().await;
+    assert!(replica_cells_holding(&world, "Ruby").await.is_empty());
+}
+
+/// A field returns to the device, and the connection drops before the
+/// reading of its values begins: the definitions are taken and the object
+/// is marked, with no value of the field yet.
+async fn tier_returned_but_not_read(world: &World, acme: &Record) {
+    change_field(world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    world.sync().await;
+    world
+        .edit(
+            &privileged(world, &[TIER_READ]),
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:tier": "Ruby"}),
+        )
+        .await;
+    world.sync().await;
+    change_field(world, "custom:tier", json!({"read_permission": null})).await;
+    *world.client.transport().records_left.lock().expect("pages") = Some(0);
+    world
+        .client
+        .sync_once(context())
+        .await
+        .expect_err("the reading is cut off");
+    *world.client.transport().records_left.lock().expect("pages") = None;
+    assert_eq!(
+        world.device().pending_record_loads().await.expect("marks"),
+        [ACCOUNT]
+    );
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &acme.public_id)
+                .await
+                .expect("held")
+        ),
+        None
+    );
+}
+
+/// The full reading an added field asks for comes after the push: one that
+/// is cut off, at this sync and the next, still sends the member's unsent
+/// edit, and the push never empties the field that arrived.
+#[tokio::test]
+async fn a_reading_cut_off_still_pushes_the_members_unsent_edit() {
+    let world = World::new().await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    world.sync().await;
+    device_edit(
+        &world,
+        &acme.public_id,
+        json!({"custom:notes": "call back"}),
+    )
+    .await
+    .expect("offline edit");
+    // An administrator adds a field and fills it: every device reads the
+    // object again.
+    world
+        .admin
+        .create_field(ACCOUNT, field("grade", FieldType::Text), context())
+        .await
+        .expect("grade");
+    world
+        .edit(
+            &world.admin,
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:grade": "A"}),
+        )
+        .await;
+
+    for _ in 0..2 {
+        *world.client.transport().records_left.lock().expect("pages") = Some(0);
+        world
+            .client
+            .sync_once(context())
+            .await
+            .expect_err("the reading is cut off");
+        let server = world.on_server(ACCOUNT, &acme.public_id).await;
+        assert_eq!(
+            server.values.get("custom:notes"),
+            Some(&json!("call back")),
+            "the edit was pushed before the reading"
+        );
+        assert_eq!(server.values.get("custom:grade"), Some(&json!("A")));
+        assert!(world
+            .device()
+            .push_queue()
+            .await
+            .expect("queue")
+            .operations
+            .is_empty());
+    }
+    *world.client.transport().records_left.lock().expect("pages") = None;
+    world.sync().await;
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(held.values.get("custom:grade"), Some(&json!("A")));
+    assert_eq!(held.values.get("custom:notes"), Some(&json!("call back")));
+    assert!(world
+        .device()
+        .pending_record_loads()
+        .await
+        .expect("marks")
+        .is_empty());
+}
+
+/// A field the member emptied and has not sent has no value on the device
+/// either, but it is their edit, not a field that arrived: the server's
+/// copy at the version the device holds changes nothing, and the clearing
+/// is not made a second time.
+#[tokio::test]
+async fn an_unsent_clearing_is_not_taken_for_a_field_that_arrived() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(&world, &acme.public_id, json!({"custom:tier": null}))
+        .await
+        .expect("offline clearing");
+    let queued = world.device().push_queue().await.expect("queue").operations;
+    let remote = remote_of(&world.on_server(ACCOUNT, &acme.public_id).await);
+
+    let applied = world
+        .device()
+        .apply_remote(ACCOUNT, &remote, None)
+        .await
+        .expect("applied");
+    assert!(matches!(applied, Applied::Unchanged(_)), "{applied:?}");
+    assert_eq!(
+        world.device().push_queue().await.expect("queue").operations,
+        queued
+    );
+
+    world.sync().await;
+    assert_eq!(tier(&world.on_server(ACCOUNT, &acme.public_id).await), None);
+}
+
+/// A field arrives at the version the device holds while the member has an
+/// unsent edit to another field: the copy merges, the value arrives and
+/// the edit is kept and sent.
+#[tokio::test]
+async fn a_field_arrives_beside_an_unsent_edit_to_another_field() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    tier_returned_but_not_read(&world, &acme).await;
+    device_edit(
+        &world,
+        &acme.public_id,
+        json!({"custom:notes": "call back"}),
+    )
+    .await
+    .expect("offline edit");
+    let remote = remote_of(&world.on_server(ACCOUNT, &acme.public_id).await);
+
+    let applied = world
+        .device()
+        .apply_remote(ACCOUNT, &remote, None)
+        .await
+        .expect("applied");
+    assert!(matches!(applied, Applied::Conflict(_)), "{applied:?}");
+    let merge = world
+        .device()
+        .merge_remote(ACCOUNT, &remote)
+        .await
+        .expect("merge");
+    assert!(merge.is_automatic(), "{merge:?}");
+    world
+        .device()
+        .settle(ACCOUNT, &remote, &Choices::default(), context())
+        .await
+        .expect("settled");
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(tier(&held), Some("Ruby"));
+    assert_eq!(held.values.get("custom:notes"), Some(&json!("call back")));
+    // Taken once: the same copy again changes nothing.
+    let again = world
+        .device()
+        .apply_remote(ACCOUNT, &remote, None)
+        .await
+        .expect("applied");
+    assert!(matches!(again, Applied::Unchanged(_)), "{again:?}");
+
+    world.sync().await;
+    let server = world.on_server(ACCOUNT, &acme.public_id).await;
+    assert_eq!(tier(&server), Some("Ruby"));
+    assert_eq!(server.values.get("custom:notes"), Some(&json!("call back")));
+}
+
+/// A field arrives at the version the device holds for a record the member
+/// deleted and has not sent: the deletion stays, and is sent.
+#[tokio::test]
+async fn a_field_arrives_for_a_record_with_an_unsent_deletion() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    tier_returned_but_not_read(&world, &acme).await;
+    let current = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    world
+        .device()
+        .delete_record(ACCOUNT, &acme.public_id, current.version, context())
+        .await
+        .expect("deleted");
+    let remote = remote_of(&world.on_server(ACCOUNT, &acme.public_id).await);
+
+    let applied = world
+        .device()
+        .apply_remote(ACCOUNT, &remote, None)
+        .await
+        .expect("applied");
+    if matches!(applied, Applied::Conflict(_)) {
+        let merge = world
+            .device()
+            .merge_remote(ACCOUNT, &remote)
+            .await
+            .expect("merge");
+        assert!(merge.is_automatic(), "{merge:?}");
+        world
+            .device()
+            .settle(ACCOUNT, &remote, &Choices::default(), context())
+            .await
+            .expect("settled");
+    }
+    let held = world
+        .device()
+        .get_record(ACCOUNT, &acme.public_id, true)
+        .await
+        .expect("held");
+    assert!(held.deleted_at.is_some(), "the deletion stays");
+
+    world.sync().await;
+    let server = world
+        .admin
+        .get_record(ACCOUNT, &acme.public_id, true)
+        .await
+        .expect("server");
+    assert!(server.deleted_at.is_some(), "the deletion was sent");
+    assert!(world
+        .device()
+        .push_queue()
+        .await
+        .expect("queue")
+        .operations
+        .is_empty());
+}
+
+/// The member writes a returned field before the server's value of it has
+/// arrived. When the reading meets that edit unsent, both values stand and
+/// the member chooses: the server's is not silently replaced, nor theirs.
+#[tokio::test]
+async fn a_value_written_before_the_returned_fields_value_arrived_is_held() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    world.sync().await;
+    tier_returned_but_not_read(&world, &acme).await;
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "Emerald"}))
+        .await
+        .expect("offline edit");
+    let remote = remote_of(&world.on_server(ACCOUNT, &acme.public_id).await);
+
+    let applied = world
+        .device()
+        .apply_remote(ACCOUNT, &remote, None)
+        .await
+        .expect("applied");
+    assert!(matches!(applied, Applied::Conflict(_)), "{applied:?}");
+    let merge = world
+        .device()
+        .merge_remote(ACCOUNT, &remote)
+        .await
+        .expect("merge");
+    assert_eq!(merge.conflicts.len(), 1, "{merge:?}");
+    assert_eq!(merge.conflicts[0].field, "custom:tier");
+    assert_eq!(merge.conflicts[0].base, Value::Null);
+    assert_eq!(merge.conflicts[0].local, json!("Emerald"));
+    assert_eq!(merge.conflicts[0].server, json!("Ruby"));
+    // The same value on both sides is no conflict.
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "Ruby"}))
+        .await
+        .expect("offline edit");
+    let same = world
+        .device()
+        .apply_remote(ACCOUNT, &remote, None)
+        .await
+        .expect("applied");
+    assert!(matches!(same, Applied::Unchanged(_)), "{same:?}");
+}
+
+/// A roll-up the member may read again brings its values, which are the
+/// server's: the device holds none until the object is read again.
+#[tokio::test]
+async fn a_roll_up_made_readable_brings_its_values() {
+    let world = World::new().await;
+    world
+        .admin
+        .create_object(
+            CreateObject {
+                name: "line".into(),
+                label: "Line".into(),
+                plural_label: "Lines".into(),
+                description: None,
+                name_label: None,
+                sharing_model: None,
+                grant_hierarchy: None,
+                track_history: None,
+                searchable: None,
+                in_navigation: None,
+                notes_enabled: None,
+            },
+            context(),
+        )
+        .await
+        .expect("line");
+    world
+        .admin
+        .set_object_permission(
+            "custom:line",
+            world.role,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("grant");
+    let mut parent = field("account", FieldType::MasterDetail);
+    parent.reference_object = Some(ACCOUNT.into());
+    world
+        .admin
+        .create_field("custom:line", parent, context())
+        .await
+        .expect("master-detail");
+    let mut lines = field("lines", FieldType::Rollup);
+    lines.rollup = Some(CreateRollup {
+        function: RollupFunction::Count,
+        object: "custom:line".into(),
+        relationship: "custom:account".into(),
+        field: None,
+    });
+    lines.read_permission = Some(TIER_READ.into());
+    world
+        .admin
+        .create_field(ACCOUNT, lines, context())
+        .await
+        .expect("roll-up");
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    for name in ["One", "Two"] {
+        world
+            .create(
+                &world.admin,
+                "custom:line",
+                json!({"name": name, "custom:account": acme.public_id}),
+            )
+            .await;
+    }
+    world.sync().await;
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(held.values.get("custom:lines"), None);
+
+    change_field(&world, "custom:lines", json!({"read_permission": null})).await;
+    world.sync().await;
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(held.values.get("custom:lines"), Some(&json!(2)));
+    assert!(world
+        .device()
+        .pending_record_loads()
+        .await
+        .expect("marks")
+        .is_empty());
+}
+
+/// A field that leaves takes nothing of a field with the same name in
+/// another object: its values, the member's unsent edit to it and their
+/// draft stay, and the edit is sent.
+#[tokio::test]
+async fn a_field_that_leaves_takes_nothing_of_its_namesake_in_another_object() {
+    let world = World::new().await;
+    world
+        .admin
+        .create_field(CONTACT, field("tier", FieldType::Text), context())
+        .await
+        .expect("namesake");
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire"}),
+        )
+        .await;
+    let ada = world
+        .create(
+            &world.member,
+            CONTACT,
+            json!({"name": "Ada", "custom:tier": "Opal"}),
+        )
+        .await;
+    world.sync().await;
+    world
+        .device()
+        .update_record(
+            CONTACT,
+            &ada.public_id,
+            ada.version,
+            &body(json!({"custom:tier": "Pearl"})),
+            context(),
+        )
+        .await
+        .expect("offline edit");
+    let key = json!(["edit", CONTACT, ada.public_id]).to_string();
+    world
+        .device()
+        .put_local_draft(
+            Uuid::now_v7(),
+            form_draft(
+                &key,
+                "edit",
+                CONTACT,
+                json!({
+                    "format": 1,
+                    "key": {"kind": "edit", "object": CONTACT, "record": ada.public_id},
+                    "object": CONTACT,
+                    "record": {"id": ada.public_id, "version": 1, "name": "Ada"},
+                    "fields": {
+                        "custom:tier": {"start": "Opal", "value": "Jade", "type": "text"},
+                    },
+                    "startedAt": 1, "changedAt": 1,
+                }),
+            ),
+        )
+        .await
+        .expect("draft");
+
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    world.sync().await;
+
+    assert_eq!(device_field(&world, "custom:tier").await, None);
+    assert!(replica_cells_holding(&world, "Sapphire").await.is_empty());
+    let held = world
+        .on_device(CONTACT, &ada.public_id)
+        .await
+        .expect("held");
+    assert_eq!(held.values.get("custom:tier"), Some(&json!("Pearl")));
+    assert_eq!(
+        world
+            .on_server(CONTACT, &ada.public_id)
+            .await
+            .values
+            .get("custom:tier"),
+        Some(&json!("Pearl")),
+        "the edit to the namesake was sent"
+    );
+    let drafts = world.device().local_drafts().await.expect("drafts");
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].revision, 1, "the draft was not touched");
+    assert_eq!(
+        drafts[0].document["fields"]["custom:tier"]["value"],
+        json!("Jade")
+    );
+    assert_eq!(
+        drafts[0].document["fields"]["custom:tier"]["start"],
+        json!("Opal")
+    );
+    let notices = world.device().local_draft_notices().await.expect("notices");
+    assert_eq!(notices.dropped, 0);
+    assert!(world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held")
+        .values
+        .is_empty());
+}
+
+/// What a lookup held before the record it named was deleted goes with
+/// the lookup when it leaves the device.
+#[tokio::test]
+async fn a_lookup_that_leaves_takes_what_it_held_before_a_deletion() {
+    let world = World::new().await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    let ada = world
+        .create(
+            &world.member,
+            CONTACT,
+            json!({"name": "Ada", "custom:employer": acme.public_id}),
+        )
+        .await;
+    world.sync().await;
+    let pool = world
+        .databases
+        .pool(world.device_tenant)
+        .await
+        .expect("pool");
+    // As the device records a lookup it cleared when Acme was deleted.
+    let seeded = sqlx::query(
+        "INSERT INTO record_cleared_lookups (tenant_id, deleted_record_id, record_id, field_id, \
+           value, cleared_version, changed, cleared_at) \
+         SELECT c.tenant_id, a.id, c.id, f.id, json_quote(?1), 1, 0, '2026-01-01T00:00:00Z' \
+         FROM records AS c, records AS a, field_definitions AS f \
+         WHERE c.public_id = ?2 AND a.public_id = ?1 AND f.api_name = 'custom:employer'",
+    )
+    .bind(&acme.public_id)
+    .bind(&ada.public_id)
+    .execute(&pool)
+    .await
+    .expect("seed");
+    assert_eq!(seeded.rows_affected(), 1);
+
+    let (object, _) = world.admin.describe(CONTACT).await.expect("describe");
+    let version = object.field("custom:employer").expect("field").version;
+    world
+        .admin
+        .update_field(
+            CONTACT,
+            "custom:employer",
+            serde_json::from_value(json!({
+                "read_permission": TIER_READ,
+                "expected_version": version,
+            }))
+            .expect("change"),
+            context(),
+        )
+        .await
+        .expect("field changed");
+    world.sync().await;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM record_cleared_lookups")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(left, 0);
+}
+
+/// Notes turned back on and a field made readable again before the same
+/// sync: a record with notes takes both from the one copy the server
+/// sends at the version the device holds.
+#[tokio::test]
+async fn notes_turned_on_and_a_field_returned_arrive_together() {
+    let world = World::new().await;
+    set_notes(&world, true).await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire", "notes": "Ring twice"}),
+        )
+        .await;
+    world.sync().await;
+    set_notes(&world, false).await;
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    world.sync().await;
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!((held.notes.as_deref(), tier(&held)), (None, None));
+
+    set_notes(&world, true).await;
+    change_field(&world, "custom:tier", json!({"read_permission": null})).await;
+    world.sync().await;
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(
+        (held.notes.as_deref(), tier(&held)),
+        (Some("Ring twice"), Some("Sapphire"))
+    );
+    assert!(world
+        .device()
+        .pending_record_loads()
+        .await
+        .expect("marks")
+        .is_empty());
+}
+
+/// A lookup to a record the device does not hold is remembered by that
+/// record's id until it arrives. That goes with the lookup when it leaves.
+#[tokio::test]
+async fn a_lookup_that_leaves_takes_the_id_it_waited_for() {
+    let world = World::new().await;
+    // An account the member cannot read, and their contact pointing at it.
+    let hidden = world
+        .create(&world.admin, ACCOUNT, json!({"name": "Office only"}))
+        .await;
+    let ada = world
+        .create(&world.member, CONTACT, json!({"name": "Ada"}))
+        .await;
+    world
+        .edit(
+            &world.admin,
+            CONTACT,
+            &ada.public_id,
+            json!({"custom:employer": hidden.public_id}),
+        )
+        .await;
+    world.sync().await;
+    assert!(world.on_device(ACCOUNT, &hidden.public_id).await.is_none());
+    let cells = replica_cells_holding(&world, &hidden.public_id).await;
+    assert!(
+        cells.contains(&"replica_pending_references.target_public_id".to_owned()),
+        "{cells:?}"
+    );
+
+    let (object, _) = world.admin.describe(CONTACT).await.expect("describe");
+    let version = object.field("custom:employer").expect("field").version;
+    world
+        .admin
+        .update_field(
+            CONTACT,
+            "custom:employer",
+            serde_json::from_value(json!({
+                "read_permission": TIER_READ,
+                "expected_version": version,
+            }))
+            .expect("change"),
+            context(),
+        )
+        .await
+        .expect("field changed");
+    world.sync().await;
+    let cells = replica_cells_holding(&world, &hidden.public_id).await;
+    assert!(cells.is_empty(), "still held in {cells:?}");
 }

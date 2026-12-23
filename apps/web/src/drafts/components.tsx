@@ -14,11 +14,15 @@ export function formatDraftTime(at: number, now = Date.now()): string {
   return `${date.toLocaleDateString(formatLocale(), {day: 'numeric', month: 'short'})}, ${time}`;
 }
 
+/** The sentence for the member's changes that went with a field (ADR 0036 §5.5): no field, no value, no count. */
+export const CHANGES_DROPPED = 'Some changes were dropped because those fields no longer exist or are not available to you.';
+
 /** "3 drafts expired", "1 draft could not be restored": shown once, then reset (ADR 0036 §8). */
 export function noticeLines(notices: DraftNotices): string[] {
   const lines: string[] = [];
   if (notices.expired > 0) lines.push(notices.expired === 1 ? '1 draft expired' : `${notices.expired} drafts expired`);
   if (notices.dropped > 0) lines.push(notices.dropped === 1 ? '1 draft could not be restored' : `${notices.dropped} drafts could not be restored`);
+  if ((notices.changes ?? 0) > 0) lines.push(CHANGES_DROPPED);
   return lines;
 }
 

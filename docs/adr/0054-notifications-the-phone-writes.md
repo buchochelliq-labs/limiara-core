@@ -1,0 +1,313 @@
+# 0054: Notifications the phone writes, and the visit in progress on the lock screen
+
+## Status
+
+Proposed (2026-12-23). A design only: nothing in it is built. Amends
+ADR 0030 (content-free pushes), ADR 0041 (§8, §13, §17) and ADR 0024
+("Standalone workspaces", §2 below). Builds on ADR 0034 §7 and ADR 0042.
+Issue #364.
+
+Decided by the product owner (2026-12-23): the phone may raise
+notifications it writes itself, with no client, address or record name,
+while a push still carries nothing; a Live Activity for the visit in
+progress first, then a time-sensitive reminder before the next visit;
+iPhone only, off until the member turns each on, with or without a server.
+
+## Context
+
+ADR 0030 rejected "visible notifications with text" because a push with
+text puts workspace data on the push service's servers and on the lock
+screen. That was about pushes. A notification the phone schedules for
+itself passes through no server, and its text is the phone's to choose.
+ADR 0041 §13 already relies on this for the arrival prompt, and §17 names
+the Live Activity in one paragraph.
+
+Two limits shape it. Whatever is handed to iOS sits outside the encrypted
+replica, as the OS index does (ADR 0034 §7). And the shell and its native
+code are domain-neutral: they may not know what a visit is.
+
+## Decision
+
+### 1. Pushes are unchanged
+
+A push carries the workspace id and nothing else, and no push ever
+updates a Live Activity or shows text (ADR 0030 §1). With a server, the
+silent push wakes the phone, it syncs, and the phone then renews its own
+reminders (§5) and activity (§4). A workspace with no server receives no
+push and needs none: its visits change only in the app.
+
+### 2. Two generic capabilities, and what the plugin declares
+
+The shell gains one native plugin, `device-notices`, with two local
+capabilities:
+
+- **`device.activity`:** show one *activity in progress*: a label and a
+  start time, on the lock screen and in the Dynamic Island.
+- **`device.notices`:** write and clear *local notices*: a text and a
+  time each, with no button.
+
+Each answers its state: `ready`, `off_in_system` (off in iOS's settings)
+or `unavailable` (Android, desktop, iPad for now, or an iOS too old).
+
+Native code maps these onto ActivityKit and the notification centre and
+back. It holds no rule, reads no record and contains no text of its own:
+the words visit, job and client do not appear in it. It uses no App
+Group, no shared container, no `userInfo`, no category and no thread id,
+and logs no text and no time.
+
+**A local workspace grants them.** ADR 0024 says a standalone app grants
+no local capability. This ADR amends that rule and its test: a local
+workspace grants the local capabilities that reach no record and no
+network, which are `device.activity`, `device.notices` and
+`device.arrival`, and still only after the member's opt-in on that device
+(§7). Every other capability stays withheld there.
+
+What they mean for field service is plugin metadata, shaped like
+`[[arrival_prompts]]` (#367):
+
+```toml
+[[progress_activities]]
+name = "visit_in_progress"
+object = "visit"
+when = { field = "status", values = ["in_progress"] }
+since = "started_at"
+
+[[reminders]]
+name = "next_visit"
+object = "visit"
+before = "scheduled_start"
+when = { field = "status", values = ["scheduled", "on_the_way"] }
+```
+
+- **Installing a plugin, or a new version of it, checks** that the object and fields are the
+  plugin's own, that `since` and `before` are date-and-time fields, that
+  `when` names values the field offers, and that a plugin declares at
+  most two of each.
+- **The texts are a kind of their own** (§8), apart from ADR 0042's
+  labels: a message with a closed argument set and a length limit of 120
+  characters, checked at install and with each new version. A reminder's text takes
+  `{minutes}` only, with plural forms; an activity's label takes no
+  argument. **No text can name a record, because no text has a merge
+  field.**
+- **A workspace cannot relabel them:** an override would put text a
+  workspace wrote on lock screens.
+- **Plugins only.** Objects a workspace makes may declare neither for
+  now; that comes with the client's name (Deferred).
+- The declarations are inert: they grant nothing.
+
+`platform-device` decides everything in Rust, reading the replica as the
+member: which of the member's own records (`owner = $me`) match, and so
+what to hand the native half. A `since` or `before` the member may not
+read gives no activity and no notice. Start and Done stay the visit's
+ordinary quick actions; nothing here changes a record.
+
+### 3. What is handed to iOS
+
+| | Handed to iOS | Never |
+| --- | --- | --- |
+| Activity | The label, the start time, a random token | Any id, name, address or status |
+| Notice | The text, the time it fires, a random token | The same |
+
+- **Removed while the app runs.** Everything is cleared, delivered
+  notices as well as pending ones, on sign-out, wipe, a locked lease,
+  opening another workspace, the member switching the feature off, and
+  the plugin being disabled; and for one record, when it is done,
+  cancelled, moved, deleted, reassigned or no longer readable. The
+  replica's change feed drives this. A delivered reminder is removed at
+  the next renewal after its visit's time.
+- **When the app is not running,** nothing can be removed. A wipe, a
+  revocation, a reassignment, a cancellation or a move is acted on only
+  when the app next runs and sees the change. With a server, a silent
+  push is best effort: it wakes the app, which syncs and clears; it does
+  nothing for a force-quit app, an offline phone or a standalone
+  workspace. **The residual is accepted:** at most the pending notices of
+  §5, which name nothing, and the activity for up to 12 hours (8 active,
+  then up to 4 on the lock screen).
+- **The lease.** No notice is scheduled to fire after the lease's expiry.
+  It rarely bites: the lease outlasts the window.
+- **What it reveals.** The label and timer show anyone holding the locked
+  phone that the member is on a job and since when. A fire time shows
+  that the member has something to do then. Neither names a person or a
+  place, and without them there is no feature. This is accepted.
+- **Other screens.** Under iOS's own rules the label, timer and reminder
+  may also appear on the member's paired screens (a watch, a car's
+  display, a mirrored Mac, StandBy, the always-on display), with no more
+  content. Device backups may hold pending notices.
+
+### 4. The activity in progress
+
+- **Start.** iOS starts an activity only with the app in the foreground:
+  on the Start tap, at launch, or on coming forward. A visit started
+  elsewhere (the web, the arrival prompt, the assistant) gets its
+  activity when the app next comes forward, never from the background.
+- **The timer** is drawn by iOS from the record's `since` time, so it
+  needs no updates. A `since` in the future counts as now. It is display
+  only, not time tracking.
+- **End.** Done ends it at once, as do the removals of §3.
+- **Two records in progress.** One activity, for the earliest started;
+  when that one ends, the same activity is updated to the next.
+- **Apple's limit.** iOS ends an activity after 8 hours and keeps it on
+  the lock screen for up to 4 more. If the record is still in progress
+  when the app next comes forward, it starts again with the same start
+  time.
+- **Reconciling.** At launch, on coming forward and after each sync, the
+  app compares the activity iOS holds with the replica: it ends one that
+  is no longer true, and in the foreground starts one that is.
+
+### 5. The reminder
+
+- **Which records.** The member's own, matching `when`, whose `before`
+  time is in the next 7 days, soonest first. **At most 8 notices are
+  pending for the whole capability,** across every declaration.
+- **When.** The lead time before `before`: 30 minutes by default, and the
+  member picks 10, 15, 30, 45 or 60 (proposed). Apple's guidance keeps
+  time-sensitive to what happens within the hour, hence the bound.
+- **Not raised** for a record that left `when` (started, done, cancelled),
+  nor when the fire time has already passed: a visit made 10 minutes
+  ahead gets none, since "in 30 minutes" would be false.
+- **One per time.** Records that share a fire time share one notice.
+- **Renewed** whenever the set could change: a change to the object in
+  the replica, launch, coming forward, each sync (a silent push's
+  included), the OS background refresh where the app has one, and a
+  change of the setting, the lead time or the language. Renewing clears
+  the capability's notices and writes the set again.
+- **The limit.** A phone not opened for more than 7 days gets no
+  reminder, nor one for a ninth visit until the app next runs.
+- **Shown** on the lock screen, as a banner, and in the app if it is
+  open, with the default sound and no badge. The text is the whole
+  notice; there is no title beyond the app's name and no button.
+- **Time-sensitive,** through the iOS Time Sensitive capability, as the
+  arrival prompt is and nothing else. On iOS 14, or when the member
+  switches it off in iOS, it arrives as an ordinary notice.
+- **Not the arrival prompt.** A notice here has no button, so it does not
+  carry the arrival prompt: #367 raises its own through `device.arrival`,
+  where Start needs the phone unlocked.
+
+### 6. With the phone locked
+
+Tapping a reminder or the activity makes iOS ask for the unlock, then
+opens the app at the home of the app that lists the object (Today). No
+record is read before that: a local workspace's files cannot be opened
+while the phone is locked (ADR 0024), and the tap carries no record.
+Lock-screen previews are the member's iOS setting, which an app cannot
+force; the text names nothing either way.
+
+### 7. Turning it on
+
+- **Per device, off by default,** in the phone's settings beside the
+  arrival prompt: one switch per declaration, labelled by the plugin, and
+  the lead time under the reminder.
+- **Kept per member and workspace** on the device, so a second person who
+  signs in on a shared phone starts with everything off.
+- **An explanation first,** then iOS's question. Turning the reminder on
+  explains what will be shown and that it names no one, then asks for the
+  notification permission, once. The activity needs none; iOS itself asks
+  Allow or Don't Allow on the first one.
+- **Off in iOS** (`off_in_system`), for notifications and Live Activities
+  alike: the switch says so and where to change it in the Settings app.
+  Nothing prompts again.
+- **Not available:** on Android, iPad and an iOS too old, the switch is
+  not shown.
+- **iOS versions.** The minimum stays iOS 14, with newer APIs behind
+  `#available`. Time-sensitive needs iOS 15 and the Live Activity 16.1.
+  The Dynamic Island exists on iPhone 14 Pro and later; other iPhones
+  show the lock screen only.
+- **An administrator** cannot turn either on.
+
+### 8. Strings
+
+Whole sentences with CLDR plurals, never joined pieces. English drafts
+follow; the pt-PT ones are unreviewed drafts, settled in the catalogues
+by the build PRs.
+
+- Plugin: "Visit in progress"; "Show the visit in progress on the lock
+  screen"; "Remind me before my next job";
+  `{minutes, plural, one {Your next job starts in # minute} other {Your next job starts in # minutes}}`.
+- Shell, naming no business object: "Notifications on this iPhone";
+  "They never name a person, a place or a record.";
+  `{minutes, plural, one {# minute before} other {# minutes before}}`;
+  "Off in the Settings app. Turn it on there for Limiara."
+
+### 9. The native project
+
+The Live Activity's view must live in a **widget extension**, a second
+target with its own bundle identifier, `app.limiara.shell.activity`. Its
+Swift is committed; a script adds the target to the `project.yml` that
+`cargo tauri ios init` writes and runs XcodeGen again, as
+`scripts/ios-settings-bundle.sh` does. The extension holds one view of a
+label and a date and targets iOS 16.1. The app's `Info.ios.plist` gains
+`NSSupportsLiveActivities`, and the reminder adds the Time Sensitive key
+to `Entitlements.ios.plist`. `scripts/check-ios-release-build.sh` then
+also checks the extension's identifier, versions and signature.
+
+The account holder registers a second App ID for the extension and, with
+manual signing, adds its profile as one more `testflight` secret; the
+reminder needs Time Sensitive Notifications enabled on the app's App ID.
+The build PRs give the steps and update `docs/operations/testflight.md`.
+
+### 10. Testing
+
+- **Rust, here:** the manifest and text checks; which record and notices are chosen (window, cap, shared times, lease, an unreadable field); clearing pending and delivered on each feed event; the standalone grant; the setting per member; an exact set of what reaches the native port.
+- **TypeScript, here:** the settings in each state (off, off in iOS, not available, too old an iOS) at 390 points wide.
+- **CI's iOS simulator:** the extension is embedded; a notice is pending, then gone after a clear; an activity is listed and ended.
+- **A real iPhone only:** lock screen, Dynamic Island, the app closed or force-quit, a Focus, the 8-hour end, a signed build.
+
+### 11. Build order
+
+1. **The Live Activity** (#364): `device-notices` with `device.activity`,
+   `[[progress_activities]]`, the extension and its signing, the setting.
+2. **The reminder:** `device.notices`, `[[reminders]]`, time-sensitive,
+   the lead time.
+
+## Deferred
+
+- **The client's name** in the reminder and the activity: a per-device
+  opt-in the workspace must allow, never a masked value.
+- **Action buttons** on a notice (On my way, Start).
+- **A next-visit widget** (ADR 0041 §17), which can share the extension.
+- **Android and iPad.**
+- **A CarPlay app.** What iOS itself mirrors to a car is in §3.
+- **A "new visit today" notice** after a sync brings one.
+
+## Alternatives considered
+
+- **Updating the activity by push.** It puts the visit's state on the
+  push service and needs a server.
+- **Field service code in the shell.** Against the rule that native code
+  names no business object.
+- **A record id in the notice,** to open the visit directly. It leaves an
+  id outside the replica; Today already shows the next visit.
+
+## Open questions
+
+- **The standalone grant** (§2) changes a boundary of ADR 0024, for the
+  owner to confirm.
+- **A workspace switch to forbid them.** Recommended: none now; add it
+  with the client's name.
+- **Lead time per device or per member.** Recommended: per device.
+- **A stale activity.** Recommended: from iOS 16.2, set the stale date to
+  the lease's expiry and show the app's name only once stale.
+- **The same timer on the visit's page** while In progress, so the lock
+  screen never shows what the app does not. Recommended: yes.
+
+## Unverified
+
+- That time-sensitive needs only the App ID capability and no approval.
+- Which notices iOS drops past its cap of about 64 per app.
+- That automatic signing registers the extension's App ID and profile,
+  that Tauri's manual signing accepts a second profile, and that a script
+  can add a target to Tauri's generated project.
+- That an extension may target a newer iOS than its app.
+- That a Live Activity without push needs no entitlement and issues no
+  push token.
+- Whether a force-quit ends a Live Activity, and whether tapping one on a
+  locked phone asks for the unlock.
+- The stale date's availability and its behaviour with the app closed.
+- That pending notices sit in the OS's own storage for this app; what
+  iOS mirrors to other screens; whether backups hold them.
+
+## References
+
+Apple's developer documentation, read 2026-12-23: ActivityKit's Live
+Activities, local notifications, the time-sensitive interruption level
+and the guidelines on managing notifications.
