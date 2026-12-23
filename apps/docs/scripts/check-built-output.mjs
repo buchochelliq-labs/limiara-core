@@ -19,9 +19,11 @@ const largest = sizes.slice().sort((a, b) => b.bytes - a.bytes)[0];
 // stricter per-asset budget that protects first-page load. Raised to
 // 800 KB, then to 1 MB at 93 pages (ADR 0037), to 1.2 MB at 100 pages
 // (ADRs 0041 and 0042) and to 1.4 MB at 108 pages (ADR 0045's engine
-// additions), each time when page growth alone reached it.
+// additions), each time when page growth alone reached it. Decision records
+// are since indexed by title only (about 620 KB at 116 pages), so the budget
+// came back down to 1 MB.
 const ASSET_BUDGET = 300_000;
-const SEARCH_INDEX_BUDGET = 1_400_000;
+const SEARCH_INDEX_BUDGET = 1_000_000;
 const isSearchIndex = (file) => /(^|[\\/])@localSearchIndex[^\\/]*\.js$/.test(file);
 // The whole site grows with every page (about 30-60 KB per ADR including its
 // search entries); the per-asset budgets below keep first-page load in check,
