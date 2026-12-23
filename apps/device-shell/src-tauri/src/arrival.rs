@@ -33,6 +33,7 @@ use platform_device::arrival::{ArrivalSettings, ArrivalSettingsError};
 use platform_device::capabilities::{CapabilityError, PluginDeclaration};
 use serde::Deserialize;
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -166,6 +167,9 @@ struct Change {
 /// The shell's arrival routes, when the device has the native half.
 pub struct Arrivals {
     circles: Option<Arc<dyn Circles>>,
+    /// How many times the member turned the prompt off: an answer to a
+    /// permission question asked before the last of them is too late.
+    turned_off: AtomicU64,
 }
 
 fn location_name(location: device_arrival::Location) -> &'static str {
@@ -187,7 +191,10 @@ fn unavailable() -> Response<Vec<u8>> {
 
 impl Arrivals {
     pub fn new(circles: Option<Arc<dyn Circles>>) -> Self {
-        Self { circles }
+        Self {
+            circles,
+            turned_off: AtomicU64::new(0),
+        }
     }
 
     /// A device without the native half: nothing is watched or asked.
@@ -313,6 +320,13 @@ impl Arrivals {
                 return invalid("the language is a short tag such as pt-PT");
             }
         }
+        if change.enabled == Some(false) {
+            self.turned_off.fetch_add(1, Ordering::SeqCst);
+        }
+        // What was open, and wanted, when the member asked for this.
+        let arrival = controller.local_services().arrival().clone();
+        let whose = arrival.whose();
+        let turned_off = self.turned_off.load(Ordering::SeqCst);
         let mut permission = None;
         if change.enabled == Some(true) {
             // The phone asks the member now, after the page explained.
@@ -333,7 +347,15 @@ impl Arrivals {
         }
         // Changed from what is kept when it is saved, not from what it was
         // before the phone asked: another change may have come meanwhile.
+        // The phone's question can wait on screen for long: its answer
+        // counts only in the same workspace, and not once the member turned
+        // the prompt off after it was asked.
         let apply = |kept: &ArrivalSettings| {
+            let late = change.enabled == Some(true)
+                && self.turned_off.load(Ordering::SeqCst) != turned_off;
+            if late || arrival.whose() != whose {
+                return None;
+            }
             let mut settings = kept.clone();
             if let Some(radius) = change.radius_m {
                 settings.radius_m = platform_device::arrival::clamp_radius(radius);
@@ -341,10 +363,10 @@ impl Arrivals {
             if language.is_some() {
                 settings.language = language;
             }
-            match change.enabled {
+            Some(match change.enabled {
                 Some(on) => settings.turned(on),
                 None => settings,
-            }
+            })
         };
         if let Err(error) = controller.change_arrival_settings(apply).await {
             let status = match error {

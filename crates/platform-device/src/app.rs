@@ -1097,10 +1097,11 @@ impl Controller {
     /// `change` is given the settings as they are kept, and what it answers
     /// is saved and put in force under the same lock: two changes at once
     /// both count, so one of the language never turns back on what the
-    /// member is turning off.
+    /// member is turning off. `None` changes nothing: the workspace or the
+    /// setting the change was meant for is no longer there.
     pub async fn change_arrival_settings(
         &self,
-        change: impl FnOnce(&ArrivalSettings) -> ArrivalSettings + Send,
+        change: impl FnOnce(&ArrivalSettings) -> Option<ArrivalSettings> + Send,
     ) -> Result<(), ArrivalSettingsError> {
         let not_saved = |error: &dyn std::fmt::Display| {
             tracing::warn!(%error, "the arrival setting was not kept");
@@ -1117,7 +1118,7 @@ impl Controller {
             if sink.closed.load(Ordering::SeqCst) {
                 return Err(ArrivalSettingsError::NoWorkspace);
             }
-            let settings = change(&stored.arrival);
+            let settings = change(&stored.arrival).ok_or(ArrivalSettingsError::NoWorkspace)?;
             let before = std::mem::replace(&mut stored.arrival, settings.clone());
             if let Err(error) = self.services.vault.save(&stored).await {
                 stored.arrival = before;
@@ -1137,7 +1138,8 @@ impl Controller {
                 .iter_mut()
                 .find(|local| local.id == *id)
                 .ok_or(ArrivalSettingsError::NoWorkspace)?;
-            let settings = change(&entry.arrival.clone().unwrap_or_default());
+            let settings = change(&entry.arrival.clone().unwrap_or_default())
+                .ok_or(ArrivalSettingsError::NoWorkspace)?;
             entry.arrival = (!settings.is_default()).then(|| settings.clone());
             self.save_local_list(&workspaces)
                 .await
