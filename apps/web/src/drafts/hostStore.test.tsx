@@ -4,7 +4,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {LanguageProvider, loadMessages} from '../i18n';
 import {createFixtureObjectsClient, type ObjectsClient} from '../objects/api';
-import {RecordForm} from '../objects/ObjectPages';
+import {ObjectRecordPage, RecordForm} from '../objects/ObjectPages';
 import {DraftsPage, keptText, ReturnedEditsNotice, type KeptWords} from './DraftsPage';
 import {returnedDraftFor} from './lists';
 import {HostDraftStore} from './hostStore';
@@ -337,6 +337,102 @@ describe('the Drafts page on a device', () => {
     await renderPage(fakeBridge([row], {expired: 0, kept: 0}));
     await until(() => text().includes('Changes that were not sent (Visit)'));
     expect(labelled('Open the record')).toBeUndefined();
+  });
+
+  it('names the record a handed-back lookup points to, on the card and in the copied text', async () => {
+    const row = returnedRow();
+    (row.document as DraftDocument).kept = {reason: 'not_writable', values: {
+      'custom:site': {label: 'Site', type: 'lookup', value: 'sit0000000000042'},
+      'custom:depot': {label: 'Depot', type: 'lookup', value: 'dep0000000000007'},
+      'custom:about': {label: 'About', type: 'related_to', value: 'job0000000000003'},
+    }};
+    const bridge = fakeBridge([row, keptRow()], {expired: 0, kept: 0});
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    const runtime: DraftRuntime = {status: 'ready', store, contribution, member, workspace};
+    const client = createFixtureObjectsClient();
+    const project = await client.describe('custom:project');
+    const template = project.fields[0]!;
+    const reference = (apiName: string, type: 'lookup' | 'related_to', targets: string[]) => ({...template, apiName, type, referenceObject: type === 'lookup' ? targets[0]! : null, referenceObjects: type === 'related_to' ? targets : null});
+    vi.spyOn(client, 'describe').mockImplementation(async () => ({...project, apiName: 'custom:visit', fields: [reference('custom:site', 'lookup', ['custom:site']), reference('custom:depot', 'lookup', ['custom:depot']), reference('custom:about', 'related_to', ['custom:quote', 'custom:job'])]}));
+    const apolloRecord = await client.getRecord('custom:project', apollo);
+    const getRecord = vi.spyOn(client, 'getRecord').mockImplementation(async (object, id) => {
+      // As the member reads: a site and a job they may read, a depot they may not.
+      if (object === 'custom:site' && id === 'sit0000000000042') return {...apolloRecord, id, name: 'Harbour depot'};
+      if (object === 'custom:job' && id === 'job0000000000003') return {...apolloRecord, id, name: 'Boiler service'};
+      throw new Error('not found');
+    });
+    const written: string[] = [];
+    vi.stubGlobal('navigator', {...navigator, clipboard: {writeText: async (value: string) => { written.push(value); }}});
+    await act(async () => root.render(<DraftsContext.Provider value={runtime}><DraftsPage client={client} onNavigate={() => undefined} /></DraftsContext.Provider>));
+    await until(() => text().includes('SiteHarbour depot'));
+    expect(text()).toContain('AboutBoiler service');
+    // A target the member cannot read stays as it was.
+    expect(text()).toContain('DepotA record');
+    const card = container.querySelector(`[aria-labelledby="kept-draft-${row.id}"]`);
+    const copy = Array.from(card?.querySelectorAll('button') ?? []).find(button => button.textContent?.trim() === 'Copy text');
+    await act(async () => { copy?.click(); });
+    await until(() => written.length === 1);
+    expect(plain(written[0])).toBe('Site: Harbour depot\nDepot: A record\nAbout: Boiler service');
+    // A record that left the device keeps no name: nothing of it is read.
+    expect(getRecord.mock.calls.every(([object]) => object !== 'custom:visit')).toBe(true);
+    expect(getRecord.mock.calls.map(([object, id]) => `${object} ${id}`).sort()).toEqual(['custom:depot dep0000000000007', 'custom:job job0000000000003', 'custom:quote job0000000000003', 'custom:site sit0000000000042']);
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps a very long value whole, in a box that scrolls and the keyboard reaches', async () => {
+    const row = returnedRow();
+    const long = 'Gate code changed. '.repeat(6_000);
+    (row.document as DraftDocument).kept = {reason: 'not_writable', values: {'custom:report': {label: 'Report', type: 'long_text', value: long}, 'custom:code': {label: 'Code', type: 'text', value: '4471'}}};
+    await renderPage(fakeBridge([row], {expired: 0, kept: 0}));
+    await until(() => text().includes('Changes that were not sent (Visit)'));
+    const box = container.querySelector('dd.kept-draft__long');
+    expect(box?.textContent).toBe(long);
+    expect(box?.getAttribute('tabindex')).toBe('0');
+    expect(container.querySelectorAll('dd.kept-draft__long')).toHaveLength(1);
+    // The buttons still follow it.
+    expect(labelled('Open the record')).toBeDefined();
+  });
+
+  it('announces nothing for a handed-back draft that holds no value', async () => {
+    const row = returnedRow();
+    (row.document as DraftDocument).kept = {reason: 'not_writable', values: {}};
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', fakeBridge([row]).fetcher);
+    expect(returnedDraftFor(await store.list(), 'custom:visit', '0000000000000009')).toBeUndefined();
+  });
+
+  it('words the record\'s warning for one field or several, in both languages', async () => {
+    const row = returnedRow();
+    (row.document as DraftDocument).kept = {reason: 'not_writable', values: {'custom:outcome': {label: 'Outcome', type: 'text', value: 'Done'}, 'custom:code': {label: 'Code', type: 'text', value: '4471'}}};
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', fakeBridge([row]).fetcher);
+    const draft = returnedDraftFor(await store.list(), 'custom:visit', '0000000000000009');
+    await act(async () => root.render(<ReturnedEditsNotice draft={draft} onNavigate={() => undefined} />));
+    expect(text()).toContain('Changes you made here were not sent');
+    expect(text()).toContain('You can no longer change those fields, so this record shows the office’s values. What you typed is kept in Drafts.');
+    // Never a form's submit button.
+    expect(labelled('See what was not sent')?.getAttribute('type')).toBe('button');
+    await act(async () => root.render(<LanguageProvider preferred={['pt-PT']}><ReturnedEditsNotice draft={draft} onNavigate={() => undefined} /></LanguageProvider>));
+    await until(() => text().includes('Alterações que fez aqui não foram enviadas'));
+    expect(text()).toContain('Já não pode alterar esses campos, por isso este registo mostra os valores do escritório. O que escreveu está guardado em Rascunhos.');
+  });
+
+  it('shows the warning on a record page already open when a sync hands a change back, and reads the record again', async () => {
+    const bridge = fakeBridge([], {expired: 0, kept: 0});
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    const runtime: DraftRuntime = {status: 'ready', store, contribution, member, workspace};
+    const client = createFixtureObjectsClient();
+    const getRecord = vi.spyOn(client, 'getRecord');
+    await act(async () => root.render(<DraftsContext.Provider value={runtime}><ObjectRecordPage client={client} apiName="custom:project" recordId={apollo} onNavigate={() => undefined} /></DraftsContext.Provider>));
+    await until(() => container.querySelector('h1')?.textContent !== undefined && getRecord.mock.calls.length > 0 && !text().includes('Loading'));
+    expect(text()).not.toContain('A change you made here was not sent');
+    const reads = getRecord.mock.calls.length;
+    // A sync hands the change back while the page stays open.
+    const row = returnedRow();
+    (row.document as DraftDocument).key = {kind: 'kept', object: 'custom:project', record: apollo};
+    (row.document as DraftDocument).object = 'custom:project';
+    bridge.rows.push({...row, object: 'custom:project', key: `["kept","custom:project","${apollo}","not_writable"]`});
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await until(() => text().includes('A change you made here was not sent'));
+    await until(() => getRecord.mock.calls.length > reads);
   });
 
   it('tells the member on the record itself, in their language, with the way to what they typed', async () => {

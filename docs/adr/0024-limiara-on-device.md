@@ -1779,8 +1779,28 @@ they believed it saved and the office never saw it.
   and type and the value typed, nothing the server sent. Edits handed
   back from one record at different times share one draft, which is kept
   apart from the draft of a record that left, so neither replaces the
-  other. The record is counted in `returned` of the drafts notices, once,
-  when it is handed back, never again at a later sync.
+  other. A field handed back a second time holds the later value: the
+  draft keeps one value a field, the last the member typed.
+- **Only what the member wrote themselves.** A value a before-save
+  automation set on the device, or a default the device filled in on a
+  record it made (the field's default value or a picklist's default
+  option, as the server fills it), was never typed. Each unsent change
+  records which of its fields an automation set; such a field goes back
+  to the server's value like any other, with no draft and no notice. A
+  field the member wrote and an automation then overwrote counts as the
+  automation's.
+- **Told once.** The record is counted in `returned` of the drafts
+  notices when it is handed back, never again at a later sync. `returned`
+  counts records, not hand-backs: a record handed back again before the
+  member has seen the notice is still one record, and one handed back
+  again after they acknowledged it is counted again.
+- **Where the value finally goes.** The draft expires like any draft, the
+  workspace's expiry days after it last changed (ADR 0036 §9), and is
+  then counted in `expired`: that is the end of a value the member
+  neither discarded nor typed again. A later hand-back on the same record
+  changes the draft and so renews its time for every value in it.
+- **Roll-ups.** A roll-up the device computed over the member's value is
+  computed again on its master as the value goes back.
 - **Nothing is sent later.** The edit is no longer queued, so a permission
   that returns, or a field made editable again, sends nothing on the
   member's behalf: a value the office was told nothing of, possibly weeks
@@ -1789,15 +1809,16 @@ they believed it saved and the office never saw it.
   not sent, opens the record, and makes the change again if they may and
   still want it; the server judges that edit as any other.
 - **A record made on the device that has not reached the server** has no
-  base. A value in such a field, other than the field's default, is
-  handed back the same way and the record sends without it, as it already
+  base. A value in such a field, other than the default the device
+  filled in, is handed back the same way and the record sends without it, as it already
   did; before, the server's answer replaced the device's copy and the
   value was lost.
 - **A field the member may no longer read** is not handled here and
   nothing of it is kept: its values leave with it and the changes are
   counted in `dropped` ("Fields that leave and return"). A value already
   handed back goes the same way if its field later becomes unreadable,
-  since the field's removal covers kept drafts.
+  since the field's removal covers kept drafts; a draft left holding no
+  value is removed with it, so nothing goes on announcing it.
 - **The server stays the authority.** Nothing here grants or decides
   access: the device only stops holding a change the server would refuse,
   and a device that has not heard yet pushes the edit and is refused
@@ -1814,14 +1835,27 @@ they believed it saved and the office never saw it.
   the member may no longer make when a conflict is settled. An edit to a
   field they may no longer change is now handed back before a conflict
   over the record is held, so the review has nothing of it to drop and
-  what they typed is kept. The review's own check stays, for a member
-  whose access changes between a sync and the settle.
+  what they typed is kept. The review's own check stays, and is tested,
+  for a restriction the device holds while the conflict is already held.
 - **Also left as it was.** The device's history of the record still lists
   the member's edit, as it does for a change dropped while settling a
   conflict. A form draft (`edit`, `action`) that holds a value for the
   field is the form's, checked when it is restored (ADR 0036 §5).
+- **An answer that was lost.** A push the server applied whose answer
+  never reached the device leaves the edit queued; if the field becomes
+  unwritable before the device learns of it, the edit is handed back and
+  reported as not sent although the server holds it. The record shows
+  the server's value, which is the member's, once the pull brings the
+  server's copy. Recorded on the roadmap.
+- **While the record page is open.** The shell has no push of replica
+  changes into an open page; the record page reads the drafts again when
+  it becomes visible and every minute while it is, as the conflict notice
+  does, and reads the record again when a hand-back appears.
 - **Storage.** SQLite migration 0077 adds the `returned` count to
-  `replica_draft_notices`. Nothing changes on the server.
+  `replica_draft_notices`. The draft's document carries `counted` until
+  the notice is acknowledged, and each stored change (`ChangeValues`)
+  names the fields an automation set in `automatic`. Nothing changes on
+  the server.
 - **Standalone workspaces** have no server and send nothing, so nothing is
   ever handed back: a field its owner makes read-only keeps its value.
 

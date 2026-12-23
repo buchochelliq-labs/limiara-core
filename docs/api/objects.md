@@ -1850,8 +1850,15 @@ draft whose key is `["kept", object, record, "not_writable"]`:
 
 Its document's `key` names the record, which the member still reads, so
 the Drafts page offers the way to it. Edits handed back from one record
-share one draft, the record is counted once in `returned`, and the
-record's other unsent changes are sent as before. Nothing of the edit is
+share one draft, where a field handed back again holds the later value.
+The record is counted once in `returned` until the member acknowledges
+the notice (the document's `kept.counted` stands until then), and the
+record's other unsent changes are sent as before. Only what the member
+wrote is handed back: a value an automation set on the device, or a
+default the device filled in on a record it made, goes back to the
+server's value with no draft. The draft expires like any other, the
+workspace's expiry days after it last changed, and is counted in
+`expired`; a later hand-back on the same record renews that time. Nothing of the edit is
 sent afterwards, even if the member may change the field again: they make
 the change again themselves. A field the member may no longer read is not
 handed back: its values leave the device and the changes are counted in

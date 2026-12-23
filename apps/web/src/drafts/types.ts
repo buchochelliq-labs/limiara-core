@@ -93,7 +93,7 @@ export type KeptValue = {label: string | null; type: string; value: unknown; opt
  * those fields (`not_writable`, ADR 0024 §3), where the record is still
  * theirs to read and shows the office's values.
  */
-export type KeptEdits = {reason: 'access_lost' | 'not_writable'; values: Record<string, KeptValue>};
+export type KeptEdits = {reason: 'access_lost' | 'not_writable'; values: Record<string, KeptValue>; /** The device's own mark that the member has not yet seen the notice of a hand-back; nothing here reads it. */ counted?: boolean};
 
 /** What one step of a guided create was answered with, as typed. Values are re-checked on restore. */
 export type GuidedDraftStep =

@@ -26,4 +26,5 @@
 .kept-draft__values div { display: grid; gap: var(--space-1); }
 .kept-draft__values dt { color: var(--text-secondary); font-size: var(--text-sm); }
 .kept-draft__values dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kept-draft__values dd.kept-draft__long { max-block-size: 12rem; overflow: auto; padding: var(--space-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-raised); }
 .draft-actions--roomy { gap: var(--space-4); margin-block-start: var(--space-3); }

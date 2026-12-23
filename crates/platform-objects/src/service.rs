@@ -2415,6 +2415,8 @@ impl ObjectService {
             Change::RecordCreated(object, &record, &changed),
         )
         .await?;
+        self.note_automatic(tx, &record, access.map(|_| &trusted))
+            .await?;
         self.track(tx, object, None, &record, HistoryKind::Created, context)
             .await?;
         self.refresh_rollups(tx, object, &record, None, context)
@@ -2752,6 +2754,8 @@ impl ObjectService {
             Change::RecordUpdated(object, &record, &changed),
         )
         .await?;
+        self.note_automatic(tx, &record, access.map(|_| &trusted))
+            .await?;
         self.track(
             tx,
             object,
@@ -2798,6 +2802,47 @@ impl ObjectService {
     /// Writes the history a change leaves (ADR 0017). Nothing is kept unless
     /// the object tracks history; then the lifecycle, name and owner are
     /// kept, and the values of fields that track history.
+    /// In a replica, marks the fields the change just recorded for `record`
+    /// wrote without the member writing them: those in `trusted`, which
+    /// before-save automations set, or every field when `trusted` is `None`
+    /// because an automation made the whole change. An edit handed back to
+    /// the member holds only what they wrote themselves (ADR 0024 §3).
+    async fn note_automatic(
+        &self,
+        tx: &mut dyn ObjectTx,
+        record: &Record,
+        trusted: Option<&BTreeSet<String>>,
+    ) -> Result<(), ObjectError> {
+        if !self.is_replica() || trusted.is_some_and(BTreeSet::is_empty) {
+            return Ok(());
+        }
+        let (through, _) = tx.change_bounds().await?;
+        // A stored change that cannot be read stops no save.
+        let written = match tx.change_values(record.id, 0).await {
+            Ok(written) => written,
+            Err(ObjectError::Invariant) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let Some((position, mut change)) = written
+            .into_iter()
+            .next_back()
+            .filter(|(position, _)| *position == through)
+        else {
+            return Ok(());
+        };
+        let automatic: BTreeSet<String> = change
+            .values
+            .keys()
+            .filter(|field| trusted.is_none_or(|trusted| trusted.contains(*field)))
+            .cloned()
+            .collect();
+        if automatic.is_empty() {
+            return Ok(());
+        }
+        change.automatic = automatic;
+        tx.put_change_values(position, record.id, &change).await
+    }
+
     /// In a replica, remembers the server's value of each field the member
     /// changes for the first time since the replica took the server's copy
     /// (ADR 0024 §3), so a later conflict can merge three ways. Records made
@@ -3105,7 +3150,7 @@ impl ObjectService {
     /// Recomputes the roll-up summaries of the masters `record` points to
     /// through master-detail fields, except `skip` (ADR 0026). Each master
     /// is locked and read again first, so concurrent details all count.
-    async fn refresh_rollups(
+    pub(crate) async fn refresh_rollups(
         &self,
         tx: &mut dyn ObjectTx,
         detail: &ObjectDefinition,
@@ -3994,6 +4039,8 @@ impl ObjectService {
                 Change::RecordUpdated(&object, &record, &changed),
             )
             .await?;
+            // Only automations wrote fields here.
+            self.note_automatic(tx, &record, None).await?;
         }
         self.track(
             tx,

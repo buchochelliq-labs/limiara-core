@@ -5467,6 +5467,14 @@ impl ObjectTx for SqliteObjectTx {
                    size = length(CAST(json_remove(document, ?6, ?7) AS BLOB)), \
                    revision = revision + 1, writer = 'replica' WHERE {DRAFTS}"
             ),
+            // A kept draft that held nothing else holds nothing the member
+            // can read or use: it goes, already counted above.
+            "DELETE FROM replica_drafts WHERE tenant_id = ?1 AND object = ?8 AND kind = 'kept' \
+             AND CASE WHEN json_valid(document) \
+               THEN json_type(document, '$.kept.values') = 'object' \
+                 AND NOT EXISTS (SELECT 1 FROM json_each(document, '$.kept.values')) \
+               ELSE 0 END"
+                .to_owned(),
         ];
         for statement in statements {
             sqlx::query(&statement)
@@ -5515,6 +5523,7 @@ impl ObjectTx for SqliteObjectTx {
         // values.
         let statements = [
             "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2 AND field = ?3",
+            // Both columns hold JSON by their tables' own checks.
             "UPDATE replica_change_values SET change = json_remove(change, ?4) \
              WHERE tenant_id = ?1 AND record_id = ?2 AND json_type(change, ?4) IS NOT NULL",
             "UPDATE record_changes SET fields = (SELECT json_group_array(named.value) \
@@ -6264,6 +6273,21 @@ impl ObjectTx for SqliteObjectTx {
         .bind(seen.returned.max(0))
         .execute(&mut *self.tx)
         .await?;
+        if seen.returned > 0 {
+            // The records handed back are told of: one handed back again
+            // from now on is counted again.
+            sqlx::query(
+                "UPDATE replica_drafts SET document = json_remove(document, '$.kept.counted'), \
+                   size = length(CAST(json_remove(document, '$.kept.counted') AS BLOB)) \
+                 WHERE tenant_id = ?1 AND member_id = ?2 AND kind = 'kept' \
+                   AND CASE WHEN json_valid(document) \
+                     THEN json_type(document, '$.kept.counted') IS NOT NULL ELSE 0 END",
+            )
+            .bind(&self.tenant)
+            .bind(member.to_string())
+            .execute(&mut *self.tx)
+            .await?;
+        }
         sqlx::query(
             "DELETE FROM replica_draft_notices WHERE tenant_id = ?1 AND member_id = ?2 \
              AND expired = 0 AND kept = 0 AND dropped = 0 AND returned = 0",

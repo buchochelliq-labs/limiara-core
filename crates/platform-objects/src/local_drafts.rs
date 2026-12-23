@@ -22,7 +22,7 @@ use crate::{ObjectDefinition, ObjectError, ObjectTx, Record};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// Form drafts one member may keep per workspace on one device (ADR 0036 §7).
@@ -650,6 +650,7 @@ impl ObjectService {
     ) -> Result<BTreeSet<ReturnedEdits>, ObjectError> {
         let security = crate::field_security::FieldSecurity::for_caller(self.caller());
         let mut returned = BTreeSet::new();
+        let country = crate::workspace_settings::workspace_country(tx).await?;
         for listed in tx.list_objects().await? {
             // The listing carries no fields.
             let Some(object) = tx
@@ -680,8 +681,32 @@ impl ObjectService {
                 let Some(record) = tx.record_by_id(record_id).await? else {
                     continue;
                 };
-                let sent = tx.remote_version(record.id).await?.is_some();
+                let taken = tx.remote_version(record.id).await?;
+                let sent = taken.is_some();
                 let bases = tx.replica_bases(record.id).await?;
+                // The fields an automation run on the device wrote last,
+                // not the member: their values go back to the server's
+                // like any other, and are nobody's draft.
+                let mut automatic = BTreeSet::new();
+                // A change that cannot be read names nothing: its fields
+                // count as the member's, which keeps rather than loses.
+                let written = match tx
+                    .change_values(record.id, taken.map_or(0, |taken| taken.through))
+                    .await
+                {
+                    Ok(written) => written,
+                    Err(ObjectError::Invariant) => BTreeMap::new(),
+                    Err(error) => return Err(error),
+                };
+                for change in written.into_values() {
+                    for field in change.values.keys() {
+                        if change.automatic.contains(field) {
+                            automatic.insert(field.clone());
+                        } else {
+                            automatic.remove(field);
+                        }
+                    }
+                }
                 let mut restored = record.clone();
                 let mut values = Map::new();
                 let mut changed = false;
@@ -691,10 +716,12 @@ impl ObjectService {
                     let back = match bases.get(field) {
                         Some(base) => base.clone(),
                         // Never sent: the server holds no value of it, and
-                        // a default the device filled in was not typed.
+                        // a default the device filled in, as the server
+                        // will, was not typed.
                         None if !sent
                             && !typed.is_null()
-                            && definition.default_value.as_ref() != Some(&typed) =>
+                            && crate::values::default_for(definition, country).as_ref()
+                                != Some(&typed) =>
                         {
                             Value::Null
                         }
@@ -702,8 +729,9 @@ impl ObjectService {
                     };
                     tx.forget_field_edit(record.id, field).await?;
                     changed = true;
-                    // A field changed and changed back is no edit.
-                    if !crate::push::same_value(&typed, &back) {
+                    // A field changed and changed back is no edit, and a
+                    // value an automation set is not the member's.
+                    if !crate::push::same_value(&typed, &back) && !automatic.contains(field) {
                         values.insert(field.to_owned(), kept_value(definition, &typed)?);
                     }
                     if back.is_null() {
@@ -720,6 +748,16 @@ impl ObjectService {
                         return Err(ObjectError::VersionConflict);
                     }
                     crate::replica::index_replica_record(tx, &object, &restored).await?;
+                    // Roll-ups the device computed over the member's value
+                    // follow the value back.
+                    self.refresh_rollups(
+                        tx,
+                        &object,
+                        &restored,
+                        None,
+                        crate::MutationContext::new(Uuid::now_v7()),
+                    )
+                    .await?;
                 }
                 returned.insert(ReturnedEdits {
                     object: object.api_name.clone(),
@@ -737,7 +775,9 @@ impl ObjectService {
 
     /// Keeps the values handed back from one record as the member's `kept`
     /// draft, with those an earlier pass handed back and the member has not
-    /// discarded, and counts the record for their next notice.
+    /// discarded, and counts the record for their next notice: once, until
+    /// they acknowledge it. A field handed back again holds the later
+    /// value, and the draft's time, which its expiry counts from, is now.
     async fn keep_returned_edits(
         &self,
         tx: &mut dyn ObjectTx,
@@ -754,6 +794,11 @@ impl ObjectService {
             .into_iter()
             .find(|draft| draft.kind == KEPT_DRAFT_KIND && draft.key == key);
         let mut started = now;
+        // A record handed back again before the member saw the notice of
+        // the first time is still one record to tell them of.
+        let counted = existing.as_ref().is_some_and(|found| {
+            found.document.pointer("/kept/counted") == Some(&Value::Bool(true))
+        });
         if let Some(found) = &existing {
             if let Some(earlier) = found
                 .document
@@ -778,7 +823,8 @@ impl ObjectService {
             "object": object.api_name,
             "objectLabel": object.label,
             "fields": {},
-            "kept": {"reason": KEPT_NOT_WRITABLE, "values": values},
+            // `counted` stands until the member acknowledges the notice.
+            "kept": {"reason": KEPT_NOT_WRITABLE, "values": values, "counted": true},
             "startedAt": started,
             "changedAt": now,
         });
@@ -801,6 +847,9 @@ impl ObjectService {
         // refusing it would lose the member's work silently.
         if !tx.put_local_draft(member, &draft, expected).await? {
             return Err(ObjectError::Invariant);
+        }
+        if counted {
+            return Ok(());
         }
         tx.add_local_draft_notices(
             member,

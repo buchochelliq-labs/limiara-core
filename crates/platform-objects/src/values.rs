@@ -577,6 +577,20 @@ fn decimal_places(number: &Number) -> usize {
         .map_or(0, |(_, fraction)| fraction.trim_end_matches('0').len())
 }
 
+/// The value a new record takes of `field` when none is given: its default
+/// value, or a picklist's default option, normalised as a typed value is
+/// in the workspace's `country`. `None` when the field has no default, or
+/// one that no longer normalises.
+pub(crate) fn default_for(field: &FieldDefinition, country: Option<&str>) -> Option<Value> {
+    let default = field.default_value.clone().or_else(|| {
+        (field.field_type == FieldType::Picklist)
+            .then(|| field.options.iter().find(|option| option.default))
+            .flatten()
+            .map(|option| Value::String(option.value.clone()))
+    })?;
+    normalise(field, &default, country).ok().flatten()
+}
+
 /// Normalises one raw value for a field. `None` means the value is empty and
 /// the field should be cleared.
 pub fn normalise(
@@ -1072,17 +1086,9 @@ fn apply(
             if !field.is_active() || values.contains_key(&field.api_name) {
                 continue;
             }
-            let default = field.default_value.clone().or_else(|| {
-                (field.field_type == FieldType::Picklist)
-                    .then(|| field.options.iter().find(|option| option.default))
-                    .flatten()
-                    .map(|option| Value::String(option.value.clone()))
-            });
-            if let Some(default) = default {
-                if let Ok(Some(value)) = normalise(field, &default, country) {
-                    values.insert(field.api_name.clone(), value);
-                    changed.push(field.api_name.clone());
-                }
+            if let Some(value) = default_for(field, country) {
+                values.insert(field.api_name.clone(), value);
+                changed.push(field.api_name.clone());
             }
         }
     }
@@ -1440,6 +1446,40 @@ mod tests {
             updated_by: None,
             plugin_settings: None,
         }
+    }
+
+    #[test]
+    fn a_fields_default_is_the_value_a_new_record_takes() {
+        // A default stored as it was typed reads as a new record holds it.
+        let mut phone = field("custom:phone", FieldType::Phone);
+        phone.default_value = Some(json!("912345678"));
+        assert_eq!(
+            default_for(&phone, Some("PT")),
+            Some(json!("+351 912 345 678"))
+        );
+        let object = object(vec![phone.clone()]);
+        let mut body = serde_json::Map::new();
+        body.insert("name".into(), json!("Ana"));
+        let created =
+            apply_values(&object, &BTreeMap::new(), &body, true, Some("PT")).expect("created");
+        assert_eq!(
+            created.values.get("custom:phone"),
+            default_for(&phone, Some("PT")).as_ref()
+        );
+        // One that no longer normalises is no default.
+        assert_eq!(default_for(&phone, None), None);
+        // A picklist's default option, with no default value of its own.
+        let mut grade = field("custom:grade", FieldType::Picklist);
+        grade.options = serde_json::from_value(json!([
+            {"value": "standard", "label": "Standard", "default": true},
+            {"value": "premium", "label": "Premium"},
+        ]))
+        .expect("options");
+        assert_eq!(default_for(&grade, None), Some(json!("standard")));
+        assert_eq!(
+            default_for(&field("custom:plain", FieldType::Text), None),
+            None
+        );
     }
 
     #[test]

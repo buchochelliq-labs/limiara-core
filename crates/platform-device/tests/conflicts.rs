@@ -947,7 +947,7 @@ async fn a_change_the_member_may_no_longer_make_is_handed_back_not_refused() {
     );
     assert_eq!(
         drafts[0].document["kept"],
-        json!({"reason": "not_writable", "values": {CODE: {"label": "code", "type": "text", "value": "4471"}}})
+        json!({"reason": "not_writable", "counted": true, "values": {CODE: {"label": "code", "type": "text", "value": "4471"}}})
     );
     let (_, notices) = world
         .call("GET", &world.path("/drafts/notices"), None)
@@ -966,6 +966,63 @@ async fn a_change_the_member_may_no_longer_make_is_handed_back_not_refused() {
     assert_eq!(world.member_updates_audited(&visit.public_id).await, 1);
     // Settling kept the draft: it is the member's until they discard it.
     assert_eq!(world.engine.local_drafts().await.expect("drafts").len(), 1);
+    world.finish().await;
+}
+
+/// The settle's own check stands for a restriction the device holds
+/// before any sync has handed the edit back (its definitions took it while
+/// the conflict was already held, say): the change is dropped and named,
+/// never sent and never a failure.
+#[tokio::test]
+async fn a_settle_drops_and_names_a_change_restricted_after_the_conflict_was_held() {
+    let world = World::new().await;
+    let visit = world.visit().await;
+    world
+        .edit_on_device(
+            &visit.public_id,
+            json!({STATUS: "in_progress", CODE: "4471"}),
+        )
+        .await;
+    world
+        .edit_at_office(&visit.public_id, json!({STATUS: "cancelled"}))
+        .await;
+    world.sync().await;
+    assert_eq!(
+        world.conflicts().await["data"].as_array().map(Vec::len),
+        Some(1)
+    );
+    // On the device's copy of the definitions directly: no sync runs
+    // between the restriction and the settle, so nothing is handed back.
+    let pool = world.files[1].pool(world.workspace).await.expect("pool");
+    let restricted = sqlx::query(
+        "UPDATE field_definitions SET write_permission = 'custom.visits.code.write' \
+         WHERE api_name = ?1",
+    )
+    .bind(CODE)
+    .execute(&pool)
+    .await
+    .expect("restricted");
+    assert_eq!(restricted.rows_affected(), 1);
+    let (status, settled) = world
+        .settle(&visit.public_id, json!({"choice": "mine"}))
+        .await;
+    assert_eq!(status, 200, "{settled}");
+    assert_eq!(
+        settled["dropped"],
+        json!([{"field": CODE, "label": "code"}])
+    );
+    assert_eq!(settled["hidden"], 0);
+    assert!(world
+        .engine
+        .local_drafts()
+        .await
+        .expect("drafts")
+        .is_empty());
+    world.sync().await;
+    let server = world.on_server(&visit.public_id).await;
+    assert_eq!(server.values[STATUS], json!("in_progress"));
+    assert_eq!(server.values[CODE], json!("1234"));
+    assert_eq!(world.member_updates_audited(&visit.public_id).await, 1);
     world.finish().await;
 }
 

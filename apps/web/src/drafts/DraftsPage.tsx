@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState, type RefObject} from 'react';
 import {Alert, Button, EmptyState, Skeleton} from '../components/ui';
-import type {ObjectsClient} from '../objects/api';
+import {referenceTargets, type ObjectsClient} from '../objects/api';
 import {useT} from '../i18n';
 import {formatLocale} from '../i18n/format';
 import {addressLines, type AddressValue} from '../objects/address';
@@ -92,6 +92,56 @@ export type KeptWords = {yes: string; no: string; record: string};
 
 const referenceTypes = new Set(['lookup', 'master_detail', 'related_to']);
 
+/** How many references one load of the Drafts page resolves; the rest read "A record". */
+const REFERENCE_NAMES_MAX = 50;
+
+/**
+ * The names of the records that handed-back values point to (ADR 0024 §3),
+ * by draft and field, read through the client as the member: the record is
+ * still theirs and so is the field, so a name they may read is shown, and a
+ * target they cannot read (or one the device does not hold) stays "A
+ * record". Only for `not_writable` drafts: a record that left keeps none.
+ */
+export async function returnedReferenceNames(client: ObjectsClient, drafts: readonly StoredDraft[]): Promise<Map<string, Record<string, string>>> {
+  const result = new Map<string, Record<string, string>>();
+  const targets = new Map<string, Promise<string[]>>();
+  const names = new Map<string, Promise<string | null>>();
+  let asked = 0;
+  for (const draft of drafts) {
+    const kept = draft.document.kept;
+    if (draft.document.key.kind !== 'kept' || kept?.reason !== 'not_writable') continue;
+    for (const [field, value] of Object.entries(kept.values)) {
+      const id = value.value;
+      if (!referenceTypes.has(value.type) || typeof id !== 'string' || !safeId(id)) continue;
+      const object = draft.document.object;
+      const fieldKey = `${object} ${field}`;
+      if (!targets.has(fieldKey)) {
+        targets.set(fieldKey, client.describe(object).then(description => {
+          const found = description.fields.find(candidate => candidate.apiName === field);
+          return found ? referenceTargets(found) : [];
+        }).catch(() => []));
+      }
+      const candidates = await targets.get(fieldKey) ?? [];
+      let name: string | null = null;
+      for (const target of candidates) {
+        const nameKey = `${target} ${id}`;
+        if (!names.has(nameKey)) {
+          if (asked >= REFERENCE_NAMES_MAX) break;
+          asked += 1;
+          names.set(nameKey, client.getRecord(target, id).then(record => record.isDeleted ? null : record.name).catch(() => null));
+        }
+        name = await names.get(nameKey) ?? null;
+        if (name) break;
+      }
+      if (name) result.set(draft.meta.id, {...result.get(draft.meta.id), [field]: name});
+    }
+  }
+  return result;
+}
+
+/** A kept value longer than this scrolls in its own box, so one long text never buries the card's buttons; Copy text takes all of it. */
+const LONG_VALUE = 600;
+
 /** A date the record API writes as `YYYY-MM-DD`, in the member's format, never shifted by the time zone. */
 function keptDate(value: string, locale: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -137,7 +187,7 @@ export function keptText(kept: Pick<KeptValue, 'type' | 'value' | 'options'>, wo
  * only what the member typed, to copy and discard. A record that is still
  * theirs to read is one tap away.
  */
-function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied, onNavigate}: {draft: StoredDraft; objectLabel: string; expiryDays: number; failed: boolean; onDiscard: () => Promise<boolean>; onCopied: (copied: boolean) => void; onNavigate: (route: string) => void}) {
+function KeptDraft({draft, objectLabel, expiryDays, failed, names, onDiscard, onCopied, onNavigate}: {draft: StoredDraft; objectLabel: string; expiryDays: number; failed: boolean; names?: Record<string, string>; onDiscard: () => Promise<boolean>; onCopied: (copied: boolean) => void; onNavigate: (route: string) => void}) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
   const returned = draft.document.kept?.reason === 'not_writable';
@@ -148,9 +198,10 @@ function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied,
   const values = Object.entries(draft.document.kept?.values ?? {});
   const words: KeptWords = {yes: t('drafts.kept.yes'), no: t('drafts.kept.no'), record: t('drafts.kept.a_record')};
   const label = (field: string, kept: {label: string | null}) => kept.label ?? (field === 'name' ? t('drafts.kept.name') : t('drafts.kept.notes'));
-  const shown = (kept: KeptValue) => keptText(kept, words) || t('drafts.kept.empty');
+  // A reference reads by the name read for it, when there is one.
+  const shown = (field: string, kept: KeptValue) => (referenceTypes.has(kept.type) && kept.value ? names?.[field] : undefined) ?? (keptText(kept, words) || t('drafts.kept.empty'));
   const copy = async () => {
-    const text = values.map(([field, kept]) => `${label(field, kept)}: ${shown(kept)}`).join('\n');
+    const text = values.map(([field, kept]) => `${label(field, kept)}: ${shown(field, kept)}`).join('\n');
     try {
       await navigator.clipboard.writeText(text);
       onCopied(true);
@@ -169,10 +220,15 @@ function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied,
     <p className="kept-draft__meta">{kept} · {expires}</p>
     <p>{returned ? t('drafts.returned.help') : t('drafts.kept.help')}</p>
     <dl className="kept-draft__values">
-      {values.map(([field, kept]) => <div key={field}>
-        <dt>{label(field, kept)}</dt>
-        <dd>{shown(kept)}</dd>
-      </div>)}
+      {values.map(([field, kept]) => {
+        const text = shown(field, kept);
+        const long = text.length > LONG_VALUE;
+        return <div key={field}>
+          <dt id={`${headingId}-${field}`}>{label(field, kept)}</dt>
+          {/* The whole value stays; a long one scrolls, and the keyboard reaches it. */}
+          <dd className={long ? 'kept-draft__long' : undefined} tabIndex={long ? 0 : undefined} role={long ? 'group' : undefined} aria-labelledby={long ? `${headingId}-${field}` : undefined}>{text}</dd>
+        </div>;
+      })}
     </dl>
     {failed && <Alert variant="danger" title={t('drafts.page.discard_failed')} />}
     {confirming
@@ -195,10 +251,11 @@ function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied,
 export function ReturnedEditsNotice({draft, onNavigate}: {draft: StoredDraft | undefined; onNavigate: (route: string) => void}) {
   const t = useT();
   if (!draft) return null;
+  const count = Object.keys(draft.document.kept?.values ?? {}).length;
   return <div className="returned-notice">
-    <Alert variant="warning" title={t('drafts.record.returned_title')}>
-      <p>{t('drafts.record.returned_body')}</p>
-      <Button variant="secondary" onClick={() => onNavigate(`${draftsRoute}?draft=${encodeURIComponent(draft.meta.id)}`)}>{t('drafts.record.returned_see')}</Button>
+    <Alert variant="warning" title={t('drafts.record.returned_title', {count})}>
+      <p>{t('drafts.record.returned_body', {count})}</p>
+      <Button type="button" variant="secondary" onClick={() => onNavigate(`${draftsRoute}?draft=${encodeURIComponent(draft.meta.id)}`)}>{t('drafts.record.returned_see')}</Button>
     </Alert>
   </div>;
 }
@@ -215,6 +272,8 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
   const [announcement, setAnnouncement] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [discardFailed, setDiscardFailed] = useState<string | null>(null);
+  // Names of the records handed-back values point to, by draft and field.
+  const [referenceNames, setReferenceNames] = useState<Map<string, Record<string, string>>>(new Map());
   useEffect(() => { document.title = `${t('drafts.page.title')} - Limiara`; }, [t]);
   useEffect(() => {
     if (runtime?.status !== 'ready') return;
@@ -234,6 +293,9 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
           const found = states.get(draft.meta.id);
           return {draft, state: found?.state ?? 'available', objectLabel: found?.objectLabel ?? draft.document.objectLabel};
         }));
+        // Never a failure of the page: a name that cannot be read stays "A record".
+        const found = await returnedReferenceNames(client, drafts).catch(() => new Map<string, Record<string, string>>());
+        if (!cancelled) setReferenceNames(found);
       } catch {
         if (!cancelled) setFailed(true);
       }
@@ -322,7 +384,7 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
     {rows.length === 0
       ? <EmptyState title={t('drafts.page.empty_title')} description={t('drafts.page.empty')} />
       : <>
-        {kept.map(({draft, objectLabel}) => <KeptDraft key={draft.meta.id} draft={draft} objectLabel={objectLabel} expiryDays={expiryDays} failed={discardFailed === draft.meta.id} onDiscard={() => discard(draft)} onCopied={copied => setAnnouncement(copied ? t('drafts.kept.copied') : t('drafts.kept.copy_failed'))} onNavigate={onNavigate} />)}
+        {kept.map(({draft, objectLabel}) => <KeptDraft key={draft.meta.id} draft={draft} objectLabel={objectLabel} expiryDays={expiryDays} failed={discardFailed === draft.meta.id} names={referenceNames.get(draft.meta.id)} onDiscard={() => discard(draft)} onCopied={copied => setAnnouncement(copied ? t('drafts.kept.copied') : t('drafts.kept.copy_failed'))} onNavigate={onNavigate} />)}
         {forms.length > 0 && <div className="drafts-table-wrap">
           <table className="drafts-table">
             <caption className="sr-only">{t('drafts.page.caption')}</caption>

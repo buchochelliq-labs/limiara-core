@@ -598,7 +598,16 @@ SQLCipher with the workspace key and follow the replica's lease and wipe:
   page shows it with Open the record, Copy text and Discard, and the
   record page says "A change you made here was not sent" with the way to
   it, for as long as the draft is kept. It is never restored into a form
-  and never sent: the member makes the change again if they may.
+  and never sent: the member makes the change again if they may. The
+  draft expires like any other, the workspace's expiry days after it last
+  changed, and is then counted in `expired`: that is where a value the
+  member neither discards nor types again finally goes. A later hand-back
+  on the same record changes the draft, which renews its time, and a
+  field handed back again holds the later value. `returned` counts the
+  record once until the member acknowledges the notice. A lookup's value
+  shows the name of the record it points to when the member may read it,
+  on the card and in the copied text, and "A record" otherwise; a very
+  long value scrolls in its own box and is copied whole.
 - **Wipe and sign-out** delete the workspace file and its key, so drafts go
   with them. An interrupted wipe leaves nothing readable, because the key is
   destroyed first.

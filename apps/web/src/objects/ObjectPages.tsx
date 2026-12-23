@@ -37,6 +37,9 @@ export {editableFields, toApiValue, toDraftValue, type DraftValue} from './formV
 
 type Navigate = (route: string) => void;
 
+/** How often an open record page on a device reads the drafts again, as the conflict notice looks again. */
+const DRAFTS_LOOK_AGAIN_MS = 60_000;
+
 export type Load<T> = {status: 'loading'} | {status: 'ready'; value: T} | {status: 'missing'} | {status: 'denied'} | {status: 'local'} | {status: 'unavailable'};
 
 export function failed(error: unknown): Load<never> {
@@ -313,6 +316,19 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const drafts = useDraftList(draftsSeen);
   const [resume, setResume] = useState<StoredDraft | undefined>();
   const opening = useRef(draftId);
+  // On a device a sync can hand a change back while this page is open (ADR
+  // 0024 §3): the drafts are read again when the page becomes visible and
+  // every minute while it is, as the conflict notice does, so the warning
+  // appears without the member reopening the record.
+  const draftsRuntime = useDrafts();
+  const draftsOnDevice = draftsRuntime?.status === 'ready' && draftsRuntime.contribution.store === 'host';
+  useEffect(() => {
+    if (!draftsOnDevice) return;
+    const look = () => { if (document.visibilityState === 'visible') setDraftsSeen(value => value + 1); };
+    document.addEventListener('visibilitychange', look);
+    const timer = window.setInterval(look, DRAFTS_LOOK_AGAIN_MS);
+    return () => { document.removeEventListener('visibilitychange', look); window.clearInterval(timer); };
+  }, [draftsOnDevice]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -335,6 +351,19 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   };
 
   const record = load.status === 'ready' ? load.value : undefined;
+  // A change handed back while the page was open put the office's value in
+  // the record: it is read again in place, unless a form is open over it.
+  const returnedDraft = record ? returnedDraftFor(drafts.drafts, apiName, record.id) : undefined;
+  const returnedMark = returnedDraft ? `${returnedDraft.meta.id}:${returnedDraft.meta.revision}` : '';
+  const returnedSeen = useRef<string | null>(null);
+  useEffect(() => {
+    if (!drafts.loaded || !record) return;
+    const before = returnedSeen.current;
+    returnedSeen.current = returnedMark;
+    if (before === null || before === returnedMark || !returnedMark || editing || running) return;
+    void refreshRecord();
+    // Only a hand-back arriving reads the record again, so the effect follows the mark alone.
+  }, [drafts.loaded, returnedMark]);
   // Call (the record's own phone, or the first related record's): a link only, so it grants nothing.
   const call = useCallTarget(client, object, record && !record.isDeleted ? record : undefined);
   useEffect(() => { if (record) document.title = `${record.name} - Limiara`; }, [record]);
@@ -482,7 +511,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <PreparedMessageNotice messages={messages} record={record.id} />
     <ArchivedNotice record={record} />
     <RecordConflictNotice apiName={object.apiName} recordId={record.id} onNavigate={onNavigate} />
-    <ReturnedEditsNotice draft={returnedDraftFor(drafts.drafts, object.apiName, record.id)} onNavigate={onNavigate} />
+    <ReturnedEditsNotice draft={returnedDraft} onNavigate={onNavigate} />
     {editDraft && !editing && canEdit && <p className="draft-notice">Unsaved draft from {formatDraftTime(editDraft.meta.changedAt)} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Continue editing</Button></p>}
     {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title">
       <p id="object-confirm-title"><strong>Delete {record.name}?</strong> It moves to the recycle bin, where it can be restored.</p>

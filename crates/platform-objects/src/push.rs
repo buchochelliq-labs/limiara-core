@@ -985,6 +985,12 @@ pub struct ChangeValues {
     pub values: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted: Option<crate::TrustedReading>,
+    /// The fields among `values` the member did not write themselves: an
+    /// automation run on the device set them. They are sent like any other
+    /// while the member may write them, and are never handed back to the
+    /// member as something they typed (ADR 0024 §3).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub automatic: BTreeSet<String>,
 }
 
 impl ChangeValues {
@@ -1007,6 +1013,7 @@ impl ChangeValues {
         Self {
             values,
             trusted: trusted.map(crate::TrustedReading::from_instant),
+            automatic: BTreeSet::new(),
         }
     }
 }
