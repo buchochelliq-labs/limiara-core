@@ -27,7 +27,7 @@ import type {PersonDetailState} from '../contacts/person-detail-metadata';
 import brandMark from '../assets/limiara-mark.svg';
 import {AppLauncher} from './AppLauncher';
 import {AppSwitcher, DrawerApps, useAppText} from './AppSwitcher';
-import {activeAppItem, appForRoute, defaultApp, memberDefaultApp, readAppChoice, shellApps, writeAppChoice, type AppChoices, type ShellApp} from './apps';
+import {activeAppItem, appForRoute, appListingObject, defaultApp, memberDefaultApp, readAppChoice, shellApps, writeAppChoice, type AppChoices, type ShellApp} from './apps';
 import {activeContributionFor, movedRoute} from './navigation';
 export {activeContributionFor} from './navigation';
 import {ObjectGlyph, ObjectTile} from './ObjectIcon';
@@ -43,6 +43,8 @@ import {AppearanceSettingsPage, appearanceSettingsRoute} from './AppearanceSetti
 import {BatterySettingsPage, batterySettingsRoute} from './BatterySettings';
 import {ArrivalSettingsPage, arrivalSettingsRoute, useArrivalState} from './ArrivalSettings';
 import {ArrivalPromptWatcher} from './ArrivalPrompt';
+import {ActivitySettingsPage, activitySettingsRoute, useActivityState} from './ActivitySettings';
+import {ActivityWatcher} from './ActivityWatcher';
 import {DeviceMenuExit, DeviceMenuSection, useDeviceMenu} from '../device/DeviceMenu';
 import {AppearanceProvider} from '../themes/AppearanceProvider';
 import {themesFromApi} from '../themes/contributions';
@@ -372,6 +374,9 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
   // The arrival prompt, where the phone has it and the workspace asks.
   const arrival = useArrivalState();
   const ownArrival = arrival?.available === true && (arrival.offered || arrival.enabled);
+  // What the lock screen shows, where the phone has it and the workspace declares something.
+  const activity = useActivityState();
+  const ownActivity = activity?.available === true && activity.activities.length > 0;
   return <div className="content-canvas">
     <header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{t('settings.title')}</h1></div></header>
     <ul className="settings-links">
@@ -388,6 +393,7 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
       <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t('settings.appearance.description')} onNavigate={onNavigate} />
       {tabs && <EditTabsSetting tabs={tabs} />}
       {ownArrival && <SettingsLink route={arrivalSettingsRoute} title={t('settings.arrival.title')} description={t('settings.arrival.description')} onNavigate={onNavigate} />}
+      {ownActivity && <SettingsLink route={activitySettingsRoute} title={t('settings.lock_screen.title')} description={t('settings.lock_screen.description')} onNavigate={onNavigate} />}
       {ownBattery && <SettingsLink route={batterySettingsRoute} title={t('settings.battery.title')} description={t('settings.battery.description')} onNavigate={onNavigate} />}
       <SettingsLink route={aboutRoute} title={t('settings.about.title')} description={t('settings.about.description')} onNavigate={onNavigate} />
     </ul>
@@ -443,7 +449,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   const detailPersonName = detailPersonId ? detailPersonId.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') : '';
   const organisationName = (editOrganisationId ?? detailOrganisationId)?.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') ?? '';
   const draftId = new URLSearchParams(search).get('draft') ?? undefined;
-  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === conflictsRoute ? t('shell.title.conflicts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === arrivalSettingsRoute ? t('settings.arrival.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
+  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === conflictsRoute ? t('shell.title.conflicts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === arrivalSettingsRoute ? t('settings.arrival.title') : route === activitySettingsRoute ? t('settings.lock_screen.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
   const subtitle = activeContribution ? t.rich('shell.page.manage_feature', {feature: quote(activeContribution.label)}) : t('shell.page.route_unavailable_here');
   const headingRef = useRef<HTMLHeadingElement>(null);
   const hasMounted = useRef(false);
@@ -458,6 +464,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (route === languageSettingsRoute) return <LanguageSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === batterySettingsRoute) return <BatterySettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === arrivalSettingsRoute) return <ArrivalSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
+  if (route === activitySettingsRoute) return <ActivitySettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === aboutRoute) return <AboutPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === appearanceSettingsRoute) return <AppearanceSettingsPage onNavigate={onNavigate} headingRef={headingRef} workspaceDefault={callerPermissions.has('workspace.settings.manage') ? {workspaceId: model.activeWorkspaceId, onChanged: readThemesAgain} : undefined} />;
   if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} focusDraft={draftId} />;
@@ -662,6 +669,13 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     setWorkspaceSheetOpen(false);
     onNavigate(nextRoute);
   };
+  // A tap on what the lock screen shows (ADR 0054 §2) opens the home of the
+  // app that lists the record's object: the shell names the object only.
+  const openListOf = (object: string) => {
+    const app = appListingObject(apps, currentApp, object);
+    if (app && app.id !== currentApp?.id) chooseApp(app);
+    else navigate('/');
+  };
   const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
 
@@ -721,6 +735,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
       </div>
     </div>}
 
+    {pagesOpen && <ActivityWatcher key={`activity-${workspaceStateKey(model)}`} onOpen={openListOf} />}
     {pagesOpen && <ArrivalPromptWatcher key={`arrival-${workspaceStateKey(model)}`} run={(object, id, action, version, values) => searchClient.runQuickAction(object, id, action, version, values)} />}
 
     <main ref={mainRef} id="main-content" className="shell-main">

@@ -119,7 +119,7 @@ pub struct ArrivalDeclIssue {
 
 /// Whether `c` may appear in a prompt's text: nothing a lock screen would
 /// draw as anything but the character itself.
-fn plain_char(c: char) -> bool {
+pub(crate) fn plain_char(c: char) -> bool {
     !(c.is_control()
         || matches!(
             c,
@@ -131,7 +131,7 @@ fn plain_char(c: char) -> bool {
         ))
 }
 
-fn check_texts(
+pub(crate) fn check_texts(
     texts: &BTreeMap<String, String>,
     longest: usize,
     reasons: (&'static str, &'static str, &'static str),

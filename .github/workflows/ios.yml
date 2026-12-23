@@ -16,6 +16,7 @@ on:
       - scripts/test-device-ios.sh
       - scripts/select-xcode.sh
       - scripts/ios-settings-bundle.sh
+      - scripts/ios-activity-extension.sh
       - scripts/local-workspace-report.py
       - scripts/local-workspace-energy.py
       - scripts/rusage-sampler.py
@@ -36,6 +37,7 @@ on:
       - scripts/test-device-ios.sh
       - scripts/select-xcode.sh
       - scripts/ios-settings-bundle.sh
+      - scripts/ios-activity-extension.sh
       - scripts/local-workspace-report.py
       - scripts/local-workspace-energy.py
       - scripts/rusage-sampler.py

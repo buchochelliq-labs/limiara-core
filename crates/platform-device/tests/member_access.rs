@@ -465,6 +465,7 @@ impl World {
                 assistant: Default::default(),
                 energy: Default::default(),
                 arrival: Default::default(),
+                activity: Default::default(),
             })
             .await
             .expect("saved");
@@ -1159,5 +1160,103 @@ async fn the_change_feed_names_each_members_own_access_version() {
     let (status, local) = world.on_device(&controller, "GET", changes, None).await;
     assert_eq!(status, 200, "{local}");
     assert!(local.get("access_version").is_none(), "{local}");
+    world.finish(&controller).await;
+}
+
+/// What a sync brings ends what the lock screen shows (ADR 0054 §4): the
+/// member's record in progress is given to someone else on the server, and
+/// the device's next sync tells the phone to show nothing.
+#[tokio::test]
+async fn a_sync_ends_the_activity_of_a_record_the_server_gave_to_someone_else() {
+    use platform_device::capabilities::PluginDeclaration;
+    use platform_objects::MutationContext;
+    const PLUGIN: &str = "platform.fieldservice";
+    const VISIT: &str = "platform.fieldservice:visit";
+    const ACTIVITY: &str = "platform.fieldservice:visit_in_progress";
+    let all = [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION];
+    let world = World::new(&all).await;
+    let context = || MutationContext::new(Uuid::now_v7());
+    let values = |value: Value| value.as_object().cloned().expect("object");
+    let manifest = plugin_contract::Manifest::parse_toml(include_str!(
+        "../../../plugins/field-service/plugin.toml"
+    ))
+    .expect("field service manifest");
+    let installer = ObjectService::new(
+        world.server.store.clone(),
+        ObjectCaller::plugin_installer(world.workspace, world.admin, PLUGIN),
+    );
+    installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("installed");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("in service");
+    let as_member = ObjectService::new(
+        world.server.store.clone(),
+        ObjectCaller::new(world.workspace, world.member, set(&all), vec![world.role]),
+    );
+    let job = as_member
+        .create_record(
+            "platform.fieldservice:job",
+            &values(json!({"name": "Boiler job"})),
+            context(),
+        )
+        .await
+        .expect("job");
+    let now = chrono::Utc::now();
+    let visit = as_member
+        .create_record(
+            VISIT,
+            &values(json!({
+                "name": "Boiler",
+                "platform.fieldservice:job": job.public_id,
+                "platform.fieldservice:scheduled_start": now.to_rfc3339(),
+                "platform.fieldservice:status": "in_progress",
+                "platform.fieldservice:started_at": (now - chrono::Duration::minutes(5)).to_rfc3339(),
+            })),
+            context(),
+        )
+        .await
+        .expect("visit");
+
+    let controller = world.device(&all).await;
+    let mut handle = controller
+        .grant(&PluginDeclaration::new("notices", &["device.activity"]).expect("declared"))
+        .activity()
+        .expect("granted");
+    eventually("the device has synced", || async {
+        controller.status().await.last_synced_at.is_some()
+    })
+    .await;
+    controller
+        .set_activity(Some((ACTIVITY, true)), None)
+        .await
+        .expect("turned on");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while handle.changed().await.expect("running").is_none() {}
+    })
+    .await
+    .expect("the visit in progress is shown");
+
+    // The server gives the visit to someone else; nothing on the device
+    // changes until it syncs.
+    as_member
+        .change_owner(
+            VISIT,
+            &visit.public_id,
+            world.admin,
+            visit.version,
+            context(),
+        )
+        .await
+        .expect("reassigned");
+    sync_now(&controller).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while handle.changed().await.expect("running").is_some() {}
+    })
+    .await
+    .expect("the sync ended what the phone shows");
     world.finish(&controller).await;
 }

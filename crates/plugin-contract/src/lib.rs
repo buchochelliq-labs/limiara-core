@@ -5,6 +5,7 @@ pub mod cards;
 pub mod guided;
 pub mod messages;
 pub mod objects;
+pub mod progress;
 pub mod reports;
 pub mod themes;
 pub mod ui;
@@ -16,6 +17,7 @@ pub use guided::{
     CreateOptionDecl, CreateRecordDecl, GuidedCreateDecl, GuidedStepDecl, GuidedStepKind,
     StepRelationshipDecl,
 };
+pub use progress::ProgressActivityDecl;
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
@@ -357,6 +359,11 @@ pub struct Manifest {
     /// device may ask about when its member arrives at their address.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrival_prompts: Vec<ArrivalPromptDecl>,
+    /// Activities in progress the plugin declares (ADR 0054 §2): which
+    /// records a device may show as in progress on its lock screen, under
+    /// the plugin's own fixed words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress_activities: Vec<ProgressActivityDecl>,
     /// Themes the plugin declares (ADR 0047): inert token data the host
     /// checks and draws, offered to every member of a workspace that
     /// enables the plugin.
@@ -428,6 +435,11 @@ pub enum ManifestError {
     #[error("invalid arrival prompt {prompt}: {reason}")]
     InvalidArrivalPrompt {
         prompt: String,
+        reason: &'static str,
+    },
+    #[error("invalid activity in progress {activity}: {reason}")]
+    InvalidProgressActivity {
+        activity: String,
         reason: &'static str,
     },
     /// A theme refused under ADR 0047 §6, with its stable reason and where.
@@ -523,6 +535,12 @@ impl Manifest {
         arrival::validate_arrival_prompts(&self.arrival_prompts, &self.id, &self.objects).map_err(
             |issue| ManifestError::InvalidArrivalPrompt {
                 prompt: issue.prompt,
+                reason: issue.reason,
+            },
+        )?;
+        progress::validate_progress_activities(&self.progress_activities, &self.objects).map_err(
+            |issue| ManifestError::InvalidProgressActivity {
+                activity: issue.activity,
                 reason: issue.reason,
             },
         )?;
@@ -4168,6 +4186,119 @@ en = "Not now"
         assert!(matches!(
             Manifest::parse_toml(&base_manifest(&twice)),
             Err(ManifestError::InvalidArrivalPrompt { reason, .. }) if reason.contains("duplicate")
+        ));
+    }
+
+    #[test]
+    fn progress_activities_are_validated_when_the_manifest_is_read() {
+        const ACTIVITY: &str = r#"
+[[objects]]
+name = "task"
+label = "Task"
+plural_label = "Tasks"
+key_prefix = "tsk"
+
+[[objects.fields]]
+name = "started_at"
+label = "Started at"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+options = [{ value = "open", label = "Open", default = true }, { value = "started", label = "Started" }]
+
+[[objects.fields]]
+name = "notes"
+label = "Notes"
+field_type = "long_text"
+
+[[progress_activities]]
+name = "task_in_progress"
+object = "task"
+when = { field = "status", values = ["started"] }
+since = "started_at"
+
+[progress_activities.label]
+en = "Task in progress"
+pt-PT = "Tarefa em curso"
+
+[progress_activities.setting]
+en = "Show the task in progress on the lock screen"
+"#;
+        let parsed = Manifest::parse_toml(&base_manifest(ACTIVITY)).expect("the activity is valid");
+        assert_eq!(parsed.progress_activities.len(), 1);
+        // It is part of the manifest as stored and read back.
+        let json = serde_json::to_value(&parsed).expect("json");
+        assert_eq!(json["progress_activities"][0]["since"], "started_at");
+        assert_eq!(
+            json["progress_activities"][0]["label"]["en"],
+            "Task in progress"
+        );
+
+        let refused = |from: &str, to: &str| {
+            assert!(ACTIVITY.contains(from), "{from}");
+            match Manifest::parse_toml(&base_manifest(&ACTIVITY.replacen(from, to, 1))) {
+                Err(ManifestError::InvalidProgressActivity { reason, .. }) => reason,
+                other => panic!("expected an activity in progress error for {to}, got {other:?}"),
+            }
+        };
+        assert!(refused("\"task_in_progress\"", "\"Task in progress\"").contains("name"));
+        assert!(refused("object = \"task\"", "object = \"nothing\"").contains("own objects"));
+        assert!(refused("field = \"status\"", "field = \"notes\"").contains("picklists"));
+        assert!(refused("values = [\"started\"]", "values = [\"gone\"]").contains("values"));
+        assert!(refused("values = [\"started\"]", "values = []").contains("1 to 50"));
+        assert!(refused(
+            "values = [\"started\"]",
+            "values = [\"started\", \"started\"]"
+        )
+        .contains("each once"));
+        assert!(refused("since = \"started_at\"", "since = \"status\"").contains("date-and-time"));
+        // The words a lock screen shows take no argument, so they can name
+        // no record, and they are short.
+        assert!(
+            refused("en = \"Task in progress\"", "en = \"Task for {client}\"")
+                .contains("no argument")
+        );
+        assert!(refused(
+            "pt-PT = \"Tarefa em curso\"",
+            "pt-PT = \"Tarefa de {{record.name}}\""
+        )
+        .contains("no argument"));
+        let long = format!("en = \"{}\"", "x".repeat(121));
+        assert!(refused("en = \"Task in progress\"", &long).contains("120"));
+        assert!(refused("en = \"Task in progress\"", "de = \"Aufgabe\"").contains("given in en"));
+        assert!(refused(
+            "en = \"Show the task in progress on the lock screen\"",
+            "en = \"Show {name}\""
+        )
+        .contains("no argument"));
+        // The words are the manifest's alone: a declaration has no key a
+        // workspace's own text could be put under.
+        assert!(matches!(
+            Manifest::parse_toml(&base_manifest(&ACTIVITY.replacen(
+                "since = \"started_at\"",
+                "since = \"started_at\"\nlabel_override = \"x\"",
+                1
+            ))),
+            Err(ManifestError::Parse(_))
+        ));
+        let block = &ACTIVITY[ACTIVITY
+            .find("[[progress_activities]]")
+            .expect("the activity")..];
+        assert!(matches!(
+            Manifest::parse_toml(&base_manifest(&format!("{ACTIVITY}{block}"))),
+            Err(ManifestError::InvalidProgressActivity { reason, .. }) if reason.contains("duplicate")
+        ));
+        let three = format!(
+            "{ACTIVITY}{}{}",
+            block.replacen("task_in_progress", "second", 1),
+            block.replacen("task_in_progress", "third", 1)
+        );
+        assert!(matches!(
+            Manifest::parse_toml(&base_manifest(&three)),
+            Err(ManifestError::InvalidProgressActivity { reason, .. }) if reason.contains("at most 2")
         ));
     }
 }

@@ -495,6 +495,7 @@ async fn replica(phone: &Phone, server: String) -> Replica {
         assistant: Default::default(),
         energy: Default::default(),
         arrival: ArrivalSettings::default().turned(true),
+        activity: Default::default(),
     };
     phone.vault.save(&session).await.expect("saved");
     Replica {

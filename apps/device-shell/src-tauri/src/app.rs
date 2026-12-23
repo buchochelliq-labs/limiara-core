@@ -675,6 +675,79 @@ fn phone_arrival(
     crate::arrival::Arrivals::new(Some(circles))
 }
 
+/// The phone's lock screen, through the notices plugin.
+#[cfg(target_os = "ios")]
+struct PhoneLockScreen(device_notices::Notices<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::activity::LockScreen for PhoneLockScreen {
+    fn show(
+        &self,
+        show: &device_notices::Show,
+    ) -> Result<device_notices::Outcome, device_notices::NoticesError> {
+        self.0.show(show)
+    }
+
+    fn state(&self) -> Result<device_notices::State, device_notices::NoticesError> {
+        self.0.state()
+    }
+}
+
+/// The activity in progress on the phone (ADR 0054): the plugin gets the
+/// `device.activity` grant and nothing else, is handed what to show, and
+/// its report that the app came in front goes to the controller. Without
+/// the plugin or the grant the device shows nothing.
+#[cfg(target_os = "ios")]
+fn phone_activity(
+    app: &tauri::App<tauri::Wry>,
+    controller: Arc<Controller>,
+) -> crate::activity::Activities {
+    use tauri::Manager as _;
+    let Some(native) = app
+        .try_state::<device_notices::Notices<tauri::Wry>>()
+        .map(|notices| notices.inner().clone())
+    else {
+        return crate::activity::Activities::none();
+    };
+    let handle = match crate::activity::declaration()
+        .and_then(|declaration| controller.grant(&declaration).activity())
+    {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("the notices plugin did not start: {error}");
+            return crate::activity::Activities::none();
+        }
+    };
+    let screen: Arc<dyn crate::activity::LockScreen> = Arc::new(PhoneLockScreen(native.clone()));
+    tauri::async_runtime::spawn(crate::activity::follow(handle.clone(), screen.clone()));
+    let follow = move || {
+        let mut delay = std::time::Duration::from_millis(250);
+        loop {
+            match native.next() {
+                Ok(device_notices::Event::Active) => {
+                    // Inside the runtime, where a read can be asked for.
+                    let controller = controller.clone();
+                    tauri::async_runtime::block_on(controller.activity_foreground());
+                }
+                Err(error) => {
+                    eprintln!("the notices plugin could not be read: {error}");
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(std::time::Duration::from_secs(30));
+                    continue;
+                }
+            }
+            delay = std::time::Duration::from_millis(250);
+        }
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("device-notices".into())
+        .spawn(follow)
+    {
+        eprintln!("the notices plugin's reports could not be followed: {error}");
+    }
+    crate::activity::Activities::new(screen, handle)
+}
+
 /// Writes the diagnostics the Settings app shows: how many local
 /// workspaces there are, when a synced one last synced, and how much the
 /// workspaces under `workspaces` take on the phone.
@@ -969,6 +1042,12 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
     let shell: Arc<std::sync::OnceLock<Shell>> = Arc::new(std::sync::OnceLock::new());
     let handler_shell = shell.clone();
     let exit_shell = shell.clone();
+    // A tap on the activity that opened the app before its shell was
+    // built waits here for it.
+    #[cfg(target_os = "ios")]
+    let early_tap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(target_os = "ios")]
+    let setup_tap = early_tap.clone();
     let mut builder = tauri::Builder::default()
         .plugin(device_keystore::init())
         .plugin(device_browser::init())
@@ -977,7 +1056,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
         .plugin(device_places::init())
         .plugin(device_contacts::init())
         .plugin(device_speech::init())
-        .plugin(device_arrival::init());
+        .plugin(device_arrival::init())
+        .plugin(device_notices::init());
     // The route probe is a test plugin (ADR 0034 §9): debug builds only.
     if cfg!(debug_assertions) {
         builder = builder.plugin(device_route_probe::init());
@@ -1132,13 +1212,15 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 apply_shell_preferences(&opened, &preferences);
                 let controller = opened.controller().clone();
                 let arrival = phone_arrival(app, controller.clone());
+                let activity = phone_activity(app, controller.clone());
                 let opened = opened
                     .with_address(phone_address(app, &directory, controller.clone()))
                     .with_contact_add(phone_contact_add(app, controller))
                     .with_contact_pick(phone_contact_pick(app))
                     .with_message_open(phone_message_open(system.as_ref()))
                     .with_speech(phone_speech(app))
-                    .with_arrival(arrival);
+                    .with_arrival(arrival)
+                    .with_activity(activity);
                 let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {
@@ -1176,6 +1258,12 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 }
             }
             let _ = shell.set(opened);
+            #[cfg(target_os = "ios")]
+            if setup_tap.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                if let Some(shell) = shell.get() {
+                    shell.activity_tapped();
+                }
+            }
             let url = start_url()
                 .parse()
                 .map_err(|error| format!("the start URL is invalid: {error}"))?;
@@ -1204,6 +1292,18 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
         }
     };
     app.run(move |_handle, event| {
+        // A tap on the activity in progress opens the app with the
+        // activity's own URL, which names nothing (ADR 0054 §2): the page
+        // is told, and opens the list the record is in.
+        #[cfg(target_os = "ios")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            if urls.iter().any(|url| crate::activity::is_tap(url.as_str())) {
+                match exit_shell.get() {
+                    Some(shell) => shell.activity_tapped(),
+                    None => early_tap.store(true, std::sync::atomic::Ordering::SeqCst),
+                }
+            }
+        }
         // The app is quitting: every workspace file is closed now, while
         // the process is whole. A file left to close on its connection's
         // own thread can race the process's exit handlers.

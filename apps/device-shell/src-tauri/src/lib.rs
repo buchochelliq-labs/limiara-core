@@ -18,6 +18,9 @@
 //! - `/api/device/arrival` keeps the member's arrival prompt setting and
 //!   answers the questions the phone raises on arriving, on the iPhone app
 //!   only (`arrival`);
+//! - `/api/device/activity` keeps the member's setting for the activity in
+//!   progress on the lock screen, says what the workspace declares, and
+//!   answers a tap on it (`activity`);
 //! - `/api/device/energy` answers the phone's battery reports, exports
 //!   them, and turns sharing their daily summaries with the signed-in
 //!   workspace on and off (`energy`);
@@ -40,6 +43,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+pub mod activity;
 pub mod address;
 pub mod app;
 pub mod appearance;
@@ -120,6 +124,9 @@ pub struct Shell {
     /// The arrival prompt, where the device has it (ADR 0041 §13): only
     /// the iPhone app.
     arrival: Arc<arrival::Arrivals>,
+    /// The activity in progress on the lock screen, where the device has
+    /// it (ADR 0054): only the iPhone app.
+    activity: Arc<activity::Activities>,
     /// The platform's file sheets, for manual exports and restore.
     files: backup::FileState,
     /// An automatic backup after a change is on its way: later changes
@@ -231,6 +238,7 @@ impl Shell {
             contact_add: Arc::new(contact_add::ContactAdds::none()),
             speech: Arc::new(speech::Listening::none()),
             arrival: Arc::new(arrival::Arrivals::none()),
+            activity: Arc::new(activity::Activities::none()),
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             appearance: appearance::AppearanceState::default(),
@@ -339,6 +347,17 @@ impl Shell {
     pub fn with_arrival(mut self, arrivals: arrival::Arrivals) -> Self {
         self.arrival = Arc::new(arrivals);
         self
+    }
+
+    /// Where `/api/device/activity` reaches the phone's lock screen.
+    pub fn with_activity(mut self, activities: activity::Activities) -> Self {
+        self.activity = Arc::new(activities);
+        self
+    }
+
+    /// The app was opened by a tap on its activity (ADR 0054 §2).
+    pub fn activity_tapped(&self) {
+        self.activity.tapped();
     }
 
     /// Where `/api/device/message` opens Messages.
@@ -454,6 +473,10 @@ impl Shell {
         }
         if path == arrival::ARRIVAL_PATH || path == arrival::ARRIVAL_PROMPT_PATH {
             let response = self.arrival.respond(&self.controller, &request).await;
+            return secure(no_store(response));
+        }
+        if path == activity::ACTIVITY_PATH || path == activity::ACTIVITY_OPENED_PATH {
+            let response = self.activity.respond(&self.controller, &request).await;
             return secure(no_store(response));
         }
         if path == message_open::MESSAGE_PATH {

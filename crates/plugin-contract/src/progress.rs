@@ -1,0 +1,197 @@
+//! Activities in progress a plugin declares (ADR 0054 §2).
+//!
+//! `[[progress_activities]]` in `plugin.toml` says which records a device
+//! may show as *in progress* on its lock screen, and under what words:
+//!
+//! ```toml
+//! [[progress_activities]]
+//! name = "task_in_progress"
+//! object = "task"
+//! when = { field = "status", values = ["started"] }
+//! since = "started_at"
+//!
+//! [progress_activities.label]
+//! en = "Task in progress"
+//! [progress_activities.setting]
+//! en = "Show the task in progress on the lock screen"
+//! ```
+//!
+//! A declaration is inert data. It grants nothing and changes no record:
+//! the device reads the records as its member through the object engine,
+//! and shows, for the earliest of the member's own records that `when`
+//! holds for, the label and the time elapsed since `since`.
+//!
+//! - `object` is one of the plugin's own objects;
+//! - `when` names one of its single-value picklists and 1 to 50 of the
+//!   values it offers;
+//! - `since` is one of its date-and-time fields;
+//! - `label` is what the lock screen shows, and `setting` what the
+//!   member's switch on the device says. Both are given by language, `en`
+//!   always.
+//!
+//! **The texts are a kind of their own** (ADR 0054 §8), apart from the
+//! labels a workspace may translate or replace: plain text of at most 120
+//! characters that takes no argument, checked whenever the manifest is
+//! read, so at install and with each new version. No text has a merge
+//! field, so none can name a record; and nothing but the manifest supplies
+//! one, so a workspace cannot put its own words on a lock screen.
+
+use crate::arrival::check_texts;
+use crate::objects::{valid_object_name, ObjectDecl, ObjectFieldType, OfferedWhenDecl};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Activities in progress per plugin.
+pub const MAX_PLUGIN_PROGRESS_ACTIVITIES: usize = 2;
+/// Characters in a text a lock screen shows.
+pub const MAX_LOCK_SCREEN_TEXT: usize = 120;
+/// Values a declaration's `when` names.
+pub const MAX_PROGRESS_WHEN_VALUES: usize = 50;
+
+/// An activity in progress a plugin declares.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressActivityDecl {
+    /// Unique per plugin: `[a-z][a-z0-9_]*`. Never shown.
+    pub name: String,
+    /// Short name of one of the plugin's own objects.
+    pub object: String,
+    /// While this picklist holds one of these values, the record is in
+    /// progress.
+    pub when: OfferedWhenDecl,
+    /// Short name of the date-and-time field it has been in progress since.
+    pub since: String,
+    /// What the lock screen shows, by language. It names no record.
+    pub label: BTreeMap<String, String>,
+    /// What the member's switch on the device says, by language.
+    pub setting: BTreeMap<String, String>,
+}
+
+/// Why a declared activity in progress is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressDeclIssue {
+    pub activity: String,
+    pub reason: &'static str,
+}
+
+/// Checks texts a lock screen shows: given in `en`, plain, at most 120
+/// characters, and with no argument, so a brace is refused outright.
+fn check_lock_screen_texts(texts: &BTreeMap<String, String>) -> Result<(), &'static str> {
+    check_texts(
+        texts,
+        MAX_LOCK_SCREEN_TEXT,
+        (
+            "an activity in progress's texts are given in en, and in at most 20 languages",
+            "an activity in progress's language is a tag such as en or pt-PT",
+            "an activity in progress's text is 1 to 120 plain characters",
+        ),
+    )?;
+    if texts.values().any(|text| text.contains(['{', '}'])) {
+        return Err("an activity in progress's text takes no argument: it holds no brace");
+    }
+    Ok(())
+}
+
+/// Checks a plugin's activities in progress against its own objects.
+pub fn validate_progress_activities(
+    activities: &[ProgressActivityDecl],
+    objects: &[ObjectDecl],
+) -> Result<(), ProgressDeclIssue> {
+    if activities.len() > MAX_PLUGIN_PROGRESS_ACTIVITIES {
+        return Err(ProgressDeclIssue {
+            activity: String::new(),
+            reason: "a plugin may declare at most 2 activities in progress",
+        });
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for activity in activities {
+        let issue = |reason| ProgressDeclIssue {
+            activity: activity.name.clone(),
+            reason,
+        };
+        if !valid_object_name(&activity.name) {
+            return Err(issue(
+                "an activity in progress's name must be a lowercase letter followed by lowercase letters, digits or single underscores, up to 63",
+            ));
+        }
+        if !names.insert(activity.name.as_str()) {
+            return Err(issue("duplicate activity in progress name"));
+        }
+        let Some(on) = objects.iter().find(|object| object.name == activity.object) else {
+            return Err(issue(
+                "an activity in progress names one of the plugin's own objects",
+            ));
+        };
+        let field = |short: &str| on.fields.iter().find(|field| field.name == short);
+        let Some(picklist) = field(&activity.when.field)
+            .filter(|field| field.field_type == ObjectFieldType::Picklist)
+        else {
+            return Err(issue(
+                "an activity in progress's when names one of its object's single-value picklists",
+            ));
+        };
+        let values = &activity.when.values;
+        let mut seen = std::collections::BTreeSet::new();
+        if values.is_empty()
+            || values.len() > MAX_PROGRESS_WHEN_VALUES
+            || !values.iter().all(|value| {
+                seen.insert(value.as_str())
+                    && picklist.options.iter().any(|option| &option.value == value)
+            })
+        {
+            return Err(issue(
+                "an activity in progress's when names 1 to 50 of the picklist's values, each once",
+            ));
+        }
+        if field(&activity.since).map(|field| field.field_type) != Some(ObjectFieldType::DateTime) {
+            return Err(issue(
+                "an activity in progress is since one of its object's date-and-time fields",
+            ));
+        }
+        check_lock_screen_texts(&activity.label).map_err(issue)?;
+        check_lock_screen_texts(&activity.setting).map_err(issue)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(tag, text)| ((*tag).to_owned(), (*text).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_lock_screen_text_is_plain_short_and_takes_no_argument() {
+        assert_eq!(
+            check_lock_screen_texts(&texts(&[
+                ("en", "Task in progress"),
+                ("pt-PT", "Tarefa em curso")
+            ])),
+            Ok(())
+        );
+        assert_eq!(
+            check_lock_screen_texts(&texts(&[("en", &"x".repeat(120))])),
+            Ok(())
+        );
+        for (bad, why) in [
+            (texts(&[("pt-PT", "Tarefa em curso")]), "given in en"),
+            (texts(&[("en", &"x".repeat(121))]), "120 plain"),
+            (texts(&[("en", "Task\nin progress")]), "120 plain"),
+            (texts(&[("en", "Task for {name}")]), "no argument"),
+            (texts(&[("en", "Task for {{record.name}}")]), "no argument"),
+            (
+                texts(&[("en", "Task"), ("pt-PT", "Tarefa de {nome}")]),
+                "no argument",
+            ),
+            (texts(&[("en", "Task }")]), "no argument"),
+        ] {
+            let reason = check_lock_screen_texts(&bad).expect_err("refused");
+            assert!(reason.contains(why), "{bad:?}: {reason}");
+        }
+    }
+}

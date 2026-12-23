@@ -316,6 +316,7 @@ fn stored(workspace: Uuid) -> StoredSession {
         assistant: Default::default(),
         energy: Default::default(),
         arrival: Default::default(),
+        activity: Default::default(),
     }
 }
 

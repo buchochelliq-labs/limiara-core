@@ -52,6 +52,7 @@ pub mod phones;
 pub mod plugin_objects;
 pub mod plugin_settings;
 pub mod previous_lookups;
+pub mod progress_activities;
 pub mod push;
 pub mod query;
 pub mod quick_action_replicas;

@@ -9,6 +9,13 @@ ADR 0030 (content-free pushes), ADR 0041 (§8, §13, §17) and ADR 0024
 ("Standalone workspaces", §2 below). Builds on ADR 0034 §7 and ADR 0042.
 Issue #364.
 
+As built (2026-12-23, #364): the first half of §11, the activity in
+progress, is built: `device.activity` in the `device-notices` plugin,
+`[[progress_activities]]`, Field Service's declaration, the setting, the
+widget extension and its signing. The reminder (`device.notices`,
+`[[reminders]]`) is not. See [As built](#as-built) for what differs from
+the text below and what is not yet checked.
+
 Decided by the product owner (2026-12-23): the phone may raise
 notifications it writes itself, with no client, address or record name,
 while a push still carries nothing; a Live Activity for the visit in
@@ -260,6 +267,49 @@ The build PRs give the steps and update `docs/operations/testflight.md`.
    `[[progress_activities]]`, the extension and its signing, the setting.
 2. **The reminder:** `device.notices`, `[[reminders]]`, time-sensitive,
    the lead time.
+
+## As built
+
+The activity in progress (#364), 2026-12-23.
+
+- **What iOS is handed** is the label, the start time and a random token,
+  as the activity's content state; its attributes are empty, so the one
+  activity can move on to the next record. The token is 16 random bytes,
+  new for each record shown and kept in memory only. The activity is
+  requested without a push type.
+- **The setting** is a list of the declarations the member turned on,
+  kept with the signed-in session or with the local workspace's entry on
+  the device, never in the workspace and never in a backup. Signing out
+  drops it.
+- **The tap** opens the app with a URL of the extension's own,
+  `device-activity://open`, which names nothing; the app registers no
+  scheme for it. The page is then told the object's API name and opens
+  the home of the app that lists it.
+- **The timer on the record's page** (an open question below) is built,
+  from the declaration and not from any name: the device shell tells the
+  page which object, which values and which start field, and the page
+  shows the plugin's label and the same count. It shows in the device
+  app only; a browser on the server has no route that says what a plugin
+  declares, so it shows nothing there yet.
+- **A failed read** of the workspace (not a locked lease) leaves the
+  activity as it is; turning the setting off ends it whatever can be
+  read.
+- **At most 50** of the member's records in progress are read per
+  declaration, and the earliest is chosen in memory: the engine does not
+  order by a field without an index.
+- **Not built:** the stale date of the open questions (nothing changes
+  what is shown once the lease has run out while the app is closed; the
+  next launch ends it); the simulator test that lists and ends an
+  activity (§10: CI compiles the extension and checks it is embedded);
+  an explanation screen before the first switch (the page says what is
+  shown beside the switch; iOS asks Allow or Don't Allow itself).
+- **Minimum versions.** The app's minimum is unchanged. ActivityKit's
+  calls are behind `#available(iOS 16.1, *)`, with the iOS 16.2 forms
+  (`ActivityContent`) used where they exist; the extension targets iOS
+  16.1. On an iPad every call answers `unavailable`.
+- **Not yet checked on an iPhone or in a signed build:** everything in
+  Swift. The first compile is CI's iOS simulator job. See
+  `docs/plugins/device-plugins.md` and `docs/operations/testflight.md`.
 
 ## Deferred
 

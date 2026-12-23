@@ -17,6 +17,7 @@ so sharing, permissions and the offline lease still decide.
 | `device.replica_changes` | The replica change feed: what changed in the device's copy of the workspace, by id. |
 | `device.route_context` | The current-route context: which object or record the web shell shows, by id. |
 | `device.assistant` | The assistant bridge: the `assistant.v1` operations and the index stream, for a system assistant. |
+| `device.activity` | What the phone shows as in progress on its lock screen ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a label, a start time and an opaque token, or nothing; and reporting that it was tapped. It reads no record, but what it shows comes from the member's records and a tap is taken as the member's, so it is the shell's own: no plugin an app adds may declare it. |
 | `device.arrival` | The arrival prompt's circles (ADR 0041 §13): an opaque token, a centre, a radius and a window each, with the question's words; and reporting that one was entered, left or answered. It reads no record, but the centres come from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
 
 Declare them with `platform_device::capabilities::PluginDeclaration`, and
@@ -36,9 +37,53 @@ the web view reaches none of them: no route of the local command bridge
 serves the feed, and the route context only takes messages from the web
 shell, never hands them back.
 
-A local workspace grants only `device.arrival`
+A local workspace grants only `device.arrival` and `device.activity`
 ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2); the feed,
 the route context and the assistant stay closed there.
+
+## The activity in progress
+
+`grant.activity()` gives an `ActivityHandle`. `changed()` answers what
+the OS should show once the app knows it, then each time it changes and
+each time the app comes in front: `Some` of a label, a start time (in
+seconds since the Unix epoch) and a token, or `None` for nothing. Make
+the OS show exactly that. Until the first answer, touch nothing the OS
+holds: a launch that cannot yet tell what is open ends nothing, and
+quitting the app says nothing either. `tapped()` reports that the member
+tapped it; the shell then tells the page which object's list to open.
+
+Which record is in progress is decided in `platform-device`, reading as
+the member: their own records (`owner = $me`) that a plugin's
+[`[[progress_activities]]`](objects.md#activities-in-progress) declares,
+the earliest started first, and only for the declarations the member
+turned on, on this device. Nothing is shown after the record is done,
+deleted, reassigned or unreadable, after sign-out, a wipe, a locked
+lease, the plugin being disabled or another workspace being opened.
+
+The shell's own `device-notices` plugin (iOS) is the only holder, and
+that is enforced as for `device.arrival`
+(`device.capability_shell_only`). Its Swift half maps `show` onto one
+Live Activity (ActivityKit) requested without a push type, so only the
+app on the phone can change it. It uses no App Group, no shared
+container and no stored value, and logs which step ran, never a label or
+a time. The activity is drawn by the app's widget extension
+(`apps/device-shell/src-tauri/activity-extension`, bundle identifier
+`app.limiara.shell.activity`), which `scripts/ios-activity-extension.sh`
+adds to the generated Xcode project; the two share one Swift file for
+the activity's type.
+
+- **iOS versions.** Live Activities need iOS 16.1: every ActivityKit call
+  is behind `#available(iOS 16.1, *)`, and `ActivityContent` with the
+  calls that take it (iOS 16.2) behind `#available(iOS 16.2, *)`, with
+  the iOS 16.1 forms otherwise. The extension's minimum is iOS 16.1; the
+  app's own minimum is unchanged, and an older iOS, an iPad and Android
+  answer `unavailable`. The Dynamic Island exists on iPhone 14 Pro and
+  later; other iPhones show the lock screen only.
+- **Not yet run.** The Swift is compiled first by CI's iOS simulator job,
+  which also checks the extension is inside the app. It has not run on
+  an iPhone: the lock screen and the Dynamic Island, a start from the
+  Start tap, the end on Done, the eight-hour end and the restart on
+  coming forward, the tap, and what a force-quit does are unchecked.
 
 ## Arrival circles
 

@@ -1,0 +1,676 @@
+//! The activity in progress (ADR 0054 §2-§4): while one of the member's own
+//! records is in progress, the phone shows a label and the time elapsed
+//! since it started, on its lock screen and in the Dynamic Island. It is
+//! display only: nothing here writes a record.
+//!
+//! The shell's side is this service. It decides **what the phone shows**,
+//! from what the open workspace's plugins declare
+//! (`[[progress_activities]]`) and what the engine answers as the member
+//! ([`ObjectService::progress_candidates`]); a native plugin holding
+//! `device.activity` ([`crate::capabilities`]) hands it to the OS.
+//!
+//! - **Off until the member turns it on**, per device and per declaration
+//!   ([`ActivitySettings`]), kept with the device's own session or local
+//!   workspace entry, never in the workspace: no administrator and no
+//!   server can set it.
+//! - **What is handed over** ([`Showing`]): the declaring plugin's fixed
+//!   label in the member's language, the time the record started, and a
+//!   random token made here. No id, no name, no address and no status.
+//! - **One activity**, for the earliest started of the member's records
+//!   in progress; when that one ends, the next takes its place. A start
+//!   in the future counts as now.
+//! - **Nothing is shown** once the member turned it off, signed out or
+//!   closed the workspace, the device was wiped, the lease locked, the
+//!   plugin went out of service, or the record is done, deleted, no longer
+//!   theirs or no longer readable ([`ActivityService::closed`],
+//!   [`ActivityService::refresh`]). The answer then is "nothing", which
+//!   the native plugin reads as "end the activity". Until the app knows
+//!   what is open (a launch behind a locked phone) the answer is
+//!   *unknown*, and the plugin leaves the OS as it is.
+//! - **Tapping it** tells the shell only that it was tapped
+//!   ([`ActivityService::tapped`]). The web shell is then told which
+//!   object's list to open ([`ActivityService::next_open`]); the OS never
+//!   held that.
+
+use chrono::{DateTime, Utc};
+use platform_objects::progress_activities::{progress_texts, ProgressCandidate, ProgressOffer};
+use platform_objects::{ObjectError, ObjectService};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long a tap waits for the web shell to act on it.
+pub const TAP_WAIT: Duration = Duration::from_secs(60);
+/// How long a burst of changes waits before one refresh answers it.
+const SETTLE: Duration = Duration::from_millis(300);
+/// Declarations a member may have on: far more than plugins declare.
+const MAX_ON: usize = 16;
+
+/// The lease error a locked replica answers every read with.
+const LEASE_EXPIRED: &str = "sync.lease_expired";
+
+/// The member's choice on this device. Never synced, never in a backup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivitySettings {
+    /// The declarations (`<plugin>:<name>`) the member turned on. None
+    /// until they turn one on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<String>,
+    /// The language the label is written in: the one the member reads the
+    /// app in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+impl ActivitySettings {
+    /// Whether the entry needs keeping: anything but the defaults.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether the member turned the declaration `activity` on.
+    pub fn is_on(&self, activity: &str) -> bool {
+        self.on.iter().any(|on| on == activity)
+    }
+
+    /// The settings with the declaration `activity` turned on or off.
+    pub fn turned(mut self, activity: &str, on: bool) -> Self {
+        self.on.retain(|known| known != activity);
+        if on && self.on.len() < MAX_ON {
+            self.on.push(activity.to_owned());
+            self.on.sort_unstable();
+        }
+        self
+    }
+
+    fn language(&self) -> &str {
+        self.language.as_deref().unwrap_or("en")
+    }
+}
+
+/// What the OS is handed, and all it is handed: the label, when the
+/// record started, and a token that says nothing about what it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Showing {
+    /// The declaring plugin's label, in the member's language.
+    pub label: String,
+    /// Seconds since the Unix epoch: never after now.
+    pub since: i64,
+    /// Thirty-two random hexadecimal digits.
+    pub token: String,
+}
+
+fn new_token() -> Option<String> {
+    use ring::rand::SecureRandom;
+    let mut token = [0_u8; 16];
+    ring::rand::SystemRandom::new().fill(&mut token).ok()?;
+    Some(token.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// The record to show among `candidates`, which are in order of start:
+/// the earliest started whose declaration the member turned on.
+pub fn chosen<'a>(
+    candidates: &'a [ProgressCandidate],
+    settings: &ActivitySettings,
+) -> Option<&'a ProgressCandidate> {
+    candidates
+        .iter()
+        .filter(|candidate| settings.is_on(&candidate.activity))
+        .min_by(|a, b| (a.since, &a.record).cmp(&(b.since, &b.record)))
+}
+
+/// When the activity counts from: the record's start, or `now` when the
+/// start is after it.
+pub fn clamped(since: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
+    since.min(now).timestamp()
+}
+
+/// A declaration, as the settings screen and a record's page need it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ActivityOffer {
+    /// The declaration: `<plugin>:<name>`.
+    pub id: String,
+    /// What the member's switch says, in their language.
+    pub setting: String,
+    /// What the lock screen shows, in their language.
+    pub label: String,
+    pub enabled: bool,
+    /// The object, the picklist and its values that say a record is in
+    /// progress, and the field it has been since: what a record's page
+    /// needs to show the same.
+    pub object: String,
+    pub when_field: String,
+    pub when_values: Vec<String>,
+    pub since_field: String,
+}
+
+/// What the settings screen shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ActivityStatus {
+    /// The declarations the open workspace has for this member.
+    pub activities: Vec<ActivityOffer>,
+    /// Whether the phone is asked to show an activity now.
+    pub showing: bool,
+}
+
+/// Why the member's setting was not changed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ActivitySettingsError {
+    /// No workspace is open to keep the setting with.
+    #[error("no workspace is open")]
+    NoWorkspace,
+    /// The open workspace has no such declaration for this member.
+    #[error("the workspace has no such activity for this member")]
+    NotOffered,
+    /// The device could not keep the setting.
+    #[error("the setting could not be kept on this device")]
+    NotSaved,
+}
+
+impl ActivitySettingsError {
+    /// The stable error code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoWorkspace => "activity.no_workspace",
+            Self::NotOffered => "activity.not_offered",
+            Self::NotSaved => "activity.not_saved",
+        }
+    }
+}
+
+/// The record the phone shows, which never leaves the shell.
+struct Shown {
+    activity: String,
+    object: String,
+    record: String,
+    token: String,
+}
+
+#[derive(Default)]
+struct State {
+    /// The open workspace's engine, acting as its member.
+    engine: Option<ObjectService>,
+    settings: ActivitySettings,
+    offers: Vec<ProgressOffer>,
+    shown: Option<Shown>,
+    /// When the activity was last tapped, until the web shell is told.
+    tapped: Option<DateTime<Utc>>,
+}
+
+/// The clock the service reads, so tests can set the time.
+pub type ActivityClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+struct Inner {
+    state: Mutex<State>,
+    /// `None` until the app knows what is open; then exactly what the OS
+    /// should show: an activity, or nothing.
+    showing: tokio::sync::watch::Sender<Option<Option<Showing>>>,
+    /// Reads of the engine hold it; closing a workspace waits for them, so
+    /// none touches the workspace's files after they are closed or deleted.
+    gate: tokio::sync::RwLock<()>,
+    asked: AtomicBool,
+    taps: tokio::sync::Notify,
+    clock: ActivityClock,
+    /// The carried plugins' manifests, which declare the activities and
+    /// are the only source of their words.
+    plugins: Vec<plugin_contract::Manifest>,
+}
+
+/// The shell's activity service: one for the app's lifetime.
+#[derive(Clone)]
+pub struct ActivityService(Arc<Inner>);
+
+impl fmt::Debug for ActivityService {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ActivityService")
+    }
+}
+
+impl Default for ActivityService {
+    fn default() -> Self {
+        Self::new(Arc::new(Utc::now))
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl ActivityService {
+    /// A service over the plugins the app carries, reading `clock`.
+    pub fn new(clock: ActivityClock) -> Self {
+        Self::with_plugins(clock, crate::plugins::bundled_manifests())
+    }
+
+    /// A service over `plugins`, for tests of other declarations.
+    pub fn with_plugins(clock: ActivityClock, plugins: Vec<plugin_contract::Manifest>) -> Self {
+        Self(Arc::new(Inner {
+            state: Mutex::new(State::default()),
+            showing: tokio::sync::watch::channel(None).0,
+            gate: tokio::sync::RwLock::new(()),
+            asked: AtomicBool::new(false),
+            taps: tokio::sync::Notify::new(),
+            clock,
+            plugins,
+        }))
+    }
+
+    fn now(&self) -> DateTime<Utc> {
+        (self.0.clock)()
+    }
+
+    fn manifests(&self) -> Vec<&plugin_contract::Manifest> {
+        self.0.plugins.iter().collect()
+    }
+
+    /// The member's settings for the workspace about to open, or as they
+    /// just changed them.
+    pub fn set_settings(&self, settings: ActivitySettings) {
+        locked(&self.0.state).settings = settings;
+    }
+
+    pub fn settings(&self) -> ActivitySettings {
+        locked(&self.0.state).settings.clone()
+    }
+
+    /// A workspace opened: `engine` reads it as its member.
+    pub fn opened(&self, engine: ObjectService) {
+        {
+            let mut state = locked(&self.0.state);
+            state.engine = Some(engine);
+            state.offers.clear();
+            state.shown = None;
+        }
+        self.ask();
+        // A tap that came before the workspace opened is read now.
+        self.0.taps.notify_waiters();
+    }
+
+    /// The workspace closed: the member signed out or closed it, or the
+    /// device was wiped. Nothing is shown from now on.
+    pub fn closed(&self) {
+        {
+            let mut state = locked(&self.0.state);
+            *state = State::default();
+        }
+        self.publish(None);
+    }
+
+    /// The workspace is no longer open, and nobody closed it: it failed to
+    /// open, the app is starting, or the app is quitting with the member
+    /// still signed in. Nothing is read; what the phone shows stays as it
+    /// is, and the next launch ends it if it is no longer true.
+    pub fn detached(&self) {
+        let mut state = locked(&self.0.state);
+        state.engine = None;
+        state.offers.clear();
+        state.shown = None;
+    }
+
+    /// Waits for the engine reads that began before [`Self::closed`]. The
+    /// controller calls it before a workspace's files are closed or deleted.
+    pub async fn drained(&self) {
+        drop(self.0.gate.write().await);
+    }
+
+    /// The phone is unlocked and the app knows what it holds: with no
+    /// workspace open, nothing is shown.
+    pub fn settle(&self) {
+        if locked(&self.0.state).engine.is_none() {
+            self.publish(None);
+        }
+    }
+
+    fn publish(&self, showing: Option<Showing>) {
+        self.0.showing.send_if_modified(|current| {
+            let changed = current.as_ref() != Some(&showing);
+            if changed {
+                *current = Some(showing);
+            }
+            changed
+        });
+    }
+
+    /// What the phone should show now: `None` while it is not yet known,
+    /// `Some(None)` for nothing.
+    pub fn showing(&self) -> Option<Option<Showing>> {
+        self.0.showing.borrow().clone()
+    }
+
+    /// Follows what the phone should show.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<Option<Option<Showing>>> {
+        let mut receiver = self.0.showing.subscribe();
+        // What it is now is the subscriber's first change.
+        receiver.mark_changed();
+        receiver
+    }
+
+    /// Asks for a refresh soon, once for a burst of changes. Outside a
+    /// runtime it does nothing: the next ask inside one catches up.
+    pub fn ask(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self.0.asked.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let service = self.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep(SETTLE).await;
+            service.0.asked.store(false, Ordering::SeqCst);
+            service.refresh().await;
+        });
+    }
+
+    /// The app came in front of the member: what the phone should show is
+    /// read again and handed to the OS again even when it is the same,
+    /// since the OS starts an activity only with the app in front, and
+    /// ends one itself after its own limit.
+    pub async fn forward(&self) {
+        self.refresh().await;
+        self.0.showing.send_if_modified(|current| current.is_some());
+    }
+
+    /// Reads, as the member, what the phone should show now. With no
+    /// workspace open the answer is left as it is: [`Self::closed`] and
+    /// [`Self::settle`] make it "nothing". A locked lease makes it
+    /// nothing; any other failure (the phone locked the workspace's file)
+    /// leaves it.
+    pub async fn refresh(&self) {
+        let _reading = self.0.gate.read().await;
+        let (engine, settings) = {
+            let state = locked(&self.0.state);
+            (state.engine.clone(), state.settings.clone())
+        };
+        let Some(engine) = engine else {
+            return;
+        };
+        if settings.on.is_empty() {
+            // Off: nothing is shown, whatever can or cannot be read. The
+            // read below only says what there is to turn on.
+            let mut state = locked(&self.0.state);
+            if state.engine.is_some() {
+                state.shown = None;
+                drop(state);
+                self.publish(None);
+            }
+        }
+        let read = self.read(&engine).await;
+        let now = self.now();
+        let mut state = locked(&self.0.state);
+        // The workspace closed while this read: its answer is nobody's.
+        if state.engine.is_none() {
+            return;
+        }
+        let candidate = match read {
+            Ok(answer) => {
+                state.offers = answer.offers;
+                // The setting as it is now: it may have changed meanwhile.
+                chosen(&answer.candidates, &state.settings).cloned()
+            }
+            Err(ObjectError::Conflict(LEASE_EXPIRED)) => None,
+            Err(error) => {
+                tracing::debug!(%error, "the activity in progress was not refreshed");
+                return;
+            }
+        };
+        let showing = candidate.and_then(|candidate| self.show(&mut state, &candidate, now));
+        if showing.is_none() {
+            state.shown = None;
+        }
+        drop(state);
+        self.publish(showing);
+    }
+
+    /// What the OS is handed for `candidate`: the same token while the
+    /// same record is shown, a new one for another.
+    fn show(
+        &self,
+        state: &mut State,
+        candidate: &ProgressCandidate,
+        now: DateTime<Utc>,
+    ) -> Option<Showing> {
+        let label = progress_texts(
+            &self.manifests(),
+            &candidate.activity,
+            state.settings.language(),
+        )?
+        .label;
+        let token = match &state.shown {
+            Some(shown)
+                if shown.activity == candidate.activity
+                    && shown.object == candidate.object
+                    && shown.record == candidate.record =>
+            {
+                shown.token.clone()
+            }
+            _ => new_token()?,
+        };
+        state.shown = Some(Shown {
+            activity: candidate.activity.clone(),
+            object: candidate.object.clone(),
+            record: candidate.record.clone(),
+            token: token.clone(),
+        });
+        Some(Showing {
+            label,
+            since: clamped(candidate.since, now),
+            token,
+        })
+    }
+
+    async fn read(
+        &self,
+        engine: &ObjectService,
+    ) -> Result<platform_objects::progress_activities::ProgressAnswer, ObjectError> {
+        // A standalone workspace has no lease and never locks.
+        match engine.lease().await {
+            Ok(lease) if lease.locked => return Err(ObjectError::Conflict(LEASE_EXPIRED)),
+            Ok(_) | Err(ObjectError::PermissionDenied) => {}
+            Err(error) => return Err(error),
+        }
+        engine.progress_candidates(&self.manifests()).await
+    }
+
+    /// What the settings screen and a record's page show, worded in
+    /// `language`, or in the member's own when none is given.
+    pub fn status(&self, language: Option<&str>) -> ActivityStatus {
+        let state = locked(&self.0.state);
+        let language = language.unwrap_or_else(|| state.settings.language());
+        let plugins = self.manifests();
+        let activities = if state.engine.is_some() {
+            state
+                .offers
+                .iter()
+                .filter_map(|offer| {
+                    let texts = progress_texts(&plugins, &offer.activity, language)?;
+                    Some(ActivityOffer {
+                        id: offer.activity.clone(),
+                        setting: texts.setting,
+                        label: texts.label,
+                        enabled: state.settings.is_on(&offer.activity),
+                        object: offer.object.clone(),
+                        when_field: offer.when_field.clone(),
+                        when_values: offer.when_values.clone(),
+                        since_field: offer.since_field.clone(),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        ActivityStatus {
+            activities,
+            showing: state.shown.is_some(),
+        }
+    }
+
+    /// Whether the open workspace has the declaration `activity` for this
+    /// member, as last read.
+    pub fn offers(&self, activity: &str) -> bool {
+        let state = locked(&self.0.state);
+        state.engine.is_some() && state.offers.iter().any(|offer| offer.activity == activity)
+    }
+
+    /// The native plugin reports that the member tapped the activity.
+    /// Nothing is read or written here: the tap waits for the web shell.
+    pub fn tapped(&self) {
+        locked(&self.0.state).tapped = Some(self.now());
+        self.0.taps.notify_waiters();
+    }
+
+    /// The object whose list the web shell opens after a tap, waiting up
+    /// to `wait` for one: the object of the record shown, by API name. A
+    /// tap with no workspace open waits for one; a tap older than
+    /// [`TAP_WAIT`], or with nothing shown, opens nothing.
+    pub async fn next_open(&self, wait: Duration) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let notified = self.0.taps.notified();
+            let taken = {
+                let mut state = locked(&self.0.state);
+                match state.engine {
+                    Some(_) => state.tapped.take(),
+                    None => None,
+                }
+            };
+            match taken {
+                Some(at) => {
+                    let waited = (self.now() - at).to_std().unwrap_or_default();
+                    if waited <= TAP_WAIT {
+                        // What is shown now, not when it was tapped.
+                        self.refresh().await;
+                        let object = locked(&self.0.state)
+                            .shown
+                            .as_ref()
+                            .map(|shown| shown.object.clone());
+                        if object.is_some() {
+                            return object;
+                        }
+                    }
+                }
+                None => {
+                    if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What a native plugin holding `device.activity` reaches: what to show,
+/// and a way to say the activity was tapped. It reads no record and learns
+/// no name.
+#[derive(Debug, Clone)]
+pub struct ActivityHandle {
+    service: ActivityService,
+    showing: tokio::sync::watch::Receiver<Option<Option<Showing>>>,
+}
+
+/// The app is closing: what to show has no more changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivityEnded;
+
+impl ActivityHandle {
+    pub(crate) fn new(service: ActivityService) -> Self {
+        let showing = service.subscribe();
+        Self { service, showing }
+    }
+
+    /// What the OS should show once it is known, then each time it
+    /// changes and each time the app comes in front: an activity, or
+    /// `None` for nothing.
+    pub async fn changed(&mut self) -> Result<Option<Showing>, ActivityEnded> {
+        loop {
+            self.showing.changed().await.map_err(|_| ActivityEnded)?;
+            if let Some(showing) = self.showing.borrow_and_update().clone() {
+                return Ok(showing);
+            }
+        }
+    }
+
+    /// The member tapped the activity.
+    pub fn tapped(&self) {
+        self.service.tapped();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hours(count: i64) -> chrono::Duration {
+        chrono::Duration::hours(count)
+    }
+
+    fn candidate(activity: &str, record: &str, since: DateTime<Utc>) -> ProgressCandidate {
+        ProgressCandidate {
+            activity: activity.to_owned(),
+            object: "example.work:task".to_owned(),
+            record: record.to_owned(),
+            since,
+        }
+    }
+
+    #[test]
+    fn the_earliest_started_of_what_is_turned_on_is_chosen() {
+        let now = Utc::now();
+        let candidates = [
+            candidate("example.work:other", "tsk1", now - hours(5)),
+            candidate("example.work:task_in_progress", "tsk3", now - hours(1)),
+            candidate("example.work:task_in_progress", "tsk2", now - hours(2)),
+        ];
+        let off = ActivitySettings::default();
+        assert!(chosen(&candidates, &off).is_none());
+        let on = off.turned("example.work:task_in_progress", true);
+        assert_eq!(
+            chosen(&candidates, &on).map(|c| c.record.as_str()),
+            Some("tsk2")
+        );
+        let both = on.clone().turned("example.work:other", true);
+        assert_eq!(
+            chosen(&candidates, &both).map(|c| c.record.as_str()),
+            Some("tsk1")
+        );
+        assert!(chosen(
+            &candidates,
+            &on.turned("example.work:task_in_progress", false)
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn a_start_in_the_future_counts_as_now() {
+        let now = Utc::now();
+        assert_eq!(clamped(now + hours(3), now), now.timestamp());
+        assert_eq!(clamped(now - hours(3), now), (now - hours(3)).timestamp());
+    }
+
+    #[test]
+    fn turning_a_declaration_on_and_off_keeps_each_once() {
+        let settings = ActivitySettings::default()
+            .turned("b:two", true)
+            .turned("a:one", true)
+            .turned("b:two", true);
+        assert_eq!(settings.on, ["a:one", "b:two"]);
+        assert!(settings.is_on("a:one") && !settings.is_on("c:three"));
+        let off = settings.turned("a:one", false).turned("b:two", false);
+        assert!(off.is_default());
+        // A session saved before the setting existed starts with it off.
+        let saved: ActivitySettings = serde_json::from_str("{}").expect("settings");
+        assert!(saved.is_default());
+    }
+
+    #[test]
+    fn a_token_is_random_and_names_nothing() {
+        let (first, second) = (new_token().expect("token"), new_token().expect("token"));
+        assert_eq!(first.len(), 32);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(first, second);
+    }
+}

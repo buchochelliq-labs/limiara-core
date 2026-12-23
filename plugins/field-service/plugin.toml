@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.11"
+version = "0.1.12"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:a8ab9fcecd4fbe9398006eb9fbb39ba7aec01248f490442c1f88264ade87861b"
+artifact_digest = "sha256:fc1ebd4a0240b3992a4dda75040479f52d38a62d64adbd90d4f979b50705010c"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.11/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.11/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.12/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.12/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -655,6 +655,24 @@ pt-PT = "Começar trabalho"
 [arrival_prompts.decline]
 en = "Not now"
 pt-PT = "Agora não"
+
+# The visit in progress on the lock screen (ADR 0054): on a phone whose
+# member turned it on, the earliest of their own visits In progress shows
+# these words and the time since it started. Nothing else leaves the
+# app: no client, no address and no title.
+[[progress_activities]]
+name = "visit_in_progress"
+object = "visit"
+when = { field = "status", values = ["in_progress"] }
+since = "started_at"
+
+[progress_activities.label]
+en = "Visit in progress"
+pt-PT = "Visita em curso"
+
+[progress_activities.setting]
+en = "Show the visit in progress on the lock screen"
+pt-PT = "Mostrar a visita em curso no ecrã bloqueado"
 
 # New request, step by step (ADR 0046 §3). The customer step finds or makes
 # one of Contacts' people or organisations and links it as the request's

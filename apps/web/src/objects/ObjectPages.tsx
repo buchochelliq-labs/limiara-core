@@ -8,6 +8,7 @@ import {SharingPanel} from './SharingPanel';
 import {HistoryPanel} from './HistoryPanel';
 import {ActivityTimeline} from './ActivityTimeline';
 import {pathFieldOf, RecordPath} from './RecordPath';
+import {RecordProgress} from './RecordProgress';
 import {boardFieldOf, RecordBoard, type BoardFormRequest} from './RecordBoard';
 import {preferenceKey, RecordCalendar, type PreferenceScope} from './RecordCalendar';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
@@ -546,6 +547,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     {running?.kind === 'create' && runningTarget && running.targetField && <RecordModal client={client} object={runningTarget} title={running.label} presets={{[running.targetField]: {value: record.id, label: record.name}}} only={running.fields} always={running.presets} draftContext={{parent: {object: object.apiName, id: record.id, field: running.targetField, name: record.name}, action: {name: running.name, label: running.label}}} onNavigate={onNavigate}
       // As with New on a related list, the member stays on this record and its lists show what they added.
       onClose={() => setRunning(null)} onSaved={(_, next) => { setRelatedRefresh(value => value + 1); if (next === 'close') setRunning(null); }} />}
+    <RecordProgress object={object.apiName} record={record} />
     {pathField && <RecordPath object={object} field={pathField} record={record} canEdit={canEdit} busy={moving} onMove={value => void move(value)} onClose={option => { setError(''); setClosing(option); }} />}
     <section aria-label="Details" className="object-section">
       <h2>Details</h2>
