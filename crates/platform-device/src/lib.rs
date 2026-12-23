@@ -43,6 +43,7 @@
 //! never reaches the server.
 
 pub mod app;
+pub mod arrival;
 pub mod assistant;
 pub mod auto_backup;
 pub mod backup;

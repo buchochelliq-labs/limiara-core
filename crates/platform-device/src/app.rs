@@ -26,6 +26,7 @@
 //! report to, and which sign-out and wipe close; and the route context the
 //! bridge sets. Native plugins reach them through [`Controller::grant`].
 
+use crate::arrival::{ArrivalService, ArrivalSettings};
 use crate::assistant::confirm::SystemClock;
 use crate::assistant::DeviceAssistantSettings;
 use crate::capabilities::{LocalServices, PluginDeclaration, PluginGrant};
@@ -113,6 +114,11 @@ pub struct StoredSession {
     /// sharing existed has it off.
     #[serde(default)]
     pub energy: EnergySharing,
+    /// The member's arrival prompt on this device (ADR 0041 §13): off
+    /// until they turn it on. It goes with the session, so whoever signs
+    /// in next starts with it off.
+    #[serde(default, skip_serializing_if = "ArrivalSettings::is_default")]
+    pub arrival: ArrivalSettings,
 }
 
 impl fmt::Debug for StoredSession {
@@ -190,6 +196,10 @@ pub struct LocalWorkspace {
     /// service. Not in a backup, so a restored workspace starts without.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enabled_plugins: Vec<String>,
+    /// Its owner's arrival prompt on this device (ADR 0041 §13): off until
+    /// they turn it on. Not in a backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<ArrivalSettings>,
 }
 
 /// The keychain entry that lists the device's local workspaces, apart
@@ -1001,9 +1011,79 @@ impl Controller {
             }
             _ => self.local.assistant().signed_out(),
         }
+        // The arrival prompt reads a signed-in or a local workspace as its
+        // member; the demonstration has no schedule to arrive at. Without
+        // a workspace it reads nothing, and what the phone watches stays
+        // until the member closes the workspace or the app, unlocked,
+        // finds none open (`arrival_foreground`).
+        match &bridge {
+            Some(bridge) if matches!(self.phase(), Phase::Ready | Phase::Local) => {
+                self.local.arrival().opened(bridge.host().engine().clone());
+            }
+            _ => self.local.arrival().detached(),
+        }
         if let Ok(mut slot) = self.bridge.write() {
             *slot = bridge;
         }
+    }
+
+    /// The member's arrival prompt settings on this device.
+    pub fn arrival_settings(&self) -> ArrivalSettings {
+        self.local.arrival().settings()
+    }
+
+    /// Changes the member's arrival prompt on this device and keeps it
+    /// with the stored session or the local workspace's entry, never in
+    /// the workspace. Turning it off empties what the phone watches.
+    pub async fn set_arrival_settings(&self, settings: ArrivalSettings) -> Result<(), String> {
+        let sink = self
+            .active
+            .lock()
+            .await
+            .as_ref()
+            .map(|active| active.sink.clone());
+        if let Some(sink) = sink {
+            let mut stored = sink.stored.lock().await;
+            if sink.closed.load(Ordering::SeqCst) {
+                return Err("no workspace is open".into());
+            }
+            stored.arrival = settings.clone();
+            self.services
+                .vault
+                .save(&stored)
+                .await
+                .map_err(|error| error.to_string())?;
+        } else {
+            let open = self.local_open.lock().await;
+            let Some((id, _)) = open.as_ref() else {
+                return Err("no workspace is open".into());
+            };
+            let mut workspaces = self
+                .read_local_list()
+                .await
+                .map_err(|error| error.to_string())?;
+            let entry = workspaces
+                .iter_mut()
+                .find(|local| local.id == *id)
+                .ok_or("no workspace is open")?;
+            entry.arrival = (!settings.is_default()).then(|| settings.clone());
+            self.save_local_list(&workspaces)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        self.local.arrival().set_settings(settings);
+        self.local.arrival().refresh().await;
+        Ok(())
+    }
+
+    /// The app came in front of the member on an unlocked phone. With no
+    /// workspace open nothing is watched; with one, what is watched is
+    /// read again.
+    pub fn arrival_foreground(&self) {
+        if self.phase() == Phase::SignedOut {
+            self.local.arrival().settle();
+        }
+        self.local.arrival().ask();
     }
 
     /// The member's assistant settings on this device (ADR 0034 §4).
@@ -1044,6 +1124,8 @@ impl Controller {
     fn closing(&self) {
         // Assistant calls answer `assistant.signed_out` from now on.
         self.local.assistant().closing();
+        // Nothing is watched from now on (ADR 0041 §13).
+        self.local.arrival().closed();
         if let Ok(mut slot) = self.bridge.write() {
             *slot = None;
         }
@@ -1159,6 +1241,8 @@ impl Controller {
         if self.phase() == Phase::Local {
             self.changed_since_backup.store(true, Ordering::SeqCst);
         }
+        // A record done, cancelled or moved changes what is watched.
+        self.local.arrival().ask();
         if let Some(sync) = self.sync.read().ok().and_then(|sync| sync.clone()) {
             sync.local_change();
         }
@@ -1342,6 +1426,7 @@ impl Controller {
             profile,
             assistant: DeviceAssistantSettings::default(),
             energy: EnergySharing::default(),
+            arrival: ArrivalSettings::default(),
         };
         if let Err(error) = self.services.vault.save(&stored).await {
             // A device the app cannot keep a token for is signed out again.
@@ -1369,6 +1454,7 @@ impl Controller {
         let profile = stored.profile.clone();
         let workspace = profile.workspace.id;
         self.local.assistant().set_device_settings(stored.assistant);
+        self.local.arrival().set_settings(stored.arrival.clone());
         self.energy_reset(stored.energy.on || stored.energy.deletion_pending);
         let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
         // Reports nothing until the workspace opens below.
@@ -1455,7 +1541,12 @@ impl Controller {
             tap.clone(),
             stopped.clone(),
         ));
-        let lease_task = tokio::spawn(watch_lease(tap.clone(), engine.clone(), stopped));
+        let lease_task = tokio::spawn(watch_lease(
+            tap.clone(),
+            engine.clone(),
+            self.local.arrival().clone(),
+            stopped,
+        ));
         *active = Some(Active {
             generation,
             workspace,
@@ -2222,6 +2313,7 @@ impl Controller {
         self.local.feed().clear(&active.tap, ClearReason::Wiped);
         // An assistant call already running finishes before the files go.
         self.local.assistant().drained().await;
+        self.local.arrival().drained().await;
         stop_worker(&mut active).await;
         self.forget(&active).await;
         // Only now can another sign-in start: nothing of this workspace is
@@ -2272,6 +2364,7 @@ impl Controller {
         self.closing();
         self.local.feed().clear(&active.tap, ClearReason::SignedOut);
         self.local.assistant().drained().await;
+        self.local.arrival().drained().await;
         stop_worker(&mut active).await;
         let shared = {
             let stored = active.sink.stored.lock().await;
@@ -2445,6 +2538,7 @@ impl Controller {
             opened_at: Some(now),
             auto_backup: None,
             enabled_plugins: Vec::new(),
+            arrival: None,
         };
         // The key first: a workspace in the list always had one made.
         self.services
@@ -2667,6 +2761,9 @@ impl Controller {
             enabled.clone_from(&workspace.enabled_plugins);
         }
         let host = host.with_objectless_plugins(self.local_objectless_plugins.clone());
+        self.local
+            .arrival()
+            .set_settings(workspace.arrival.clone().unwrap_or_default());
         // Not `Ready`, so the assistant stays signed out.
         self.set_bridge(Some(Bridge::new(host)));
         Ok(())
@@ -2787,6 +2884,10 @@ impl Controller {
             return;
         };
         self.set_bridge(None);
+        // The member closed or deleted it: nothing is watched from now on,
+        // and no read of it is left when its files close.
+        self.local.arrival().closed();
+        self.local.arrival().drained().await;
         files.close_all().await;
         self.signed_out(None);
     }
@@ -3073,6 +3174,7 @@ impl Controller {
                 opened_at: None,
                 auto_backup: None,
                 enabled_plugins: Vec::new(),
+                arrival: None,
                 ..workspace.clone()
             },
         };
@@ -3575,11 +3677,18 @@ async fn read_local_writes(
 /// Rereads the lease until stopped, so the feed reports a replica that
 /// locks while the app is open: time locks it, not a commit. A sync that
 /// reopens it is reported by the engine at once.
-async fn watch_lease(tap: FeedTap, engine: ObjectService, mut stopped: watch::Receiver<bool>) {
+async fn watch_lease(
+    tap: FeedTap,
+    engine: ObjectService,
+    arrival: ArrivalService,
+    mut stopped: watch::Receiver<bool>,
+) {
     loop {
         if *stopped.borrow() {
             return;
         }
+        // A lease that just locked empties what the phone watches.
+        arrival.ask();
         let wait = match tap.check_lease(&engine).await {
             Ok(lease) => lease
                 .expires_at
@@ -3847,6 +3956,7 @@ mod tests {
                 },
                 assistant: Default::default(),
                 energy: Default::default(),
+                arrival: Default::default(),
             })
             .await
             .expect("saved");

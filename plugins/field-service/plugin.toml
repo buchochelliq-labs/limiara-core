@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.10"
+version = "0.1.11"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:0398d47c5e671f0c8a072ac57c7ef078b5f810d3647f2b1f3282ca8d14bcf1f5"
+artifact_digest = "sha256:a8ab9fcecd4fbe9398006eb9fbb39ba7aec01248f490442c1f88264ade87861b"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.10/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.10/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.11/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.11/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -623,6 +623,38 @@ items = [
   { object = "visit", view = "calendar" },
 ]
 cards = ["next_visit", "done_today", "todays_visits", "requests_to_assess", "unscheduled_jobs"]
+
+# Asked on arriving (ADR 0041 §13): a member who turned the arrival prompt
+# on, on their own phone, is asked whether they are starting a visit when
+# they arrive at its address. Arriving changes nothing: only their own
+# Start does, through the visit's ordinary quick action. The phone asks
+# about their own visits of today that Start is offered on, from an hour
+# before the scheduled start to the scheduled end, where the visit's
+# address has coordinates they may read. What a locked phone shows names
+# no client and no address.
+[[arrival_prompts]]
+name = "start_visit"
+object = "visit"
+action = "start"
+starts = "scheduled_start"
+ends = "scheduled_end"
+address = ["address", "job.site_address"]
+
+[arrival_prompts.question]
+en = "Are you starting your next job?"
+pt-PT = "Vai começar o seu próximo trabalho?"
+
+[arrival_prompts.question_here]
+en = "Are you starting a job here?"
+pt-PT = "Vai começar um trabalho aqui?"
+
+[arrival_prompts.accept]
+en = "Start job"
+pt-PT = "Começar trabalho"
+
+[arrival_prompts.decline]
+en = "Not now"
+pt-PT = "Agora não"
 
 # New request, step by step (ADR 0046 §3). The customer step finds or makes
 # one of Contacts' people or organisations and links it as the request's
