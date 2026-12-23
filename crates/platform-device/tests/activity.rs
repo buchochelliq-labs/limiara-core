@@ -714,8 +714,10 @@ async fn a_wipe_ends_the_activity() {
     let mut handle = lock_screen(&controller);
     // The sync loop's first request meets the refusal and wipes.
     controller.resume().await;
+    // The workspace closes first; signed out comes once its files and the
+    // stored session are deleted.
     tokio::time::timeout(Duration::from_secs(20), async {
-        while controller.bridge().is_some() {
+        while controller.status().await.phase != Phase::SignedOut {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -1346,4 +1348,48 @@ async fn a_new_engine_for_the_same_member_keeps_the_token_and_rechecks_the_recor
     files.close_all().await;
     fewer_files.close_all().await;
     controller.shut_down().await;
+}
+
+/// Turning it off ends the activity at once, not after a read that was
+/// already running, and that read never shows it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turning_it_off_during_a_slow_read_ends_the_activity_at_once() {
+    use std::sync::atomic::Ordering;
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let clock = Arc::new(SlowClock::default());
+    let reads = clock.clone();
+    let service =
+        ActivityService::with_plugins(Arc::new(move || reads.now()), vec![field_service()]);
+    let on = ActivitySettings::default().turned(ACTIVITY, true);
+    service.set_settings(on.clone());
+    service.opened(engine);
+    until("the record in progress is shown", || {
+        matches!(service.showing(), Some(Some(_)))
+    })
+    .await;
+    clock.hold.store(true, Ordering::SeqCst);
+    let slow = tokio::spawn({
+        let service = service.clone();
+        async move { service.refresh().await }
+    });
+    until("the slow read has read", || {
+        clock.held.load(Ordering::SeqCst)
+    })
+    .await;
+    let mut seen = service.subscribe();
+    service.set_settings(on.turned(ACTIVITY, false));
+    let at_once = seen.borrow_and_update().clone();
+    clock.release();
+    slow.await.expect("slow read");
+    assert_eq!(at_once, Some(None), "off counts at once");
+    service.refresh().await;
+    assert_eq!(service.showing(), Some(None));
+    assert!(
+        !seen.has_changed().expect("running"),
+        "nothing was shown after it was off"
+    );
+    service.closed();
+    files.close_all().await;
 }

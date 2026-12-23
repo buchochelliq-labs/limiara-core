@@ -253,6 +253,16 @@ impl fmt::Debug for ActivityService {
     }
 }
 
+impl State {
+    /// Whether what is shown was turned off, or everything is.
+    fn off(&self) -> bool {
+        match &self.shown {
+            Some(shown) => !self.settings.is_on(&shown.activity),
+            None => self.settings.on.is_empty(),
+        }
+    }
+}
+
 impl Default for ActivityService {
     fn default() -> Self {
         Self::new(Arc::new(Utc::now))
@@ -294,9 +304,15 @@ impl ActivityService {
     }
 
     /// The member's settings for the workspace about to open, or as they
-    /// just changed them.
+    /// just changed them. Turning off what is shown counts at once: it ends
+    /// before anything is read, even while a slow read is still running.
     pub fn set_settings(&self, settings: ActivitySettings) {
-        locked(&self.0.state).settings = settings;
+        let mut state = locked(&self.0.state);
+        state.settings = settings;
+        if state.engine.is_some() && state.off() {
+            state.shown = None;
+            self.publish(None);
+        }
     }
 
     pub fn settings(&self) -> ActivitySettings {
@@ -329,10 +345,8 @@ impl ActivityService {
     /// The workspace closed: the member signed out or closed it, or the
     /// device was wiped. Nothing is shown from now on.
     pub fn closed(&self) {
-        {
-            let mut state = locked(&self.0.state);
-            *state = State::default();
-        }
+        let mut state = locked(&self.0.state);
+        *state = State::default();
         self.publish(None);
     }
 
@@ -356,11 +370,15 @@ impl ActivityService {
     /// The phone is unlocked and the app knows what it holds: with no
     /// workspace open, nothing is shown.
     pub fn settle(&self) {
-        if locked(&self.0.state).engine.is_none() {
+        let state = locked(&self.0.state);
+        if state.engine.is_none() {
             self.publish(None);
         }
     }
 
+    /// Makes `showing` what the phone shows. Called with the state locked,
+    /// so what was made from it is never published after a later close or
+    /// turn-off.
     fn publish(&self, showing: Option<Showing>) {
         self.0.showing.send_if_modified(|current| {
             let changed = current.as_ref() != Some(&showing);
@@ -428,13 +446,8 @@ impl ActivityService {
             // Off, or the declaration of what is shown was turned off:
             // nothing is shown, whatever can or cannot be read. The read
             // below only says what else there is.
-            let off = match &state.shown {
-                Some(shown) => !state.settings.is_on(&shown.activity),
-                None => state.settings.on.is_empty(),
-            };
-            if off {
+            if state.off() {
                 state.shown = None;
-                drop(state);
                 self.publish(None);
             }
             engine
@@ -466,7 +479,6 @@ impl ActivityService {
         if showing.is_none() {
             state.shown = None;
         }
-        drop(state);
         self.publish(showing);
     }
 
