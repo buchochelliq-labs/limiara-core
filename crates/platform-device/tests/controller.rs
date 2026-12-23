@@ -47,6 +47,7 @@ fn stored(server: String, workspace: Uuid) -> StoredSession {
         },
         assistant: Default::default(),
         energy: Default::default(),
+        arrival: Default::default(),
     }
 }
 

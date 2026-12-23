@@ -27,6 +27,7 @@ pub mod action_messages;
 pub mod address;
 pub mod app_cards;
 pub mod apps;
+pub mod arrival_prompts;
 pub mod assistant_policy;
 pub mod automation;
 pub mod bulk;

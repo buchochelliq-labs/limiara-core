@@ -7,9 +7,19 @@
 //!
 //! These are not user permissions, which the engine checks for the member,
 //! and they grant nothing in the workspace: a plugin holding one still
-//! reads records only through the engine as the member. None of them needs
-//! an OS permission.
+//! reads records only through the engine as the member. Of them, only
+//! `device.arrival` needs an OS permission (location), which the phone asks
+//! the member for when they turn the arrival prompt on.
+//!
+//! In a local workspace (ADR 0024, "Standalone workspaces") the change
+//! feed, the route context and the assistant stay closed. `device.arrival`
+//! works there as with a server (ADR 0041 §13, ADR 0054 §2): it reads no
+//! record and reaches no network, only the circles the member's own
+//! opt-in on this device made the shell compute. Their centres come from
+//! the member's records, so the capability is the shell's own
+//! ([`LocalCapability::shell_only`]): a plugin an app adds cannot hold it.
 
+use crate::arrival::{ArrivalHandle, ArrivalService};
 use crate::assistant::confirm::{AssistantClock, SystemClock};
 use crate::assistant::{AssistantBridge, AssistantService};
 use crate::feed::{ChangeSubscription, ReplicaFeed};
@@ -28,10 +38,27 @@ pub enum LocalCapability {
     /// `device.assistant`: call the assistant bridge (ADR 0034), which
     /// consumes the feed and the route context itself.
     Assistant,
+    /// `device.arrival`: the circles the phone watches for the arrival
+    /// prompt (ADR 0041 §13), and saying one was entered or answered. It
+    /// reads no record; the circles' centres come from the member's
+    /// records, and an answer it reports is taken as the member's, so only
+    /// the shell's own plugin holds it.
+    Arrival,
 }
 
 impl LocalCapability {
-    pub const ALL: [Self; 3] = [Self::ReplicaChanges, Self::RouteContext, Self::Assistant];
+    pub const ALL: [Self; 4] = [
+        Self::ReplicaChanges,
+        Self::RouteContext,
+        Self::Assistant,
+        Self::Arrival,
+    ];
+
+    /// Whether only the shell's own plugins may declare the capability:
+    /// the shell refuses it in a plugin an app adds.
+    pub fn shell_only(self) -> bool {
+        matches!(self, Self::Arrival)
+    }
 
     /// The capability's stable name.
     pub fn as_str(self) -> &'static str {
@@ -39,6 +66,7 @@ impl LocalCapability {
             Self::ReplicaChanges => "device.replica_changes",
             Self::RouteContext => "device.route_context",
             Self::Assistant => "device.assistant",
+            Self::Arrival => "device.arrival",
         }
     }
 }
@@ -130,6 +158,7 @@ pub struct LocalServices {
     feed: ReplicaFeed,
     routes: RouteContext,
     assistant: AssistantService,
+    arrival: ArrivalService,
 }
 
 impl Default for LocalServices {
@@ -158,7 +187,22 @@ impl LocalServices {
             feed,
             routes,
             assistant,
+            arrival: ArrivalService::default(),
         }
+    }
+
+    /// The services with `arrival` in place of the default arrival
+    /// service, for tests that set its clock.
+    pub fn with_arrival(mut self, arrival: ArrivalService) -> Self {
+        self.arrival = arrival;
+        self
+    }
+
+    /// The arrival prompt's service (ADR 0041 §13): opened and closed with
+    /// the workspace, a local one included, with the member's device
+    /// setting.
+    pub fn arrival(&self) -> &ArrivalService {
+        &self.arrival
     }
 
     pub fn feed(&self) -> &ReplicaFeed {
@@ -177,9 +221,11 @@ impl LocalServices {
 
     /// The handles a plugin gets: exactly what it declared. The shell
     /// grants them once, when it builds the plugin, so they outlive any one
-    /// workspace. A local workspace gives them nothing: its host feeds no
-    /// changes, reports no route and never opens the assistant (ADR 0024,
-    /// "Standalone workspaces").
+    /// workspace. A local workspace gives the feed, the route context and
+    /// the assistant nothing: its host feeds no changes, reports no route
+    /// and never opens the assistant (ADR 0024, "Standalone workspaces").
+    /// The arrival handle works there too, once its member turned the
+    /// prompt on: it carries circles and tokens, never a record.
     pub fn grant(&self, declaration: &PluginDeclaration) -> PluginGrant {
         let declared = |capability| declaration.capabilities.contains(&capability);
         PluginGrant {
@@ -188,6 +234,7 @@ impl LocalServices {
             routes: declared(LocalCapability::RouteContext).then(|| self.routes.clone()),
             assistant: declared(LocalCapability::Assistant)
                 .then(|| self.assistant.bridge_for(&declaration.plugin)),
+            arrival: declared(LocalCapability::Arrival).then(|| self.arrival.clone()),
         }
     }
 }
@@ -200,6 +247,7 @@ pub struct PluginGrant {
     feed: Option<ReplicaFeed>,
     routes: Option<RouteContext>,
     assistant: Option<AssistantBridge>,
+    arrival: Option<ArrivalService>,
 }
 
 impl PluginGrant {
@@ -213,6 +261,7 @@ impl PluginGrant {
             LocalCapability::ReplicaChanges => self.feed.is_some(),
             LocalCapability::RouteContext => self.routes.is_some(),
             LocalCapability::Assistant => self.assistant.is_some(),
+            LocalCapability::Arrival => self.arrival.is_some(),
         }
     }
 
@@ -221,6 +270,14 @@ impl PluginGrant {
         self.assistant
             .clone()
             .ok_or_else(|| self.refused(LocalCapability::Assistant))
+    }
+
+    /// The arrival prompt's circles and reports (`device.arrival`).
+    pub fn arrival(&self) -> Result<ArrivalHandle, CapabilityError> {
+        self.arrival
+            .clone()
+            .map(ArrivalHandle::new)
+            .ok_or_else(|| self.refused(LocalCapability::Arrival))
     }
 
     /// Subscribes to the replica change feed (`device.replica_changes`).
@@ -264,6 +321,14 @@ mod tests {
             LocalCapability::RouteContext.as_str(),
             "device.route_context"
         );
+        assert_eq!(LocalCapability::Arrival.as_str(), "device.arrival");
+        // Only the arrival prompt's is kept to the shell's own plugin.
+        for capability in LocalCapability::ALL {
+            assert_eq!(
+                capability.shell_only(),
+                capability == LocalCapability::Arrival
+            );
+        }
     }
 
     #[test]
@@ -331,5 +396,15 @@ mod tests {
         assert!(both.replica_changes().is_ok());
         assert!(both.route_context().is_ok());
         assert!(!both.holds(LocalCapability::Assistant));
+        // The arrival prompt's circles go only to who declared them.
+        assert_eq!(
+            both.arrival().map(|_| ()).map_err(|error| error.code()),
+            Err("device.capability_not_granted")
+        );
+        let arrival = services
+            .grant(&PluginDeclaration::new("circles", &["device.arrival"]).expect("declaration"));
+        assert!(arrival.arrival().is_ok());
+        assert!(arrival.replica_changes().is_err() && arrival.route_context().is_err());
+        assert!(arrival.assistant().is_err());
     }
 }

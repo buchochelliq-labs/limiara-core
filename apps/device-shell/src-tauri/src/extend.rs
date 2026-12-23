@@ -17,7 +17,9 @@
 //! Nothing here widens what a plugin reaches. The grant holds exactly what
 //! the declaration names, as for the shell's own plugins: an unknown
 //! capability refuses the declaration, and a handle the plugin did not
-//! declare is refused (`device.capability_not_granted`). A plugin holding a
+//! declare is refused (`device.capability_not_granted`). A capability that
+//! is the shell's own (`device.arrival`) refuses the plugin
+//! (`device.capability_shell_only`). A plugin holding a
 //! capability still reads records only through the engine as the member.
 //! The web view reaches none of it.
 
@@ -27,6 +29,7 @@ use std::collections::BTreeSet;
 /// The names of the shell's own plugins, which an extra plugin may not
 /// take.
 pub const SHELL_PLUGINS: &[&str] = &[
+    device_arrival::NAME,
     device_keystore::NAME,
     device_browser::NAME,
     device_push::NAME,
@@ -44,6 +47,9 @@ pub enum ExtensionError {
     Reserved(String),
     /// Another extra plugin has the name.
     Duplicate(String),
+    /// The declaration names a capability only the shell's own plugins
+    /// may hold.
+    ShellOnly { plugin: String, capability: String },
 }
 
 impl std::fmt::Display for ExtensionError {
@@ -55,6 +61,10 @@ impl std::fmt::Display for ExtensionError {
             ),
             Self::Reserved(name) => write!(formatter, "`{name}` is one of the shell's own plugins"),
             Self::Duplicate(name) => write!(formatter, "the plugin `{name}` is added twice"),
+            Self::ShellOnly { plugin, capability } => write!(
+                formatter,
+                "`{capability}` is the shell's own: the plugin `{plugin}` cannot declare it"
+            ),
         }
     }
 }
@@ -68,6 +78,7 @@ impl ExtensionError {
             Self::NameMismatch { .. } => "device.plugin_name_mismatch",
             Self::Reserved(_) => "device.plugin_reserved",
             Self::Duplicate(_) => "device.plugin_duplicate",
+            Self::ShellOnly { .. } => "device.capability_shell_only",
         }
     }
 }
@@ -116,6 +127,19 @@ impl<A> ExtraPlugin<A> {
         }
         if SHELL_PLUGINS.contains(&name) {
             return Err(ExtensionError::Reserved(name.to_owned()));
+        }
+        // What only the shell's own plugins hold is not for an app's: the
+        // arrival prompt's circles come from the member's records, and an
+        // answer reported through them is taken as the member's.
+        if let Some(capability) = declaration
+            .capabilities()
+            .iter()
+            .find(|capability| capability.shell_only())
+        {
+            return Err(ExtensionError::ShellOnly {
+                plugin: name.to_owned(),
+                capability: capability.as_str().to_owned(),
+            });
         }
         Ok(Self {
             declaration,
@@ -282,6 +306,24 @@ mod tests {
                     .expect_err(name);
             assert_eq!(refused.code(), "device.plugin_reserved");
         }
+    }
+
+    #[test]
+    fn an_extra_plugin_cannot_declare_what_is_the_shells_own() {
+        let refused = ExtraPlugin::<()>::new(
+            declared("device-extra", &["device.route_context", "device.arrival"]),
+            tauri_plugin("device-extra"),
+            |_, _| Ok(()),
+        )
+        .expect_err("the arrival prompt's circles are the shell's");
+        assert_eq!(refused.code(), "device.capability_shell_only");
+        assert_eq!(
+            refused,
+            ExtensionError::ShellOnly {
+                plugin: "device-extra".into(),
+                capability: "device.arrival".into(),
+            }
+        );
     }
 
     #[test]

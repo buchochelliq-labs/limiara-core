@@ -380,6 +380,11 @@ and they change with metadata versions, not app releases.
   `Settings.bundle`), and later the Live Activity and widget. The app
   declares its localisations (`CFBundleLocalizations`), which is also what
   makes iOS offer the per-app language (§1).
+  *(2026-12-23: as built, the arrival prompt's question and its two
+  answers are not in a String Catalog. They are the plugin's texts, per
+  language, in its manifest's `[[arrival_prompts]]` (ADR 0041 §13), so
+  the shell holds no business words; the shell hands the phone the ones
+  in the language the app is in.)*
 - **One language for the app.** The native layer uses the language the
   shell resolved, passed down through the bridge when the app starts and
   whenever it changes, not iOS's language on its own, so a notification

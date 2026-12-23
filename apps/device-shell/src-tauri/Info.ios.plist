@@ -26,6 +26,14 @@
 	<string>Limiara listens when you tap the microphone, to turn what you say into text you can check before anything is saved. Nothing is recorded or kept.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>What you say is turned into text on this iPhone only. It is never sent anywhere to be recognised.</string>
+	<!-- The arrival prompt (ADR 0041 §13), off until the member turns it
+	     on: asked then, after the app's own explanation. iOS tells the app
+	     only that the phone entered a circle around an address of today;
+	     the position is never read, stored or sent. -->
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Limiara asks you a question you turned on when you reach an address on today's schedule. Your position stays on this iPhone: it is never stored or sent anywhere.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Allow "Always" so Limiara can ask the question you turned on when you reach an address on today's schedule, even with the app closed. Your position stays on this iPhone: it is never stored or sent anywhere.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

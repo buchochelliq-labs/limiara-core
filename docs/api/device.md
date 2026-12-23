@@ -297,6 +297,34 @@ app has it, and it has not yet been checked on an iPhone.
   needs iOS 10, older than the system plugin's package requires
   (iOS 13), so nothing is guarded.
 
+## The arrival prompt on a device
+
+The arrival prompt (ADR 0041 §13) asks the member whether they are
+starting when the phone reaches an address on today's schedule. It is the
+app shell's, on the iPhone app only; elsewhere `available` is false and
+the other calls answer `503 arrival.unavailable`. No route takes or
+answers a position.
+
+- `GET /api/device/arrival` answers `available`, `offered` (the open
+  workspace has something to ask about), `enabled`, `radius_m` with
+  `radius_min_m` and `radius_max_m`, `language`, `location`
+  (`not_determined`, `denied`, `when_in_use` or `always`),
+  `notifications` and `watched` (how many circles). It asks the member
+  nothing.
+- `PUT /api/device/arrival` takes any of `{"enabled", "radius_m",
+  "language"}`. Turning it on makes the phone ask for the position
+  permission; a refusal answers `403 arrival.location_denied` and leaves
+  it off. A radius outside 50 to 500 answers `400
+  arrival.radius_invalid`, anything else unexpected `400
+  arrival.invalid`, no open workspace `409 arrival.no_workspace`, and a
+  setting the device could not keep `500 arrival.not_saved`.
+- `GET /api/device/arrival/prompt` waits up to 25 seconds for a
+  question: `200` with `accepted` (the member already said yes on the
+  lock screen), `question_here`, `accept`, `decline` and `records`
+  (`object`, `id`, `name`, `action`, `version`: what is due at the place
+  now, read as the member), or `204`. Saying yes is the page's ordinary
+  quick-action call; these routes write no record.
+
 ## Speech on a device
 
 Voice answers and voice notes (ADR 0051) turn what the member says into

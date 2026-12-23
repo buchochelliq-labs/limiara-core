@@ -9,6 +9,7 @@ pub mod addresses;
 pub mod app_cards;
 pub mod apps;
 pub mod archive;
+pub mod arrival_prompts;
 pub mod assistant_policy;
 pub mod assistant_policy_replicas;
 pub mod automations;

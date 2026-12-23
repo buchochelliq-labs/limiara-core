@@ -590,6 +590,91 @@ fn phone_speech(app: &tauri::App<tauri::Wry>) -> crate::speech::Listening {
     crate::speech::Listening::new(recognizer)
 }
 
+/// The phone's circles, through the arrival plugin.
+#[cfg(target_os = "ios")]
+struct PhoneCircles(device_arrival::Arrival<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::arrival::Circles for PhoneCircles {
+    fn watch(
+        &self,
+        watching: &device_arrival::Watching,
+    ) -> Result<(), device_arrival::ArrivalError> {
+        self.0.watch(watching)
+    }
+
+    fn permission(&self) -> Result<device_arrival::Permission, device_arrival::ArrivalError> {
+        self.0.permission()
+    }
+
+    fn request(&self) -> Result<device_arrival::Permission, device_arrival::ArrivalError> {
+        self.0.request()
+    }
+}
+
+/// The arrival prompt on the phone (ADR 0041 §13): the plugin gets the
+/// `device.arrival` grant and nothing else, is handed each watch list,
+/// and its reports go to the controller. Without the plugin or the grant
+/// the device has no prompt.
+#[cfg(target_os = "ios")]
+fn phone_arrival(
+    app: &tauri::App<tauri::Wry>,
+    controller: Arc<Controller>,
+) -> crate::arrival::Arrivals {
+    use tauri::Manager as _;
+    let Some(native) = app
+        .try_state::<device_arrival::Arrival<tauri::Wry>>()
+        .map(|arrival| arrival.inner().clone())
+    else {
+        return crate::arrival::Arrivals::none();
+    };
+    let handle = match crate::arrival::declaration()
+        .and_then(|declaration| controller.grant(&declaration).arrival())
+    {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("the arrival plugin did not start: {error}");
+            return crate::arrival::Arrivals::none();
+        }
+    };
+    let circles: Arc<dyn crate::arrival::Circles> = Arc::new(PhoneCircles(native.clone()));
+    let reports = handle.clone();
+    tauri::async_runtime::spawn(crate::arrival::follow(
+        handle,
+        circles.clone(),
+        controller.clone(),
+    ));
+    let follow = move || {
+        let mut delay = std::time::Duration::from_millis(250);
+        loop {
+            match native.next() {
+                Ok(device_arrival::Event::Entered { token }) => reports.entered(&token),
+                Ok(device_arrival::Event::Accepted { token }) => reports.accepted(&token),
+                Ok(device_arrival::Event::Left { token }) => reports.left(&token),
+                Ok(device_arrival::Event::Active) => {
+                    // Inside the runtime, where a refresh can be asked for.
+                    let controller = controller.clone();
+                    tauri::async_runtime::block_on(controller.arrival_foreground());
+                }
+                Err(error) => {
+                    eprintln!("the arrival plugin could not be read: {error}");
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(std::time::Duration::from_secs(30));
+                    continue;
+                }
+            }
+            delay = std::time::Duration::from_millis(250);
+        }
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("device-arrival".into())
+        .spawn(follow)
+    {
+        eprintln!("the arrival plugin's reports could not be followed: {error}");
+    }
+    crate::arrival::Arrivals::new(Some(circles))
+}
+
 /// Writes the diagnostics the Settings app shows: how many local
 /// workspaces there are, when a synced one last synced, and how much the
 /// workspaces under `workspaces` take on the phone.
@@ -891,7 +976,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
         .plugin(device_system::init())
         .plugin(device_places::init())
         .plugin(device_contacts::init())
-        .plugin(device_speech::init());
+        .plugin(device_speech::init())
+        .plugin(device_arrival::init());
     // The route probe is a test plugin (ADR 0034 §9): debug builds only.
     if cfg!(debug_assertions) {
         builder = builder.plugin(device_route_probe::init());
@@ -1045,12 +1131,14 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 }
                 apply_shell_preferences(&opened, &preferences);
                 let controller = opened.controller().clone();
+                let arrival = phone_arrival(app, controller.clone());
                 let opened = opened
                     .with_address(phone_address(app, &directory, controller.clone()))
                     .with_contact_add(phone_contact_add(app, controller))
                     .with_contact_pick(phone_contact_pick(app))
                     .with_message_open(phone_message_open(system.as_ref()))
-                    .with_speech(phone_speech(app));
+                    .with_speech(phone_speech(app))
+                    .with_arrival(arrival);
                 let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {

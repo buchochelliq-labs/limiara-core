@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod apps;
+pub mod arrival;
 pub mod cards;
 pub mod guided;
 pub mod messages;
@@ -9,6 +10,7 @@ pub mod themes;
 pub mod ui;
 
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
+pub use arrival::ArrivalPromptDecl;
 pub use cards::{CardCompareDecl, CardPresentation, CardRef, CardTargetDecl, DashboardCardDecl};
 pub use guided::{
     CreateOptionDecl, CreateRecordDecl, GuidedCreateDecl, GuidedStepDecl, GuidedStepKind,
@@ -351,6 +353,10 @@ pub struct Manifest {
     /// journeys that make one of its objects and the records around it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guided_creates: Vec<GuidedCreateDecl>,
+    /// Arrival prompts the plugin declares (ADR 0041 §13): which records a
+    /// device may ask about when its member arrives at their address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arrival_prompts: Vec<ArrivalPromptDecl>,
     /// Themes the plugin declares (ADR 0047): inert token data the host
     /// checks and draws, offered to every member of a workspace that
     /// enables the plugin.
@@ -417,6 +423,11 @@ pub enum ManifestError {
     #[error("invalid guided create {guided_create}: {reason}")]
     InvalidGuidedCreate {
         guided_create: String,
+        reason: &'static str,
+    },
+    #[error("invalid arrival prompt {prompt}: {reason}")]
+    InvalidArrivalPrompt {
+        prompt: String,
         reason: &'static str,
     },
     /// A theme refused under ADR 0047 §6, with its stable reason and where.
@@ -509,6 +520,12 @@ impl Manifest {
             guided_create: issue.guided_create,
             reason: issue.reason,
         })?;
+        arrival::validate_arrival_prompts(&self.arrival_prompts, &self.id, &self.objects).map_err(
+            |issue| ManifestError::InvalidArrivalPrompt {
+                prompt: issue.prompt,
+                reason: issue.reason,
+            },
+        )?;
         themes::validate_themes(&self.themes).map_err(|issue| ManifestError::InvalidTheme {
             theme: issue.theme,
             reason: issue.reason,
@@ -4025,5 +4042,132 @@ on_rail = "#ffffff"
                 theme.name
             );
         }
+    }
+
+    #[test]
+    fn arrival_prompts_are_validated_when_the_manifest_is_read() {
+        const PROMPT: &str = r#"
+[[objects]]
+name = "site"
+label = "Site"
+plural_label = "Sites"
+key_prefix = "sit"
+
+[[objects.fields]]
+name = "address"
+label = "Address"
+field_type = "address"
+
+[[objects]]
+name = "task"
+label = "Task"
+plural_label = "Tasks"
+key_prefix = "tsk"
+
+[[objects.fields]]
+name = "site"
+label = "Site"
+field_type = "lookup"
+reference_object = "platform.contacts:site"
+
+[[objects.fields]]
+name = "address"
+label = "Address"
+field_type = "address"
+
+[[objects.fields]]
+name = "starts_at"
+label = "Starts at"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "ends_at"
+label = "Ends at"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+options = [{ value = "open", label = "Open", default = true }, { value = "started", label = "Started" }]
+
+[[objects.fields]]
+name = "notes"
+label = "Notes"
+field_type = "long_text"
+
+[[objects.quick_actions]]
+name = "start"
+label = "Start"
+presets = { status = "started" }
+
+[[objects.quick_actions]]
+name = "note"
+label = "Note"
+fields = ["notes"]
+
+[[objects.quick_actions]]
+name = "sure"
+label = "Sure"
+presets = { status = "started" }
+confirm = true
+
+[[arrival_prompts]]
+name = "start_task"
+object = "task"
+action = "start"
+starts = "starts_at"
+ends = "ends_at"
+address = ["address", "site.address"]
+
+[arrival_prompts.question]
+en = "Are you starting your next task?"
+pt-PT = "Vai começar a próxima tarefa?"
+
+[arrival_prompts.question_here]
+en = "Are you starting a task here?"
+
+[arrival_prompts.accept]
+en = "Start task"
+
+[arrival_prompts.decline]
+en = "Not now"
+"#;
+        let parsed = Manifest::parse_toml(&base_manifest(PROMPT)).expect("the prompt is valid");
+        assert_eq!(parsed.arrival_prompts.len(), 1);
+        assert_eq!(parsed.arrival_prompts[0].address.len(), 2);
+        // It is part of the manifest as stored and read back.
+        let json = serde_json::to_value(&parsed).expect("json");
+        assert_eq!(json["arrival_prompts"][0]["action"], "start");
+
+        let refused = |from: &str, to: &str| {
+            assert!(PROMPT.contains(from), "{from}");
+            match Manifest::parse_toml(&base_manifest(&PROMPT.replacen(from, to, 1))) {
+                Err(ManifestError::InvalidArrivalPrompt { reason, .. }) => reason,
+                other => panic!("expected an arrival prompt error for {to}, got {other:?}"),
+            }
+        };
+        assert!(refused("\"start_task\"", "\"Start task\"").contains("name"));
+        assert!(refused("object = \"task\"", "object = \"nothing\"").contains("own objects"));
+        assert!(refused("action = \"start\"", "action = \"finish\"").contains("quick actions"));
+        // The prompt is the only question: no form, no second press.
+        assert!(refused("action = \"start\"", "action = \"note\"").contains("values only"));
+        assert!(refused("action = \"start\"", "action = \"sure\"").contains("values only"));
+        assert!(refused("starts = \"starts_at\"", "starts = \"status\"").contains("date-and-time"));
+        assert!(refused("ends = \"ends_at\"", "ends = \"starts_at\"").contains("another"));
+        assert!(refused("[\"address\", \"site.address\"]", "[]").contains("1 to 3"));
+        assert!(refused("\"site.address\"]", "\"address\"]").contains("each once"));
+        assert!(refused("\"site.address\"]", "\"site.name\"]").contains("address field"));
+        assert!(refused("\"site.address\"]", "\"notes\"]").contains("address field"));
+        assert!(refused("en = \"Start task\"", "pt-PT = \"Começar\"").contains("given in en"));
+        assert!(refused("en = \"Not now\"", "en = \"Not\\nnow\"").contains("plain"));
+        let twice = format!(
+            "{PROMPT}{}",
+            &PROMPT[PROMPT.find("[[arrival_prompts]]").expect("the prompt")..]
+        );
+        assert!(matches!(
+            Manifest::parse_toml(&base_manifest(&twice)),
+            Err(ManifestError::InvalidArrivalPrompt { reason, .. }) if reason.contains("duplicate")
+        ));
     }
 }

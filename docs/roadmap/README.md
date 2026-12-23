@@ -263,6 +263,13 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
   - the engine clearing a reference when a write changes the address (clients do it now; the engine only refuses a `uprn` outside `GB` or beside no text part), and one list of number-first countries in place of the three a test keeps equal;
   - a known limit: a client older than this change rebuilds the address from the keys it knows, so a save from it drops the door's parts and the reference; the web form now carries unknown text keys and reference types through a save;
   - the door's parts in what is added to the phone's Contacts, and the address form's older labels in the language catalogues.
+- The arrival prompt ([ADR 0041 §13](../adr/0041-field-service.md#the-arrival-prompt), #367): built for the iPhone app, in a signed-in and a local workspace alike; the Swift half is not yet checked on an iPhone. Follow-ups:
+  - checking on an iPhone: circles registered and removed, the question with the app closed and the phone locked, Start after unlock, "While Using" only, and a tap on Start when iOS had ended the app;
+  - renewing the circles without the app being opened (at midnight, or from a content-free push), so a phone not opened that day still asks;
+  - remembering what was asked across a restart of the app by iOS: it is kept in memory only, so after one the next entry asks again;
+  - asking a member who is already inside a circle when it starts being watched;
+  - the time-sensitive entitlement, which comes with ADR 0054's notices; the request is already made on iOS 15 and later;
+  - "Finish this visit?" on leaving, names on the lock screen where a workspace allows them, a workspace switch that withholds the prompt, and Android.
 - Arrival updates for customers ([ADR 0050](../adr/0050-arrival-updates.md), proposed): after On my way, the customer sees when the engineer will arrive, never where they are. The phone works out a rounded window, the visits before theirs and a distance band near arrival, and sends no coordinates. A public arrival page shows the customer's own address with a tightening ring, and Arrived comes from the arrival circle without changing the visit. A workspace on one device sends a one-off message instead. Not built yet.
 - Notifications the phone writes ([ADR 0054](../adr/0054-notifications-the-phone-writes.md), proposed): on iPhone, off until the member turns each on, naming no client, address or record; pushes still carry nothing. Not built yet, in this order:
   - a Live Activity for the visit in progress (#364), through a generic `device.activity` capability and a widget extension, which needs a second App ID;
