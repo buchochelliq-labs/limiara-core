@@ -1103,6 +1103,9 @@ These come after the field service plugin and My day:
   and never a masked value. It is updated by the app on the device only,
   never by push, since notifications carry no content (ADR 0030). Like
   the widget, it ends on sign-out, wipe and a locked lease.
+  *(2026-12-23: designed in
+  [ADR 0054](0054-notifications-the-phone-writes.md), with a reminder
+  before the next visit; the client's name there is deferred.)*
 - **A next-visit widget**, from the replica, through a native plugin with
   `device.replica_changes`. The widget's snapshot (the next visit's
   client, time and locality) is a copy outside the replica's protection,
