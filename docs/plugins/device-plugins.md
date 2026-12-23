@@ -59,15 +59,26 @@ yet run on an iPhone.
 
 A place asked about is not asked about again until the phone has left it
 and come back after its circle's start. The holder owns that memory and
-keeps it across a restart of the app, because it is the half that runs
-when the OS reports an entry or a leave behind a locked phone; the rule
-is `platform_device::arrival::AskedPlaces`. What is kept for each place
-asked about and still watched is its token, whether the phone has left
-since, and the end of its window: no position and no time of arriving.
-Each watch list makes it hold only the places on the list, so an empty
-list forgets everything, and a launch forgets only the places whose
-window is over. On iOS it is a file of the app's own, left out of
-backups, and the calls it uses need no more than iOS 13.
+keeps it across a restart of the app, where it can read it when the OS
+reports an entry or a leave behind a locked phone; the shell has nothing
+of its own it can read then. The rule is
+`platform_device::arrival::AskedPlaces`, with a table of cases
+(`crates/platform-device/tests/asked_places.json`); the holder does not
+call it, and has the same rule in its own language. What is written for
+each place asked about and still watched is its token, whether the phone
+has left since, and the end of its window: no position and no time of
+arriving. Each watch list makes it hold only the places on the list, so
+an empty list forgets everything, and a launch forgets only the places
+whose window is over. A holder that cannot make its memory follow a list
+answers the list with an error, and the shell hands it again.
+
+On iOS it is a file in a folder of the app's own that is left out of
+backups. The times of the file that an app can set are set to a fixed
+date after each change; the time of the last change to the file's own
+entry cannot be, and says when the phone last entered or left a watched
+place (ADR 0041 §13, an accepted residual). The plugin also asks iOS
+which side of a circle the phone is on, for a place it is not known to
+have left. The calls it uses need no more than iOS 13.
 
 ## The replica change feed
 

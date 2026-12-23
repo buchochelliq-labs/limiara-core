@@ -875,7 +875,7 @@ fn now() -> i64 {
 
 /// The phone's native half, standing in for the one on iOS. It owns what
 /// was asked about and keeps it itself (`kept`), follows [`AskedPlaces`]
-/// as that half does by hand, and tells the app only what the rule lets
+/// as that half does in its own language, and tells the app only what the rule lets
 /// through.
 struct Native {
     handle: ArrivalHandle,
@@ -923,6 +923,17 @@ impl Native {
         })
         .await
         .unwrap_or_else(|_| panic!("the phone was never handed {count} circles"))
+    }
+
+    /// Takes whatever lists the app hands over in the next moment.
+    async fn drained(&mut self) {
+        while let Ok(watch) =
+            tokio::time::timeout(Duration::from_millis(500), self.handle.changed()).await
+        {
+            let watch = watch.expect("the app is running");
+            self.places.watched(&watch.circles);
+            self.keep();
+        }
     }
 
     /// The OS says the phone entered `circle`. Answers whether the member
@@ -1273,11 +1284,13 @@ async fn a_locked_lease_or_a_disabled_plugin_forgets_what_was_asked() {
 async fn a_launch_behind_a_locked_phone_or_a_quit_forgets_nothing() {
     let phone = Phone::new();
     let kept = Kept::default();
-    let (_, controller, _, circle) = asked_signed_in(&phone, &kept).await;
+    let (_, controller, mut native, circle) = asked_signed_in(&phone, &kept).await;
     let stored = kept_text(&kept);
-    // Quitting: the member is still signed in.
+    // Quitting: the member is still signed in, and the native half, which
+    // takes every list it is handed, is handed none that forgets.
     controller.shut_down().await;
-    assert_eq!(kept_text(&kept), stored);
+    native.drained().await;
+    assert_eq!(kept_text(&kept), stored, "quitting must forget nothing");
 
     // The OS starts the app behind a locked phone: nothing can be read,
     // the list is unknown, and what was asked stays as it is.
@@ -1291,6 +1304,7 @@ async fn a_launch_behind_a_locked_phone_or_a_quit_forgets_nothing() {
     assert_eq!(controller.status().await.phase, Phase::SignedOut);
     controller.local_services().arrival().refresh().await;
     assert_eq!(controller.local_services().arrival().watching(), None);
+    native.drained().await;
     assert_eq!(kept_text(&kept), stored);
     assert!(!native.enter(&circle), "asked again behind a locked phone");
     // Unlocked and in front: the workspace reopens, and it still stays.

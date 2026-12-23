@@ -36,8 +36,8 @@
 //! - **Asked once**: a place the member was asked about, whatever they
 //!   answered, is not asked about again until they have left it and come
 //!   back after its first record's start. The native plugin owns that
-//!   memory and keeps it across a restart of the app ([`AskedPlaces`]): it
-//!   is the half that runs when the OS reports an entry or a leave behind
+//!   memory and keeps it across a restart of the app ([`AskedPlaces`]),
+//!   where it can read it when the OS reports an entry or a leave behind
 //!   a locked phone. The watch list is what makes it forget: it holds only
 //!   the places still watched, so everything that empties the list empties
 //!   it. The service keeps a guard of its own for one run of the app, in
@@ -366,13 +366,19 @@ struct AskedPlace {
 /// memory and keeps it itself, because it must read and change it when the
 /// OS wakes the app behind a locked phone, where the shell can read
 /// nothing of its own: an entry there has to be answered, and a leave
-/// recorded, at once. It cannot call this code at that moment either, so
-/// it follows the rule by hand; the rule is written and tested here.
+/// recorded, at once. The native half does not call this code: it follows
+/// the rule in its own language, and the rule is written and tested here,
+/// against a table of cases (`tests/asked_places.json`) that a test of
+/// the native half can run too.
 ///
 /// What is kept, as [`Self::to_stored`] writes it, is for each place asked
 /// about and still watched: its circle's token, whether the phone has left
-/// since, and the end of the circle's window. No position, no time of
-/// arriving or leaving, no record, no name.
+/// since, and the end of the circle's window. No position, no record, no
+/// name, and no time of arriving or leaving in what is written. Where it
+/// is a file, the file's own times are a different matter: a native half
+/// sets the ones it can to a fixed date, but the time the file system
+/// records for the last change to it cannot be set, and says when the
+/// phone last entered or left one of the watched places.
 ///
 /// - Kept across a restart of the app; a launch removes only the places
 ///   whose window is over ([`Self::expire`]).
@@ -393,7 +399,16 @@ impl AskedPlaces {
 
     /// The memory as it is kept: `{"<token>":{"left":false,"until":0}}`.
     pub fn to_stored(&self) -> Vec<u8> {
-        serde_json::to_vec(self).unwrap_or_default()
+        // Built as a value, which is written without a way to fail.
+        let places: serde_json::Map<String, serde_json::Value> = self
+            .0
+            .iter()
+            .map(|(token, place)| {
+                let place = serde_json::json!({"left": place.left, "until": place.until});
+                (token.clone(), place)
+            })
+            .collect();
+        serde_json::Value::Object(places).to_string().into_bytes()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -447,8 +462,29 @@ impl AskedPlaces {
         true
     }
 
-    /// The phone left the circle `token`. Answers whether anything changed:
-    /// only a place asked about remembers it.
+    /// The question for `token` could not be put to the member after all
+    /// (its words could not be read, or the OS refused to show it): the
+    /// place reads as never asked about.
+    pub fn not_asked(&mut self, token: &str) {
+        self.0.remove(token);
+    }
+
+    /// The places asked about that the phone is not known to have left.
+    /// The OS does not always report a leave, so a native half asks it
+    /// which side of each of these circles the phone is on, at each launch
+    /// and each time the app says what is watched, and takes "outside" as
+    /// a leave ([`Self::leaves`]).
+    pub fn unsure(&self) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|(_, place)| !place.left)
+            .map(|(token, _)| token.as_str())
+            .collect()
+    }
+
+    /// The phone left the circle `token`, or the OS answered that it is
+    /// outside it. Answers whether anything changed: only a place asked
+    /// about remembers it, and only once.
     pub fn leaves(&mut self, token: &str) -> bool {
         match self.0.get_mut(token) {
             Some(place) if !place.left => {
@@ -1303,6 +1339,132 @@ mod tests {
             AskedPlaces::stored(br#"{"aa":{"left":false,"until":1,"at":2}}"#).is_empty(),
             "nothing else is read"
         );
+    }
+
+    /// One step of a case in `tests/asked_places.json`.
+    #[derive(Deserialize)]
+    #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+    enum Step {
+        /// The phone entered a circle at a time: whether the member is asked.
+        Enter {
+            circle: Window,
+            at: i64,
+            asks: bool,
+        },
+        /// `count` circles entered at a time, `t00` on, each ending a
+        /// second after the one before.
+        Fill {
+            count: usize,
+            at: i64,
+        },
+        /// The phone left, or the OS answered "outside".
+        Leave {
+            token: String,
+            changed: bool,
+        },
+        Outside {
+            token: String,
+            changed: bool,
+        },
+        /// The question could not be shown.
+        NotShown {
+            token: String,
+        },
+        /// The app said what is watched.
+        Watch {
+            circles: Vec<Window>,
+        },
+        /// The app ended and started again at a time.
+        Restart {
+            at: i64,
+        },
+        /// What is kept, exactly.
+        Kept {
+            is: serde_json::Value,
+        },
+        /// The places the OS is asked about.
+        Unsure {
+            is: Vec<String>,
+        },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Window {
+        token: String,
+        not_before: i64,
+        not_after: i64,
+        starts: i64,
+    }
+
+    impl Window {
+        fn circle(&self) -> Circle {
+            Circle {
+                token: self.token.clone(),
+                latitude: 38.7,
+                longitude: -9.14,
+                radius_m: 150,
+                not_before: self.not_before,
+                not_after: self.not_after,
+                starts: self.starts,
+                prompt: 0,
+            }
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Case {
+        name: String,
+        steps: Vec<Step>,
+    }
+
+    #[test]
+    fn the_table_of_cases_a_native_half_follows() {
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../tests/asked_places.json")).expect("the table");
+        assert!(cases.len() >= 7, "the table lost cases");
+        for case in cases {
+            let name = &case.name;
+            let mut places = AskedPlaces::default();
+            for (index, step) in case.steps.iter().enumerate() {
+                let step_name = format!("{name}, step {}", index + 1);
+                match step {
+                    Step::Enter { circle, at, asks } => {
+                        assert_eq!(places.enters(&circle.circle(), *at), *asks, "{step_name}");
+                    }
+                    Step::Fill { count, at } => {
+                        for index in 0..*count {
+                            let window = Window {
+                                token: format!("t{index:02}"),
+                                not_before: 0,
+                                not_after: at + 1 + i64::try_from(index).expect("small"),
+                                starts: 0,
+                            };
+                            assert!(places.enters(&window.circle(), *at), "{step_name}");
+                        }
+                    }
+                    Step::Leave { token, changed } | Step::Outside { token, changed } => {
+                        assert_eq!(places.leaves(token), *changed, "{step_name}");
+                    }
+                    Step::NotShown { token } => places.not_asked(token),
+                    Step::Watch { circles } => {
+                        let circles: Vec<Circle> = circles.iter().map(Window::circle).collect();
+                        places.watched(&circles);
+                    }
+                    Step::Restart { at } => {
+                        places = AskedPlaces::stored(&places.to_stored());
+                        places.expire(*at);
+                    }
+                    Step::Kept { is } => {
+                        let kept: serde_json::Value =
+                            serde_json::from_slice(&places.to_stored()).expect("json");
+                        assert_eq!(&kept, is, "{step_name}");
+                    }
+                    Step::Unsure { is } => assert_eq!(&places.unsure(), is, "{step_name}"),
+                }
+            }
+        }
     }
 
     #[test]

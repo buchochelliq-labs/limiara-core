@@ -23,9 +23,12 @@
 //! watched, the circle's token, whether the phone has left since, and the
 //! end of the circle's window. It outlasts the app, which iOS ends and
 //! starts again for each entry and leave; [`Arrival::watch`] makes it hold
-//! only what is watched, so an empty list forgets everything. The rule is
-//! `platform_device::arrival::AskedPlaces`, which the Swift half follows
-//! by hand.
+//! only what is watched, so an empty list forgets everything, and fails
+//! when the Swift half could not make it, so the list is handed again.
+//! The rule is `platform_device::arrival::AskedPlaces`; the Swift half
+//! does not call it, and has the same rule written again
+//! (`AskedPlaces.swift`). What is written holds no time; the file's own
+//! times are set to a fixed date where an app can set them.
 //!
 //! Elsewhere the plugin registers nothing, and `Arrival` does not exist:
 //! the shell answers "not available".
