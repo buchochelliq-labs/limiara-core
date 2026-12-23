@@ -154,22 +154,62 @@ impl ObjectService {
         Ok(())
     }
 
-    /// The caller's drafts on this device, newest first.
+    /// The caller's drafts on this device, newest first. On a replica,
+    /// the drafts of an object the member no longer has are left out
+    /// ([`Self::draft_objects_lost`]).
     pub async fn local_drafts(&self) -> Result<Vec<LocalDraft>, ObjectError> {
         let mut tx = self.begin().await?;
         self.drafts_open(tx.as_mut()).await?;
-        let drafts = tx.local_drafts(self.caller().user_id()).await?;
+        let mut drafts = tx.local_drafts(self.caller().user_id()).await?;
+        let lost = self.draft_objects_lost(tx.as_mut(), &drafts).await?;
         tx.commit().await?;
+        drafts.retain(|draft| !lost.contains(&draft.object));
         Ok(drafts)
     }
 
-    /// One of the caller's drafts; another member's is `NotFound`.
+    /// One of the caller's drafts; another member's is `NotFound`, and so
+    /// is one of an object the member no longer has.
     pub async fn local_draft(&self, id: Uuid) -> Result<LocalDraft, ObjectError> {
         let mut tx = self.begin().await?;
         self.drafts_open(tx.as_mut()).await?;
         let draft = tx.local_draft(self.caller().user_id(), id).await?;
+        let lost = self
+            .draft_objects_lost(tx.as_mut(), draft.as_slice())
+            .await?;
         tx.commit().await?;
-        draft.ok_or(ObjectError::NotFound)
+        draft
+            .filter(|draft| !lost.contains(&draft.object))
+            .ok_or(ObjectError::NotFound)
+    }
+
+    /// The objects among these drafts' that a replica retired because the
+    /// server no longer describes them to the member (ADR 0024 §4). A
+    /// draft of such an object holds what the member typed beside the
+    /// labels of an object they may no longer read, the draft the replica
+    /// kept as its record left included (ADR 0041 §8), so it is not read
+    /// while that lasts. It is not deleted: it is the member's work, theirs
+    /// again if the object is, and it expires like any other draft. A
+    /// standalone workspace retires nothing this way.
+    async fn draft_objects_lost(
+        &self,
+        tx: &mut dyn ObjectTx,
+        drafts: &[LocalDraft],
+    ) -> Result<BTreeSet<String>, ObjectError> {
+        let mut lost = BTreeSet::new();
+        if !self.is_replica() {
+            return Ok(lost);
+        }
+        let names: BTreeSet<&str> = drafts.iter().map(|draft| draft.object.as_str()).collect();
+        for name in names {
+            if tx
+                .object_by_api_name(name)
+                .await?
+                .is_some_and(|object| object.status == crate::DefinitionStatus::Deleted)
+            {
+                lost.insert(name.to_owned());
+            }
+        }
+        Ok(lost)
     }
 
     /// Writes a form's whole draft in one statement (ADR 0036 §7). A new

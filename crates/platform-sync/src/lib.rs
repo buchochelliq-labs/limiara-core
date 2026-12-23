@@ -31,7 +31,9 @@ pub use auth::{
     AuthError, DeviceProfile, DeviceSession, Pkce, ProfileMember, ProfileWorkspace, PushProvider,
     Registration, SignIn, TokenClient, TokenSink, Tokens,
 };
-pub use client::{PendingConflict, SyncClient, SyncReport, WallClock};
+pub use client::{
+    EngineHandoff, MemberRefresh, PendingConflict, SyncClient, SyncReport, WallClock,
+};
 pub use energy::{EnergyAction, EnergyDay, EnergyError, EnergyTotals};
 pub use error::SyncError;
 pub use http::{AccessToken, HttpTransport};

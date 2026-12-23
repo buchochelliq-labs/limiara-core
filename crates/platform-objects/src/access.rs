@@ -163,6 +163,51 @@ impl ObjectCaller {
         &self.reports
     }
 
+    /// A version of what decides which objects and fields this member is
+    /// described (ADR 0024, "Access that changes without a definition"):
+    /// a digest of the workspace, the member, their system permissions and
+    /// their role ids, each in a canonical order. With the workspace
+    /// metadata version, which moves with every object permission and
+    /// field setting, it covers everything a description depends on, so a
+    /// synced device takes definitions again when either differs.
+    ///
+    /// It is made of nothing but what the member's own profile already
+    /// tells them, and of no other member's data, so it can be sent to
+    /// them. It holds no counter, so it says nothing of changes made to
+    /// roles the member does not hold. The reporting line is left out: it
+    /// decides which records are read, never which definitions.
+    pub fn access_version(&self) -> String {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
+        fn length(digest: &mut Sha256, length: usize) {
+            // A `usize` always fits in 64 bits on the targets the engine
+            // builds for, and a saturated length only makes the digest of
+            // an impossible input differ.
+            digest.update(u64::try_from(length).unwrap_or(u64::MAX).to_be_bytes());
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"objects.access_version.v1\0");
+        digest.update(self.tenant_id.as_bytes());
+        digest.update(self.user_id.as_bytes());
+        length(&mut digest, self.system_permissions.len());
+        for permission in &self.system_permissions {
+            length(&mut digest, permission.len());
+            digest.update(permission.as_bytes());
+        }
+        let roles: BTreeSet<Uuid> = self.role_ids.iter().copied().collect();
+        length(&mut digest, roles.len());
+        for role in roles {
+            digest.update(role.as_bytes());
+        }
+        // 128 bits name a state well enough; nothing is secret in it.
+        digest.finalize()[..16]
+            .iter()
+            .fold(String::with_capacity(32), |mut text, byte| {
+                let _ = write!(text, "{byte:02x}");
+                text
+            })
+    }
+
     pub fn tenant_id(&self) -> Uuid {
         self.tenant_id
     }
@@ -332,6 +377,61 @@ impl ObjectAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn member(tenant: u128, user: u128, permissions: &[&str], roles: &[u128]) -> ObjectCaller {
+        ObjectCaller::new(
+            Uuid::from_u128(tenant),
+            Uuid::from_u128(user),
+            permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            roles.iter().copied().map(Uuid::from_u128).collect(),
+        )
+    }
+
+    /// The access version follows the member's own permissions and roles,
+    /// whatever order or repetition the roles come in, and nothing else.
+    #[test]
+    fn an_access_version_names_one_members_permissions_and_roles() {
+        let version = member(1, 2, &["a.read", "b.write"], &[7, 9]).access_version();
+        assert_eq!(version.len(), 32);
+        assert!(version.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        // The same member, however their roles are listed.
+        for roles in [&[9, 7][..], &[7, 9, 7], &[9, 9, 7, 7]] {
+            assert_eq!(
+                member(1, 2, &["b.write", "a.read"], roles).access_version(),
+                version
+            );
+        }
+        // The reporting line reads records, not definitions.
+        assert_eq!(
+            member(1, 2, &["a.read", "b.write"], &[7, 9])
+                .with_reports(vec![Uuid::from_u128(5)])
+                .access_version(),
+            version
+        );
+        // Anything of theirs that differs gives another.
+        let others = [
+            member(1, 2, &["a.read"], &[7, 9]),
+            member(1, 2, &["a.read", "b.write", "c.read"], &[7, 9]),
+            member(1, 2, &["a.read", "b.write"], &[7]),
+            member(1, 2, &["a.read", "b.write"], &[7, 9, 11]),
+            member(1, 2, &["a.read", "b.write"], &[]),
+            member(1, 2, &[], &[7, 9]),
+            // Another member with the same roles, and the same member in
+            // another workspace.
+            member(1, 3, &["a.read", "b.write"], &[7, 9]),
+            member(4, 2, &["a.read", "b.write"], &[7, 9]),
+            // Permissions that only join up to the same text.
+            member(1, 2, &["a.readb", ".write"], &[7, 9]),
+            member(1, 2, &["a.readb.write"], &[7, 9]),
+        ];
+        let mut seen = BTreeSet::from([version]);
+        for other in others {
+            assert!(seen.insert(other.access_version()), "{other:?}");
+        }
+    }
 
     fn caller(permissions: &[&str]) -> ObjectCaller {
         ObjectCaller::new(

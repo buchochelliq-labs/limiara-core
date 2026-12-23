@@ -507,6 +507,22 @@ struct ChangesBody {
     metadata_version: i64,
     #[serde(default)]
     purges: i64,
+    #[serde(default)]
+    access_version: Option<Value>,
+}
+
+/// The longest access version a device keeps.
+const ACCESS_VERSION_MAX: usize = 128;
+
+/// The member's access version as a change page or a `metadata` event
+/// carries it. It is opaque to the device, which only compares it with the
+/// one before. One that is missing, empty, over-long or not text counts as
+/// not sent, as from a server older than the field, so it stops no sync.
+pub fn access_version(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty() && text.len() <= ACCESS_VERSION_MAX)
+        .map(str::to_owned)
 }
 
 #[derive(Deserialize)]
@@ -548,6 +564,7 @@ pub fn changes_page(value: &Value) -> Result<ChangesPage, SyncError> {
         head: body.head,
         metadata_version: body.metadata_version,
         purges: body.purges,
+        access_version: access_version(body.access_version.as_ref()),
     })
 }
 
@@ -837,6 +854,30 @@ mod tests {
                 .name_from,
             None
         );
+    }
+
+    #[test]
+    fn an_access_version_is_kept_as_sent_or_counts_as_not_sent() {
+        let page = |extra: Value| {
+            let mut body = json!({"data": [], "next_after": 0, "head": 0, "metadata_version": 1});
+            if let Some(extra) = extra.as_object() {
+                for (key, value) in extra {
+                    body[key] = value.clone();
+                }
+            }
+            changes_page(&body).expect("page").access_version
+        };
+        assert_eq!(
+            page(json!({"access_version": "0f3a"})).as_deref(),
+            Some("0f3a")
+        );
+        // A server older than the field, and values no device keeps.
+        assert_eq!(page(json!({})), None);
+        assert_eq!(page(json!({"access_version": null})), None);
+        assert_eq!(page(json!({"access_version": ""})), None);
+        assert_eq!(page(json!({"access_version": 7})), None);
+        assert_eq!(page(json!({"access_version": "x".repeat(129)})), None);
+        assert!(page(json!({"access_version": "x".repeat(128)})).is_some());
     }
 
     #[test]

@@ -4161,6 +4161,17 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
+    async fn definitions_access(&mut self) -> Result<crate::DefinitionsAccess, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn set_definitions_access(
+        &mut self,
+        _: &crate::DefinitionsAccess,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
     async fn set_record_load(&mut self, _: Uuid, _: bool) -> Result<(), ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }

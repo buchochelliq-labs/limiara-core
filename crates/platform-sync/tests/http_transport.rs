@@ -93,7 +93,7 @@ async fn changes(Query(query): Query<BTreeMap<String, String>>) -> Response {
             "data": [{"position": 7, "object": "custom:deal", "record": "a0B1", "kind": "updated",
                       "fields": ["custom:stage"], "changed_at": "2026-11-01T10:00:00Z",
                       "changed_by": null, "correlation_id": null}],
-            "next_after": 7, "head": 9, "metadata_version": 4
+            "next_after": 7, "head": 9, "metadata_version": 4, "access_version": "a1b2"
         }))
         .into_response(),
     }
@@ -256,6 +256,8 @@ async fn the_transport_speaks_the_workspace_api() {
         (page.next_after, page.head, page.metadata_version),
         (7, 9, 4)
     );
+    // The member's access version, as the server sent it.
+    assert_eq!(page.access_version.as_deref(), Some("a1b2"));
     assert!(matches!(
         transport.changes(Some(1), 200).await,
         Err(SyncError::PositionExpired)
@@ -324,7 +326,14 @@ async fn the_transport_reads_the_change_stream() {
         .collect()
         .await;
     assert_eq!(events.len(), 3, "{events:?}");
-    assert_eq!(events[0], StreamEvent::Metadata(4));
+    // A server older than the access version names none.
+    assert_eq!(
+        events[0],
+        StreamEvent::Metadata {
+            version: 4,
+            access_version: None
+        }
+    );
     assert!(matches!(
         &events[1],
         StreamEvent::Change(ChangeEntry { position: 7, record, .. }) if record == "a0B1"

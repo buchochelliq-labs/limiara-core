@@ -584,6 +584,46 @@ impl ObjectService {
         Ok(positions)
     }
 
+    /// What the replica's definitions were last taken under: the server's
+    /// access version and this replica's caller's.
+    pub async fn definitions_access(&self) -> Result<crate::DefinitionsAccess, ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        let mut tx = self.begin().await?;
+        let access = tx.definitions_access().await?;
+        tx.commit().await?;
+        Ok(access)
+    }
+
+    /// Remembers what the definitions were just taken under: the access
+    /// version the server sent (`None` keeps the one stored, for a server
+    /// that sends none) and this engine's caller, whose roles the
+    /// definitions granted the member's object access to. The sync loop
+    /// calls it once [`Self::apply_remote_definitions`] has succeeded, so a
+    /// device that stops between the two takes the definitions again.
+    pub async fn record_definitions_access(&self, server: Option<&str>) -> Result<(), ObjectError> {
+        if !self.is_replica() {
+            return Err(ObjectError::PermissionDenied);
+        }
+        if server.is_some_and(|version| version.is_empty() || version.len() > 128) {
+            return Err(ObjectError::invalid(
+                "access_version",
+                "sync.access_version_invalid",
+                "an access version is 1 to 128 characters",
+            ));
+        }
+        let mut tx = self.begin().await?;
+        let mut access = tx.definitions_access().await?;
+        if let Some(server) = server {
+            access.server = Some(server.to_owned());
+        }
+        access.caller = Some(self.caller().access_version());
+        tx.set_definitions_access(&access).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Remembers the server change-log position the replica has pulled to
     /// and the metadata version it applied, after the page's records are
     /// stored, so a device that stops resumes from there. A position never

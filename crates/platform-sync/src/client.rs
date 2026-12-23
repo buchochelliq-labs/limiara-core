@@ -85,6 +85,76 @@ pub struct SyncReport {
     pub pins_failed: Option<String>,
 }
 
+/// Where the app hands the sync loop the replica's engine for the member
+/// as they are now, after it reread their profile and their permissions or
+/// roles had changed. The loop takes it up between steps: a step in flight
+/// finishes as the member it started as. The last engine handed over wins.
+#[derive(Clone, Default)]
+pub struct EngineHandoff(Arc<Handoff>);
+
+#[derive(Default)]
+struct Handoff {
+    next: std::sync::Mutex<Option<ObjectService>>,
+    handed: Notify,
+}
+
+impl EngineHandoff {
+    /// `engine` is the replica's engine as [`SyncClient::new`] takes it,
+    /// over the same replica, with the member's current permissions and
+    /// roles.
+    pub fn set(&self, engine: ObjectService) {
+        *self
+            .0
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(engine);
+        self.0.handed.notify_one();
+    }
+
+    fn take(&self) -> Option<ObjectService> {
+        self.0
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    fn waiting(&self) -> bool {
+        self.0
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+}
+
+/// Rereads who the member is when the server says their access changed
+/// ([`SyncClient::with_member_refresh`]).
+#[async_trait::async_trait]
+pub trait MemberRefresh: Send + Sync {
+    /// Rereads the member's profile from the server and, when their
+    /// permissions or roles differ from the engine the loop holds, hands
+    /// the loop an engine for them through [`SyncClient::handoff`] before
+    /// it returns. The loop then takes the definitions as that member. An
+    /// error stops the sync, which the app retries: definitions are not
+    /// taken, and nothing more is pushed, as a member the server no longer
+    /// describes.
+    async fn refresh(&self) -> Result<(), SyncError>;
+}
+
+/// Holds the step lock, and takes up an engine the app handed over when
+/// the step begins and when it ends, never in between.
+struct Step<'a, T: SyncTransport> {
+    client: &'a SyncClient<T>,
+    _held: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl<T: SyncTransport> Drop for Step<'_, T> {
+    fn drop(&mut self) {
+        self.client.adopt();
+    }
+}
+
 /// Clears a background sync's deadline when dropped.
 struct ClearDeadline<'a, T: SyncTransport>(&'a SyncClient<T>);
 
@@ -96,7 +166,14 @@ impl<T: SyncTransport> Drop for ClearDeadline<'_, T> {
 
 /// Drives one replica's sync with its server workspace.
 pub struct SyncClient<T: SyncTransport> {
-    engine: ObjectService,
+    /// The replica's engine, acting as the member. It is replaced only
+    /// between steps, or by the step that asked who the member now is.
+    engine: std::sync::RwLock<Arc<ObjectService>>,
+    /// Where the app hands over an engine for a member whose permissions
+    /// or roles changed ([`SyncClient::handoff`]).
+    handoff: EngineHandoff,
+    /// Asked who the member is when the server's access version moved.
+    members: Option<Arc<dyn MemberRefresh>>,
     transport: T,
     /// Whether the next sync asks for the revocation set: after start and
     /// after each reconnect.
@@ -135,7 +212,9 @@ impl<T: SyncTransport> SyncClient<T> {
     /// `with_client_ids` so offline records keep their ids).
     pub fn new(engine: ObjectService, transport: T) -> Self {
         Self {
-            engine,
+            engine: std::sync::RwLock::new(Arc::new(engine)),
+            handoff: EngineHandoff::default(),
+            members: None,
             transport,
             revoke: AtomicBool::new(true),
             purges: std::sync::Mutex::new(None),
@@ -197,8 +276,78 @@ impl<T: SyncTransport> SyncClient<T> {
         self.changed.notify_one();
     }
 
-    pub fn engine(&self) -> &ObjectService {
-        &self.engine
+    /// The replica's engine as the loop holds it now.
+    pub fn engine(&self) -> Arc<ObjectService> {
+        self.engine
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Where the app hands the loop an engine for the member as they are
+    /// now. The loop takes it up between steps, then takes the definitions
+    /// again as that member, since the object access they grant is granted
+    /// to the member's roles.
+    pub fn handoff(&self) -> EngineHandoff {
+        self.handoff.clone()
+    }
+
+    /// Asks `members` who the member is whenever the server's access
+    /// version differs from the one the definitions were taken under,
+    /// before taking them again.
+    pub fn with_member_refresh(mut self, members: Arc<dyn MemberRefresh>) -> Self {
+        self.members = Some(members);
+        self
+    }
+
+    /// Takes up the engine the app handed over, if any.
+    fn adopt(&self) {
+        if let Some(engine) = self.handoff.take() {
+            *self
+                .engine
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(engine);
+        }
+    }
+
+    /// Waits for the step in flight, then begins one.
+    async fn begin_step(&self) -> Step<'_, T> {
+        let held = self.step.lock().await;
+        self.adopt();
+        Step {
+            client: self,
+            _held: held,
+        }
+    }
+
+    /// Whether the definitions are due though no definition moved: the
+    /// server's access version for the member (`server`, `None` from a
+    /// server that sends none) is not the one they were taken under, or
+    /// the replica's caller is not the one they were taken as. When the
+    /// server's moved, the app is first asked who the member now is, and
+    /// the engine it hands over is taken up here, inside the step, so the
+    /// definitions are taken as the member the server describes.
+    async fn access_moved(&self, server: Option<&str>) -> Result<bool, SyncError> {
+        let (announced, caller) = self.access_differs(server).await?;
+        if !announced {
+            return Ok(caller);
+        }
+        if let Some(members) = &self.members {
+            self.net(members.refresh()).await?;
+            self.adopt();
+        }
+        Ok(true)
+    }
+
+    /// Whether the server's access version differs from the one the
+    /// definitions were taken under, and whether the replica's caller does.
+    async fn access_differs(&self, server: Option<&str>) -> Result<(bool, bool), SyncError> {
+        let engine = self.engine();
+        let taken = engine.definitions_access().await?;
+        Ok((
+            server.is_some_and(|version| taken.server.as_deref() != Some(version)),
+            taken.caller.as_deref() != Some(engine.caller().access_version().as_str()),
+        ))
     }
 
     pub fn transport(&self) -> &T {
@@ -215,30 +364,38 @@ impl<T: SyncTransport> SyncClient<T> {
     /// moved, the revocation set after a reconnect, then the member's
     /// queued changes, then the server's.
     pub async fn sync_once(&self, context: MutationContext) -> Result<SyncReport, SyncError> {
-        let _step = self.step.lock().await;
+        let _step = self.begin_step().await;
         let _marked = self.mark(SyncStep::CatchUp);
         self.sync_steps(context).await
     }
 
     async fn sync_steps(&self, context: MutationContext) -> Result<SyncReport, SyncError> {
         let mut report = SyncReport::default();
-        let positions = self.engine.sync_positions().await?;
+        let positions = self.engine().sync_positions().await?;
         // Without a position, the page starts at the oldest change kept,
         // which never expires.
         let probe = self.net(self.transport.changes(None, 1)).await?;
         // The server accepted the device's token: the offline lease renews,
         // which unlocks a replica that was locked (ADR 0024 §4).
-        self.engine.record_contact().await?;
+        self.engine().record_contact().await?;
         let mut metadata_version = positions.metadata_version;
-        if metadata_version.is_none_or(|known| known < probe.metadata_version) {
-            self.refresh_definitions(&mut report).await?;
-            metadata_version = Some(probe.metadata_version);
+        // Definitions are taken again when one moved, and when the member's
+        // access did with none moving: a role of theirs, or what a role
+        // holds (ADR 0024, "Access that changes without a definition").
+        let access = probe.access_version.as_deref();
+        if self.access_moved(access).await?
+            || metadata_version.is_none_or(|known| known < probe.metadata_version)
+        {
+            self.refresh_definitions(&mut report, access).await?;
+            metadata_version = Some(metadata_version.map_or(probe.metadata_version, |known| {
+                known.max(probe.metadata_version)
+            }));
         }
         self.note_purges(probe.purges);
         // Members and roles change without the metadata version moving, so
         // every sync takes them again: two small reads.
         let directory = self.net(self.transport.directory()).await?;
-        self.engine.apply_directory(&directory).await?;
+        self.engine().apply_directory(&directory).await?;
         report.directory = Some((directory.members.len(), directory.roles.len()));
         self.take_workspace_settings(&mut report).await?;
         // The draft expiry, one small read: drafts sweep with the
@@ -247,7 +404,7 @@ impl<T: SyncTransport> SyncClient<T> {
         // drafts are no reason to fail the sync.
         match self.net(self.transport.draft_expiry_days()).await {
             Ok(Some(days)) => {
-                if let Err(error) = self.engine.apply_remote_draft_settings(days).await {
+                if let Err(error) = self.engine().apply_remote_draft_settings(days).await {
                     tracing::warn!(%error, "the draft expiry was not taken");
                 }
             }
@@ -281,7 +438,7 @@ impl<T: SyncTransport> SyncClient<T> {
                 // The first sync reads every record, then follows the log
                 // from where it stood before.
                 self.resync(&mut report, context).await?;
-                self.engine
+                self.engine()
                     .record_pull(probe.head, metadata_version.unwrap_or(0))
                     .await?;
                 Some(probe.head)
@@ -289,6 +446,15 @@ impl<T: SyncTransport> SyncClient<T> {
         };
         self.pull(pulled, metadata_version, &mut report, context)
             .await?;
+        // Definitions the pull took, because they or the member's access
+        // moved while this sync ran, may have narrowed what the member
+        // reads: the revocation set is asked for before the sync ends,
+        // not at the next one.
+        // The set stays owed until the request for it succeeded.
+        if self.revoke.load(Ordering::Relaxed) {
+            report.revoked += self.revocations().await?;
+            self.revoke.store(false, Ordering::Relaxed);
+        }
         if self.pins_due(reconnected || report.definitions.is_some()) {
             report.pins_checked = true;
             // Pins only keep more on the device: one that fails never
@@ -313,7 +479,7 @@ impl<T: SyncTransport> SyncClient<T> {
         // revoked records' kept drafts included.
         // A sweep that fails is tried again at the next sync or when the
         // shell starts; it never fails this one.
-        report.drafts_expired = match self.engine.sweep_local_drafts().await {
+        report.drafts_expired = match self.engine().sweep_local_drafts().await {
             Ok(expired) => expired,
             Err(error) => {
                 tracing::warn!(%error, "drafts were not swept");
@@ -339,7 +505,7 @@ impl<T: SyncTransport> SyncClient<T> {
         // in flight spends it too. No foreground step starts until the wake
         // is done, so the deadline is the wake's alone.
         let deadline = tokio::time::Instant::now() + budget;
-        let Ok(_step) = tokio::time::timeout_at(deadline, self.step.lock()).await else {
+        let Ok(_step) = tokio::time::timeout_at(deadline, self.begin_step()).await else {
             return Err(SyncError::OutOfTime);
         };
         self.set_deadline(Some(deadline));
@@ -393,7 +559,7 @@ impl<T: SyncTransport> SyncClient<T> {
             return Ok(());
         }
         match self.net(self.transport.appearance()).await {
-            Ok(server) => self.engine.take_appearance(server.as_ref()).await?,
+            Ok(server) => self.engine().take_appearance(server.as_ref()).await?,
             Err(error) => {
                 appearance_skipped(Err(error))?;
             }
@@ -405,13 +571,13 @@ impl<T: SyncTransport> SyncClient<T> {
     /// sends it too, so it need not wait for the next sync (review on
     /// #428). `false` when the server would not take it.
     async fn send_appearance(&self) -> Result<bool, SyncError> {
-        if let Some(kept) = self.engine.replica_appearance().await? {
+        if let Some(kept) = self.engine().replica_appearance().await? {
             if kept.pending {
                 if !appearance_skipped(self.net(self.transport.set_appearance(&kept.choice)).await)?
                 {
                     return Ok(false);
                 }
-                self.engine.appearance_sent(&kept.choice).await?;
+                self.engine().appearance_sent(&kept.choice).await?;
             }
         }
         Ok(true)
@@ -457,7 +623,7 @@ impl<T: SyncTransport> SyncClient<T> {
             // `stop` is checked between steps and while waiting.
             let report = self.sync_once(context).await?;
             observe(&report);
-            let positions = self.engine.sync_positions().await?;
+            let positions = self.engine().sync_positions().await?;
             let mut metadata_version = positions.metadata_version;
             let mut stream = match self.transport.stream(positions.pulled).await {
                 Ok(stream) => stream,
@@ -471,14 +637,33 @@ impl<T: SyncTransport> SyncClient<T> {
                     biased;
                     () = &mut stop => return Ok(()),
                     () = tokio::time::sleep_until(renew_at) => {
-                        let _step = self.step.lock().await;
+                        let _step = self.begin_step().await;
                         let _marked = self.mark(SyncStep::Renew);
                         // A stream that stays open says nothing about the
                         // device's token, so contact is confirmed with a
                         // request of its own.
-                        self.net(self.transport.changes(None, 1)).await?;
-                        self.engine.record_contact().await?;
+                        let probe = self.net(self.transport.changes(None, 1)).await?;
+                        self.engine().record_contact().await?;
                         renew_at = tokio::time::Instant::now() + self.renew_every;
+                        // The stream announces a change of role as the
+                        // server sees it happen, but a change to what a
+                        // role holds only reaches a request of its own:
+                        // this one. The sync that follows takes it up.
+                        let (announced, _) =
+                            self.access_differs(probe.access_version.as_deref()).await?;
+                        if announced {
+                            break;
+                        }
+                    }
+                    () = self.handoff.0.handed.notified() => {
+                        // The app reread the member's profile and their
+                        // permissions or roles had changed: a sync takes
+                        // the engine up and the definitions with it. A
+                        // step that ended meanwhile took the engine up
+                        // already, and the definitions are still due.
+                        if self.handoff.waiting() || self.access_differs(None).await?.1 {
+                            break;
+                        }
                     }
                     () = self.changed.notified() => {
                         // Edits made during the pause go with this push.
@@ -487,7 +672,7 @@ impl<T: SyncTransport> SyncClient<T> {
                             () = &mut stop => return Ok(()),
                             () = tokio::time::sleep(self.push_pause) => {}
                         }
-                        let _step = self.step.lock().await;
+                        let _step = self.begin_step().await;
                         let _marked = self.mark(SyncStep::Push);
                         let mut report = SyncReport::default();
                         self.push(&mut report, context).await?;
@@ -504,12 +689,30 @@ impl<T: SyncTransport> SyncClient<T> {
                         }
                         Some(Err(SyncError::PositionExpired)) => break,
                         Some(Err(error)) => return Err(error),
-                        Some(Ok(StreamEvent::Metadata(version))) => {
-                            let _step = self.step.lock().await;
+                        Some(Ok(StreamEvent::Metadata { version, access_version })) => {
+                            let _step = self.begin_step().await;
                             let _marked = self.mark(SyncStep::Definitions);
-                            if metadata_version.is_none_or(|known| known < version) {
+                            let mut version = version;
+                            let mut access_version = access_version;
+                            // A stream names the member's access with the
+                            // permissions its request began with, so its
+                            // label may be one no request would give. It
+                            // only says that their access moved: what to
+                            // is asked with a request of the device's own,
+                            // and only that answer is ever kept.
+                            if self.access_differs(access_version.as_deref()).await?.0 {
+                                let probe = self.net(self.transport.changes(None, 1)).await?;
+                                self.engine().record_contact().await?;
+                                version = version.max(probe.metadata_version);
+                                access_version = probe.access_version;
+                            }
+                            let access = access_version.as_deref();
+                            if self.access_moved(access).await?
+                                || metadata_version.is_none_or(|known| known < version)
+                            {
+                                let version = metadata_version.map_or(version, |known| known.max(version));
                                 let mut report = SyncReport::default();
-                                self.refresh_definitions(&mut report).await?;
+                                self.refresh_definitions(&mut report, access).await?;
                                 // The member's edits go before any full
                                 // reading the definitions asked for.
                                 self.push(&mut report, context).await?;
@@ -517,24 +720,27 @@ impl<T: SyncTransport> SyncClient<T> {
                                 // A settings change moves the metadata
                                 // version too.
                                 self.take_workspace_settings(&mut report).await?;
-                                if self.revoke.swap(false, Ordering::Relaxed) {
+                                // Still owed, to the next sync, when
+                                // the request for it fails.
+                                if self.revoke.load(Ordering::Relaxed) {
                                     report.revoked = self.revocations().await?;
+                                    self.revoke.store(false, Ordering::Relaxed);
                                 }
                                 metadata_version = Some(version);
-                                let pulled = self.engine.sync_positions().await?.pulled;
-                                self.engine
+                                let pulled = self.engine().sync_positions().await?.pulled;
+                                self.engine()
                                     .record_pull(pulled.unwrap_or(0), version)
                                     .await?;
                                 observe(&report);
                             }
                         }
                         Some(Ok(StreamEvent::Change(entry))) => {
-                            let _step = self.step.lock().await;
+                            let _step = self.begin_step().await;
                             let _marked = self.mark(SyncStep::PullChange);
                             let mut report = SyncReport::default();
                             self.pull_record(&entry.object, &entry.record, &mut report, context)
                                 .await?;
-                            self.engine
+                            self.engine()
                                 .record_pull(entry.position, metadata_version.unwrap_or(0))
                                 .await?;
                             if !report.merged.is_empty() {
@@ -560,14 +766,14 @@ impl<T: SyncTransport> SyncClient<T> {
     ) -> Result<Record, SyncError> {
         let Some(body) = self.net(self.transport.record(api_name, public_id)).await? else {
             // The member can no longer read it on the server.
-            self.engine
+            self.engine()
                 .forget_remote(api_name, &[public_id.to_owned()])
                 .await?;
             return Err(SyncError::Engine(ObjectError::NotFound));
         };
         let remote = remote_record(&body)?;
         Ok(self
-            .engine
+            .engine()
             .settle(api_name, &remote, choices, context)
             .await?)
     }
@@ -578,8 +784,19 @@ impl<T: SyncTransport> SyncClient<T> {
     /// for a full reading: [`Self::load_pending_records`], which the caller
     /// runs once the member's edits are pushed. The revocation set is asked
     /// for next, since access may have narrowed too.
-    async fn refresh_definitions(&self, report: &mut SyncReport) -> Result<(), SyncError> {
+    ///
+    /// `access` is the member's access version the server sent with what
+    /// called for the definitions. It is stored once they are applied, with
+    /// the caller they were taken as, so a device that stops in between
+    /// takes them again. Had the member's access moved once more while they
+    /// were read, the next page or probe says so and they are taken again.
+    async fn refresh_definitions(
+        &self,
+        report: &mut SyncReport,
+        access: Option<&str>,
+    ) -> Result<(), SyncError> {
         let applied = self.take_definitions().await?;
+        self.engine().record_definitions_access(access).await?;
         report.definitions = Some(applied);
         self.revoke.store(true, Ordering::Relaxed);
         Ok(())
@@ -598,7 +815,7 @@ impl<T: SyncTransport> SyncClient<T> {
         report: &mut SyncReport,
         context: MutationContext,
     ) -> Result<(), SyncError> {
-        for object in self.engine.pending_record_loads().await? {
+        for object in self.engine().pending_record_loads().await? {
             match self.resync_object(&object, report, context).await {
                 Ok(()) => {}
                 // The member lost the object, or the server no longer has
@@ -607,7 +824,7 @@ impl<T: SyncTransport> SyncClient<T> {
                 // stops the sync and the mark stays for the next one.
                 Err(SyncError::Server {
                     status: 403 | 404, ..
-                }) => self.engine.finish_record_load(&object).await?,
+                }) => self.engine().finish_record_load(&object).await?,
                 Err(error) => return Err(error),
             }
         }
@@ -616,7 +833,7 @@ impl<T: SyncTransport> SyncClient<T> {
 
     async fn held_objects(&self) -> Result<BTreeSet<String>, SyncError> {
         Ok(self
-            .engine
+            .engine()
             .list_objects()
             .await?
             .into_iter()
@@ -651,7 +868,7 @@ impl<T: SyncTransport> SyncClient<T> {
             objects.push(object);
         }
         Ok(self
-            .engine
+            .engine()
             .apply_remote_definitions_with(&objects, Some(settings))
             .await?)
     }
@@ -663,13 +880,13 @@ impl<T: SyncTransport> SyncClient<T> {
     /// default until a server sends them. The device never changes them
     /// itself: they change on the server.
     async fn take_workspace_settings(&self, report: &mut SyncReport) -> Result<(), SyncError> {
-        let known = self.engine.workspace_settings().await?.version;
+        let known = self.engine().workspace_settings().await?.version;
         let Some(body) = self.net(self.transport.workspace_settings(known)).await? else {
             return Ok(());
         };
         let settings = crate::wire::workspace_settings(&body)?;
         if self
-            .engine
+            .engine()
             .apply_remote_workspace_settings(&settings)
             .await?
         {
@@ -679,7 +896,7 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     async fn revocations(&self) -> Result<usize, SyncError> {
-        let manifest = self.engine.replica_manifest().await?;
+        let manifest = self.engine().replica_manifest().await?;
         let mut forgotten = 0;
         let mut chunk: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut size = 0;
@@ -695,7 +912,7 @@ impl<T: SyncTransport> SyncClient<T> {
             size += 1;
             if size == MANIFEST_MAX || pending.peek().is_none() {
                 for (object, revoked) in self.net(self.transport.revocations(&chunk)).await? {
-                    forgotten += self.engine.forget_remote(&object, &revoked).await?;
+                    forgotten += self.engine().forget_remote(&object, &revoked).await?;
                 }
                 chunk.clear();
                 size = 0;
@@ -742,7 +959,7 @@ impl<T: SyncTransport> SyncClient<T> {
         let Some(pinned) = self.net(self.transport.pinned()).await? else {
             return Ok(());
         };
-        let held = self.engine.replica_manifest().await?;
+        let held = self.engine().replica_manifest().await?;
         for (object, ids) in pinned {
             let known: BTreeSet<&str> = held
                 .get(&object)
@@ -782,13 +999,13 @@ impl<T: SyncTransport> SyncClient<T> {
     ) -> Result<(), SyncError> {
         for _ in 0..PUSH_ROUNDS_MAX {
             self.check_time()?;
-            let batch = self.engine.push_queue().await?;
+            let batch = self.engine().push_queue().await?;
             if batch.is_empty() {
                 return Ok(());
             }
             let answers = self.send(&batch).await?;
             let taken = self
-                .engine
+                .engine()
                 .take_push_answers(&batch, &answers, context)
                 .await?;
             let mut progress = !taken.stored.is_empty();
@@ -824,7 +1041,7 @@ impl<T: SyncTransport> SyncClient<T> {
     ///   records are already pushed and the pull still runs.
     /// - A lost connection fails the sync, as any request does.
     async fn send_device_contacts_exports(&self) -> Result<(), SyncError> {
-        for export in self.engine.device_contacts_exports().await? {
+        for export in self.engine().device_contacts_exports().await? {
             match self
                 .net(self.transport.device_contacts_export(&export))
                 .await
@@ -839,7 +1056,7 @@ impl<T: SyncTransport> SyncClient<T> {
                 }
                 Err(error) => return Err(error),
             }
-            self.engine.device_contacts_export_sent(export.id).await?;
+            self.engine().device_contacts_export_sent(export.id).await?;
         }
         Ok(())
     }
@@ -874,7 +1091,7 @@ impl<T: SyncTransport> SyncClient<T> {
         // holding its first step as that step's lost answer, and carries
         // its steps on over a server edit to other fields, rather than
         // merging them into one update.
-        match self.engine.take_step_fetch(object, remote).await? {
+        match self.engine().take_step_fetch(object, remote).await? {
             StepFetch::Answered => {
                 report
                     .conflicts
@@ -892,9 +1109,9 @@ impl<T: SyncTransport> SyncClient<T> {
             }
             StepFetch::NoStep | StepFetch::Overlaps => {}
         }
-        let merge = self.engine.merge_remote(object, remote).await?;
+        let merge = self.engine().merge_remote(object, remote).await?;
         if merge.is_automatic() {
-            self.engine
+            self.engine()
                 .settle(object, remote, &Choices::default(), context)
                 .await?;
             report
@@ -907,7 +1124,7 @@ impl<T: SyncTransport> SyncClient<T> {
         }
         // Held for the member's review (ADR 0036 slice 2), which settles it
         // later, offline too, against this copy.
-        self.engine.hold_conflict(object, remote).await?;
+        self.engine().hold_conflict(object, remote).await?;
         report
             .conflicts
             .retain(|pending| pending.public_id != remote.public_id);
@@ -937,14 +1154,17 @@ impl<T: SyncTransport> SyncClient<T> {
                     // Records are read again under the definitions they
                     // were made under, and their version is stored with
                     // the pull.
-                    if metadata_version.is_none_or(|known| known < probe.metadata_version) {
-                        self.refresh_definitions(report).await?;
+                    let access = probe.access_version.as_deref();
+                    if self.access_moved(access).await?
+                        || metadata_version.is_none_or(|known| known < probe.metadata_version)
+                    {
+                        self.refresh_definitions(report, access).await?;
                         // Before the version is recorded as taken: a
                         // settings change moves it too.
                         self.take_workspace_settings(report).await?;
                     }
                     self.resync(report, context).await?;
-                    self.engine
+                    self.engine()
                         .record_pull(probe.head, probe.metadata_version)
                         .await?;
                     after = Some(probe.head);
@@ -953,8 +1173,11 @@ impl<T: SyncTransport> SyncClient<T> {
                 }
                 Err(error) => return Err(error),
             };
-            if metadata_version.is_none_or(|known| known < page.metadata_version) {
-                self.refresh_definitions(report).await?;
+            let access = page.access_version.as_deref();
+            if self.access_moved(access).await?
+                || metadata_version.is_none_or(|known| known < page.metadata_version)
+            {
+                self.refresh_definitions(report, access).await?;
                 // This sync has pushed already, and the records are read
                 // before the position moves past them.
                 self.load_pending_records(report, context).await?;
@@ -971,7 +1194,7 @@ impl<T: SyncTransport> SyncClient<T> {
                         .await?;
                 }
             }
-            self.engine
+            self.engine()
                 .record_pull(page.next_after, page.metadata_version)
                 .await?;
             if page.next_after >= page.head || Some(page.next_after) == after {
@@ -1004,7 +1227,7 @@ impl<T: SyncTransport> SyncClient<T> {
         report: &mut SyncReport,
         context: MutationContext,
     ) -> Result<(), SyncError> {
-        match self.engine.apply_remote(object, remote, None).await {
+        match self.engine().apply_remote(object, remote, None).await {
             Ok(Applied::Inserted(_) | Applied::Updated(_)) => report.pulled += 1,
             Ok(Applied::Unchanged(_)) => {}
             Ok(Applied::Conflict(_)) => {
@@ -1056,7 +1279,7 @@ impl<T: SyncTransport> SyncClient<T> {
             }
         }
         // Every page is stored: a mark asking for this reading is done.
-        self.engine.finish_record_load(object).await?;
+        self.engine().finish_record_load(object).await?;
         Ok(())
     }
 }
