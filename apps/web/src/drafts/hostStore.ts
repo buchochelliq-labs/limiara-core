@@ -160,21 +160,25 @@ export class HostDraftStore implements DraftStore {
   }
 
   /** Reads the counts, then acknowledges only those named in `only`, so the device never resets a count nobody showed. */
-  async takeNotices(only: readonly NoticeKind[] = ['expired', 'dropped', 'kept']): Promise<DraftNotices> {
+  async takeNotices(only: readonly NoticeKind[] = ['expired', 'dropped', 'kept', 'changes']): Promise<DraftNotices> {
     const dropped = only.includes('dropped') ? this.dropped : 0;
     if (only.includes('dropped')) this.dropped = 0;
     const response = await this.call('/notices').catch(() => null);
-    if (!response?.ok) return {expired: 0, dropped, kept: 0};
-    const body = await response.json() as {expired?: unknown; kept?: unknown};
+    if (!response?.ok) return {expired: 0, dropped, kept: 0, changes: 0};
+    // The device's `dropped` is its own count: the member's unsent changes
+    // that went with a field that left it. Drafts this shell could not
+    // read are counted here, above, and never sent.
+    const body = await response.json() as {expired?: unknown; kept?: unknown; dropped?: unknown};
     const count = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
     const expired = only.includes('expired') ? count(body.expired) : 0;
     const kept = only.includes('kept') ? count(body.kept) : 0;
-    if (expired > 0 || kept > 0) {
-      const acknowledged = await this.call('/notices', {method: 'POST', json: {expired, kept}}).catch(() => null);
+    const changes = only.includes('changes') ? count(body.dropped) : 0;
+    if (expired > 0 || kept > 0 || changes > 0) {
+      const acknowledged = await this.call('/notices', {method: 'POST', json: {expired, kept, dropped: changes}}).catch(() => null);
       // Not acknowledged: shown now, and again next time rather than never.
-      if (!acknowledged?.ok) return {expired, dropped, kept};
+      if (!acknowledged?.ok) return {expired, dropped, kept, changes};
     }
-    return {expired, dropped, kept};
+    return {expired, dropped, kept, changes};
   }
 
   /** Whether a document is over the limit, measured as the bridge measures it. */

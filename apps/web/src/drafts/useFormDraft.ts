@@ -134,7 +134,7 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
         const found = drafts.find(draft => draft.meta.key === keyText);
         if (!found) { startAutosave(newId(), 0); return; }
         // Kept drafts are announced on the Drafts page, which lists them.
-        const notices = await store.takeNotices(['expired', 'dropped']);
+        const notices = await store.takeNotices(['expired', 'dropped', 'changes']);
         if (!cancelled) { autosaving.current = false; setPhase({kind: 'prompt', draft: found, notices}); }
       } catch {
         if (!cancelled) setPhase({kind: 'unavailable'});

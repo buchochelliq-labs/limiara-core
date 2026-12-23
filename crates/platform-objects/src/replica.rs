@@ -103,14 +103,52 @@ impl ObjectService {
             let taken = remembered.map(|taken| taken.version);
             let stale = taken.is_some_and(|taken| remote.version <= taken);
             let unchanged = |current: &Record| Applied::Unchanged(present(current.clone()));
+            // Making a field readable to the member changes no record's
+            // version: the copy takes the values the server now sends of
+            // stored fields it holds none of, merged with the member's
+            // unsent edits when it has any. A field the member emptied and has not sent holds
+            // none either, but has a base: it is theirs, not an arrival.
+            // A roll-up's value is the server's, taken only by a copy with
+            // no unsent edits, since a merge never writes one.
+            let arrived = if pushed.is_none() && taken == Some(remote.version) {
+                let edited = taken != Some(current.version);
+                let bases = tx.replica_bases(current.id).await?;
+                remote.values.iter().any(|(name, value)| {
+                    let stored = object
+                        .field(name)
+                        .is_some_and(|field| match field.field_type {
+                            FieldType::Formula => false,
+                            FieldType::Rollup => !edited,
+                            _ => true,
+                        });
+                    if value.is_null() || !stored {
+                        return false;
+                    }
+                    match bases.get(name) {
+                        None => !current.values.contains_key(name),
+                        // Written here before the server's value of a
+                        // returned field arrived: both stand, for the
+                        // member to choose.
+                        Some(base) => {
+                            base.is_null()
+                                && current.values.get(name).is_some_and(|local| local != value)
+                        }
+                    }
+                })
+            } else {
+                false
+            };
             // Turning notes on or off changes no record's version, so the
             // copy the replica holds takes the notes the server now sends
-            // when the member has not edited it since (ADR 0051 §4).
+            // when the member has not edited it since (ADR 0051 §4). A copy
+            // that also lacks a field that arrived takes the server's whole
+            // copy below instead, notes and values together.
             let notes = remote.notes.clone().filter(|_| object.notes_enabled);
             if pushed.is_none()
                 && taken == Some(remote.version)
                 && taken == Some(current.version)
                 && current.notes != notes
+                && !arrived
             {
                 let mut record = current.clone();
                 record.notes = notes;
@@ -143,7 +181,7 @@ impl ObjectService {
                     Some(unchanged(current))
                 }
                 Some(_) => None,
-                None if stale => Some(unchanged(current)),
+                None if stale && !arrived => Some(unchanged(current)),
                 // Unpushed edits move the local version past the server's.
                 None if taken != Some(current.version) => {
                     Some(Applied::Conflict(present(current.clone())))

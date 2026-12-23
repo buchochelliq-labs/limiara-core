@@ -427,6 +427,44 @@ impl ObjectService {
         tx.commit().await
     }
 
+    /// Releases the conflicts held on `objects` that no longer need the
+    /// member's choice: a field that left the device took its conflict
+    /// with it, and a card with nothing to choose would stay for ever. The
+    /// record still holds the member's other unsent edits, which merge on
+    /// their own at the next sync.
+    pub(crate) async fn release_automatic_conflicts(
+        &self,
+        tx: &mut dyn ObjectTx,
+        objects: &BTreeSet<String>,
+    ) -> Result<(), ObjectError> {
+        if objects.is_empty() {
+            return Ok(());
+        }
+        for row in tx.held_replica_conflicts().await? {
+            if !objects.contains(&row.object) {
+                continue;
+            }
+            // A record that left keeps its card: it shows nothing.
+            let Some(remote) = row
+                .remote
+                .clone()
+                .and_then(|remote| serde_json::from_value::<StoredRemote>(remote).ok())
+                .map(RemoteRecord::from)
+            else {
+                continue;
+            };
+            let plan = match self.plan_merge(tx, &row.object, &remote).await {
+                Ok(plan) => plan,
+                Err(ObjectError::NotFound) => continue,
+                Err(error) => return Err(error),
+            };
+            if plan.local.id == row.record_id && plan.merge.is_automatic() {
+                tx.release_replica_conflict(row.record_id).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn held_rows(&self) -> Result<Vec<HeldConflictRow>, ObjectError> {
         let mut tx = self.begin().await?;
         let rows = tx.held_replica_conflicts().await?;

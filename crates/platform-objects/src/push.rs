@@ -305,7 +305,7 @@ impl ObjectService {
                         expected_version,
                     },
                     // The restore goes first; edits made with it push next.
-                    record_values(&security, &object, &record, Some(&fields)),
+                    sendable(tx.as_mut(), &security, &object, &record, &fields).await?,
                 ),
                 Pending::Owner(expected_version, owner_id) => (
                     CompositeOperation::ChangeOwner {
@@ -1012,7 +1012,7 @@ async fn pending_for(
             ..
         }) => Some(Pending::Undelete(version)),
         Some(RemoteVersion { version, .. }) => {
-            let values = record_values(security, &object, &record, Some(fields));
+            let values = sendable(tx, security, &object, &record, fields).await?;
             match record.owner_id {
                 _ if !values.is_empty() => Some(Pending::Update(version, values)),
                 Some(owner) if owner_changed(fields) => Some(Pending::Owner(version, owner)),
@@ -1080,6 +1080,28 @@ fn record_values(
         }
     }
     values
+}
+
+/// [`record_values`] for a record's queued changes. When the queue ran past
+/// what was read, the record goes whole ([`EVERY_FIELD`]), and a field the
+/// device holds no value of is cleared only if the member changed it: one
+/// whose values have not arrived, as after it became readable, is left as
+/// the server has it.
+async fn sendable(
+    tx: &mut dyn ObjectTx,
+    security: &FieldSecurity,
+    object: &ObjectDefinition,
+    record: &Record,
+    fields: &BTreeSet<String>,
+) -> Result<Map<String, Value>, ObjectError> {
+    let mut values = record_values(security, object, record, Some(fields));
+    if fields.contains(EVERY_FIELD) {
+        let changed = tx.replica_bases(record.id).await?;
+        values.retain(|name, value| {
+            !value.is_null() || fields.contains(name) || changed.contains_key(name)
+        });
+    }
+    Ok(values)
 }
 
 /// Splits off lookups to records made on the device that are not on the

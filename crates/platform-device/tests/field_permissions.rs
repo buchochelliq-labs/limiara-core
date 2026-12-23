@@ -588,6 +588,115 @@ async fn hidden_values_never_reach_the_device() {
     world.finish().await;
 }
 
+/// A field's read-only setting and write permission, changed on the server,
+/// reach the device's definitions with its next sync, over the routes a
+/// device really calls, and the replica then refuses the write itself.
+#[tokio::test]
+async fn read_only_and_write_permission_changes_reach_the_device() {
+    let world = World::new().await;
+    let id = world.accounts().await;
+    let device_directory = tempfile::tempdir().expect("device dir");
+    let device_files = platform_device::device_databases(
+        device_directory.path(),
+        Arc::new(platform_device::MemoryKeys::new()),
+    );
+    let device_store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(device_files.clone()));
+    let engine = ObjectService::new(
+        device_store,
+        ObjectCaller::new(
+            world.workspace,
+            world.member,
+            [OBJECTS_MANAGE_PERMISSION.to_owned()].into(),
+            vec![world.role],
+        ),
+    )
+    .with_replica()
+    .with_client_ids();
+    let transport = HttpTransport::new(
+        format!("http://{}", world.address),
+        world.workspace,
+        Arc::new(Token(world.member)),
+    )
+    .expect("transport");
+    let client = SyncClient::new(engine.clone(), transport);
+    client
+        .engine()
+        .set_offline_limit(3_600)
+        .await
+        .expect("offline limit");
+    client.sync_once(context()).await.expect("first sync");
+
+    // What the device's definition says of Notes, and whether the replica
+    // takes a change to it.
+    let mut fields_version = 1;
+    let mut text = 0;
+    for (change, read_only, permission, writable) in [
+        (json!({"read_only": true}), true, None, false),
+        (json!({"read_only": false}), false, None, true),
+        (
+            json!({"write_permission": WRITE}),
+            false,
+            Some(WRITE),
+            false,
+        ),
+        (json!({"write_permission": READ}), false, Some(READ), false),
+        (json!({"write_permission": null}), false, None, true),
+    ] {
+        let mut body = change.clone();
+        body["expected_version"] = json!(fields_version);
+        let (status, changed) = world
+            .call(
+                world.admin,
+                "PATCH",
+                "/objects/custom:account/fields/custom:notes",
+                Some(body),
+            )
+            .await;
+        assert_eq!(status, 200, "{changed}");
+        fields_version = changed["version"].as_i64().expect("version");
+        let report = client.sync_once(context()).await.expect("sync");
+        let applied = report.definitions.expect("definitions taken");
+        assert_eq!(applied.fields, ["custom:account.custom:notes"], "{change}");
+        let (definition, _, access) = engine
+            .describe_with_field_access(ACCOUNT)
+            .await
+            .expect("local definition");
+        let notes = definition.field("custom:notes").expect("notes");
+        assert_eq!(notes.read_only, read_only, "{change}");
+        assert_eq!(notes.write_permission.as_deref(), permission, "{change}");
+        assert_eq!(access["custom:notes"].edit, writable, "{change}");
+        let local = engine.get_record(ACCOUNT, &id, false).await.expect("local");
+        text += 1;
+        let result = engine
+            .update_record(
+                ACCOUNT,
+                &id,
+                local.version,
+                json!({"custom:notes": format!("edit {text}")})
+                    .as_object()
+                    .expect("values"),
+                context(),
+            )
+            .await;
+        match result {
+            Ok(_) => assert!(writable, "{change}"),
+            Err(ObjectError::Refused(code, _)) => {
+                assert!(!writable, "{change}");
+                assert_eq!(code, FIELD_NOT_WRITABLE);
+            }
+            Err(error) => panic!("{change}: {error:?}"),
+        }
+        // What was accepted on the device is accepted by the server.
+        let report = client.sync_once(context()).await.expect("push");
+        assert!(
+            report.pushed.iter().all(|pushed| pushed.failed.is_empty()),
+            "{report:?}"
+        );
+    }
+    device_files.close_all().await;
+    world.finish().await;
+}
+
 /// Quick actions (ADR 0032) are offered only to members who can complete
 /// them: one that presets a field the member may not change is left out of
 /// the server's list, which is also what a device's replica syncs and

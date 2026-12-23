@@ -915,4 +915,318 @@ pub async fn replica(store: Arc<dyn ObjectStore>) {
     assert!(text.contains("custom:region"), "{text}");
     assert!(!text.contains("custom:salary"), "{text}");
     assert!(!text.contains("custom:rating"), "{text}");
+
+    definitions_follow(&admin, &device, &local, &public_id).await;
+}
+
+/// A field's read-only setting and its permissions, changed on the server,
+/// are the replica's after it takes the definitions again; a field the
+/// server stops describing to the member, as one they may no longer read,
+/// is retired with its value out of every read.
+async fn definitions_follow(
+    admin: &ObjectService,
+    device: &ObjectService,
+    local: &ObjectService,
+    public_id: &str,
+) {
+    async fn server_change(admin: &ObjectService, name: &str, mut value: Value) {
+        let (described, _) = admin.describe("custom:account").await.expect("describe");
+        value["expected_version"] = json!(described.field(name).expect("field").version);
+        admin
+            .update_field("custom:account", name, change(value), context())
+            .await
+            .expect("field changed");
+    }
+    /// The server's definition as the member's device receives it.
+    async fn take(admin: &ObjectService, device: &ObjectService, without: &[&str]) -> Vec<String> {
+        let (described, flags) = admin.describe("custom:account").await.expect("describe");
+        let mut remote = RemoteObject::from_definition(&described, flags, None);
+        remote
+            .fields
+            .retain(|field| !without.contains(&field.api_name.as_str()));
+        device
+            .apply_remote_definitions(&[remote])
+            .await
+            .expect("definitions")
+            .fields
+    }
+    async fn stored(local: &ObjectService, name: &str) -> Option<FieldDefinition> {
+        let (object, _) = local.describe("custom:account").await.expect("local");
+        object.field(name).cloned()
+    }
+    let region = |value: &str| body(json!({"custom:region": value}));
+    let version = |record: Record| record.version;
+    // The first reading of the object's records is over.
+    device
+        .finish_record_load("custom:account")
+        .await
+        .expect("loaded");
+    let current = version(
+        device
+            .get_record("custom:account", public_id, false)
+            .await
+            .expect("record"),
+    );
+
+    // Read-only, on and off.
+    server_change(admin, "custom:region", json!({"read_only": true})).await;
+    assert_eq!(
+        take(admin, device, &[]).await,
+        ["custom:account.custom:region"]
+    );
+    assert!(
+        stored(local, "custom:region")
+            .await
+            .expect("region")
+            .read_only
+    );
+    let error = device
+        .update_record(
+            "custom:account",
+            public_id,
+            current,
+            &region("west"),
+            context(),
+        )
+        .await
+        .expect_err("read-only");
+    assert_eq!(refused(&error), ["custom:region"]);
+    // Taking the same definitions again changes nothing.
+    assert!(take(admin, device, &[]).await.is_empty());
+    server_change(admin, "custom:region", json!({"read_only": false})).await;
+    take(admin, device, &[]).await;
+    assert!(
+        !stored(local, "custom:region")
+            .await
+            .expect("region")
+            .read_only
+    );
+    let current = version(
+        device
+            .update_record(
+                "custom:account",
+                public_id,
+                current,
+                &region("west"),
+                context(),
+            )
+            .await
+            .expect("editable again"),
+    );
+
+    // A write permission set, changed and removed.
+    for (permission, writable) in [
+        (Some("hr.region.write"), false),
+        (Some("hr.region.change"), false),
+        (None, true),
+    ] {
+        server_change(
+            admin,
+            "custom:region",
+            json!({"write_permission": permission}),
+        )
+        .await;
+        assert_eq!(
+            take(admin, device, &[]).await,
+            ["custom:account.custom:region"]
+        );
+        assert_eq!(
+            stored(local, "custom:region")
+                .await
+                .expect("region")
+                .write_permission
+                .as_deref(),
+            permission
+        );
+        let (_, _, access) = device
+            .describe_with_field_access("custom:account")
+            .await
+            .expect("access");
+        assert_eq!(access["custom:region"].edit, writable, "{permission:?}");
+        let result = device
+            .update_record(
+                "custom:account",
+                public_id,
+                current,
+                &region("east"),
+                context(),
+            )
+            .await;
+        match result {
+            Ok(_) => assert!(writable),
+            Err(error) => {
+                assert!(!writable);
+                assert_eq!(refused(&error), ["custom:region"]);
+            }
+        }
+    }
+
+    // A read permission the member lacks: the server leaves the field out
+    // of what it describes to them, and the replica retires it.
+    server_change(
+        admin,
+        "custom:region",
+        json!({"read_permission": "hr.region.read"}),
+    )
+    .await;
+    assert_eq!(
+        take(admin, device, &["custom:region"]).await,
+        ["custom:account.custom:region"]
+    );
+    assert!(stored(local, "custom:region")
+        .await
+        .is_none_or(|field| !field.is_active()));
+    for reader in [device, local] {
+        let read = reader
+            .get_record("custom:account", public_id, false)
+            .await
+            .expect("read");
+        assert!(
+            !read.values.contains_key("custom:region"),
+            "{:?}",
+            read.values
+        );
+    }
+    assert_eq!(
+        query_error(device, "SELECT custom:region FROM custom:account").await,
+        "query.field_unknown"
+    );
+    let read = device
+        .get_record("custom:account", public_id, false)
+        .await
+        .expect("read");
+    let error = device
+        .update_record(
+            "custom:account",
+            public_id,
+            read.version,
+            &region("north"),
+            context(),
+        )
+        .await
+        .expect_err("gone");
+    assert_eq!(
+        validation_codes(&error),
+        [("custom:region".to_owned(), "records.field_unknown")]
+    );
+    // Its value left the record itself, and taking the same definitions
+    // again retires nothing twice.
+    assert!(take(admin, device, &["custom:region"]).await.is_empty());
+
+    // Readable again: the field comes back under its own name, and the
+    // object's records are marked to be read again, since making a field
+    // readable moves no record's version.
+    assert!(device
+        .pending_record_loads()
+        .await
+        .expect("loads")
+        .is_empty());
+    server_change(admin, "custom:region", json!({"read_permission": null})).await;
+    assert_eq!(
+        take(admin, device, &[]).await,
+        ["custom:account.custom:region"]
+    );
+    assert!(stored(local, "custom:region")
+        .await
+        .is_some_and(|field| field.is_active()));
+    assert_eq!(
+        device.pending_record_loads().await.expect("loads"),
+        ["custom:account"]
+    );
+    let read = device
+        .get_record("custom:account", public_id, false)
+        .await
+        .expect("read");
+    assert!(
+        !read.values.contains_key("custom:region"),
+        "no value older than the server's: {:?}",
+        read.values
+    );
+    device
+        .update_record(
+            "custom:account",
+            public_id,
+            read.version,
+            &region("north"),
+            context(),
+        )
+        .await
+        .expect("writable again");
+    device
+        .finish_record_load("custom:account")
+        .await
+        .expect("loaded");
+
+    // A field the member's device never held brings the records too, with
+    // its version still 1: a role of the member's gained its read
+    // permission, which moves neither the field nor any record.
+    let mut grade = field("grade", FieldType::Text);
+    grade.read_permission = Some(READ.into());
+    let grade = admin
+        .create_field("custom:account", grade, context())
+        .await
+        .expect("grade");
+    assert_eq!(grade.version, 1);
+    assert!(take(admin, device, &["custom:grade"]).await.is_empty());
+    assert_eq!(
+        take(admin, device, &[]).await,
+        ["custom:account.custom:grade"]
+    );
+    assert_eq!(
+        device.pending_record_loads().await.expect("loads"),
+        ["custom:account"]
+    );
+    device
+        .finish_record_load("custom:account")
+        .await
+        .expect("loaded");
+
+    // A record that goes whole, its queue past what a push reads, clears on
+    // the server only the fields the member cleared: a field whose values
+    // have not arrived yet is left as the server has it.
+    for name in ["colour", "shade"] {
+        admin
+            .create_field("custom:account", field(name, FieldType::Text), context())
+            .await
+            .expect("field");
+    }
+    take(admin, device, &[]).await;
+    assert_eq!(
+        device.pending_record_loads().await.expect("loads"),
+        ["custom:account"]
+    );
+    let mut current = device
+        .get_record("custom:account", public_id, false)
+        .await
+        .expect("record");
+    let mut edit = |values: Value| {
+        let version = current.version;
+        current.version += 1;
+        (version, body(values))
+    };
+    let (version, values) = edit(json!({"custom:shade": "dusk"}));
+    device
+        .update_record("custom:account", public_id, version, &values, context())
+        .await
+        .expect("shade set");
+    let (version, values) = edit(json!({"custom:shade": null}));
+    device
+        .update_record("custom:account", public_id, version, &values, context())
+        .await
+        .expect("shade cleared");
+    for n in 0..1_001 {
+        let (version, values) = edit(json!({"custom:region": format!("region {n}")}));
+        device
+            .update_record("custom:account", public_id, version, &values, context())
+            .await
+            .expect("edit");
+    }
+    let batch = device.push_queue().await.expect("queue");
+    let pushed = serde_json::to_value(batch.request()).expect("request");
+    let sent = pushed["operations"][0]["values"]
+        .as_object()
+        .unwrap_or_else(|| panic!("an update: {pushed}"));
+    assert_eq!(sent.get("custom:region"), Some(&json!("region 1000")));
+    assert_eq!(sent.get("custom:shade"), Some(&Value::Null), "{pushed}");
+    assert!(!sent.contains_key("custom:colour"), "{pushed}");
 }

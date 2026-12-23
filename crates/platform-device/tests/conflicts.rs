@@ -673,7 +673,10 @@ async fn unreadable_fields_are_never_returned_and_keep_the_offices_value() {
     assert!(!text.contains(CODE), "{text}");
     let entry = &body["data"][0];
     assert_eq!(entry["fields"].as_array().map(Vec::len), Some(1), "{body}");
-    assert_eq!(entry["hidden"], 1, "{body}");
+    // The member's unsent change to the field left the device with the
+    // field (ADR 0024, "Fields that leave and return"): nothing of it is
+    // held, so nothing is counted.
+    assert_eq!(entry["hidden"], 0, "{body}");
     assert_eq!(field(entry, STATUS)["mine"], "in_progress");
     // Naming the hidden field is refused like any field not in conflict.
     let (status, refused) = world
@@ -1209,11 +1212,14 @@ async fn an_owner_conflict_is_choosable_only_with_transfer_rights() {
 }
 
 /// Review findings 5 and 8: the member's change to a field they may no
-/// longer read is never shown, and the review says some changes are
-/// dropped; a conflict on such fields alone is never held, since the device
-/// no longer has the field, and the office's value stands.
+/// longer read is never shown; a conflict on such fields alone is never
+/// held, since the device no longer has the field, and the office's value
+/// stands. The change leaves the device with the field (ADR 0024, "Fields
+/// that leave and return"), so the review has none to count: the member is
+/// told by the notice count instead, with no field and no value named, and
+/// the count goes once the shell says it showed it.
 #[tokio::test]
-async fn changes_to_unreadable_fields_are_counted_not_shown() {
+async fn changes_to_fields_that_left_are_counted_for_a_notice_not_reviewed() {
     let world = World::new().await;
     let ids = visits(&world, 2).await;
     world
@@ -1237,9 +1243,27 @@ async fn changes_to_unreadable_fields_are_counted_not_shown() {
     assert_eq!(body["data"].as_array().map(Vec::len), Some(1), "{body}");
     let entry = entry_for(&body, &ids[0]);
     assert_eq!(entry["fields"].as_array().map(Vec::len), Some(1), "{body}");
-    assert_eq!(entry["hidden"], 1, "{body}");
+    assert_eq!(entry["hidden"], 0, "{body}");
     assert!(!body.to_string().contains("secret"));
     assert!(!body.to_string().contains(CODE));
+    let (status, notices) = world
+        .call("GET", &world.path("/drafts/notices"), None)
+        .await;
+    assert_eq!(status, 200, "{notices}");
+    assert_eq!(
+        notices,
+        json!({"expired": 0, "dropped": 2, "kept": 0}),
+        "one unsent change on each visit"
+    );
+    let (status, left) = world
+        .call(
+            "POST",
+            &world.path("/drafts/notices"),
+            Some(json!({"dropped": 2})),
+        )
+        .await;
+    assert_eq!(status, 200, "{left}");
+    assert_eq!(left, json!({"expired": 0, "dropped": 0, "kept": 0}));
     let (status, settled) = world
         .settle(
             &ids[0],
@@ -1247,7 +1271,7 @@ async fn changes_to_unreadable_fields_are_counted_not_shown() {
         )
         .await;
     assert_eq!(status, 200, "{settled}");
-    assert_eq!(settled["hidden"], 1, "{settled}");
+    assert_eq!(settled["hidden"], 0, "{settled}");
     assert_eq!(settled["dropped"], json!([]));
     world.sync().await;
     assert_eq!(world.on_server(&ids[0]).await.values[CODE], json!("1234"));

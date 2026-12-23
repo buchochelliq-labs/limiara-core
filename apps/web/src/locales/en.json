@@ -206,6 +206,7 @@
   "drafts.page.loading": "Loading drafts",
   "drafts.page.not_kept": "This workspace does not keep drafts on this device.",
   "drafts.page.not_kept_title": "Drafts are not kept here",
+  "drafts.page.notice_changes": "Some changes were dropped because those fields no longer exist or are not available to you.",
   "drafts.page.notice_dropped": "{count, plural, one {# draft could not be restored} other {# drafts could not be restored}}",
   "drafts.page.notice_expired": "{count, plural, one {# draft expired} other {# drafts expired}}",
   "drafts.page.notice_kept": "{count, plural, one {# record is no longer available to you. Your unsent changes to it are kept below.} other {# records are no longer available to you. Your unsent changes to them are kept below.}}",

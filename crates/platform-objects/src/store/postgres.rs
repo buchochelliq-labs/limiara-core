@@ -3694,6 +3694,27 @@ impl ObjectTx for PostgresObjectTx {
         row.as_ref().map(field_from_row).transpose()
     }
 
+    async fn retired_fields(&mut self, _: Uuid) -> Result<Vec<FieldDefinition>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn scrub_field_values(
+        &mut self,
+        _: &ObjectDefinition,
+        _: &FieldDefinition,
+        _: Uuid,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn retired_fields_scrubbed(&mut self) -> Result<bool, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn set_retired_fields_scrubbed(&mut self) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
     async fn set_extension_fields_suspended(
         &mut self,
         plugin_id: &str,

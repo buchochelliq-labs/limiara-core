@@ -419,6 +419,8 @@ impl ObjectService {
         let mut ids: BTreeMap<String, Uuid> = BTreeMap::new();
         // Objects whose notes were turned on or off (ADR 0051 §4).
         let mut notes_switched = BTreeSet::new();
+        // Objects the device holds from now on.
+        let mut newly_held = BTreeSet::new();
         for remote in objects {
             let before = tx.object_by_api_name(&remote.api_name).await?;
             let id = put_object(tx.as_mut(), remote, actor, &mut applied).await?;
@@ -432,7 +434,10 @@ impl ObjectService {
                         notes_switched.insert(id);
                     }
                 }
-                _ => tx.set_record_load(id, true).await?,
+                _ => {
+                    tx.set_record_load(id, true).await?;
+                    newly_held.insert(id);
+                }
             }
             ids.insert(remote.api_name.clone(), id);
         }
@@ -463,6 +468,23 @@ impl ObjectService {
         // Fields that name no other field first, then roll-ups, which name
         // the detail object's master-detail field and summarised field.
         let mut changed_objects = BTreeSet::new();
+        // Objects that lost a field's values in this pass.
+        let mut scrubbed = BTreeSet::new();
+        // Nothing of a retired field's values stays (ADR 0024 §4): they go
+        // when the field is retired, below. A device that retired fields
+        // before that was so still holds their values, and loses them
+        // here, once, before any of those fields returns: a field that
+        // returns starts with no value, its values being the server's to
+        // send.
+        if !tx.retired_fields_scrubbed().await? {
+            for object in tx.list_objects().await? {
+                for field in tx.retired_fields(object.id).await? {
+                    tx.scrub_field_values(&object, &field, actor).await?;
+                    scrubbed.insert(object.api_name.clone());
+                }
+            }
+            tx.set_retired_fields_scrubbed().await?;
+        }
         for rollups in [false, true] {
             for remote in objects {
                 let object_id = ids
@@ -474,12 +496,22 @@ impl ObjectService {
                     .iter()
                     .filter(|field| field.rollup.is_some() == rollups)
                 {
-                    if put_field(tx.as_mut(), object_id, field, &ids, actor).await? {
-                        changed_objects.insert(object_id);
-                        applied
-                            .fields
-                            .push(format!("{}.{}", remote.api_name, field.api_name));
+                    let put = put_field(tx.as_mut(), object_id, field, &ids, actor).await?;
+                    if put == FieldPut::Unchanged {
+                        continue;
                     }
+                    // A field the device holds only now may already have
+                    // values on the server, and making it readable to the
+                    // member moved no record's version, nor always the
+                    // field's: the object's records are read again, as
+                    // those of an object the device newly holds are.
+                    if put == FieldPut::Arrived && !newly_held.contains(&object_id) {
+                        tx.set_record_load(object_id, true).await?;
+                    }
+                    changed_objects.insert(object_id);
+                    applied
+                        .fields
+                        .push(format!("{}.{}", remote.api_name, field.api_name));
                 }
             }
         }
@@ -507,6 +539,14 @@ impl ObjectService {
                     return Err(ObjectError::VersionConflict);
                 }
                 tx.drop_field_index(field.id).await?;
+                // Its values leave the device with it: the server deleted
+                // the field, or the member may no longer read it (ADR 0024
+                // §4). The member's unsent edits to it go too, with their
+                // merge bases, so nothing of it is pushed or merged later.
+                // The changes that go are counted for the member's next
+                // notice (ADR 0036 §5.5).
+                tx.scrub_field_values(&local, field, actor).await?;
+                scrubbed.insert(local.api_name.clone());
                 changed_objects.insert(object_id);
                 applied
                     .fields
@@ -616,6 +656,8 @@ impl ObjectService {
                 reindex(tx.as_mut(), &object).await?;
             }
         }
+        self.release_automatic_conflicts(tx.as_mut(), &scrubbed)
+            .await?;
         tx.commit().await?;
         if !retired_objects.is_empty() {
             self.observe(crate::ReplicaEvent::ObjectsRetired {
@@ -759,25 +801,46 @@ async fn put_object(
     }
 }
 
-/// Adds or changes one field; whether anything changed.
+/// What [`put_field`] did with a field the server describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldPut {
+    Unchanged,
+    Changed,
+    /// The replica holds the field from now on: a new one, or one it had
+    /// retired. The server may already hold values of it.
+    Arrived,
+}
+
+/// Adds or changes one field.
 async fn put_field(
     tx: &mut dyn ObjectTx,
     object_id: Uuid,
     remote: &RemoteField,
     ids: &BTreeMap<String, Uuid>,
     actor: Uuid,
-) -> Result<bool, ObjectError> {
+) -> Result<FieldPut, ObjectError> {
     let object = tx
         .object_by_id(object_id)
         .await?
         .ok_or(ObjectError::Invariant)?;
+    // The field by name, a retired one included: its name stays taken, so
+    // one the server describes again is brought back, not added.
+    let retired = match object.field(&remote.api_name) {
+        Some(_) => None,
+        None => tx
+            .retired_fields(object_id)
+            .await?
+            .into_iter()
+            .find(|field| field.api_name == remote.api_name),
+    };
+    let held = object.field(&remote.api_name).or(retired.as_ref());
     // A lookup to an object the member cannot read, or a roll-up of one,
     // has nothing on the device to point at: the replica leaves the field
     // out, as it does any field it does not define.
     let reference_object_id = match remote.reference_object.as_deref() {
         Some(target) => match ids.get(target) {
             Some(id) => Some(*id),
-            None => return Ok(false),
+            None => return Ok(FieldPut::Unchanged),
         },
         None => None,
     };
@@ -795,21 +858,21 @@ async fn put_field(
         .collect();
     if remote.field_type == FieldType::RelatedTo
         && allowed.is_empty()
-        && object.field(&remote.api_name).is_none()
+        && held.is_none_or(|field| !field.is_active())
     {
-        return Ok(false);
+        return Ok(FieldPut::Unchanged);
     }
     let reference_object_ids: Vec<Uuid> = allowed.iter().map(|(id, _)| *id).collect();
     let reference_objects: Vec<String> = allowed.into_iter().map(|(_, name)| name).collect();
     let rollup = match &remote.rollup {
         Some(rollup) => match resolve_rollup(tx, rollup, ids).await? {
             Some(rollup) => Some(rollup),
-            None => return Ok(false),
+            None => return Ok(FieldPut::Unchanged),
         },
         None => None,
     };
     let now = Utc::now();
-    match object.field(&remote.api_name) {
+    match held {
         None => {
             let field = FieldDefinition {
                 id: Uuid::now_v7(),
@@ -855,7 +918,7 @@ async fn put_field(
                 plugin_settings: None,
             };
             tx.insert_field(&field).await?;
-            Ok(true)
+            Ok(FieldPut::Arrived)
         }
         Some(local) => {
             if local.field_type != remote.field_type {
@@ -882,15 +945,26 @@ async fn put_field(
             field.formula = remote.formula.clone();
             field.position = remote.position;
             field.version = remote.version.max(1);
+            // A retired field the server describes again comes back. What
+            // it points at never changes (ADR 0015), and the replica's
+            // objects keep their ids while retired.
+            let returned = !local.is_active();
+            if returned {
+                field.status = DefinitionStatus::Active;
+            }
             if field == *local {
-                return Ok(false);
+                return Ok(FieldPut::Unchanged);
             }
             field.updated_at = now;
             field.updated_by = Some(actor);
             if !tx.update_field(&field, local.version).await? {
                 return Err(ObjectError::VersionConflict);
             }
-            Ok(true)
+            Ok(if returned {
+                FieldPut::Arrived
+            } else {
+                FieldPut::Changed
+            })
         }
     }
 }
