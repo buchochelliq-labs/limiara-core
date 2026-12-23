@@ -1060,6 +1060,63 @@ is not stored. Only the member's own "Start" does anything.
 - **Leaving.** Offering "Finish this visit?" on leaving the circle is
   deferred.
 
+**As built** (#367, Field Service 0.1.11, iOS only; the Swift half is
+written but not yet run on an iPhone).
+
+- **The split.** The native plugin `device-arrival` holds
+  `device.arrival` and nothing else. It is handed circles (an opaque
+  token, a centre, a radius, a window) and a question's words, asks iOS
+  to watch them, and reports "entered *token*" or "answered *token*". It
+  names no object and holds no rule. `platform-device` (`arrival`)
+  decides which circles, reading as the member; the plugin says what
+  they are for in its manifest's `[[arrival_prompts]]`
+  ([plugin objects](../plugins/objects.md#arrival-prompts)): the object,
+  the action, the start, end and address fields, and the four texts per
+  language. So "Start job" is the plugin's text, not the shell's or the
+  web catalogue's (a change from ADR 0042 §6, which put it in a native
+  string catalogue), and no migration was needed.
+- **Granted per workspace** means the workspace enabled a plugin that
+  declares a prompt (ADR 0040 §1). A local workspace has it as a signed-in
+  one does ([ADR 0054](0054-notifications-the-phone-writes.md) §2).
+- **The setting** is kept with the device's stored session, or the local
+  workspace's entry on the device: per member and workspace, never
+  synced, never in a backup. Signing out drops it.
+- **What iOS holds** outside the replica's protection: for each watched
+  circle, its centre, radius and an identifier
+  (`<token>.<not before>.<not after>.<question>`), in iOS's own region
+  list; and the question's words in the app's preferences. The token is
+  a keyed digest made on the device with a key that is dropped when the
+  prompt is turned off. All of it is removed when the prompt is turned
+  off, on sign-out, wipe, a locked lease, and when the workspace is
+  closed or deleted; a circle's own window makes it inert after the
+  visit's end, or the end of the lease if that is sooner. Launched
+  behind a locked phone the app cannot tell what is open, so it leaves
+  the list alone until it is seen unlocked.
+- **The notification** carries the question and the token as its
+  identifier: no record id, name or address, and no `userInfo`.
+  Start is marked as needing the unlock; the plugin also tells the app
+  nothing while protected data is unavailable.
+- **A stale answer** resolves, as the member, to the records the action
+  would still run on. None left: the app says there is nothing to start.
+  Otherwise the ordinary quick action runs and refuses as it would from
+  the card.
+- **In the app** the sheet asks "Are you starting a job here?" and lists
+  the visit or visits by name, rather than a sentence with the visit's
+  name in it.
+- **Differences from the text above.** The set is renewed whenever the
+  app runs (on a change, a sync, every five minutes, and when it comes
+  to the front), not at midnight by itself: a phone not opened that day
+  watches nothing new. A visit declined is asked about again on the
+  next entry inside its window, even before its start. A member already
+  inside a circle when it starts being watched is not asked. With
+  "While Using" the plugin compares positions with the circles itself
+  while the app is in front; it keeps none. Names on the lock screen are
+  not offered. These are listed in the [roadmap](../roadmap/README.md).
+- **iOS versions.** Region monitoring and the notification need iOS 13;
+  the authorization status is read through the iOS 14 API where it
+  exists; time-sensitive delivery is set on iOS 15 and later and takes
+  effect only once the app carries that entitlement (ADR 0054).
+
 ### 14. Quotes, invoices and payments
 
 - **Quotes** are those of ADR 0037 §10: products, price lists and quotes

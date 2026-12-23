@@ -300,6 +300,30 @@ marked **Plugin** and shared with everyone:
 Each report runs as whoever opens it, so it counts only the records they
 may see: a technician's Visits by status counts their own visits.
 
+## Asking when you arrive
+
+In the iPhone app, Settings → Ask when I arrive lets you have the phone
+ask "Are you starting your next job?" when you reach the address of one
+of today's visits. It is off until you turn it on, on that phone only;
+nobody can turn it on for you.
+
+- Arriving never starts a visit. Only your answer does, and Start then
+  works exactly as it does on the Next visit card, offline too. Not now,
+  dismissing or ignoring the question change nothing.
+- Your position stays on the phone. The phone itself watches a circle
+  around each address (150 metres unless you choose 50 to 500) and tells
+  the app only that you entered one. Nothing is stored or sent.
+- On the lock screen the question names no client and no address, and
+  Start needs the phone unlocked. If two visits are due at one place, the
+  app asks which one, or none.
+- A visit needs coordinates on its address, or on its job's site address.
+- To be asked with the app closed, choose "Always" when the phone asks
+  about location. With "While Using the App" it asks only while the app
+  is open. Open the app at the start of the day: the phone watches the
+  visits the app last saw.
+- The circles are removed when you turn it off, sign out or close the
+  workspace, and when a visit is done, cancelled or no longer yours.
+
 ## Not yet
 
 These parts of ADR 0041 §7 follow in later slices, as the engine learns to

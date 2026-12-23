@@ -9,8 +9,8 @@ pub mod reports;
 pub mod themes;
 pub mod ui;
 
-pub use arrival::ArrivalPromptDecl;
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
+pub use arrival::ArrivalPromptDecl;
 pub use cards::{CardCompareDecl, CardPresentation, CardRef, CardTargetDecl, DashboardCardDecl};
 pub use guided::{
     CreateOptionDecl, CreateRecordDecl, GuidedCreateDecl, GuidedStepDecl, GuidedStepKind,

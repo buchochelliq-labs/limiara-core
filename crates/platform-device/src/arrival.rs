@@ -639,10 +639,10 @@ impl ArrivalService {
             return;
         }
         {
+            // Kept even before a workspace is open: an answer given on the
+            // lock screen can arrive before the member's workspace does.
+            // Whether the prompt is on is decided when it is read.
             let mut state = locked(&self.0.state);
-            if !state.settings.on {
-                return;
-            }
             state.pending.retain(|pending| pending.token != token);
             if state.pending.len() == PROMPTS_MAX {
                 state.pending.pop_front();
@@ -698,6 +698,9 @@ impl ArrivalService {
         self.refresh().await;
         let state = locked(&self.0.state);
         state.engine.as_ref()?;
+        if !state.settings.on {
+            return None;
+        }
         let plugins: Vec<&plugin_contract::Manifest> = self.0.plugins.iter().collect();
         let place = state
             .places
@@ -710,8 +713,8 @@ impl ArrivalService {
         let prompt_id = place
             .map(|place| place.prompt.clone())
             .or_else(|| state.places.first().map(|place| place.prompt.clone()));
-        let texts = prompt_id
-            .and_then(|id| arrival_texts(&plugins, &id, state.settings.language()));
+        let texts =
+            prompt_id.and_then(|id| arrival_texts(&plugins, &id, state.settings.language()));
         Some(Prompt {
             accepted: pending.accepted,
             question_here: texts
@@ -780,13 +783,6 @@ impl ArrivalHandle {
     pub fn accepted(&self, token: &str) {
         self.service.report(token, true);
     }
-
-    /// The app came in front of the member, on an unlocked phone: with no
-    /// workspace open nothing is watched, and what is watched is read again.
-    pub fn foreground(&self) {
-        self.service.settle();
-        self.service.ask();
-    }
 }
 
 #[cfg(test)]
@@ -805,7 +801,12 @@ mod tests {
             .and_utc()
     }
 
-    fn task(record: &str, starts: DateTime<Utc>, hours: Option<i64>, place: f64) -> ArrivalCandidate {
+    fn task(
+        record: &str,
+        starts: DateTime<Utc>,
+        hours: Option<i64>,
+        place: f64,
+    ) -> ArrivalCandidate {
         ArrivalCandidate {
             prompt: PROMPT.into(),
             object: "example.work:task".into(),
@@ -891,9 +892,14 @@ mod tests {
         );
         assert!(plan(&candidates, at(16, 0), 150, None, KEY).is_empty());
         // The member's radius is the circle's, within its limits.
-        assert_eq!(plan(&candidates, at(8, 0), 9, None, KEY)[0].circle.radius_m, 50);
         assert_eq!(
-            plan(&candidates, at(8, 0), 9000, None, KEY)[0].circle.radius_m,
+            plan(&candidates, at(8, 0), 9, None, KEY)[0].circle.radius_m,
+            50
+        );
+        assert_eq!(
+            plan(&candidates, at(8, 0), 9000, None, KEY)[0]
+                .circle
+                .radius_m,
             500
         );
     }
@@ -974,14 +980,22 @@ mod tests {
         let other_key = KEY.replace('0', "1");
         assert_ne!(token(&other_key, PROMPT, &record), one);
         assert_ne!(
-            token(KEY, PROMPT, &task("vis0000000000043", at(10, 0), Some(1), 0.0)),
+            token(
+                KEY,
+                PROMPT,
+                &task("vis0000000000043", at(10, 0), Some(1), 0.0)
+            ),
             one
         );
         assert_ne!(token(KEY, "example.work:other", &record), one);
         // Rescheduling or moving the record keeps its token: the OS's
         // circle is replaced, the prompt already shown still resolves.
         assert_eq!(
-            token(KEY, PROMPT, &task("vis0000000000042", at(14, 0), None, STEP)),
+            token(
+                KEY,
+                PROMPT,
+                &task("vis0000000000042", at(14, 0), None, STEP)
+            ),
             one
         );
     }

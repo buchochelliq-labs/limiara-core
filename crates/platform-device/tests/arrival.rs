@@ -201,11 +201,17 @@ async fn a_workspace_on_the_phone_only_is_watched_as_a_signed_in_one_is() {
     for private in ["Boiler", "Radiator", "Rua das Flores", "Job for"] {
         assert!(!handed.contains(private), "{handed}");
     }
-    assert!(!handed.contains(first["id"].as_str().expect("id")), "{handed}");
+    assert!(
+        !handed.contains(first["id"].as_str().expect("id")),
+        "{handed}"
+    );
     assert_eq!(watch.prompts.len(), 1);
     assert_eq!(watch.prompts[0].question, "Are you starting your next job?");
     assert_eq!(
-        (watch.prompts[0].accept.as_str(), watch.prompts[0].decline.as_str()),
+        (
+            watch.prompts[0].accept.as_str(),
+            watch.prompts[0].decline.as_str()
+        ),
         ("Start job", "Not now")
     );
     assert!(watch.circles.iter().all(|circle| circle.radius_m == 150));
@@ -230,7 +236,11 @@ async fn a_workspace_on_the_phone_only_is_watched_as_a_signed_in_one_is() {
     assert_eq!(prompt.records.len(), 1);
     let record = &prompt.records[0];
     assert_eq!(
-        (record.object.as_str(), record.name.as_str(), record.action.as_str()),
+        (
+            record.object.as_str(),
+            record.name.as_str(),
+            record.action.as_str()
+        ),
         (VISIT, "Boiler", "start")
     );
     // Arriving changed nothing.
@@ -276,7 +286,10 @@ async fn a_workspace_on_the_phone_only_is_watched_as_a_signed_in_one_is() {
     // A circle the phone never had, or anything that is not a token.
     handle.entered("0123456789abcdef0123456789abcdef");
     handle.entered("../../etc/passwd");
-    assert!(arrival.next_prompt(Duration::from_millis(600)).await.is_none());
+    assert!(arrival
+        .next_prompt(Duration::from_millis(600))
+        .await
+        .is_none());
 
     // The member's radius, within its limits, is the circle's.
     let mut wider = controller.arrival_settings();
@@ -289,7 +302,10 @@ async fn a_workspace_on_the_phone_only_is_watched_as_a_signed_in_one_is() {
     turn(&controller, false).await;
     assert!(watching(&mut handle, 0).await.circles.is_empty());
     handle.entered(&watch.circles[0].token);
-    assert!(arrival.next_prompt(Duration::from_millis(600)).await.is_none());
+    assert!(arrival
+        .next_prompt(Duration::from_millis(600))
+        .await
+        .is_none());
 
     // The setting stays with this workspace on this phone, across a
     // close and a launch; another workspace starts with it off.
@@ -331,7 +347,6 @@ async fn a_launch_that_finds_no_workspace_leaves_the_circles_until_the_app_is_se
     let phone = Phone::new();
     let controller = phone.launch();
     controller.resume().await;
-    let handle = circles(&controller);
     // Launched behind a locked phone, the app cannot tell what is open:
     // the list is unknown, and the OS keeps what it holds.
     let arrival = controller.local_services().arrival().clone();
@@ -340,7 +355,6 @@ async fn a_launch_that_finds_no_workspace_leaves_the_circles_until_the_app_is_se
     assert_eq!(arrival.watching(), None);
     // In front of the member, unlocked, with nothing open: nothing is
     // watched.
-    handle.foreground();
     controller.arrival_foreground();
     assert_eq!(arrival.watching(), Some(Watch::default()));
     controller.shut_down().await;

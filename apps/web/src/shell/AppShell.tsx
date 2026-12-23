@@ -41,6 +41,8 @@ import {LanguageSettingsPage, languageSettingsRoute} from './LanguageSettings';
 import {AboutPage, aboutRoute} from './About';
 import {AppearanceSettingsPage, appearanceSettingsRoute} from './AppearanceSettings';
 import {BatterySettingsPage, batterySettingsRoute} from './BatterySettings';
+import {ArrivalSettingsPage, arrivalSettingsRoute, useArrivalState} from './ArrivalSettings';
+import {ArrivalPromptWatcher} from './ArrivalPrompt';
 import {DeviceMenuExit, DeviceMenuSection, useDeviceMenu} from '../device/DeviceMenu';
 import {AppearanceProvider} from '../themes/AppearanceProvider';
 import {themesFromApi} from '../themes/contributions';
@@ -367,6 +369,9 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
   const t = useT();
   // The member's own battery use, where the device shell keeps reports.
   const ownBattery = useDeviceMenu()?.battery !== undefined;
+  // The arrival prompt, where the phone has it and the workspace asks.
+  const arrival = useArrivalState();
+  const ownArrival = arrival?.available === true && (arrival.offered || arrival.enabled);
   return <div className="content-canvas">
     <header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{t('settings.title')}</h1></div></header>
     <ul className="settings-links">
@@ -382,6 +387,7 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
       <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t('settings.language.description')} onNavigate={onNavigate} />
       <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t('settings.appearance.description')} onNavigate={onNavigate} />
       {tabs && <EditTabsSetting tabs={tabs} />}
+      {ownArrival && <SettingsLink route={arrivalSettingsRoute} title={t('settings.arrival.title')} description={t('settings.arrival.description')} onNavigate={onNavigate} />}
       {ownBattery && <SettingsLink route={batterySettingsRoute} title={t('settings.battery.title')} description={t('settings.battery.description')} onNavigate={onNavigate} />}
       <SettingsLink route={aboutRoute} title={t('settings.about.title')} description={t('settings.about.description')} onNavigate={onNavigate} />
     </ul>
@@ -437,7 +443,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   const detailPersonName = detailPersonId ? detailPersonId.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') : '';
   const organisationName = (editOrganisationId ?? detailOrganisationId)?.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') ?? '';
   const draftId = new URLSearchParams(search).get('draft') ?? undefined;
-  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === conflictsRoute ? t('shell.title.conflicts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
+  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === conflictsRoute ? t('shell.title.conflicts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === arrivalSettingsRoute ? t('settings.arrival.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
   const subtitle = activeContribution ? t.rich('shell.page.manage_feature', {feature: quote(activeContribution.label)}) : t('shell.page.route_unavailable_here');
   const headingRef = useRef<HTMLHeadingElement>(null);
   const hasMounted = useRef(false);
@@ -451,6 +457,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (route === '/settings') return <SettingsHome onNavigate={onNavigate} headingRef={headingRef} canManageObjects={callerPermissions.has('objects.manage')} canReadDeviceEnergy={callerPermissions.has(energyReadPermission)} tabs={tabs} />;
   if (route === languageSettingsRoute) return <LanguageSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === batterySettingsRoute) return <BatterySettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
+  if (route === arrivalSettingsRoute) return <ArrivalSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === aboutRoute) return <AboutPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === appearanceSettingsRoute) return <AppearanceSettingsPage onNavigate={onNavigate} headingRef={headingRef} workspaceDefault={callerPermissions.has('workspace.settings.manage') ? {workspaceId: model.activeWorkspaceId, onChanged: readThemesAgain} : undefined} />;
   if (route === draftsRoute) return <DraftsPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} focusDraft={draftId} />;
@@ -713,6 +720,8 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
         <DeviceMenuExit />
       </div>
     </div>}
+
+    {pagesOpen && <ArrivalPromptWatcher key={`arrival-${workspaceStateKey(model)}`} run={(object, id, action, version, values) => searchClient.runQuickAction(object, id, action, version, values)} />}
 
     <main ref={mainRef} id="main-content" className="shell-main">
       {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <ConflictsProvider key={`conflicts-${workspaceStateKey(model)}`} client={resolvedConflicts}><PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} /></ConflictsProvider> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}

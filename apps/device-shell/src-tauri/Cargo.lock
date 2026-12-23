@@ -857,6 +857,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "device-arrival"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "device-browser"
 version = "0.1.0"
 dependencies = [
@@ -919,6 +929,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "device-arrival",
  "device-browser",
  "device-contacts",
  "device-keystore",

@@ -15,6 +15,9 @@
 //!   from a record, when the workspace allows it (`contact_add`);
 //! - `/api/device/message` opens the phone's Messages with a text
 //!   already written, on the iPhone app only (`message_open`);
+//! - `/api/device/arrival` keeps the member's arrival prompt setting and
+//!   answers the questions the phone raises on arriving, on the iPhone app
+//!   only (`arrival`);
 //! - `/api/device/energy` answers the phone's battery reports, exports
 //!   them, and turns sharing their daily summaries with the signed-in
 //!   workspace on and off (`energy`);
@@ -40,6 +43,7 @@ use std::sync::{Arc, RwLock};
 pub mod address;
 pub mod app;
 pub mod appearance;
+pub mod arrival;
 pub mod backup;
 pub mod contact_add;
 pub mod contact_pick;
@@ -113,6 +117,9 @@ pub struct Shell {
     message_open: Arc<message_open::MessageOpens>,
     /// Speech recognised on the phone only (ADR 0051 §2).
     speech: Arc<speech::Listening>,
+    /// The arrival prompt, where the device has it (ADR 0041 §13): only
+    /// the iPhone app.
+    arrival: Arc<arrival::Arrivals>,
     /// The platform's file sheets, for manual exports and restore.
     files: backup::FileState,
     /// An automatic backup after a change is on its way: later changes
@@ -223,6 +230,7 @@ impl Shell {
             message_open: Arc::new(message_open::MessageOpens::none()),
             contact_add: Arc::new(contact_add::ContactAdds::none()),
             speech: Arc::new(speech::Listening::none()),
+            arrival: Arc::new(arrival::Arrivals::none()),
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             appearance: appearance::AppearanceState::default(),
@@ -324,6 +332,12 @@ impl Shell {
     /// Where `/api/device/contacts/add` opens the New Contact screen.
     pub fn with_contact_add(mut self, adds: contact_add::ContactAdds) -> Self {
         self.contact_add = Arc::new(adds);
+        self
+    }
+
+    /// Where `/api/device/arrival` reaches the phone's circles.
+    pub fn with_arrival(mut self, arrivals: arrival::Arrivals) -> Self {
+        self.arrival = Arc::new(arrivals);
         self
     }
 
@@ -436,6 +450,10 @@ impl Shell {
         }
         if path == contact_pick::CONTACT_PICK_PATH {
             let response = self.contact_pick.respond(&request).await;
+            return secure(no_store(response));
+        }
+        if path == arrival::ARRIVAL_PATH || path == arrival::ARRIVAL_PROMPT_PATH {
+            let response = self.arrival.respond(&self.controller, &request).await;
             return secure(no_store(response));
         }
         if path == message_open::MESSAGE_PATH {

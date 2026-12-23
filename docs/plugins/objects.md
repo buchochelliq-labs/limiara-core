@@ -705,6 +705,40 @@ plugin's own [dashboard cards](#dashboard-cards) by name, or a
 dependency's or optional dependency's as `<plugin id>:<name>`, at most 8
 and none twice (`ManifestError::InvalidApp`).
 
+## Arrival prompts
+
+A plugin may declare, at the top level of its manifest, what a phone may
+ask its member on arriving at a record's address (ADR 0041 §13):
+
+```toml
+[[arrival_prompts]]
+name = "start_visit"
+object = "visit"
+action = "start"                 # one of the object's quick actions
+starts = "scheduled_start"       # date-and-time fields
+ends = "scheduled_end"           # optional
+address = ["address", "job.site_address"]
+[arrival_prompts.question]       # on the lock screen: names nothing
+en = "Are you starting your next job?"
+[arrival_prompts.question_here]  # in the app, above the records due
+en = "Are you starting a job here?"
+[arrival_prompts.accept]
+en = "Start job"
+[arrival_prompts.decline]
+en = "Not now"
+```
+
+The declaration is inert: it grants nothing, and nothing is asked until a
+member turns the prompt on, on their own phone. The phone asks only about
+the member's own records of today on which the action is offered, at the
+first address path that holds coordinates they may read. Reading a
+manifest checks that the object, action and fields are the plugin's own,
+that the action asks for no fields, confirmation or message, that each
+text has an `en` entry of plain characters (120 for a question, 40 for an
+answer) and that a plugin declares at most four
+(`ManifestError::InvalidArrivalPrompt`). A text has no merge field, so it
+cannot name a record.
+
 ## Dashboard cards
 
 A plugin may declare dashboard cards (ADR 0041 §5) at the top level of its

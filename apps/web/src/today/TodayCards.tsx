@@ -1,3 +1,4 @@
+import {arrivalStartedEvent} from '../device/arrival';
 import React, {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
 import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, ChatText, CheckCircle, Circle, Equals, LockSimple, MapPin, Minus, NavigationArrow, PencilSimple, Plus, PushPin, SpinnerGap, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
 import {Button, Modal, Select, Skeleton} from '../components/ui';
@@ -798,6 +799,11 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   }, [client, card.id, card.presentation, lookups, attempt, revision, refresh]);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
   const changed = useCallback(() => setRefresh(value => value + 1), []);
+  // A yes to the arrival prompt changed a record from outside the card.
+  useEffect(() => {
+    window.addEventListener(arrivalStartedEvent, changed);
+    return () => window.removeEventListener(arrivalStartedEvent, changed);
+  }, [changed]);
   // A card the member cannot use reads exactly like one that does not exist:
   // neither is shown, and the board leaves out its whole widget.
   const missing = state.status === 'missing';

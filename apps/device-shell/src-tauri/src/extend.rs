@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 /// The names of the shell's own plugins, which an extra plugin may not
 /// take.
 pub const SHELL_PLUGINS: &[&str] = &[
+    device_arrival::NAME,
     device_keystore::NAME,
     device_browser::NAME,
     device_push::NAME,

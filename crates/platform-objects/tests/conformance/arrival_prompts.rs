@@ -186,7 +186,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(own.record, own_place.public_id);
     assert_eq!(own.version, own_place.version);
     assert_eq!(
-        (own.prompt.as_str(), own.object.as_str(), own.action.as_str()),
+        (
+            own.prompt.as_str(),
+            own.object.as_str(),
+            own.action.as_str()
+        ),
         (PROMPT, VISIT, "start")
     );
     assert!(own.ends.is_some_and(|ends| ends > own.starts));
@@ -279,7 +283,13 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(names(&asked(&ana, &plugins).await), ["Hidden place"]);
     // Reassigned to Ben: it leaves Ana's and joins his.
     office
-        .change_owner(VISIT, &another.public_id, ben_id, another.version, context())
+        .change_owner(
+            VISIT,
+            &another.public_id,
+            ben_id,
+            another.version,
+            context(),
+        )
         .await
         .expect("reassigned");
     assert!(asked(&ana, &plugins).await.candidates.is_empty());
@@ -297,6 +307,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let english = arrival_texts(&plugins, PROMPT, "de").expect("texts");
     assert_eq!(english.question, "Are you starting your next job?");
     assert_eq!(english.question_here, "Are you starting a job here?");
-    assert_eq!((english.accept.as_str(), english.decline.as_str()), ("Start job", "Not now"));
+    assert_eq!(
+        (english.accept.as_str(), english.decline.as_str()),
+        ("Start job", "Not now")
+    );
     assert!(arrival_texts(&plugins, "platform.fieldservice:nothing", "en").is_none());
 }

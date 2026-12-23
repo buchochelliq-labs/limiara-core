@@ -388,3 +388,18 @@
 .about__maker { color: var(--text-secondary); }
 .about__tagline { font-style: italic; }
 .about__heart { font-style: normal; }
+
+/* Settings → Ask when I arrive, and the question the phone raises. */
+.arrival-settings { display: grid; gap: var(--space-4); max-width: 36rem; margin-block-start: var(--space-6); }
+.arrival-settings__state { display: grid; gap: var(--space-1); margin: 0; }
+.arrival-settings__state span, .arrival-settings__note { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.arrival-settings__actions, .arrival-prompt__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.arrival-settings__explain { display: grid; gap: var(--space-3); padding: var(--space-5); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
+.arrival-settings__explain h2 { margin: 0; font-size: var(--text-md); }
+.arrival-settings__explain ul { display: grid; gap: var(--space-2); margin: 0; padding-inline-start: var(--space-5); }
+.arrival-prompt { display: grid; gap: var(--space-4); }
+.arrival-prompt p { margin: 0; }
+.arrival-prompt__question { font-weight: 600; }
+.arrival-prompt__records { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.arrival-prompt__records li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.arrival-prompt__name { overflow-wrap: anywhere; font-weight: 600; }

@@ -265,8 +265,8 @@ impl DeviceHost {
     }
 
     /// Reports the member's writes through the bridge to the replica change
-    /// feed (ADR 0034 §9). A standalone workspace grants no local
-    /// capability, so it is left without one.
+    /// feed (ADR 0034 §9). A standalone workspace grants no capability
+    /// that reaches records (ADR 0054 §2), so it is left without one.
     pub fn with_feed(mut self, tap: feed::FeedTap) -> Self {
         if self.0.mode == Mode::Replica {
             Arc::make_mut(&mut self.0).feed = Some(tap);
@@ -276,7 +276,7 @@ impl DeviceHost {
 
     /// Accepts the web shell's route messages into `routes` (ADR 0034 §9),
     /// and says so in the UI contributions. Not for a standalone workspace,
-    /// which grants no local capability.
+    /// which grants no capability that reaches records (ADR 0054 §2).
     pub fn with_route_context(mut self, routes: route::RouteContext) -> Self {
         if self.0.mode == Mode::Replica {
             Arc::make_mut(&mut self.0).routes = Some(routes);

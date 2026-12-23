@@ -594,11 +594,13 @@ async fn postgres_store_passes_the_arrival_prompts_conformance_suite() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
     let tenant = Uuid::now_v7();
-    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Arrival prompts conformance')")
-        .bind(tenant)
-        .execute(&migrator)
-        .await
-        .expect("tenant");
+    sqlx::query(
+        "INSERT INTO tenants (id, display_name) VALUES ($1, 'Arrival prompts conformance')",
+    )
+    .bind(tenant)
+    .execute(&migrator)
+    .await
+    .expect("tenant");
     let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
     conformance::arrival_prompts::run(store, tenant).await;
 }

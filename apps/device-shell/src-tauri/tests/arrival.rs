@@ -1,0 +1,353 @@
+//! The arrival prompt's routes (ADR 0041 §13) with a phone standing in for
+//! the native half: off until the member turns it on, the phone asked for
+//! the position permission only then, nothing watched once it is off, and
+//! a device without the native half says "not available".
+
+use device_shell::arrival::{self, Arrivals, Circles};
+use device_shell::{Asset, Shell};
+use http::Request;
+use platform_device::app::{
+    AppSettings, Browser, Controller, LoopbackRedirects, MemoryVault, Services,
+};
+use platform_device::MemoryKeys;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+struct NoBrowser;
+
+impl Browser for NoBrowser {
+    fn open(&self, _url: &str) -> Result<(), String> {
+        Err("no browser in tests".into())
+    }
+}
+
+/// A phone that records what it is handed and answers what the member
+/// allows.
+struct Phone {
+    allowed: Mutex<device_arrival::Location>,
+    asked: Mutex<usize>,
+    handed: Mutex<Vec<device_arrival::Watching>>,
+}
+
+impl Phone {
+    fn new(allowed: device_arrival::Location) -> Arc<Self> {
+        Arc::new(Self {
+            allowed: Mutex::new(allowed),
+            asked: Mutex::new(0),
+            handed: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn permission_now(&self) -> device_arrival::Permission {
+        device_arrival::Permission {
+            location: *self.allowed.lock().expect("allowed"),
+            notifications: true,
+        }
+    }
+
+    fn last(&self) -> Option<device_arrival::Watching> {
+        self.handed.lock().expect("handed").last().cloned()
+    }
+}
+
+impl Circles for Phone {
+    fn watch(&self, watching: &device_arrival::Watching) -> Result<(), String> {
+        self.handed.lock().expect("handed").push(watching.clone());
+        Ok(())
+    }
+
+    fn permission(&self) -> Result<device_arrival::Permission, String> {
+        Ok(self.permission_now())
+    }
+
+    fn request(&self) -> Result<device_arrival::Permission, String> {
+        *self.asked.lock().expect("asked") += 1;
+        Ok(self.permission_now())
+    }
+}
+
+fn controller(directory: &std::path::Path) -> Arc<Controller> {
+    Controller::new(
+        directory.join("workspaces"),
+        AppSettings {
+            redirect_uri: "http://127.0.0.1:47185/callback".into(),
+            device_name: "Test".into(),
+            platform: "ios".into(),
+        },
+        Services {
+            vault: Arc::new(MemoryVault::default()),
+            keys: Arc::new(MemoryKeys::new()),
+            local_workspaces: Arc::new(platform_device::app::MemoryLocalWorkspaces::default()),
+            local_keys: Arc::new(platform_device::app::MemoryLocalKeys::default()),
+            backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+            backup_folders: Arc::new(platform_device::auto_backup::NoBackupFolders),
+            browser: Arc::new(NoBrowser),
+            redirects: Arc::new(
+                LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
+            ),
+        },
+    )
+}
+
+fn shell(directory: &std::path::Path, phone: Option<Arc<Phone>>) -> Shell {
+    let assets = HashMap::from([(
+        "/index.html".to_owned(),
+        Asset {
+            bytes: b"<div id=\"root\"></div>".to_vec(),
+            mime_type: "text/html".into(),
+        },
+    )]);
+    let shell = Shell::new(
+        controller(directory),
+        Arc::new(assets),
+        directory.join("demonstration"),
+    );
+    match phone {
+        Some(phone) => {
+            // As the app starts the plugin: its grant, then its lists.
+            let handle = arrival::declaration()
+                .and_then(|declaration| shell.controller().grant(&declaration).arrival())
+                .expect("granted");
+            let circles: Arc<dyn Circles> = phone;
+            tokio::spawn(arrival::follow(
+                handle,
+                circles.clone(),
+                shell.controller().clone(),
+            ));
+            shell.with_arrival(Arrivals::new(Some(circles)))
+        }
+        None => shell,
+    }
+}
+
+async fn call(shell: &Shell, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("limiara://localhost{path}"));
+    if body.is_some() {
+        request = request.header("content-type", "application/json");
+    }
+    let bytes = body
+        .map(|body| serde_json::to_vec(&body).expect("body"))
+        .unwrap_or_default();
+    let response = shell.respond(request.body(bytes).expect("request")).await;
+    (
+        response.status().as_u16(),
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null),
+    )
+}
+
+/// What the phone was last handed, once it has `count` circles.
+async fn handed(phone: &Phone, count: usize) -> device_arrival::Watching {
+    for _ in 0..400 {
+        if let Some(last) = phone.last().filter(|last| last.circles.len() == count) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!(
+        "the phone was never handed {count} circles: {:?}",
+        phone.last()
+    );
+}
+
+#[tokio::test]
+async fn a_device_without_the_native_half_says_not_available() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path(), None);
+    let (status, state) = call(&shell, "GET", arrival::ARRIVAL_PATH, None).await;
+    assert_eq!((status, &state), (200, &json!({"available": false})));
+    let (status, refused) = call(
+        &shell,
+        "PUT",
+        arrival::ARRIVAL_PATH,
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(status, 503, "{refused}");
+    assert_eq!(refused["code"], "arrival.unavailable");
+    let (status, refused) = call(&shell, "GET", arrival::ARRIVAL_PROMPT_PATH, None).await;
+    assert_eq!(status, 503, "{refused}");
+    assert_eq!(refused["code"], "arrival.unavailable");
+    // Nothing was turned on behind it.
+    assert!(!shell.controller().arrival_settings().on);
+    shell.controller().shut_down().await;
+}
+
+#[tokio::test]
+async fn the_member_turns_it_on_and_off_and_the_phone_is_asked_only_then() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(device_arrival::Location::Denied);
+    let shell = shell(directory.path(), Some(phone.clone()));
+    shell.controller().resume().await;
+
+    // No workspace: nothing to turn on, and the phone is not asked.
+    let (status, refused) = call(
+        &shell,
+        "PUT",
+        arrival::ARRIVAL_PATH,
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["code"], "arrival.no_workspace");
+    assert_eq!(*phone.asked.lock().expect("asked"), 0);
+
+    let local = shell
+        .controller()
+        .create_local_with("Tuga", "Ada", &["platform.fieldservice".to_owned()])
+        .await
+        .expect("created");
+    // Off until the member turns it on; reading the state asks nothing.
+    let (status, state) = call(&shell, "GET", arrival::ARRIVAL_PATH, None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["available"], true);
+    assert_eq!(state["enabled"], false);
+    assert_eq!(state["radius_m"], 150);
+    assert_eq!(
+        (&state["radius_min_m"], &state["radius_max_m"]),
+        (&json!(50), &json!(500))
+    );
+    assert_eq!(state["location"], "denied");
+    assert_eq!(*phone.asked.lock().expect("asked"), 0);
+
+    // The phone refuses the position: it stays off.
+    let (status, refused) = call(
+        &shell,
+        "PUT",
+        arrival::ARRIVAL_PATH,
+        Some(json!({"enabled": true, "language": "pt-PT"})),
+    )
+    .await;
+    assert_eq!(status, 403, "{refused}");
+    assert_eq!(refused["code"], "arrival.location_denied");
+    assert_eq!(*phone.asked.lock().expect("asked"), 1);
+    assert!(!shell.controller().arrival_settings().on);
+
+    // Anything else than the three fields, or a radius outside its
+    // limits, is refused.
+    for (body, code) in [
+        (json!({"enabled": true, "latitude": 1}), "arrival.invalid"),
+        (json!({"radius_m": 49}), "arrival.radius_invalid"),
+        (json!({"radius_m": 501}), "arrival.radius_invalid"),
+        (json!({"language": "../x"}), "arrival.invalid"),
+    ] {
+        let (status, refused) = call(&shell, "PUT", arrival::ARRIVAL_PATH, Some(body)).await;
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["code"], code);
+    }
+
+    // A visit of now, through the bridge.
+    let base = format!("/api/v1/workspaces/{}/objects", local.id);
+    let (status, job) = call(
+        &shell,
+        "POST",
+        &format!("{base}/platform.fieldservice:job/records"),
+        Some(json!({"name": "Boiler job"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{job}");
+    let now = chrono::Utc::now();
+    let (status, visit) = call(
+        &shell,
+        "POST",
+        &format!("{base}/platform.fieldservice:visit/records"),
+        Some(json!({
+            "name": "Boiler",
+            "platform.fieldservice:job": job["id"],
+            "platform.fieldservice:address": {
+                "line1": "Rua das Flores 12", "locality": "Lisboa", "country": "PT",
+                "latitude": 38.7101, "longitude": -9.1427,
+            },
+            "platform.fieldservice:scheduled_start": now.to_rfc3339(),
+            "platform.fieldservice:scheduled_end": (now + chrono::Duration::hours(1)).to_rfc3339(),
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{visit}");
+
+    // Allowed while the app is open: on, in the member's language.
+    *phone.allowed.lock().expect("allowed") = device_arrival::Location::WhenInUse;
+    let (status, state) = call(
+        &shell,
+        "PUT",
+        arrival::ARRIVAL_PATH,
+        Some(json!({"enabled": true, "language": "pt-PT", "radius_m": 200})),
+    )
+    .await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["enabled"], true);
+    assert_eq!(state["offered"], true);
+    assert_eq!(state["location"], "when_in_use");
+    assert_eq!(state["radius_m"], 200);
+    assert_eq!(state["watched"], 1);
+    let list = handed(&phone, 1).await;
+    assert_eq!(list.circles[0].radius, 200.0);
+    assert_eq!(
+        list.questions[0].text,
+        "Vai começar o seu próximo trabalho?"
+    );
+    assert_eq!(list.questions[0].accept, "Começar trabalho");
+    assert_eq!(list.questions[0].decline, "Agora não");
+    // The phone holds an id, a centre and a radius: no name, no record.
+    let text = serde_json::to_string(&list).expect("json");
+    for private in [
+        "Boiler",
+        "Rua das Flores",
+        visit["id"].as_str().expect("id"),
+    ] {
+        assert!(!text.contains(private), "{text}");
+    }
+
+    // Entering the circle with the app open: the page is given the
+    // question and the record, and starts it through the bridge.
+    let token = list.circles[0]
+        .id
+        .split('.')
+        .next()
+        .expect("token")
+        .to_owned();
+    shell
+        .controller()
+        .local_services()
+        .arrival()
+        .report(&token, false);
+    let (status, prompt) = call(&shell, "GET", arrival::ARRIVAL_PROMPT_PATH, None).await;
+    assert_eq!(status, 200, "{prompt}");
+    assert_eq!(prompt["accepted"], false);
+    assert_eq!(prompt["question_here"], "Vai começar um trabalho aqui?");
+    assert_eq!(prompt["records"][0]["name"], "Boiler");
+    assert_eq!(prompt["records"][0]["action"], "start");
+    let (status, started) = call(
+        &shell,
+        "POST",
+        &format!(
+            "{base}/platform.fieldservice:visit/records/{}/quick-actions/start",
+            prompt["records"][0]["id"].as_str().expect("id")
+        ),
+        Some(json!({"expected_version": prompt["records"][0]["version"]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    // The shell's own write hook renews the list: the circle is gone.
+    assert!(handed(&phone, 0).await.questions.is_empty());
+
+    // Turned off: the phone is handed an empty list, and nothing is asked.
+    let (status, state) = call(
+        &shell,
+        "PUT",
+        arrival::ARRIVAL_PATH,
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(
+        (&state["enabled"], &state["watched"]),
+        (&json!(false), &json!(0))
+    );
+    assert_eq!(*phone.asked.lock().expect("asked"), 2);
+    shell.controller().close_local().await;
+    shell.controller().shut_down().await;
+}
