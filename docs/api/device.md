@@ -316,7 +316,8 @@ answers a position.
   permission; a refusal answers `403 arrival.location_denied` and leaves
   it off. A radius outside 50 to 500 answers `400
   arrival.radius_invalid`, anything else unexpected `400
-  arrival.invalid`, and no open workspace `409 arrival.no_workspace`.
+  arrival.invalid`, no open workspace `409 arrival.no_workspace`, and a
+  setting the device could not keep `500 arrival.not_saved`.
 - `GET /api/device/arrival/prompt` waits up to 25 seconds for a
   question: `200` with `accepted` (the member already said yes on the
   lock screen), `question_here`, `accept`, `decline` and `records`

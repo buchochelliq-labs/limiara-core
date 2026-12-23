@@ -33,12 +33,16 @@
 //!   phone) the list is *unknown*, and the plugin leaves the OS as it is.
 //! - **A stale answer does nothing**: a token that no longer stands for a
 //!   record the action would run on resolves to no record.
+//! - **Asked once**: a place the member was asked about, whatever they
+//!   answered, is not asked about again until they have left it and come
+//!   back after its first record's start. What was asked is remembered in
+//!   memory only, by token, and forgotten when the app ends.
 
 use chrono::{DateTime, Duration as Span, Utc};
 use platform_objects::arrival_prompts::{arrival_texts, ArrivalCandidate};
 use platform_objects::{ObjectError, ObjectService};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -176,6 +180,10 @@ pub struct Circle {
     pub not_before: i64,
     /// Seconds since the Unix epoch: an entry after this is ignored.
     pub not_after: i64,
+    /// Seconds since the Unix epoch: the start of the earliest record here.
+    /// A place asked about once is asked about again only on an entry
+    /// after this, once the member has left it.
+    pub starts: i64,
     /// Which of [`Watch::prompts`] words its question.
     pub prompt: usize,
 }
@@ -291,6 +299,8 @@ pub fn plan(
                 radius_m,
                 not_before,
                 not_after,
+                // The candidates are in order of start.
+                starts: candidate.starts.timestamp(),
                 prompt,
             },
             prompt: candidate.prompt.clone(),
@@ -313,6 +323,14 @@ pub fn due(place: &Place, now: DateTime<Utc>) -> Vec<ArrivalCandidate> {
         })
         .cloned()
         .collect()
+}
+
+/// Whether a place already asked about is asked about again on this
+/// entry: only once the member has left it, and only after the start of
+/// its first record (`starts`, seconds since the Unix epoch). A place no
+/// longer watched has no start, and nothing to ask about either way.
+pub fn asks_again(left: bool, starts: Option<i64>, now: i64) -> bool {
+    left && starts.is_none_or(|starts| now >= starts)
 }
 
 /// A record the member is asked about, as the web shell needs it to ask
@@ -359,6 +377,37 @@ struct Pending {
     at: DateTime<Utc>,
 }
 
+/// A place the member was asked about, kept in memory only.
+struct Asked {
+    at: DateTime<Utc>,
+    /// Whether the phone has left the circle since.
+    left: bool,
+}
+
+/// How long a place asked about is remembered: the rest of its day.
+const ASKED_FOR_HOURS: i64 = 24;
+
+/// Why the member's setting was not changed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ArrivalSettingsError {
+    /// No workspace is open to keep the setting with.
+    #[error("no workspace is open")]
+    NoWorkspace,
+    /// The device could not keep the setting.
+    #[error("the setting could not be kept on this device")]
+    NotSaved,
+}
+
+impl ArrivalSettingsError {
+    /// The stable error code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoWorkspace => "arrival.no_workspace",
+            Self::NotSaved => "arrival.not_saved",
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// The open workspace's engine, acting as its member.
@@ -368,6 +417,8 @@ struct State {
     /// Whether the open workspace has a prompt for this member.
     offered: bool,
     pending: VecDeque<Pending>,
+    /// The places already asked about, by token. Never stored.
+    asked: HashMap<String, Asked>,
 }
 
 /// The clock the service reads, so tests can set the time of day.
@@ -463,8 +514,9 @@ impl ArrivalService {
     }
 
     /// The workspace is no longer open, and nobody closed it: it failed to
-    /// open, or the app is starting. Nothing is read; what the phone
-    /// watches stays as it is.
+    /// open, the app is starting, or the app is quitting with the member
+    /// still signed in. Nothing is read; what the phone watches stays as
+    /// it is.
     pub fn detached(&self) {
         let mut state = locked(&self.0.state);
         state.engine = None;
@@ -540,6 +592,16 @@ impl ArrivalService {
         let Some(engine) = engine else {
             return;
         };
+        if !settings.on || settings.key.is_none() {
+            // Off: nothing is watched, whatever can or cannot be read.
+            // The read below only says whether there is something to ask.
+            let mut state = locked(&self.0.state);
+            if state.engine.is_some() {
+                state.places.clear();
+                drop(state);
+                self.publish(Watch::default());
+            }
+        }
         let read = self.read(&engine, &settings).await;
         let mut state = locked(&self.0.state);
         // The workspace closed while this read: its answer is nobody's.
@@ -643,6 +705,12 @@ impl ArrivalService {
             // lock screen can arrive before the member's workspace does.
             // Whether the prompt is on is decided when it is read.
             let mut state = locked(&self.0.state);
+            // Asked about already: not again until the member has left
+            // and come back after the first record's start. A yes given
+            // on the lock screen is an answer, not a question.
+            if !accepted && !Self::may_ask(&state, token, self.now()) {
+                return;
+            }
             state.pending.retain(|pending| pending.token != token);
             if state.pending.len() == PROMPTS_MAX {
                 state.pending.pop_front();
@@ -654,6 +722,26 @@ impl ArrivalService {
             });
         }
         self.0.prompted.notify_waiters();
+    }
+
+    fn may_ask(state: &State, token: &str, now: DateTime<Utc>) -> bool {
+        let Some(asked) = state.asked.get(token) else {
+            return true;
+        };
+        let starts = state
+            .places
+            .iter()
+            .find(|place| place.circle.token == token)
+            .map(|place| place.circle.starts);
+        asks_again(asked.left, starts, now.timestamp())
+    }
+
+    /// The phone left the circle `token`. Only a place already asked about
+    /// remembers it.
+    pub fn left(&self, token: &str) {
+        if let Some(asked) = locked(&self.0.state).asked.get_mut(token) {
+            asked.left = true;
+        }
     }
 
     /// The next question for the member, waiting up to `wait` for one. The
@@ -696,7 +784,7 @@ impl ArrivalService {
         }
         // What the token stands for now, not when the circle was made.
         self.refresh().await;
-        let state = locked(&self.0.state);
+        let mut state = locked(&self.0.state);
         state.engine.as_ref()?;
         if !state.settings.on {
             return None;
@@ -715,6 +803,18 @@ impl ArrivalService {
             .or_else(|| state.places.first().map(|place| place.prompt.clone()));
         let texts =
             prompt_id.and_then(|id| arrival_texts(&plugins, &id, state.settings.language()));
+        // The member is asked now, or has answered: remembered until the
+        // app ends, so the place is not asked about again while they stay.
+        let remembered = now - Span::hours(ASKED_FOR_HOURS);
+        state.asked.retain(|_, asked| asked.at >= remembered);
+        state.asked.insert(
+            pending.token.clone(),
+            Asked {
+                at: now,
+                left: false,
+            },
+        );
+        drop(state);
         Some(Prompt {
             accepted: pending.accepted,
             question_here: texts
@@ -782,6 +882,11 @@ impl ArrivalHandle {
     /// prompt's action, on an unlocked phone.
     pub fn accepted(&self, token: &str) {
         self.service.report(token, true);
+    }
+
+    /// The phone left the circle `token`.
+    pub fn left(&self, token: &str) {
+        self.service.left(token);
     }
 }
 
@@ -966,6 +1071,27 @@ mod tests {
         let tokens: std::collections::BTreeSet<_> =
             places.iter().map(|place| &place.circle.token).collect();
         assert_eq!(tokens.len(), 3);
+    }
+
+    #[test]
+    fn a_place_is_asked_about_again_only_after_leaving_and_after_its_start() {
+        let starts = at(9, 0).timestamp();
+        // Still there, before or after the start: no.
+        assert!(!asks_again(false, Some(starts), at(8, 30).timestamp()));
+        assert!(!asks_again(false, Some(starts), at(9, 30).timestamp()));
+        // Left and came back before the start: too early again.
+        assert!(!asks_again(true, Some(starts), at(8, 45).timestamp()));
+        // Left and came back at or after the start: asked.
+        assert!(asks_again(true, Some(starts), starts));
+        assert!(asks_again(true, Some(starts), at(9, 30).timestamp()));
+        // The start a shared circle carries is its earliest record's.
+        let candidates = [
+            task("b", at(11, 0), Some(1), 0.0),
+            task("a", at(9, 0), Some(3), 0.0),
+        ];
+        let places = plan(&candidates, at(8, 30), 150, None, KEY);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].circle.starts, starts);
     }
 
     #[test]

@@ -37,9 +37,36 @@ impl Browser for NoBrowser {
     }
 }
 
+/// A keychain the phone cannot read while it is locked.
+#[derive(Default)]
+struct LockableVault {
+    inner: MemoryVault,
+    locked: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl SessionVault for LockableVault {
+    async fn load(&self) -> Result<Option<StoredSession>, platform_device::app::VaultError> {
+        if self.locked.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(platform_device::app::VaultError(
+                "the phone is locked".into(),
+            ));
+        }
+        self.inner.load().await
+    }
+
+    async fn save(&self, session: &StoredSession) -> Result<(), platform_device::app::VaultError> {
+        self.inner.save(session).await
+    }
+
+    async fn delete(&self) -> Result<(), platform_device::app::VaultError> {
+        self.inner.delete().await
+    }
+}
+
 struct Phone {
     directory: tempfile::TempDir,
-    vault: Arc<MemoryVault>,
+    vault: Arc<LockableVault>,
     keys: Arc<MemoryKeys>,
     local_workspaces: Arc<MemoryLocalWorkspaces>,
     local_keys: Arc<MemoryLocalKeys>,
@@ -49,7 +76,7 @@ impl Phone {
     fn new() -> Self {
         Self {
             directory: tempfile::tempdir().expect("dir"),
-            vault: Arc::new(MemoryVault::default()),
+            vault: Arc::new(LockableVault::default()),
             keys: Arc::new(MemoryKeys::new()),
             local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
             local_keys: Arc::new(MemoryLocalKeys::default()),
@@ -190,6 +217,7 @@ async fn a_workspace_on_the_phone_only_is_watched_as_a_signed_in_one_is() {
     // Off until the member turns it on: nothing is watched.
     assert!(!controller.arrival_settings().on);
     assert!(watching(&mut handle, 0).await.circles.is_empty());
+    controller.local_services().arrival().refresh().await;
     let status = controller.local_services().arrival().status();
     assert!(status.offered && !status.enabled, "{status:?}");
 
@@ -355,14 +383,46 @@ async fn a_launch_that_finds_no_workspace_leaves_the_circles_until_the_app_is_se
     assert_eq!(arrival.watching(), None);
     // In front of the member, unlocked, with nothing open: nothing is
     // watched.
-    controller.arrival_foreground();
+    controller.arrival_foreground().await;
     assert_eq!(arrival.watching(), Some(Watch::default()));
     controller.shut_down().await;
 }
 
 /// A signed-in member's replica with a visit of now in it, as a sync would
 /// have left it, and the member's session with the prompt on.
-async fn replica(phone: &Phone, server: String) -> StoredSession {
+struct Replica {
+    session: StoredSession,
+    visit: String,
+    visit_version: i64,
+}
+
+impl Replica {
+    /// The replica's own engine over the same files, as `caller`: what a
+    /// sync, or the member in the app, would have done to it.
+    fn engine(
+        &self,
+        phone: &Phone,
+        caller: ObjectCaller,
+    ) -> (
+        ObjectService,
+        Arc<platform_storage::sqlite::SqliteTenantDatabases>,
+    ) {
+        let files = device_databases(phone.directory.path(), phone.keys.clone());
+        let engine = ObjectService::new(Arc::new(SqliteObjectStore::new(files.clone())), caller);
+        (engine, files)
+    }
+
+    fn member(&self) -> ObjectCaller {
+        ObjectCaller::new(
+            self.session.profile.workspace.id,
+            self.session.profile.member.id,
+            self.session.profile.member.permissions.clone(),
+            Vec::new(),
+        )
+    }
+}
+
+async fn replica(phone: &Phone, server: String) -> Replica {
     let workspace = Uuid::now_v7();
     let member = Uuid::now_v7();
     let permissions: BTreeSet<String> = [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION]
@@ -397,7 +457,7 @@ async fn replica(phone: &Phone, server: String) -> StoredSession {
         .await
         .expect("job");
     let now = chrono::Utc::now();
-    as_member
+    let visit = as_member
         .create_record(
             VISIT,
             &body(json!({
@@ -437,7 +497,11 @@ async fn replica(phone: &Phone, server: String) -> StoredSession {
         arrival: ArrivalSettings::default().turned(true),
     };
     phone.vault.save(&session).await.expect("saved");
-    session
+    Replica {
+        session,
+        visit: visit.public_id,
+        visit_version: visit.version,
+    }
 }
 
 #[tokio::test]
@@ -501,22 +565,13 @@ async fn a_wipe_removes_every_circle() {
 #[tokio::test]
 async fn a_locked_lease_removes_every_circle_and_a_circle_ends_with_the_lease() {
     let phone = Phone::new();
-    let session = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
     let controller = phone.launch();
     let mut handle = circles(&controller);
     controller.resume().await;
     // The replica's own engine, over the same files, to set its lease.
-    let files = device_databases(phone.directory.path(), phone.keys.clone());
-    let engine = ObjectService::new(
-        Arc::new(SqliteObjectStore::new(files.clone())),
-        ObjectCaller::new(
-            session.profile.workspace.id,
-            session.profile.member.id,
-            session.profile.member.permissions.clone(),
-            Vec::new(),
-        ),
-    )
-    .with_replica();
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let engine = engine.with_replica();
     // Half an hour of lease left: the circle ends with it.
     let contact = chrono::Utc::now() - chrono::Duration::minutes(30);
     engine.record_contact_at(contact).await.expect("contact");
@@ -549,5 +604,256 @@ async fn a_locked_lease_removes_every_circle_and_a_circle_ends_with_the_lease() 
         .is_none());
     files.close_all().await;
     controller.sign_out().await;
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn quitting_the_app_leaves_what_the_phone_watches() {
+    // Signed in.
+    let phone = Phone::new();
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = circles(&controller);
+    controller.resume().await;
+    let watched = watching(&mut handle, 1).await;
+    controller.shut_down().await;
+    // The app is gone, the member is still signed in: the phone still
+    // asks, and the next launch finds the same circle.
+    assert_eq!(
+        controller.local_services().arrival().watching(),
+        Some(watched.clone()),
+        "quitting must not remove the circles"
+    );
+    let controller = phone.launch();
+    let mut handle = circles(&controller);
+    controller.resume().await;
+    assert_eq!(
+        watching(&mut handle, 1).await.circles[0].token,
+        watched.circles[0].token
+    );
+    controller.sign_out().await;
+    controller.shut_down().await;
+
+    // A workspace on the phone only, left open when the app quits.
+    let phone = Phone::new();
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut handle = circles(&controller);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    visit_now(&controller, local.id, "Boiler", 38.7101).await;
+    turn(&controller, true).await;
+    let watched = watching(&mut handle, 1).await;
+    controller.shut_down().await;
+    assert_eq!(
+        controller.local_services().arrival().watching(),
+        Some(watched),
+        "quitting must not remove a local workspace's circles"
+    );
+}
+
+#[tokio::test]
+async fn turning_it_off_removes_every_circle_even_when_the_workspace_cannot_be_read() {
+    let phone = Phone::new();
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut handle = circles(&controller);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    visit_now(&controller, local.id, "Boiler", 38.7101).await;
+    turn(&controller, true).await;
+    watching(&mut handle, 1).await;
+    // The phone locked the workspace's file: no read of it succeeds.
+    controller.suspend_local().await;
+    turn(&controller, false).await;
+    assert_eq!(
+        controller.local_services().arrival().watching(),
+        Some(Watch::default()),
+        "off means nothing is watched, whatever can be read"
+    );
+    controller.resume_local().await;
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_signed_in_members_circle_goes_when_its_record_is_deleted_or_its_plugin_is_disabled() {
+    // The record is deleted.
+    let phone = Phone::new();
+    let replica_a = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = circles(&controller);
+    controller.resume().await;
+    let watched = watching(&mut handle, 1).await;
+    let (engine, files) = replica_a.engine(&phone, replica_a.member());
+    engine
+        .delete_record(
+            VISIT,
+            &replica_a.visit,
+            replica_a.visit_version,
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("deleted");
+    controller.local_change();
+    assert!(watching(&mut handle, 0).await.circles.is_empty());
+    // A question still on the lock screen for it names nothing.
+    handle.accepted(&watched.circles[0].token);
+    let stale = controller
+        .local_services()
+        .arrival()
+        .next_prompt(Duration::from_secs(5))
+        .await
+        .expect("the stale answer is told");
+    assert!(stale.accepted && stale.records.is_empty(), "{stale:?}");
+    files.close_all().await;
+    controller.sign_out().await;
+    controller.shut_down().await;
+
+    // The plugin is disabled in the workspace.
+    let phone = Phone::new();
+    let replica_b = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = circles(&controller);
+    controller.resume().await;
+    watching(&mut handle, 1).await;
+    let (installer, files) = replica_b.engine(
+        &phone,
+        ObjectCaller::plugin_installer(
+            replica_b.session.profile.workspace.id,
+            replica_b.session.profile.member.id,
+            PLUGIN,
+        ),
+    );
+    installer
+        .suspend_plugin_objects(PLUGIN, MutationContext::new(Uuid::now_v7()))
+        .await
+        .expect("out of service");
+    controller.local_change();
+    assert!(watching(&mut handle, 0).await.circles.is_empty());
+    let status = controller.local_services().arrival().status();
+    assert!(!status.offered && status.enabled, "{status:?}");
+    files.close_all().await;
+    controller.sign_out().await;
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn another_workspace_opened_after_a_signed_in_one_starts_with_nothing_watched() {
+    let phone = Phone::new();
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = circles(&controller);
+    controller.resume().await;
+    let before = watching(&mut handle, 1).await;
+    controller.sign_out().await;
+    assert!(watching(&mut handle, 0).await.circles.is_empty());
+
+    // Another workspace on the same phone: the prompt is off there, and
+    // nothing of the first one's is watched or answered.
+    let local = controller
+        .create_local_with("Second", "Grace", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    assert!(!controller.arrival_settings().on);
+    visit_now(&controller, local.id, "Elsewhere", 38.7101).await;
+    let arrival = controller.local_services().arrival().clone();
+    arrival.refresh().await;
+    assert_eq!(arrival.watching(), Some(Watch::default()));
+    handle.entered(&before.circles[0].token);
+    assert!(arrival
+        .next_prompt(Duration::from_millis(600))
+        .await
+        .is_none());
+    // Turned on here, its circle has a token of its own, at the same place.
+    turn(&controller, true).await;
+    let after = watching(&mut handle, 1).await;
+    assert_ne!(after.circles[0].token, before.circles[0].token);
+    handle.entered(&before.circles[0].token);
+    assert!(arrival
+        .next_prompt(Duration::from_millis(600))
+        .await
+        .is_none());
+    controller.close_local().await;
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_launch_behind_a_locked_phone_reopens_the_workspace_when_the_app_is_first_seen() {
+    let phone = Phone::new();
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    // The phone is locked: the keychain cannot be read, so nothing opens.
+    phone
+        .vault
+        .locked
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let controller = phone.launch();
+    let mut handle = circles(&controller);
+    controller.resume().await;
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
+    let arrival = controller.local_services().arrival().clone();
+    assert_eq!(arrival.watching(), None, "the circles are left alone");
+    // The member answered the lock screen's question, which unlocks the
+    // phone and brings the app in front.
+    let token = "00112233445566778899aabbccddeeff";
+    handle.accepted(token);
+    phone
+        .vault
+        .locked
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    controller.arrival_foreground().await;
+    assert_eq!(controller.status().await.phase, Phase::Ready);
+    assert_eq!(watching(&mut handle, 1).await.circles.len(), 1);
+    // Their answer waited for the workspace; this token is no circle's.
+    let told = arrival
+        .next_prompt(Duration::from_secs(5))
+        .await
+        .expect("the answer is told");
+    assert!(told.accepted && told.records.is_empty(), "{told:?}");
+    controller.sign_out().await;
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_place_asked_about_is_not_asked_about_again_until_the_member_left_and_came_back() {
+    let phone = Phone::new();
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut handle = circles(&controller);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    visit_now(&controller, local.id, "Boiler", 38.7101).await;
+    turn(&controller, true).await;
+    let token = watching(&mut handle, 1).await.circles[0].token.clone();
+    let arrival = controller.local_services().arrival().clone();
+    let asked = |arrival: platform_device::arrival::ArrivalService| async move {
+        arrival.next_prompt(Duration::from_millis(600)).await
+    };
+
+    handle.entered(&token);
+    assert!(asked(arrival.clone()).await.is_some(), "asked on arriving");
+    // Not now, closing it or ignoring it all mean no. The edge of the
+    // circle crossed again, or the same entry reported twice: not asked.
+    handle.entered(&token);
+    assert!(asked(arrival.clone()).await.is_none(), "asked twice");
+    // Left, and back after the visit's start: asked again.
+    handle.left(&token);
+    handle.entered(&token);
+    assert!(
+        asked(arrival.clone()).await.is_some(),
+        "not asked on return"
+    );
+    handle.entered(&token);
+    assert!(asked(arrival.clone()).await.is_none());
+    // A yes on the lock screen is an answer: it is always heard.
+    handle.accepted(&token);
+    let yes = asked(arrival.clone()).await.expect("the answer");
+    assert!(yes.accepted && yes.records.len() == 1, "{yes:?}");
+    controller.close_local().await;
     controller.shut_down().await;
 }

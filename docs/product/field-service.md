@@ -313,6 +313,9 @@ nobody can turn it on for you.
 - Your position stays on the phone. The phone itself watches a circle
   around each address (150 metres unless you choose 50 to 500) and tells
   the app only that you entered one. Nothing is stored or sent.
+- You are asked once at an address. After Not now, or if you ignore the
+  question, the phone asks again only when you have left and come back
+  after the visit's start.
 - On the lock screen the question names no client and no address, and
   Start needs the phone unlocked. If two visits are due at one place, the
   app asks which one, or none.

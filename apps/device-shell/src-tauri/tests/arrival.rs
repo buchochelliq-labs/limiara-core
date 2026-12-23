@@ -53,16 +53,19 @@ impl Phone {
 }
 
 impl Circles for Phone {
-    fn watch(&self, watching: &device_arrival::Watching) -> Result<(), String> {
+    fn watch(
+        &self,
+        watching: &device_arrival::Watching,
+    ) -> Result<(), device_arrival::ArrivalError> {
         self.handed.lock().expect("handed").push(watching.clone());
         Ok(())
     }
 
-    fn permission(&self) -> Result<device_arrival::Permission, String> {
+    fn permission(&self) -> Result<device_arrival::Permission, device_arrival::ArrivalError> {
         Ok(self.permission_now())
     }
 
-    fn request(&self) -> Result<device_arrival::Permission, String> {
+    fn request(&self) -> Result<device_arrival::Permission, device_arrival::ArrivalError> {
         *self.asked.lock().expect("asked") += 1;
         Ok(self.permission_now())
     }

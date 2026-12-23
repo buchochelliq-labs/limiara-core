@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed (2026-12-23). A design only: nothing in it is built. Amends
+Proposed (2026-12-23). A design only: nothing in it is built but §2's
+`device.arrival` clause, which the arrival prompt (#367, ADR 0041 §13)
+built: a local workspace grants `device.arrival`. Amends
 ADR 0030 (content-free pushes), ADR 0041 (§8, §13, §17) and ADR 0024
 ("Standalone workspaces", §2 below). Builds on ADR 0034 §7 and ADR 0042.
 Issue #364.

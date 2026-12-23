@@ -1066,8 +1066,12 @@ written but not yet run on an iPhone).
 - **The split.** The native plugin `device-arrival` holds
   `device.arrival` and nothing else. It is handed circles (an opaque
   token, a centre, a radius, a window) and a question's words, asks iOS
-  to watch them, and reports "entered *token*" or "answered *token*". It
-  names no object and holds no rule. `platform-device` (`arrival`)
+  to watch them, and reports "entered *token*", "left *token*" or
+  "answered *token*". It names no object and holds no rule. Only the
+  shell's own plugin may hold the capability: a plugin an app adds that
+  declares it is refused (`device.capability_shell_only`), since the
+  centres come from the member's records and a reported answer is taken
+  as the member's. `platform-device` (`arrival`)
   decides which circles, reading as the member; the plugin says what
   they are for in its manifest's `[[arrival_prompts]]`
   ([plugin objects](../plugins/objects.md#arrival-prompts)): the object,
@@ -1083,19 +1087,31 @@ written but not yet run on an iPhone).
   synced, never in a backup. Signing out drops it.
 - **What iOS holds** outside the replica's protection: for each watched
   circle, its centre, radius and an identifier
-  (`<token>.<not before>.<not after>.<question>`), in iOS's own region
-  list; and the question's words in the app's preferences. The token is
-  a keyed digest made on the device with a key that is dropped when the
-  prompt is turned off. All of it is removed when the prompt is turned
-  off, on sign-out, wipe, a locked lease, and when the workspace is
-  closed or deleted; a circle's own window makes it inert after the
-  visit's end, or the end of the lease if that is sooner. Launched
-  behind a locked phone the app cannot tell what is open, so it leaves
-  the list alone until it is seen unlocked.
+  (`<token>.<not before>.<not after>.<question>.<start>`), in iOS's own
+  region list; and the question's words in the app's preferences. The
+  token is a keyed digest made on the device with a key that is dropped
+  when the prompt is turned off. All of it is removed when the prompt is
+  turned off (whether or not the workspace can be read at that moment),
+  on sign-out, wipe, a locked lease, and when the workspace is closed or
+  deleted. Quitting the app removes nothing: the member is still signed
+  in, and the phone still asks. A circle's own window makes it inert
+  after the visit's end, or the end of the lease if that is sooner; its
+  centre and the window's times in its identifier then stay in iOS's
+  region list until the app next runs, when the plugin removes every
+  circle whose window is over, at any launch, in the background too.
+- **A launch behind a locked phone** (iOS starts the app in the
+  background on entering a circle) cannot tell what is open, so the list
+  is unknown and what iOS holds is left alone: the plugin reconciles
+  nothing until the app has handed it a list. When the app is first seen
+  on the unlocked phone it tries again to reopen what the launch could
+  not (the signed-in workspace, or the local one the launch was set to
+  start in); only if nothing is open then is the list emptied. A local
+  workspace the member has to open by hand has its circles emptied at
+  that moment and watched again once they open it.
 - **The notification** carries the question and the token as its
   identifier: no record id, name or address, and no `userInfo`.
   Start is marked as needing the unlock; the plugin also tells the app
-  nothing while protected data is unavailable.
+  no answer while protected data is unavailable.
 - **A stale answer** resolves, as the member, to the records the action
   would still run on. None left: the app says there is nothing to start.
   Otherwise the ordinary quick action runs and refuses as it would from
@@ -1106,12 +1122,22 @@ written but not yet run on an iPhone).
 - **Differences from the text above.** The set is renewed whenever the
   app runs (on a change, a sync, every five minutes, and when it comes
   to the front), not at midnight by itself: a phone not opened that day
-  watches nothing new. A visit declined is asked about again on the
-  next entry inside its window, even before its start. A member already
-  inside a circle when it starts being watched is not asked. With
-  "While Using" the plugin compares positions with the circles itself
-  while the app is in front; it keeps none. Names on the lock screen are
-  not offered. These are listed in the [roadmap](../roadmap/README.md).
+  watches nothing new. A member already inside a circle when it starts
+  being watched is not asked. With "While Using" the plugin compares
+  positions with the circles itself while the app is in front; it keeps
+  none, only which circles the phone is inside. Names on the lock screen
+  are not offered. These are listed in the
+  [roadmap](../roadmap/README.md).
+- **Asked once.** A place asked about, whatever the answer (Not now,
+  closing the sheet, ignoring it), is not asked about again until the
+  phone has left the circle and entered it again after the start of the
+  earliest visit there, as the text above says. What was asked is kept
+  in memory only, by token, in the plugin and in the shell, never
+  stored: if iOS ends the app in between, the next entry asks again.
+  With "While Using" a position at the circle's edge neither enters nor
+  leaves it: leaving needs 50 metres beyond the radius, or the
+  position's own uncertainty if that is more, and two questions about
+  one place are at least five minutes apart.
 - **iOS versions.** Region monitoring and the notification need iOS 13;
   the authorization status is read through the iOS 14 API where it
   exists; time-sensitive delivery is set on iOS 15 and later and takes

@@ -23,8 +23,10 @@
 //! On a device without the native half every route says so
 //! (`available: false`, `503 arrival.unavailable`), and nothing is watched.
 
+use device_arrival::ArrivalError;
 use http::{Method, Request, Response, StatusCode};
 use platform_device::app::{Controller, Phase};
+use platform_device::arrival::ArrivalSettingsError;
 use platform_device::arrival::{
     language_tag, ArrivalHandle, Watch, RADIUS_DEFAULT_M, RADIUS_MAX_M, RADIUS_MIN_M,
 };
@@ -50,11 +52,11 @@ const RETRY_AFTER: Duration = Duration::from_secs(10);
 const REQUEST_MAX: usize = 1024;
 
 /// The phone's native half: the circles the OS watches and what the
-/// member allowed. An error is the platform's message, only logged.
+/// member allowed. An error is only logged.
 pub trait Circles: Send + Sync {
-    fn watch(&self, watching: &device_arrival::Watching) -> Result<(), String>;
-    fn permission(&self) -> Result<device_arrival::Permission, String>;
-    fn request(&self) -> Result<device_arrival::Permission, String>;
+    fn watch(&self, watching: &device_arrival::Watching) -> Result<(), ArrivalError>;
+    fn permission(&self) -> Result<device_arrival::Permission, ArrivalError>;
+    fn request(&self) -> Result<device_arrival::Permission, ArrivalError>;
 }
 
 /// What the plugin declares: the arrival capability and nothing else.
@@ -75,6 +77,7 @@ pub fn watching(watch: &Watch) -> device_arrival::Watching {
                     circle.not_before,
                     circle.not_after,
                     circle.prompt,
+                    circle.starts,
                 ),
                 latitude: circle.latitude,
                 longitude: circle.longitude,
@@ -134,17 +137,20 @@ pub async fn follow(
     }
 }
 
-/// What is logged when the phone's call fails: the platform's reason when
-/// it is a plain word or code, and never anything that could hold a place.
-fn failure_line(error: &str) -> String {
-    let plain = error.len() <= 80
-        && error
+/// What is logged when the phone's call fails: its code, and the
+/// platform's reason when it is plain words, never anything that could
+/// hold a place.
+fn failure_line(error: &ArrivalError) -> String {
+    let code = error.code();
+    let reason = error.to_string();
+    let plain = reason.len() <= 80
+        && reason
             .chars()
             .all(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '.' | ' '));
     if plain {
-        format!("the arrival circles could not be changed: {error}")
+        format!("the arrival circles could not be changed ({code}): {reason}")
     } else {
-        "the arrival circles could not be changed".to_owned()
+        format!("the arrival circles could not be changed ({code})")
     }
 }
 
@@ -332,12 +338,15 @@ impl Arrivals {
             None => {}
         }
         if let Err(error) = controller.set_arrival_settings(settings).await {
-            eprintln!("{}", failure_line(&error));
-            return crate::problem(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "arrival.not_saved",
-                "the setting could not be saved",
-            );
+            let status = match error {
+                ArrivalSettingsError::NoWorkspace => StatusCode::CONFLICT,
+                ArrivalSettingsError::NotSaved => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            let detail = match error {
+                ArrivalSettingsError::NoWorkspace => "open a workspace first",
+                ArrivalSettingsError::NotSaved => "the setting could not be saved",
+            };
+            return crate::problem(status, error.code(), detail);
         }
         if permission.is_none() {
             permission = Self::permission(circles, false).await;
@@ -361,6 +370,7 @@ mod tests {
                 radius_m: 150,
                 not_before: 1_800_000_000,
                 not_after: 1_800_007_200,
+                starts: 1_800_003_600,
                 prompt: 0,
             }],
             prompts: vec![PromptText {
@@ -373,7 +383,7 @@ mod tests {
             serde_json::to_value(&handed).expect("json"),
             json!({
                 "circles": [{
-                    "id": "00112233445566778899aabbccddeeff.1800000000.1800007200.0",
+                    "id": "00112233445566778899aabbccddeeff.1800000000.1800007200.0.1800003600",
                     "latitude": 38.7101, "longitude": -9.1427, "radius": 150.0,
                 }],
                 "questions": [{"text": "Now?", "accept": "Yes", "decline": "No"}],
@@ -391,12 +401,14 @@ mod tests {
     #[test]
     fn a_failure_is_logged_without_what_it_might_hold() {
         assert_eq!(
-            failure_line("monitoring unavailable"),
-            "the arrival circles could not be changed: monitoring unavailable"
+            failure_line(&ArrivalError::Platform("monitoring unavailable".into())),
+            "the arrival circles could not be changed (arrival.platform_failed): monitoring unavailable"
         );
         assert_eq!(
-            failure_line("region 38.7101,-9.1427 failed"),
-            "the arrival circles could not be changed"
+            failure_line(&ArrivalError::Platform(
+                "region 38.7101,-9.1427 failed".into()
+            )),
+            "the arrival circles could not be changed (arrival.platform_failed)"
         );
     }
 }

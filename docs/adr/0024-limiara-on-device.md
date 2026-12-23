@@ -743,9 +743,12 @@ engine and host are built, and cannot change afterwards:
   assistant, and grants no local capability (`device.assistant`,
   `device.route_context`, `device.replica_changes`): native plugins get
   empty handles. A test checks both.
-  *(2026-12-23: [ADR 0054](0054-notifications-the-phone-writes.md) §2
-  proposes that a local workspace grant the capabilities that reach no
-  record and no network.)*
+  *(Amended 2026-12-23 by
+  [ADR 0054](0054-notifications-the-phone-writes.md) §2: a local
+  workspace grants the capabilities that read no record and reach no
+  network. `device.arrival` is the first, built with the arrival prompt
+  (ADR 0041 §13); the three named above stay withheld, and the test
+  checks both.)*
 - `/api/v1/workspaces` reports the workspace's mode, and the UI
   contributions leave out what a local workspace does not serve, so the
   shell hides those actions instead of failing on them. The shell keeps

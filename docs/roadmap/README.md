@@ -266,7 +266,7 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 - The arrival prompt ([ADR 0041 §13](../adr/0041-field-service.md#the-arrival-prompt), #367): built for the iPhone app, in a signed-in and a local workspace alike; the Swift half is not yet checked on an iPhone. Follow-ups:
   - checking on an iPhone: circles registered and removed, the question with the app closed and the phone locked, Start after unlock, "While Using" only, and a tap on Start when iOS had ended the app;
   - renewing the circles without the app being opened (at midnight, or from a content-free push), so a phone not opened that day still asks;
-  - not asking again after Not now until the member leaves and returns after the visit's start; today the next entry inside the visit's window asks again;
+  - remembering what was asked across a restart of the app by iOS: it is kept in memory only, so after one the next entry asks again;
   - asking a member who is already inside a circle when it starts being watched;
   - the time-sensitive entitlement, which comes with ADR 0054's notices; the request is already made on iOS 15 and later;
   - "Finish this visit?" on leaving, names on the lock screen where a workspace allows them, a workspace switch that withholds the prompt, and Android.

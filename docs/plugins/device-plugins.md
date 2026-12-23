@@ -17,7 +17,7 @@ so sharing, permissions and the offline lease still decide.
 | `device.replica_changes` | The replica change feed: what changed in the device's copy of the workspace, by id. |
 | `device.route_context` | The current-route context: which object or record the web shell shows, by id. |
 | `device.assistant` | The assistant bridge: the `assistant.v1` operations and the index stream, for a system assistant. |
-| `device.arrival` | The arrival prompt's circles (ADR 0041 §13): an opaque token, a centre, a radius and a window each, with the question's words; and reporting that one was entered or answered. No record. |
+| `device.arrival` | The arrival prompt's circles (ADR 0041 §13): an opaque token, a centre, a radius and a window each, with the question's words; and reporting that one was entered, left or answered. It reads no record, but the centres come from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
 
 Declare them with `platform_device::capabilities::PluginDeclaration`, and
 ask the controller for the grant when the shell builds the plugin:
@@ -44,10 +44,14 @@ the route context and the assistant stay closed there.
 
 `grant.arrival()` gives an `ArrivalHandle`. `changed()` answers the watch
 list once it is known and each time it changes: make the OS hold exactly
-those circles, and remove everything on an empty list. `entered(token)`
-and `accepted(token)` report what happened; the shell then reads, as the
-member, what the token stands for. The shell's own `device-arrival`
-plugin (iOS) is the only holder. Its Swift half uses Core Location region
+those circles, and remove everything on an empty list. `entered(token)`,
+`left(token)` and `accepted(token)` report what happened; the shell then
+reads, as the member, what the token stands for. The shell's own
+`device-arrival` plugin (iOS) is the only holder, and that is enforced:
+an [added plugin](#plugins-an-app-adds) that declares `device.arrival` is
+refused with `device.capability_shell_only`, because a circle's centre
+is derived from a record and an answer reported here is taken as the
+member's. Its Swift half uses Core Location region
 monitoring and a local notification (iOS 13), reads the authorization
 status with the iOS 14 API where it exists, and sets time-sensitive
 delivery on iOS 15 and later. It is built by CI's iOS job but has not

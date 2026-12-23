@@ -13,7 +13,12 @@
 //!   or the member opened the question's notification;
 //! - [`Event::Accepted`]: the member answered the question with its first
 //!   action, on an unlocked phone;
+//! - [`Event::Left`]: the phone left a circle;
 //! - [`Event::Active`]: the app came in front of the member, unlocked.
+//!
+//! A place asked about once is not asked about again until the phone has
+//! left it and come back after the start its circle carries. The Swift
+//! half remembers what it asked in memory only, by token.
 //!
 //! Elsewhere the plugin registers nothing, and `Arrival` does not exist:
 //! the shell answers "not available".
@@ -25,13 +30,28 @@ use tauri::Runtime;
 /// The plugin's name; Tauri derives the `links` key from it.
 pub const NAME: &str = "device-arrival";
 
-/// The platform's message when the plugin could not be reached.
+/// Why a call to the phone's half failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArrivalError(pub String);
+pub enum ArrivalError {
+    /// The platform refused the call or could not be reached; its own
+    /// message, for the log only.
+    Platform(String),
+}
+
+impl ArrivalError {
+    /// The stable error code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Platform(_) => "arrival.platform_failed",
+        }
+    }
+}
 
 impl std::fmt::Display for ArrivalError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
+        match self {
+            Self::Platform(message) => formatter.write_str(message),
+        }
     }
 }
 
@@ -43,15 +63,17 @@ impl std::error::Error for ArrivalError {}
 pub enum Event {
     Entered { token: String },
     Accepted { token: String },
+    Left { token: String },
     Active,
 }
 
 /// One circle for the OS to watch.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Circle {
-    /// `<token>.<not before>.<not after>.<question>`: the opaque token,
-    /// the window in seconds since the Unix epoch outside which an entry
-    /// is ignored, and which of the questions is asked.
+    /// `<token>.<not before>.<not after>.<question>.<starts>`: the opaque
+    /// token, the window in seconds since the Unix epoch outside which an
+    /// entry is ignored, which of the questions is asked, and the time
+    /// after which a place already asked about may be asked about again.
     pub id: String,
     pub latitude: f64,
     pub longitude: f64,
@@ -61,8 +83,14 @@ pub struct Circle {
 
 impl Circle {
     /// The id the native half reads the window and the question from.
-    pub fn id_of(token: &str, not_before: i64, not_after: i64, question: usize) -> String {
-        format!("{token}.{not_before}.{not_after}.{question}")
+    pub fn id_of(
+        token: &str,
+        not_before: i64,
+        not_after: i64,
+        question: usize,
+        starts: i64,
+    ) -> String {
+        format!("{token}.{not_before}.{not_after}.{question}.{starts}")
     }
 }
 
@@ -133,7 +161,7 @@ mod ios {
     }
 
     fn failed(error: impl std::fmt::Display) -> ArrivalError {
-        ArrivalError(error.to_string())
+        ArrivalError::Platform(error.to_string())
     }
 
     impl<R: Runtime> Arrival<R> {
@@ -225,6 +253,17 @@ mod tests {
         );
         let active: Event = serde_json::from_str(r#"{"kind":"active"}"#).expect("active");
         assert_eq!(active, Event::Active);
+        let left: Event = serde_json::from_str(r#"{"kind":"left","token":"ab12"}"#).expect("left");
+        assert_eq!(
+            left,
+            Event::Left {
+                token: "ab12".into()
+            }
+        );
+        assert_eq!(
+            ArrivalError::Platform("no".into()).code(),
+            "arrival.platform_failed"
+        );
         let permission: Permission =
             serde_json::from_str(r#"{"location":"when_in_use","notifications":true}"#)
                 .expect("permission");
@@ -241,7 +280,7 @@ mod tests {
     fn a_circle_carries_an_id_a_centre_and_a_radius_and_nothing_else() {
         let watching = Watching {
             circles: vec![Circle {
-                id: Circle::id_of("ab12", 100, 200, 0),
+                id: Circle::id_of("ab12", 100, 200, 0, 160),
                 latitude: 38.7,
                 longitude: -9.1,
                 radius: 150.0,
@@ -256,7 +295,7 @@ mod tests {
             serde_json::to_value(&watching).expect("json"),
             serde_json::json!({
                 "circles": [
-                    {"id": "ab12.100.200.0", "latitude": 38.7, "longitude": -9.1, "radius": 150.0}
+                    {"id": "ab12.100.200.0.160", "latitude": 38.7, "longitude": -9.1, "radius": 150.0}
                 ],
                 "questions": [{"text": "Now?", "accept": "Yes", "decline": "No"}],
             })

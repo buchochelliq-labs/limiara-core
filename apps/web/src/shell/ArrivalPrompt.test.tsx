@@ -45,7 +45,7 @@ function phone(prompts: ArrivalPrompt[], state: ArrivalState = on): ArrivalClien
 
 async function show(client: ArrivalClient | null, run: RunArrivalAction) {
   await act(async () => root.render(<LanguageProvider preferred={['en-GB']}>
-    <ArrivalContext.Provider value={client}><ArrivalPromptWatcher run={run} /></ArrivalContext.Provider>
+    <ArrivalContext.Provider value={client}><ArrivalPromptWatcher run={run} retryAfterMs={20} /></ArrivalContext.Provider>
   </LanguageProvider>));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
 }
@@ -141,6 +141,17 @@ describe('the arrival prompt in the app (ADR 0041 §13)', () => {
     const denied = vi.fn(async () => { throw new ObjectsApiError('denied'); });
     await show(phone([{accepted: true, ...words, records: [boiler]}]), denied);
     expect(dialog()?.textContent).toContain('You do not have permission to do that.');
+  });
+
+  it('asks the shell again after a state read that failed, and still shows the question', async () => {
+    const client = phone([{accepted: false, ...words, records: [boiler]}]);
+    const state = vi.fn(async () => on);
+    state.mockRejectedValueOnce(new Error('the shell did not answer'));
+    client.state = state;
+    await show(client, vi.fn(async () => undefined));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 120)); });
+    expect(state.mock.calls.length).toBeGreaterThan(1);
+    expect(dialog()?.textContent).toContain('Boiler service');
   });
 
   it('keeps the lock screen in the language the app is in', async () => {

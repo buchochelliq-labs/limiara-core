@@ -596,16 +596,19 @@ struct PhoneCircles(device_arrival::Arrival<tauri::Wry>);
 
 #[cfg(target_os = "ios")]
 impl crate::arrival::Circles for PhoneCircles {
-    fn watch(&self, watching: &device_arrival::Watching) -> Result<(), String> {
-        self.0.watch(watching).map_err(|error| error.to_string())
+    fn watch(
+        &self,
+        watching: &device_arrival::Watching,
+    ) -> Result<(), device_arrival::ArrivalError> {
+        self.0.watch(watching)
     }
 
-    fn permission(&self) -> Result<device_arrival::Permission, String> {
-        self.0.permission().map_err(|error| error.to_string())
+    fn permission(&self) -> Result<device_arrival::Permission, device_arrival::ArrivalError> {
+        self.0.permission()
     }
 
-    fn request(&self) -> Result<device_arrival::Permission, String> {
-        self.0.request().map_err(|error| error.to_string())
+    fn request(&self) -> Result<device_arrival::Permission, device_arrival::ArrivalError> {
+        self.0.request()
     }
 }
 
@@ -647,10 +650,11 @@ fn phone_arrival(
             match native.next() {
                 Ok(device_arrival::Event::Entered { token }) => reports.entered(&token),
                 Ok(device_arrival::Event::Accepted { token }) => reports.accepted(&token),
+                Ok(device_arrival::Event::Left { token }) => reports.left(&token),
                 Ok(device_arrival::Event::Active) => {
                     // Inside the runtime, where a refresh can be asked for.
                     let controller = controller.clone();
-                    tauri::async_runtime::block_on(async move { controller.arrival_foreground() });
+                    tauri::async_runtime::block_on(controller.arrival_foreground());
                 }
                 Err(error) => {
                     eprintln!("the arrival plugin could not be read: {error}");

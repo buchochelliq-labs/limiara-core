@@ -13,9 +13,11 @@
 //!
 //! In a local workspace (ADR 0024, "Standalone workspaces") the change
 //! feed, the route context and the assistant stay closed. `device.arrival`
-//! works there as with a server (ADR 0041 §13): it reaches no record and
-//! no network, only the circles the member's own opt-in on this device
-//! made the shell compute.
+//! works there as with a server (ADR 0041 §13, ADR 0054 §2): it reads no
+//! record and reaches no network, only the circles the member's own
+//! opt-in on this device made the shell compute. Their centres come from
+//! the member's records, so the capability is the shell's own
+//! ([`LocalCapability::shell_only`]): a plugin an app adds cannot hold it.
 
 use crate::arrival::{ArrivalHandle, ArrivalService};
 use crate::assistant::confirm::{AssistantClock, SystemClock};
@@ -38,7 +40,9 @@ pub enum LocalCapability {
     Assistant,
     /// `device.arrival`: the circles the phone watches for the arrival
     /// prompt (ADR 0041 §13), and saying one was entered or answered. It
-    /// reaches no record.
+    /// reads no record; the circles' centres come from the member's
+    /// records, and an answer it reports is taken as the member's, so only
+    /// the shell's own plugin holds it.
     Arrival,
 }
 
@@ -49,6 +53,12 @@ impl LocalCapability {
         Self::Assistant,
         Self::Arrival,
     ];
+
+    /// Whether only the shell's own plugins may declare the capability:
+    /// the shell refuses it in a plugin an app adds.
+    pub fn shell_only(self) -> bool {
+        matches!(self, Self::Arrival)
+    }
 
     /// The capability's stable name.
     pub fn as_str(self) -> &'static str {
@@ -312,6 +322,13 @@ mod tests {
             "device.route_context"
         );
         assert_eq!(LocalCapability::Arrival.as_str(), "device.arrival");
+        // Only the arrival prompt's is kept to the shell's own plugin.
+        for capability in LocalCapability::ALL {
+            assert_eq!(
+                capability.shell_only(),
+                capability == LocalCapability::Arrival
+            );
+        }
     }
 
     #[test]

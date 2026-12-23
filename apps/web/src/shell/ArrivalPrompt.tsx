@@ -1,6 +1,6 @@
 import {useContext, useEffect, useRef, useState} from 'react';
 import {Alert, Button, Modal} from '../components/ui';
-import {arrivalChangedEvent, arrivalStartedEvent, type ArrivalPrompt, type ArrivalRecord} from '../device/arrival';
+import {arrivalChangedEvent, arrivalStartedEvent, type ArrivalPrompt, type ArrivalRecord, type ArrivalState} from '../device/arrival';
 import {ArrivalContext} from '../device/arrivalContext';
 import {useLanguage, useT} from '../i18n';
 import {ObjectsApiError} from '../objects/api';
@@ -26,7 +26,7 @@ type Outcome = {kind: 'saved'; name: string} | {kind: 'failed'; message: string}
  * whose record has since been done, cancelled or moved says there is
  * nothing to start.
  */
-export function ArrivalPromptWatcher({run}: {run: RunArrivalAction}) {
+export function ArrivalPromptWatcher({run, retryAfterMs = 5000}: {run: RunArrivalAction; retryAfterMs?: number}) {
   const t = useT();
   const client = useContext(ArrivalContext);
   const {language} = useLanguage();
@@ -70,7 +70,14 @@ export function ArrivalPromptWatcher({run}: {run: RunArrivalAction}) {
     void (async () => {
       while (!signal.aborted) {
         changed = false;
-        const state = await client.state(signal);
+        let state: ArrivalState;
+        try {
+          state = await client.state(signal);
+        } catch {
+          // The shell did not answer: asked again, not given up on.
+          await wait(retryAfterMs, signal);
+          continue;
+        }
         if (signal.aborted || !state.available) return;
         if (!state.enabled) {
           // Off: looked at again when the member changes it, or in a while.
@@ -90,14 +97,14 @@ export function ArrivalPromptWatcher({run}: {run: RunArrivalAction}) {
             if (next.accepted && next.records.length === 1) void startRef.current(next.records[0]);
             else if (next.accepted && next.records.length === 0) setOutcome({kind: 'nothing'});
           } catch {
-            await wait(5000, signal);
+            await wait(retryAfterMs, signal);
             break;
           }
         }
       }
     })();
     return () => { controller.abort(); window.removeEventListener(arrivalChangedEvent, onChange); };
-  }, [client, language]);
+  }, [client, language, retryAfterMs]);
 
   if (!prompt) return null;
   const close = () => { showing.current = false; setPrompt(null); setOutcome(null); };

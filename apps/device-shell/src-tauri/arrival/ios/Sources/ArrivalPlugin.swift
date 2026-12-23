@@ -35,25 +35,38 @@ private func say(_ message: String) {
     NSLog("[device.arrival] %@", message)
 }
 
-/// A circle's id, as the app wrote it: `<token>.<not before>.<not after>.<question>`.
+/// How much further than its radius the phone must be from a circle's
+/// centre before it counts as having left it, while positions are compared
+/// here: a position wandering at the edge is neither an entry nor a leave.
+private let leaveMargin: CLLocationDistance = 50
+/// The least time between two questions about one circle.
+private let askAgainAfter: TimeInterval = 5 * 60
+
+/// A circle's id, as the app wrote it:
+/// `<token>.<not before>.<not after>.<question>.<starts>`.
 private struct CircleId {
     let token: String
     let notBefore: TimeInterval
     let notAfter: TimeInterval
     let question: Int
+    /// A circle already asked about is asked about again only on an entry
+    /// after this, once the phone has left it.
+    let starts: TimeInterval
 
     init?(_ identifier: String) {
         guard identifier.hasPrefix(prefix) else { return nil }
         let parts = identifier.dropFirst(prefix.count).split(separator: ".")
-        guard parts.count == 4,
+        guard parts.count == 5,
             let notBefore = TimeInterval(parts[1]),
             let notAfter = TimeInterval(parts[2]),
-            let question = Int(parts[3])
+            let question = Int(parts[3]),
+            let starts = TimeInterval(parts[4])
         else { return nil }
         self.token = String(parts[0])
         self.notBefore = notBefore
         self.notAfter = notAfter
         self.question = question
+        self.starts = starts
     }
 
     var open: Bool {
@@ -75,6 +88,11 @@ private struct CircleId {
 /// the plugin compares positions with the circles itself while the app is
 /// in front, and keeps none.
 ///
+/// A circle asked about once, whatever the member answered, is not asked
+/// about again until the phone has left it and come back after the start
+/// its id carries. What was asked is remembered here in memory only, by
+/// token: it is gone when iOS ends the app.
+///
 /// Untested until a device has it; see docs/plugins/device-plugins.md.
 class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenterDelegate {
     private let lock = NSLock()
@@ -84,11 +102,24 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     // Everything below is read and written on the main thread only.
     private var manager: CLLocationManager?
     private var circles: [CircleArgs] = []
-    /// The circles the phone is inside, while positions are compared here
-    /// ("While Using"); nil until the first position.
-    private var inside: Set<String>?
+    /// Whether the app has said what to watch since this launch. Until it
+    /// has, `circles` is not a list but its absence, and what iOS holds is
+    /// left as it is: iOS reports the authorization as soon as the manager
+    /// has its delegate, long before the app knows what is open.
+    private var known = false
+    /// While positions are compared here ("While Using"): the tokens of
+    /// the circles whose side the phone is known to be on, and of those it
+    /// is inside. Never a position.
+    private var seen: Set<String> = []
+    private var inside: Set<String> = []
     private var comparing = false
+    /// The circles asked about, by token: when, and whether the phone has
+    /// left since. In memory only.
+    private var asked: [String: (at: Date, left: Bool)] = [:]
     private var asking: [Invoke] = []
+    /// Counts the times iOS was asked for the position permission, so a
+    /// request's give-up timer ends only its own wait.
+    private var askRound = 0
     private var observers: [NSObjectProtocol] = []
     /// A notification delegate set before this one: asked about everything
     /// that is not this plugin's.
@@ -104,6 +135,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
             let manager = CLLocationManager()
             manager.delegate = self
             self.manager = manager
+            self.prune()
         }
         observers.append(
             NotificationCenter.default.addObserver(
@@ -171,20 +203,27 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
                 invoke.reject("the plugin is gone")
                 return
             }
+            let tokens = Set(args.circles.compactMap { CircleId(prefix + $0.id)?.token })
             self.circles = args.circles
+            self.known = true
             self.register()
             self.keep(args.questions)
-            self.clearQuestions(keeping: Set(args.circles.compactMap { CircleId(prefix + $0.id)?.token }))
-            self.inside = nil
+            self.clearQuestions(keeping: tokens)
+            // What is no longer watched is forgotten; the rest is kept, so
+            // a changed list does not ask twice about one place.
+            self.seen.formIntersection(tokens)
+            self.inside.formIntersection(tokens)
+            self.asked = self.asked.filter { tokens.contains($0.key) }
             self.compareWhileInFront()
             say(args.circles.isEmpty ? "nothing is watched" : "the watch list changed")
             invoke.resolve()
         }
     }
 
-    /// Reconciles iOS's monitored regions with `circles`.
+    /// Reconciles iOS's monitored regions with `circles`. Before the app
+    /// has said what to watch there is nothing to reconcile with.
     private func register() {
-        guard let manager = manager else { return }
+        guard known, let manager = manager else { return }
         var wanted: [String: CircleArgs] = [:]
         for circle in circles {
             wanted[prefix + circle.id] = circle
@@ -210,8 +249,23 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
                 radius: min(want.radius, manager.maximumRegionMonitoringDistance),
                 identifier: identifier)
             region.notifyOnEntry = true
-            region.notifyOnExit = false
+            // Leaving is what lets a place be asked about again.
+            region.notifyOnExit = true
             manager.startMonitoring(for: region)
+        }
+    }
+
+    /// Stops watching the circles whose window is over. It needs no list
+    /// from the app, so it runs at every launch, in the background too:
+    /// a centre does not stay with iOS past the next time the app runs.
+    private func prune() {
+        guard let manager = manager else { return }
+        let now = Date().timeIntervalSince1970
+        for region in manager.monitoredRegions where region.identifier.hasPrefix(prefix) {
+            if let circle = CircleId(region.identifier), circle.notAfter >= now {
+                continue
+            }
+            manager.stopMonitoring(for: region)
         }
     }
 
@@ -268,6 +322,10 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
         entered(region.identifier)
     }
 
+    func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
+        left(region.identifier)
+    }
+
     func locationManager(
         _ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?, withError error: Error
     ) {
@@ -279,17 +337,45 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     }
 
     /// The phone entered the circle `identifier`. Outside the circle's
-    /// window nothing happens. With the app in front the app asks;
-    /// otherwise the question is shown as a notification.
+    /// window nothing happens, nor for a circle already asked about that
+    /// the phone has not left and come back to after its start. With the
+    /// app on screen the app asks; in the background the question is shown
+    /// as a notification.
     private func entered(_ identifier: String) {
         guard let circle = CircleId(identifier), circle.open else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            if UIApplication.shared.applicationState == .active {
-                self.emit(["kind": "entered", "token": circle.token])
-            } else {
+            guard let self = self, self.mayAsk(circle) else { return }
+            self.asked[circle.token] = (at: Date(), left: false)
+            // `.inactive` is still on screen (a system sheet over the app,
+            // or on its way to the front): the app asks then too.
+            if UIApplication.shared.applicationState == .background {
                 self.ask(circle)
+            } else {
+                self.emit(["kind": "entered", "token": circle.token])
             }
+        }
+    }
+
+    /// Whether the member may be asked about `circle` now: the first time,
+    /// or once they have left and come back after its start, and not
+    /// within a few minutes of the last question.
+    private func mayAsk(_ circle: CircleId) -> Bool {
+        guard let before = asked[circle.token] else { return true }
+        let now = Date()
+        return before.left && now.timeIntervalSince1970 >= circle.starts
+            && now.timeIntervalSince(before.at) >= askAgainAfter
+    }
+
+    /// The phone left the circle `identifier`. Only a token is told to the
+    /// app, which remembers it for a place it asked about.
+    private func left(_ identifier: String) {
+        guard let circle = CircleId(identifier) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let before = self.asked[circle.token] {
+                self.asked[circle.token] = (at: before.at, left: true)
+            }
+            self.emit(["kind": "left", "token": circle.token])
         }
     }
 
@@ -380,7 +466,6 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
             && UIApplication.shared.applicationState == .active
         if wanted && !comparing {
             comparing = true
-            inside = nil
             manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
             manager.distanceFilter = 20
             manager.startUpdatingLocation()
@@ -392,7 +477,8 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     private func stopComparing() {
         guard comparing else { return }
         comparing = false
-        inside = nil
+        // Which circles the phone was inside is kept: back in front, an
+        // entry or a leave since then is told once.
         manager?.stopUpdatingLocation()
     }
 
@@ -400,18 +486,30 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
         guard comparing, let position = locations.last, position.horizontalAccuracy >= 0 else {
             return
         }
-        var now = Set<String>()
         for circle in circles {
+            let identifier = prefix + circle.id
+            guard let token = CircleId(identifier)?.token else { continue }
             let centre = CLLocation(latitude: circle.latitude, longitude: circle.longitude)
-            if position.distance(from: centre) <= circle.radius {
-                now.insert(prefix + circle.id)
+            let distance = position.distance(from: centre)
+            let wasInside = inside.contains(token)
+            // Entering needs the circle itself; leaving needs to be clearly
+            // outside it, by more than the position's own uncertainty.
+            let margin = max(leaveMargin, position.horizontalAccuracy)
+            let isInside = wasInside ? distance <= circle.radius + margin : distance <= circle.radius
+            if !seen.contains(token) {
+                // The first position only says where the phone already is.
+                seen.insert(token)
+                if isInside {
+                    inside.insert(token)
+                }
+            } else if isInside && !wasInside {
+                inside.insert(token)
+                entered(identifier)
+            } else if !isInside && wasInside {
+                inside.remove(token)
+                left(identifier)
             }
         }
-        // The first position only says where the phone already is.
-        if let before = inside {
-            now.subtracting(before).forEach { entered($0) }
-        }
-        inside = now
     }
 
     // MARK: - Permissions
@@ -465,20 +563,24 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
             }
             if self.location(manager) == "not_determined" {
                 self.asking.append(invoke)
+                self.askRound += 1
+                let round = self.askRound
                 manager.requestWhenInUseAuthorization()
-                // If iOS never answers, the app still gets an answer.
+                // If iOS never answers, the app still gets an answer. The
+                // timer ends only the wait it was started for.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in
-                    self?.asked(givingUp: true)
+                    guard let self = self, self.askRound == round else { return }
+                    self.answered(givingUp: true)
                 }
             } else {
                 self.asking.append(invoke)
-                self.asked()
+                self.answered()
             }
         }
     }
 
     /// The member answered iOS's first question, or had before.
-    private func asked(givingUp: Bool = false) {
+    private func answered(givingUp: Bool = false) {
         guard let manager = manager, !asking.isEmpty else { return }
         let state = location(manager)
         if state == "not_determined" && !givingUp {
@@ -486,6 +588,8 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
         }
         let invokes = asking
         asking = []
+        // A give-up timer still running belongs to a wait that is over.
+        askRound += 1
         guard state == "when_in_use" || state == "always" else {
             invokes.forEach { self.answer($0) }
             return
@@ -504,8 +608,12 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     }
 
     private func authorizationChanged() {
-        asked()
+        answered()
         // What could not be watched before may be now, and the reverse.
+        // iOS also calls this when the manager gets its delegate, at every
+        // launch: `register` does nothing until the app has said what to
+        // watch, so the circles iOS holds survive a launch.
+        prune()
         register()
         compareWhileInFront()
     }
