@@ -134,11 +134,12 @@ impl EngineHandoff {
 pub trait MemberRefresh: Send + Sync {
     /// Rereads the member's profile from the server and, when their
     /// permissions or roles differ from the engine the loop holds, hands
-    /// the loop an engine for them through `handoff` before it returns.
-    /// The loop then takes the definitions as that member. An error stops
-    /// the sync, which the app retries: definitions are not taken, and
-    /// nothing more is pushed, as a member the server no longer describes.
-    async fn refresh(&self, handoff: &EngineHandoff) -> Result<(), SyncError>;
+    /// the loop an engine for them through [`SyncClient::handoff`] before
+    /// it returns. The loop then takes the definitions as that member. An
+    /// error stops the sync, which the app retries: definitions are not
+    /// taken, and nothing more is pushed, as a member the server no longer
+    /// describes.
+    async fn refresh(&self) -> Result<(), SyncError>;
 }
 
 /// Holds the step lock, and takes up an engine the app handed over when
@@ -332,7 +333,7 @@ impl<T: SyncTransport> SyncClient<T> {
             return Ok(caller);
         }
         if let Some(members) = &self.members {
-            self.net(members.refresh(&self.handoff)).await?;
+            self.net(members.refresh()).await?;
             self.adopt();
         }
         Ok(true)
@@ -449,8 +450,10 @@ impl<T: SyncTransport> SyncClient<T> {
         // moved while this sync ran, may have narrowed what the member
         // reads: the revocation set is asked for before the sync ends,
         // not at the next one.
-        if self.revoke.swap(false, Ordering::Relaxed) {
+        // The set stays owed until the request for it succeeded.
+        if self.revoke.load(Ordering::Relaxed) {
             report.revoked += self.revocations().await?;
+            self.revoke.store(false, Ordering::Relaxed);
         }
         if self.pins_due(reconnected || report.definitions.is_some()) {
             report.pins_checked = true;
@@ -689,6 +692,20 @@ impl<T: SyncTransport> SyncClient<T> {
                         Some(Ok(StreamEvent::Metadata { version, access_version })) => {
                             let _step = self.begin_step().await;
                             let _marked = self.mark(SyncStep::Definitions);
+                            let mut version = version;
+                            let mut access_version = access_version;
+                            // A stream names the member's access with the
+                            // permissions its request began with, so its
+                            // label may be one no request would give. It
+                            // only says that their access moved: what to
+                            // is asked with a request of the device's own,
+                            // and only that answer is ever kept.
+                            if self.access_differs(access_version.as_deref()).await?.0 {
+                                let probe = self.net(self.transport.changes(None, 1)).await?;
+                                self.engine().record_contact().await?;
+                                version = version.max(probe.metadata_version);
+                                access_version = probe.access_version;
+                            }
                             let access = access_version.as_deref();
                             if self.access_moved(access).await?
                                 || metadata_version.is_none_or(|known| known < version)
@@ -703,8 +720,11 @@ impl<T: SyncTransport> SyncClient<T> {
                                 // A settings change moves the metadata
                                 // version too.
                                 self.take_workspace_settings(&mut report).await?;
-                                if self.revoke.swap(false, Ordering::Relaxed) {
+                                // Still owed, to the next sync, when
+                                // the request for it fails.
+                                if self.revoke.load(Ordering::Relaxed) {
                                     report.revoked = self.revocations().await?;
+                                    self.revoke.store(false, Ordering::Relaxed);
                                 }
                                 metadata_version = Some(version);
                                 let pulled = self.engine().sync_positions().await?.pulled;

@@ -658,6 +658,10 @@ struct Sink {
     profile: tokio::sync::Mutex<()>,
     /// Where the sync loop takes a new engine from, once it exists.
     handoff: std::sync::OnceLock<platform_sync::EngineHandoff>,
+    /// The profile in `stored` is newer than the one the vault holds: the
+    /// save that follows a reread failed, or was dropped with the request
+    /// that asked for it. The next reread saves it.
+    profile_unsaved: std::sync::atomic::AtomicBool,
 }
 
 /// Rereads the member's profile for the sync loop when the server says
@@ -677,7 +681,7 @@ struct ProfileRefresh {
 
 #[async_trait]
 impl platform_sync::MemberRefresh for ProfileRefresh {
-    async fn refresh(&self, _handoff: &platform_sync::EngineHandoff) -> Result<(), SyncError> {
+    async fn refresh(&self) -> Result<(), SyncError> {
         let (Some(controller), Some(generation)) =
             (self.controller.upgrade(), self.generation.get())
         else {
@@ -1427,6 +1431,7 @@ impl Controller {
             closed: std::sync::atomic::AtomicBool::new(false),
             profile: tokio::sync::Mutex::new(()),
             handoff: std::sync::OnceLock::new(),
+            profile_unsaved: std::sync::atomic::AtomicBool::new(false),
         });
         let session = Arc::new(match &tokens {
             Some(tokens) => DeviceSession::new(client, tokens, sink.clone()),
@@ -1729,6 +1734,14 @@ impl Controller {
         Ok(())
     }
 
+    /// Applies a profile the server answered. Everything that makes the
+    /// app act as the member it describes happens before the first await:
+    /// the engine handed to the sync loop, the bridge, and the profile kept
+    /// to compare the next answer with. The caller may be dropped at any
+    /// await (a wake's deadline drops the loop's request), and a profile
+    /// kept without its engine and bridge would never be applied, since
+    /// the next answer equals it. Only the save to the vault comes after,
+    /// and one that did not finish is made by the next reread.
     async fn apply_profile(
         &self,
         generation: u64,
@@ -1738,47 +1751,52 @@ impl Controller {
         profile: DeviceProfile,
     ) {
         let mut stored = sink.stored.lock().await;
-        if stored.profile == profile
-            || sink.closed.load(Ordering::SeqCst)
+        if sink.closed.load(Ordering::SeqCst)
             || self.generation.load(Ordering::SeqCst) != generation
         {
             return;
         }
-        // The sync loop acts as the member too: when their permissions or
-        // roles changed, it gets an engine for them. It takes it up once
-        // the step in flight has finished, and then takes the definitions
-        // again as that member (ADR 0024, "Access that changes without a
-        // definition"). Whatever it pushes meanwhile as the member they
-        // were, the server judges as the member they are.
-        let caller_changed = stored.profile.member.permissions != profile.member.permissions
-            || stored.profile.member.role_ids != profile.member.role_ids;
-        stored.profile = profile.clone();
-        if let Err(error) = self.services.vault.save(&stored).await {
-            tracing::warn!(%error, "the refreshed profile was not stored");
-        }
-        if caller_changed {
-            if let Some(handoff) = sink.handoff.get() {
-                handoff.set(replica_engine(store.clone(), &profile, tap));
+        if stored.profile != profile {
+            // The sync loop acts as the member too: when their permissions
+            // or roles changed, it gets an engine for them. It takes it up
+            // once the step in flight has finished, and then takes the
+            // definitions again as that member (ADR 0024, "Access that
+            // changes without a definition"). Whatever it pushes meanwhile
+            // as the member they were, the server judges as the member
+            // they are.
+            let caller_changed = stored.profile.member.permissions != profile.member.permissions
+                || stored.profile.member.role_ids != profile.member.role_ids;
+            if caller_changed {
+                if let Some(handoff) = sink.handoff.get() {
+                    handoff.set(replica_engine(store.clone(), &profile, tap));
+                }
             }
+            let bridge = bridge_for(
+                replica_engine(store.clone(), &profile, tap),
+                &profile,
+                tap,
+                &self.local,
+            );
+            if let Ok(mut prepared) = self.prepared.lock() {
+                *prepared = Some(bridge.clone());
+            }
+            let mut open = false;
+            self.update(|status| {
+                status.member = Some(profile.member.display_name.clone());
+                status.workspace = Some(profile.workspace.name.clone());
+                open = status.phase == Phase::Ready;
+            });
+            if open {
+                self.set_bridge(Some(bridge));
+            }
+            sink.profile_unsaved.store(true, Ordering::SeqCst);
+            stored.profile = profile;
         }
-        drop(stored);
-        let bridge = bridge_for(
-            replica_engine(store.clone(), &profile, tap),
-            &profile,
-            tap,
-            &self.local,
-        );
-        if let Ok(mut prepared) = self.prepared.lock() {
-            *prepared = Some(bridge.clone());
-        }
-        let mut open = false;
-        self.update(|status| {
-            status.member = Some(profile.member.display_name.clone());
-            status.workspace = Some(profile.workspace.name.clone());
-            open = status.phase == Phase::Ready;
-        });
-        if open && self.generation.load(Ordering::SeqCst) == generation {
-            self.set_bridge(Some(bridge));
+        if sink.profile_unsaved.load(Ordering::SeqCst) {
+            match self.services.vault.save(&stored).await {
+                Ok(()) => sink.profile_unsaved.store(false, Ordering::SeqCst),
+                Err(error) => tracing::warn!(%error, "the refreshed profile was not stored"),
+            }
         }
     }
 

@@ -1651,6 +1651,17 @@ session as the member it was opened with.
   happens and a change to what a role holds at the next request: the
   device's own contact request while a stream stays open (every five
   minutes), the next sync, or the stream's reconnection.
+- **A stream's value is a signal, never the value kept.** After a role
+  change that also changed the member's permissions, a stream computes
+  the access version from the new roles and the permissions it began
+  with: a value no request would be answered with. Were the device to
+  keep it, a later change that made it true (the permission taken out of
+  the role again) would look like no change, and a field's values would
+  stay. So when a stream's value differs from the one kept, the device
+  asks with a request of its own (`GET /objects/changes?limit=1`) and
+  compares and keeps only that answer. A role change that also changes
+  permissions therefore takes the definitions once, not once for the
+  stream's value and again for the next request's.
 - **The device.** The replica stores the access version its definitions
   were taken under, and the access version of its own caller then
   (SQLite migration 0076). Definitions are taken again when the metadata
@@ -1667,9 +1678,12 @@ session as the member it was opened with.
   differ, rebuilds the bridge and hands the loop an engine for the member,
   which the loop takes up before it takes the definitions: the object
   access they grant goes to the member's current roles, and pushes are
-  filtered by their current permissions. If the profile cannot be read,
-  the sync stops there and is retried, with no definitions taken and
-  nothing pushed. The app hands the loop an engine in the same way
+  filtered by their current permissions. If the profile cannot be read
+  while the access version differs, the sync stops there, before it takes
+  definitions, pushes or pulls: the app shows the failure as
+  `status.sync_error` and retries with its usual backoff (5 seconds
+  doubling to 5 minutes), and the member's unsent edits stay queued until
+  a sync gets past the profile. The app hands the loop an engine in the same way
   whenever its own profile refresh changes the member's permissions or
   roles, on its timer or when the app returns to the foreground, and the
   loop then syncs at once.
@@ -1678,16 +1692,54 @@ session as the member it was opened with.
   step finishes as the member it began as, and may push a change the
   member may no longer make. The server judges every push as the member
   they are now and refuses it, so nothing is stored that their current
-  permissions forbid, and the refusal is reported as any refused change
-  is. The profile is reread by one caller at a time, so the answer read last is
-  the one applied last.
+  permissions forbid. That sync's report names the refused change
+  (`records.field_not_writable`). From then on the loop acts as the member
+  they are, and leaves the edit out of every push: it stays in the record
+  on the device and in its queue, unsent, and nothing tells the member.
+  That is the gap already on the roadmap for an unsent edit to a field
+  made read-only or unwritable (§3; G5 follow-ups), not a new one, and
+  the notice for it is separate work. If the write permission returns,
+  the edit is sent with the next sync. The profile is reread by one caller
+  at a time, so the answer read last is the one applied last.
+- **A reread that is dropped part-way.** The loop's request for the
+  profile runs under a background wake's deadline and can be dropped at
+  any await. Applying a profile therefore hands the loop its engine,
+  rebuilds the bridge and keeps the profile for the next comparison
+  before its first await; only the save to the vault follows, and a save
+  that failed or was dropped is made by the next reread. A profile is
+  never kept without the engine and bridge that go with it.
+- **The revocation set stays owed until it is answered.** A request for
+  it that fails, or runs out of a wake's time, is made again by the next
+  sync.
+- **How long a lost field's values can stay.** With the app in the
+  foreground and connected: until the stream's announcement for a change
+  of roles, and at most five minutes (the contact request) for a change
+  to what a role holds. With the app closed, in the background or
+  offline: until its next background wake or the next time it is opened
+  and reaches the server. Nothing bounds that but the offline lease (§4),
+  which locks the replica once the device has been out of contact for the
+  workspace's limit; a locked replica shows nothing, and its first sync
+  after unlocking removes the values before anything else is read.
 - **Whole objects.** A member who loses an object this way (their only
   role that reads it) is no longer described it. The replica retires the
   object and the revocation set, asked for in the same sync, erases its
   records with their index rows, history and merge bases. This was built
   for a withdrawn object permission and needed no change. Unsent edits to
   such a record are kept as the member's own draft, as for any record they
-  lose (ADR 0036 §10).
+  lose (ADR 0036 §10). That draft holds what the member typed beside the
+  labels of an object they may no longer read, and so do their form
+  drafts of the object: while the replica holds the object as retired,
+  the bridge neither lists nor opens them (`GET /drafts`,
+  `GET /drafts/{id}`). They are not deleted: they are the member's again
+  if the object is, and they expire like any draft. Two things are
+  recorded on the roadmap rather than fixed: the text of such a draft
+  stays in the file meanwhile; and a record the member made on the device
+  and never sent, of an object they then lose, is never named by the
+  revocation set (the server never held it), so its values stay in the
+  file under the retired object. The engine reads nothing of a retired
+  object, so that record is not opened, listed or found by search, but it
+  is not erased, and if the object returns it is on the device again and
+  is sent only once the member changes it.
 - **Compatibility.** A device that does not know the field ignores it and
   syncs as before. A server that sends none leaves the device following
   the metadata version alone; a change to the member's access then reaches

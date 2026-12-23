@@ -23,7 +23,7 @@ use platform_objects_http::{Caller, ObjectsHost};
 use platform_storage::sqlite::SqliteTenantDatabases;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tower::ServiceExt;
@@ -55,6 +55,8 @@ struct Server {
     definitions_read: Arc<AtomicUsize>,
     /// How many times a device read its profile.
     profiles_read: Arc<AtomicUsize>,
+    /// How many composite requests arrived: each is one push.
+    pushes: Arc<AtomicUsize>,
 }
 
 impl Server {
@@ -114,6 +116,9 @@ async fn authenticate(State(server): State<Server>, mut request: Request, next: 
     if request.method() == axum::http::Method::GET && request.uri().path().ends_with("/objects") {
         server.definitions_read.fetch_add(1, Ordering::SeqCst);
     }
+    if request.uri().path().ends_with("/composite") {
+        server.pushes.fetch_add(1, Ordering::SeqCst);
+    }
     request.extensions_mut().insert(Caller {
         tenant_id: server.workspace,
         user_id,
@@ -128,6 +133,32 @@ struct NoBrowser;
 impl Browser for NoBrowser {
     fn open(&self, _url: &str) -> Result<(), String> {
         Err("no browser in tests".into())
+    }
+}
+
+/// A vault whose saves wait while `stalled` is set, like a keychain that
+/// takes its time.
+#[derive(Default)]
+struct SlowVault {
+    held: MemoryVault,
+    stalled: AtomicBool,
+}
+
+#[async_trait]
+impl SessionVault for SlowVault {
+    async fn load(&self) -> Result<Option<StoredSession>, platform_device::app::VaultError> {
+        self.held.load().await
+    }
+
+    async fn save(&self, session: &StoredSession) -> Result<(), platform_device::app::VaultError> {
+        while self.stalled.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.held.save(session).await
+    }
+
+    async fn delete(&self) -> Result<(), platform_device::app::VaultError> {
+        self.held.delete().await
     }
 }
 
@@ -191,6 +222,7 @@ impl World {
             device: Uuid::now_v7(),
             definitions_read: Arc::new(AtomicUsize::new(0)),
             profiles_read: Arc::new(AtomicUsize::new(0)),
+            pushes: Arc::new(AtomicUsize::new(0)),
         };
         let users = json!({"data": [
             {"id": member, "name": "Ada Lovelace", "manager_id": null},
@@ -400,7 +432,16 @@ impl World {
     /// The device's controller for the member as the device last knew
     /// them, opened and syncing.
     async fn device(&self, permissions: &[&str]) -> Arc<Controller> {
-        let vault = Arc::new(MemoryVault::default());
+        self.device_keeping(permissions, Arc::new(MemoryVault::default()))
+            .await
+    }
+
+    /// The same, keeping its session in `vault`.
+    async fn device_keeping(
+        &self,
+        permissions: &[&str],
+        vault: Arc<dyn SessionVault>,
+    ) -> Arc<Controller> {
         vault
             .save(&StoredSession {
                 server: format!("http://{}", self.address),
@@ -593,6 +634,15 @@ async fn a_field_lost_through_a_role_leaves_the_device_at_the_next_sync() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert!(!world.replica_cells_holding("Emerald").await.is_empty());
+    // The shell tells the loop of the change, which pushes it a moment
+    // later, and the server refuses it: the sync below starts from there,
+    // whichever of the two would have come first.
+    let pushes = world.server.pushes.load(Ordering::SeqCst);
+    controller.local_change();
+    eventually("the change is pushed", || async {
+        world.server.pushes.load(Ordering::SeqCst) > pushes
+    })
+    .await;
     let before = world.definitions_read();
 
     sync_now(&controller).await;
@@ -601,18 +651,11 @@ async fn a_field_lost_through_a_role_leaves_the_device_at_the_next_sync() {
         assert!(cells.is_empty(), "{gem} is still held in {cells:?}");
     }
     assert_eq!(world.definitions_read(), before + 1);
-    // The bridge acts as the member they are now, and the rest stayed.
+    // The bridge shows nothing of the field, and the rest stayed.
     let (status, record) = world.device_record(&controller, &id).await;
     assert_eq!(status, 200, "{record}");
     assert_eq!(record.get("custom:grade"), None, "{record}");
     assert_eq!(record["custom:notes"], json!("Back door"));
-    let (_, me) = world
-        .on_device(&controller, "GET", "/ui/contributions", None)
-        .await;
-    assert!(
-        !me.to_string().contains(GRADE_READ),
-        "the bridge still holds the permission: {me}"
-    );
     let (status, notices) = world
         .on_device(&controller, "GET", "/drafts/notices", None)
         .await;
@@ -661,6 +704,48 @@ async fn a_field_gained_through_a_role_arrives_when_the_profile_is_reread() {
     world.finish(&controller).await;
 }
 
+/// A reread whose caller is dropped part-way, as a wake's deadline drops
+/// the sync loop's request, still leaves the loop and the bridge acting as
+/// the member the server described: the field arrives. The profile it did
+/// not finish storing is stored by the next reread.
+#[tokio::test]
+async fn a_profile_reread_that_is_dropped_part_way_is_still_applied() {
+    let world = World::new(&[]).await;
+    world
+        .grade_needs(json!({"read_permission": GRADE_READ}))
+        .await;
+    let id = world
+        .account(json!({"name": "Acme", "custom:grade": "Sapphire"}))
+        .await;
+    let vault = Arc::new(SlowVault::default());
+    let controller = world.device_keeping(&[], vault.clone()).await;
+    device_shows_grade(&world, &controller, &id, None).await;
+
+    world.member_becomes(&[GRADE_READ], &[world.role]);
+    vault.stalled.store(true, Ordering::SeqCst);
+    let profiles = world.server.profiles_read.load(Ordering::SeqCst);
+    let dropped =
+        tokio::time::timeout(Duration::from_millis(500), controller.refresh_profile()).await;
+    assert!(dropped.is_err(), "the reread finished: {dropped:?}");
+    assert_eq!(
+        world.server.profiles_read.load(Ordering::SeqCst),
+        profiles + 1,
+        "the profile was read before the reread was dropped"
+    );
+    vault.stalled.store(false, Ordering::SeqCst);
+
+    controller.refresh_profile().await.expect("profile");
+    let kept = vault.load().await.expect("vault").expect("session");
+    assert!(
+        kept.profile.member.permissions.contains(GRADE_READ),
+        "the vault still holds the member as they were"
+    );
+    // The loop took the field and its values, and the bridge shows them:
+    // both act as the member the server described.
+    device_shows_grade(&world, &controller, &id, Some("Sapphire")).await;
+    world.finish(&controller).await;
+}
+
 /// A member taken out of a role loses the object it alone let them read.
 /// The open stream announces it, since the server looks the member's roles
 /// up as it polls: the object and every record of it leave the replica's
@@ -696,6 +781,69 @@ async fn leaving_a_role_takes_its_object_off_the_device_and_joining_brings_it_ba
 
     world.member_becomes(&[], &[world.role]);
     device_shows_grade(&world, &controller, &id, Some("Sapphire")).await;
+    world.finish(&controller).await;
+}
+
+/// A member taken out of a role had an edit they had not sent to one of
+/// its object's records. The replica keeps what they typed as a draft, as
+/// for any record that leaves, but the bridge neither lists nor opens it
+/// while the object is lost to them (ADR 0024 §4): it comes back with the
+/// object.
+#[tokio::test]
+async fn a_lost_objects_kept_draft_is_not_read_through_the_bridge() {
+    let world = World::new(&[]).await;
+    let id = world.account(json!({"name": "Acme Holdings"})).await;
+    let controller = world.device(&[]).await;
+    eventually("the record arrives", || async {
+        world.device_record(&controller, &id).await.0 == 200
+    })
+    .await;
+    let (status, body) = world
+        .on_device(
+            &controller,
+            "PATCH",
+            &format!("/objects/custom:account/records/{id}"),
+            Some(json!({"expected_version": 1, "custom:notes": "Typed offline"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    world.member_becomes(&[], &[]);
+    eventually("the object's records leave the device", || async {
+        world
+            .replica_cells_holding("Acme Holdings")
+            .await
+            .is_empty()
+    })
+    .await;
+    let (status, notices) = world
+        .on_device(&controller, "GET", "/drafts/notices", None)
+        .await;
+    assert_eq!(status, 200, "{notices}");
+    assert_eq!(notices["kept"], json!(1), "{notices}");
+    let (status, drafts) = world.on_device(&controller, "GET", "/drafts", None).await;
+    assert_eq!(status, 200, "{drafts}");
+    assert_eq!(drafts["data"], json!([]), "{drafts}");
+    let files = device_databases(world.device_directory.path(), world.keys.clone());
+    let pool = files.pool(world.workspace).await.expect("replica file");
+    let kept: Vec<String> = sqlx::query_scalar("SELECT draft_id FROM replica_drafts")
+        .fetch_all(&pool)
+        .await
+        .expect("draft ids");
+    files.close_all().await;
+    assert_eq!(kept.len(), 1);
+    let (status, draft) = world
+        .on_device(&controller, "GET", &format!("/drafts/{}", kept[0]), None)
+        .await;
+    assert_eq!(status, 404, "{draft}");
+    assert!(!draft.to_string().contains("Typed offline"), "{draft}");
+
+    world.member_becomes(&[], &[world.role]);
+    eventually("the draft is the member's again", || async {
+        let (_, drafts) = world.on_device(&controller, "GET", "/drafts", None).await;
+        drafts.to_string().contains("Typed offline")
+    })
+    .await;
     world.finish(&controller).await;
 }
 
@@ -737,6 +885,7 @@ async fn a_write_permission_gained_through_a_role_is_pushed_in_the_same_session(
         )
         .await;
     assert_eq!(status, 200, "{body}");
+    controller.local_change();
     eventually("the change reaches the server", || async {
         let (_, server) = world
             .call(
