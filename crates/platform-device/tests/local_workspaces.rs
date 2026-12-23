@@ -2903,7 +2903,10 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     assert_eq!(card["actions"][0]["name"], "on_my_way", "{card}");
     assert_eq!(card["actions"][0]["message"], true, "{card}");
     assert!(card["actions"][1].get("message").is_none(), "{card}");
-    assert!(!card.to_string().contains("912"), "{card}");
+    // Not three digits alone: a time or an id can hold those by chance.
+    for part in ["+351", "912 345", "912345"] {
+        assert!(!card.to_string().contains(part), "{card}");
+    }
 
     // The status is set, then the message is written: the number as a
     // leading + and digits, and the text in the member's language.
