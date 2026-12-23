@@ -18,7 +18,8 @@
 //! the declaration names, as for the shell's own plugins: an unknown
 //! capability refuses the declaration, and a handle the plugin did not
 //! declare is refused (`device.capability_not_granted`). A capability that
-//! is the shell's own (`device.arrival`, `device.activity`) refuses the
+//! is the shell's own (`device.arrival`, `device.activity`,
+//! `device.notices`) refuses the
 //! plugin (`device.capability_shell_only`). A plugin holding a
 //! capability still reads records only through the engine as the member.
 //! The web view reaches none of it.
@@ -330,20 +331,22 @@ mod tests {
 
     #[test]
     fn an_extra_plugin_cannot_declare_what_the_lock_screen_shows() {
-        let refused = ExtraPlugin::<()>::new(
-            declared("device-extra", &["device.activity"]),
-            tauri_plugin("device-extra"),
-            |_, _| Ok(()),
-        )
-        .expect_err("what the lock screen shows is the shell's");
-        assert_eq!(refused.code(), "device.capability_shell_only");
-        assert_eq!(
-            refused,
-            ExtensionError::ShellOnly {
-                plugin: "device-extra".into(),
-                capability: "device.activity".into(),
-            }
-        );
+        for capability in ["device.activity", "device.notices"] {
+            let refused = ExtraPlugin::<()>::new(
+                declared("device-extra", &[capability]),
+                tauri_plugin("device-extra"),
+                |_, _| Ok(()),
+            )
+            .expect_err("what the lock screen shows is the shell's");
+            assert_eq!(refused.code(), "device.capability_shell_only");
+            assert_eq!(
+                refused,
+                ExtensionError::ShellOnly {
+                    plugin: "device-extra".into(),
+                    capability: capability.into(),
+                }
+            );
+        }
     }
 
     #[test]

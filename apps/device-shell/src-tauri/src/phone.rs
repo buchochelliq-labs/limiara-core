@@ -99,6 +99,10 @@ impl Browser for BrowserSignIn {
 /// before it suspends the app again.
 pub const WAKE_BUDGET: std::time::Duration = std::time::Duration::from_secs(25);
 
+/// How long a wake waits, after its sync, for the phone to hold the
+/// notices as they are now: within what iOS allows past [`WAKE_BUDGET`].
+pub const NOTICES_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// What is left of [`WAKE_BUDGET`] for a push iOS delivered at
 /// `received_at`, both in seconds since the Unix epoch: a wake that waited
 /// behind another one has less. `None` once nothing is left.

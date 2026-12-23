@@ -105,9 +105,15 @@ fn follow_push(app: &tauri::App<tauri::Wry>, controller: Arc<Controller>) {
                     .map(|since| since.as_secs_f64())
                     .unwrap_or(received_at);
                 let result = match crate::phone::wake_budget(received_at, now) {
-                    Some(budget) => crate::phone::finished(&tauri::async_runtime::block_on(
-                        controller.wake(budget),
-                    )),
+                    Some(budget) => {
+                        let outcome = tauri::async_runtime::block_on(controller.wake(budget));
+                        // What the sync moved, or a wipe cleared, reaches
+                        // the phone before iOS stops the app again.
+                        tauri::async_runtime::block_on(
+                            controller.reminders_handed(crate::phone::NOTICES_BUDGET),
+                        );
+                        crate::phone::finished(&outcome)
+                    }
                     // Its time ran out while an earlier wake synced.
                     None => device_push::Finished::Failed,
                 };
@@ -693,33 +699,60 @@ impl crate::activity::LockScreen for PhoneLockScreen {
     }
 }
 
-/// The activity in progress on the phone (ADR 0054): the plugin gets the
-/// `device.activity` grant and nothing else, is handed what to show, and
-/// its report that the app came in front goes to the controller. Without
-/// the plugin or the grant the device shows nothing.
 #[cfg(target_os = "ios")]
-fn phone_activity(
+impl crate::reminders::NoticeCenter for PhoneLockScreen {
+    fn set(&self, list: &device_notices::NoticeList) -> Result<(), device_notices::NoticesError> {
+        self.0.set(list)
+    }
+
+    fn state(&self) -> Result<device_notices::NoticeState, device_notices::NoticesError> {
+        self.0.allowed()
+    }
+
+    fn request(&self) -> Result<device_notices::NoticeState, device_notices::NoticesError> {
+        self.0.ask()
+    }
+}
+
+/// The activity in progress on the phone and the notices before the
+/// member's own records (ADR 0054): the plugin gets the `device.activity`
+/// and `device.notices` grants and nothing else and is handed what to
+/// show; its report that the app came in front goes to the controller, and
+/// a tap on a notice to the reminders. Without the plugin or the grants
+/// the device shows nothing.
+#[cfg(target_os = "ios")]
+fn phone_notices(
     app: &tauri::App<tauri::Wry>,
     controller: Arc<Controller>,
-) -> crate::activity::Activities {
+) -> (crate::activity::Activities, crate::reminders::Reminders) {
     use tauri::Manager as _;
+    let none = || {
+        (
+            crate::activity::Activities::none(),
+            crate::reminders::Reminders::none(),
+        )
+    };
     let Some(native) = app
         .try_state::<device_notices::Notices<tauri::Wry>>()
         .map(|notices| notices.inner().clone())
     else {
-        return crate::activity::Activities::none();
+        return none();
     };
-    let handle = match crate::activity::declaration()
-        .and_then(|declaration| controller.grant(&declaration).activity())
-    {
-        Ok(handle) => handle,
+    let granted = crate::activity::declaration().and_then(|declaration| {
+        let grant = controller.grant(&declaration);
+        Ok((grant.activity()?, grant.notices()?, grant.notices()?))
+    });
+    let (handle, notices, taps) = match granted {
+        Ok(handles) => handles,
         Err(error) => {
             eprintln!("the notices plugin did not start: {error}");
-            return crate::activity::Activities::none();
+            return none();
         }
     };
     let screen: Arc<dyn crate::activity::LockScreen> = Arc::new(PhoneLockScreen(native.clone()));
+    let center: Arc<dyn crate::reminders::NoticeCenter> = Arc::new(PhoneLockScreen(native.clone()));
     tauri::async_runtime::spawn(crate::activity::follow(handle.clone(), screen.clone()));
+    tauri::async_runtime::spawn(crate::reminders::follow(notices, center.clone()));
     let follow = move || {
         let mut delay = std::time::Duration::from_millis(250);
         loop {
@@ -727,8 +760,13 @@ fn phone_activity(
                 Ok(device_notices::Event::Active) => {
                     // Inside the runtime, where a read can be asked for.
                     let controller = controller.clone();
-                    tauri::async_runtime::block_on(controller.activity_foreground());
+                    tauri::async_runtime::block_on(async {
+                        controller.activity_foreground().await;
+                        controller.reminders_foreground().await;
+                    });
                 }
+                // Waits for the page: it names no record.
+                Ok(device_notices::Event::Tapped { id }) => taps.tapped(&id),
                 Err(error) => {
                     // The code, and the platform's words only when they
                     // are plain: never a label or a time.
@@ -747,7 +785,10 @@ fn phone_activity(
     {
         eprintln!("the notices plugin's reports could not be followed: {error}");
     }
-    crate::activity::Activities::new(screen, handle)
+    (
+        crate::activity::Activities::new(screen, handle),
+        crate::reminders::Reminders::new(center),
+    )
 }
 
 /// Writes the diagnostics the Settings app shows: how many local
@@ -1214,7 +1255,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 apply_shell_preferences(&opened, &preferences);
                 let controller = opened.controller().clone();
                 let arrival = phone_arrival(app, controller.clone());
-                let activity = phone_activity(app, controller.clone());
+                let (activity, reminders) = phone_notices(app, controller.clone());
                 let opened = opened
                     .with_address(phone_address(app, &directory, controller.clone()))
                     .with_contact_add(phone_contact_add(app, controller))
@@ -1222,7 +1263,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     .with_message_open(phone_message_open(system.as_ref()))
                     .with_speech(phone_speech(app))
                     .with_arrival(arrival)
-                    .with_activity(activity);
+                    .with_activity(activity)
+                    .with_reminders(reminders);
                 let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {

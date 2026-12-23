@@ -40,6 +40,7 @@ async fn the_session_is_kept_replaced_and_forgotten() {
         energy: Default::default(),
         arrival: Default::default(),
         activity: Default::default(),
+        reminders: Default::default(),
     };
     keychain.save(&session).await.expect("save");
     session.refresh_token = "refresh-2".into();
