@@ -92,6 +92,31 @@ fn check_lock_screen_texts(texts: &BTreeMap<String, String>) -> Result<(), &'sta
     Ok(())
 }
 
+/// What is wrong with a declaration's `when`.
+pub(crate) enum WhenIssue {
+    /// It names no single-value picklist of the object.
+    Field,
+    /// Its values are not 1 to 50 of those the picklist offers, each once.
+    Values,
+}
+
+/// Checks a `when` that says which records of `on` a declaration is about.
+pub(crate) fn check_when(on: &ObjectDecl, when: &OfferedWhenDecl) -> Result<(), WhenIssue> {
+    let picklist = on
+        .fields
+        .iter()
+        .find(|field| field.name == when.field && field.field_type == ObjectFieldType::Picklist)
+        .ok_or(WhenIssue::Field)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let offered = !when.values.is_empty()
+        && when.values.len() <= MAX_PROGRESS_WHEN_VALUES
+        && when.values.iter().all(|value| {
+            seen.insert(value.as_str())
+                && picklist.options.iter().any(|option| &option.value == value)
+        });
+    offered.then_some(()).ok_or(WhenIssue::Values)
+}
+
 /// Checks a plugin's activities in progress against its own objects.
 pub fn validate_progress_activities(
     activities: &[ProgressActivityDecl],
@@ -122,28 +147,18 @@ pub fn validate_progress_activities(
                 "an activity in progress names one of the plugin's own objects",
             ));
         };
-        let field = |short: &str| on.fields.iter().find(|field| field.name == short);
-        let Some(picklist) = field(&activity.when.field)
-            .filter(|field| field.field_type == ObjectFieldType::Picklist)
-        else {
-            return Err(issue(
-                "an activity in progress's when names one of its object's single-value picklists",
-            ));
-        };
-        let values = &activity.when.values;
-        let mut seen = std::collections::BTreeSet::new();
-        if values.is_empty()
-            || values.len() > MAX_PROGRESS_WHEN_VALUES
-            || !values.iter().all(|value| {
-                seen.insert(value.as_str())
-                    && picklist.options.iter().any(|option| &option.value == value)
+        check_when(on, &activity.when).map_err(|why| {
+            issue(match why {
+                WhenIssue::Field => {
+                    "an activity in progress's when names one of its object's single-value picklists"
+                }
+                WhenIssue::Values => {
+                    "an activity in progress's when names 1 to 50 of the picklist's values, each once"
+                }
             })
-        {
-            return Err(issue(
-                "an activity in progress's when names 1 to 50 of the picklist's values, each once",
-            ));
-        }
-        if field(&activity.since).map(|field| field.field_type) != Some(ObjectFieldType::DateTime) {
+        })?;
+        let since = on.fields.iter().find(|field| field.name == activity.since);
+        if since.map(|field| field.field_type) != Some(ObjectFieldType::DateTime) {
             return Err(issue(
                 "an activity in progress is since one of its object's date-and-time fields",
             ));

@@ -6,6 +6,7 @@ pub mod guided;
 pub mod messages;
 pub mod objects;
 pub mod progress;
+pub mod reminders;
 pub mod reports;
 pub mod themes;
 pub mod ui;
@@ -18,6 +19,7 @@ pub use guided::{
     StepRelationshipDecl,
 };
 pub use progress::ProgressActivityDecl;
+pub use reminders::ReminderDecl;
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
@@ -364,6 +366,10 @@ pub struct Manifest {
     /// the plugin's own fixed words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress_activities: Vec<ProgressActivityDecl>,
+    /// Reminders the plugin declares (ADR 0054 §2): before which records a
+    /// device may remind its member, under the plugin's own fixed words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reminders: Vec<ReminderDecl>,
     /// Themes the plugin declares (ADR 0047): inert token data the host
     /// checks and draws, offered to every member of a workspace that
     /// enables the plugin.
@@ -440,6 +446,11 @@ pub enum ManifestError {
     #[error("invalid activity in progress {activity}: {reason}")]
     InvalidProgressActivity {
         activity: String,
+        reason: &'static str,
+    },
+    #[error("invalid reminder {reminder}: {reason}")]
+    InvalidReminder {
+        reminder: String,
         reason: &'static str,
     },
     /// A theme refused under ADR 0047 §6, with its stable reason and where.
@@ -544,6 +555,12 @@ impl Manifest {
                 reason: issue.reason,
             },
         )?;
+        reminders::validate_reminders(&self.reminders, &self.objects).map_err(|issue| {
+            ManifestError::InvalidReminder {
+                reminder: issue.reminder,
+                reason: issue.reason,
+            }
+        })?;
         themes::validate_themes(&self.themes).map_err(|issue| ManifestError::InvalidTheme {
             theme: issue.theme,
             reason: issue.reason,
@@ -4299,6 +4316,106 @@ en = "Show the task in progress on the lock screen"
         assert!(matches!(
             Manifest::parse_toml(&base_manifest(&three)),
             Err(ManifestError::InvalidProgressActivity { reason, .. }) if reason.contains("at most 2")
+        ));
+    }
+
+    #[test]
+    fn reminders_are_validated_when_the_manifest_is_read() {
+        const REMINDER: &str = r##"
+[[objects]]
+name = "task"
+label = "Task"
+plural_label = "Tasks"
+key_prefix = "tsk"
+
+[[objects.fields]]
+name = "due_at"
+label = "Due at"
+field_type = "date_time"
+indexed = true
+
+[[objects.fields]]
+name = "seen_at"
+label = "Seen at"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+options = [{ value = "open", label = "Open", default = true }, { value = "done", label = "Done" }]
+
+[[objects.fields]]
+name = "notes"
+label = "Notes"
+field_type = "long_text"
+
+[[reminders]]
+name = "next_task"
+object = "task"
+before = "due_at"
+when = { field = "status", values = ["open"] }
+
+[reminders.text]
+en = "{minutes, plural, one {A task is due in # minute} other {A task is due in # minutes}}"
+
+[reminders.setting]
+en = "Remind me before my next task"
+"##;
+        let parsed = Manifest::parse_toml(&base_manifest(REMINDER)).expect("the reminder is valid");
+        assert_eq!(parsed.reminders.len(), 1);
+        assert_eq!(
+            parsed.reminders[0].notice("en", 15).as_deref(),
+            Some("A task is due in 15 minutes")
+        );
+        // It is part of the manifest as stored and read back.
+        let json = serde_json::to_value(&parsed).expect("json");
+        assert_eq!(json["reminders"][0]["before"], "due_at");
+
+        let refused = |from: &str, to: &str| {
+            assert!(REMINDER.contains(from), "{from}");
+            match Manifest::parse_toml(&base_manifest(&REMINDER.replacen(from, to, 1))) {
+                Err(ManifestError::InvalidReminder { reason, .. }) => reason,
+                other => panic!("expected a reminder error for {to}, got {other:?}"),
+            }
+        };
+        assert!(refused("\"next_task\"", "\"Next task\"").contains("name"));
+        assert!(refused("object = \"task\"", "object = \"nothing\"").contains("own objects"));
+        assert!(refused("field = \"status\"", "field = \"notes\"").contains("picklists"));
+        assert!(refused("values = [\"open\"]", "values = [\"gone\"]").contains("values"));
+        assert!(refused("values = [\"open\"]", "values = []").contains("1 to 50"));
+        assert!(refused("before = \"due_at\"", "before = \"status\"").contains("date-and-time"));
+        // The device reads them in order of that time, which needs an index.
+        assert!(refused("before = \"due_at\"", "before = \"seen_at\"").contains("indexed"));
+        // The words take the minutes and nothing else, so they can name no
+        // record.
+        assert!(refused("in # minutes", "at {client} in # minutes").contains("no other argument"));
+        assert!(refused("in # minutes", "at {{record.name}} in # minutes")
+            .contains("no other argument"));
+        assert!(refused("before my next task", "before {client}").contains("no argument"),);
+        // The words are the manifest's alone: a declaration has no key a
+        // workspace's own text could be put under.
+        assert!(matches!(
+            Manifest::parse_toml(&base_manifest(&REMINDER.replacen(
+                "before = \"due_at\"",
+                "before = \"due_at\"\ntext_override = \"x\"",
+                1
+            ))),
+            Err(ManifestError::Parse(_))
+        ));
+        let block = &REMINDER[REMINDER.find("[[reminders]]").expect("the reminder")..];
+        assert!(matches!(
+            Manifest::parse_toml(&base_manifest(&format!("{REMINDER}{block}"))),
+            Err(ManifestError::InvalidReminder { reason, .. }) if reason.contains("duplicate")
+        ));
+        let three = format!(
+            "{REMINDER}{}{}",
+            block.replacen("next_task", "second", 1),
+            block.replacen("next_task", "third", 1)
+        );
+        assert!(matches!(
+            Manifest::parse_toml(&base_manifest(&three)),
+            Err(ManifestError::InvalidReminder { reason, .. }) if reason.contains("at most 2")
         ));
     }
 }

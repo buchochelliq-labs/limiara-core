@@ -92,21 +92,29 @@ pub struct ArrivalPromptDecl {
 /// or in English: `pt-PT`, then `pt`, then `en`. Shared by every
 /// declaration whose texts are written per language in the manifest.
 pub fn text_in<'a>(texts: &'a BTreeMap<String, String>, language: &str) -> &'a str {
+    entry_in(texts, language)
+        .map(|(_, text)| text)
+        .unwrap_or_default()
+}
+
+/// [`text_in`], with the language the text found is in.
+pub(crate) fn entry_in<'a>(
+    texts: &'a BTreeMap<String, String>,
+    language: &str,
+) -> Option<(&'a str, &'a str)> {
     let base = language.split('-').next().unwrap_or(language);
     texts
-        .get(language)
-        .or_else(|| texts.get(base))
+        .get_key_value(language)
+        .or_else(|| texts.get_key_value(base))
         .or_else(|| {
             // A regional text serves its base language (`pt` reads
             // `pt-PT`) before English does.
             texts
                 .iter()
                 .find(|(tag, _)| tag.split('-').next() == Some(base))
-                .map(|(_, text)| text)
         })
-        .or_else(|| texts.get(MESSAGE_FALLBACK_LOCALE))
-        .map(String::as_str)
-        .unwrap_or_default()
+        .or_else(|| texts.get_key_value(MESSAGE_FALLBACK_LOCALE))
+        .map(|(tag, text)| (tag.as_str(), text.as_str()))
 }
 
 impl ArrivalPromptDecl {

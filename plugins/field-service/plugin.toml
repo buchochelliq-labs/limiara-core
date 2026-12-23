@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.12"
+version = "0.1.13"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:fc1ebd4a0240b3992a4dda75040479f52d38a62d64adbd90d4f979b50705010c"
+artifact_digest = "sha256:aeafe5a81dc4df5a99df2d8bd4a074992b0ed42bf043b4bb0f12630616ebe515"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.12/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.12/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.13/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.13/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -673,6 +673,24 @@ pt-PT = "Visita em curso"
 [progress_activities.setting]
 en = "Show the visit in progress on the lock screen"
 pt-PT = "Mostrar a visita em curso no ecrã bloqueado"
+
+# A reminder before the next visit (ADR 0054 §5): on a phone whose member
+# turned it on, one notice the chosen minutes before each of their own
+# visits not yet started. It says these words and nothing else: no client,
+# no address and no title.
+[[reminders]]
+name = "next_visit"
+object = "visit"
+before = "scheduled_start"
+when = { field = "status", values = ["scheduled", "on_the_way"] }
+
+[reminders.text]
+en = "{minutes, plural, one {Your next job starts in # minute} other {Your next job starts in # minutes}}"
+pt-PT = "{minutes, plural, one {O seu próximo trabalho começa daqui a # minuto} other {O seu próximo trabalho começa daqui a # minutos}}"
+
+[reminders.setting]
+en = "Remind me before my next job"
+pt-PT = "Lembrar-me antes do meu próximo trabalho"
 
 # New request, step by step (ADR 0046 §3). The customer step finds or makes
 # one of Contacts' people or organisations and links it as the request's
