@@ -915,9 +915,13 @@ async fn a_reassigned_record_the_member_still_reads_settles_either_way() {
 }
 
 /// Codex thread 5015628582: a change only the member made, to a field they
-/// may no longer write, is dropped and named instead of failing the settle.
+/// may no longer write, never fails the settle. Since edits are handed back
+/// (ADR 0024 §3) it is no longer dropped there either: the sync that hears
+/// of the field hands the edit back as the member's draft before the
+/// conflict is held, so the review has nothing of it to drop and what they
+/// typed is kept.
 #[tokio::test]
-async fn a_change_the_member_may_no_longer_make_is_dropped_not_refused() {
+async fn a_change_the_member_may_no_longer_make_is_handed_back_not_refused() {
     let world = World::new().await;
     let visit = world.visit().await;
     world
@@ -931,6 +935,74 @@ async fn a_change_the_member_may_no_longer_make_is_dropped_not_refused() {
         .await;
     world.restrict(CODE, "write_permission").await;
     world.sync().await;
+    assert_eq!(
+        world.local(&visit.public_id).await.values[CODE],
+        json!("1234")
+    );
+    let drafts = world.engine.local_drafts().await.expect("drafts");
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    assert_eq!(
+        drafts[0].key,
+        platform_objects::returned_draft_key(VISIT, &visit.public_id)
+    );
+    assert_eq!(
+        drafts[0].document["kept"],
+        json!({"reason": "not_writable", "counted": true, "values": {CODE: {"label": "code", "type": "text", "value": "4471"}}})
+    );
+    let (_, notices) = world
+        .call("GET", &world.path("/drafts/notices"), None)
+        .await;
+    assert_eq!(notices["returned"], json!(1), "{notices}");
+    let (status, settled) = world
+        .settle(&visit.public_id, json!({"choice": "mine"}))
+        .await;
+    assert_eq!(status, 200, "{settled}");
+    assert_eq!(settled["dropped"], json!([]));
+    assert_eq!(settled["hidden"], 0);
+    world.sync().await;
+    let server = world.on_server(&visit.public_id).await;
+    assert_eq!(server.values[STATUS], json!("in_progress"));
+    assert_eq!(server.values[CODE], json!("1234"));
+    assert_eq!(world.member_updates_audited(&visit.public_id).await, 1);
+    // Settling kept the draft: it is the member's until they discard it.
+    assert_eq!(world.engine.local_drafts().await.expect("drafts").len(), 1);
+    world.finish().await;
+}
+
+/// The settle's own check stands for a restriction the device holds
+/// before any sync has handed the edit back (its definitions took it while
+/// the conflict was already held, say): the change is dropped and named,
+/// never sent and never a failure.
+#[tokio::test]
+async fn a_settle_drops_and_names_a_change_restricted_after_the_conflict_was_held() {
+    let world = World::new().await;
+    let visit = world.visit().await;
+    world
+        .edit_on_device(
+            &visit.public_id,
+            json!({STATUS: "in_progress", CODE: "4471"}),
+        )
+        .await;
+    world
+        .edit_at_office(&visit.public_id, json!({STATUS: "cancelled"}))
+        .await;
+    world.sync().await;
+    assert_eq!(
+        world.conflicts().await["data"].as_array().map(Vec::len),
+        Some(1)
+    );
+    // On the device's copy of the definitions directly: no sync runs
+    // between the restriction and the settle, so nothing is handed back.
+    let pool = world.files[1].pool(world.workspace).await.expect("pool");
+    let restricted = sqlx::query(
+        "UPDATE field_definitions SET write_permission = 'custom.visits.code.write' \
+         WHERE api_name = ?1",
+    )
+    .bind(CODE)
+    .execute(&pool)
+    .await
+    .expect("restricted");
+    assert_eq!(restricted.rows_affected(), 1);
     let (status, settled) = world
         .settle(&visit.public_id, json!({"choice": "mine"}))
         .await;
@@ -940,6 +1012,12 @@ async fn a_change_the_member_may_no_longer_make_is_dropped_not_refused() {
         json!([{"field": CODE, "label": "code"}])
     );
     assert_eq!(settled["hidden"], 0);
+    assert!(world
+        .engine
+        .local_drafts()
+        .await
+        .expect("drafts")
+        .is_empty());
     world.sync().await;
     let server = world.on_server(&visit.public_id).await;
     assert_eq!(server.values[STATUS], json!("in_progress"));
@@ -1252,7 +1330,7 @@ async fn changes_to_fields_that_left_are_counted_for_a_notice_not_reviewed() {
     assert_eq!(status, 200, "{notices}");
     assert_eq!(
         notices,
-        json!({"expired": 0, "dropped": 2, "kept": 0}),
+        json!({"expired": 0, "dropped": 2, "kept": 0, "returned": 0}),
         "one unsent change on each visit"
     );
     let (status, left) = world
@@ -1263,7 +1341,10 @@ async fn changes_to_fields_that_left_are_counted_for_a_notice_not_reviewed() {
         )
         .await;
     assert_eq!(status, 200, "{left}");
-    assert_eq!(left, json!({"expired": 0, "dropped": 0, "kept": 0}));
+    assert_eq!(
+        left,
+        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0})
+    );
     let (status, settled) = world
         .settle(
             &ids[0],

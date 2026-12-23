@@ -12,14 +12,17 @@
 //! writes one more kind, `kept`: when a record leaves the replica because
 //! the member can no longer read it on the server, the edits they had not
 //! pushed to it are kept as a draft (ADR 0041 §8) holding only the values
-//! they typed, never the server's.
+//! they typed, never the server's. It writes the same kind when the member
+//! may no longer change a field they had edited and not sent (ADR 0024
+//! §3): the record takes the server's value back and what they typed is
+//! handed back to them as a draft, never sent later on its own.
 
 use crate::service::ObjectService;
 use crate::{ObjectDefinition, ObjectError, ObjectTx, Record};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// Form drafts one member may keep per workspace on one device (ADR 0036 §7).
@@ -28,6 +31,11 @@ pub const LOCAL_DRAFTS_MAX: i64 = 50;
 pub const LOCAL_DRAFT_BYTES_MAX: usize = 1_048_576;
 /// The kind of a draft the replica kept when a record left it.
 pub const KEPT_DRAFT_KIND: &str = "kept";
+/// Why a `kept` draft was kept: the record left the replica.
+pub const KEPT_ACCESS_LOST: &str = "access_lost";
+/// Why a `kept` draft was kept: the member may no longer change the fields
+/// it holds, so their unsent changes to them were handed back.
+pub const KEPT_NOT_WRITABLE: &str = "not_writable";
 /// Drafts are closed: the replica's lease is locked.
 pub(crate) const LEASE_EXPIRED: &str = "sync.lease_expired";
 /// The kinds the web shell's forms write.
@@ -81,6 +89,9 @@ pub struct LocalDraftNotices {
     /// The member's unsent changes that went with a field that left the
     /// device: counted, never kept or named (ADR 0036 §5.5).
     pub dropped: i64,
+    /// Records whose unsent changes were handed back as a draft because
+    /// the member may no longer change those fields (ADR 0024 §3).
+    pub returned: i64,
 }
 
 /// Which of a member's drafts a deletion covers.
@@ -102,6 +113,40 @@ fn invalid(field: &str, detail: &str) -> ObjectError {
 #[must_use]
 pub fn kept_draft_key(object: &str, record: &str) -> String {
     json!([KEPT_DRAFT_KIND, object, record]).to_string()
+}
+
+/// The key of the `kept` draft holding the unsent edits to `record` of
+/// `object` that were handed back to the member because they may no longer
+/// change those fields (ADR 0024 §3). It reads as a kept key, and differs
+/// from [`kept_draft_key`] so that neither draft replaces the other.
+#[must_use]
+pub fn returned_draft_key(object: &str, record: &str) -> String {
+    json!([KEPT_DRAFT_KIND, object, record, KEPT_NOT_WRITABLE]).to_string()
+}
+
+/// A field's value as a kept draft holds it: the field's label and type
+/// and the labels of the options chosen (metadata the member reads), and
+/// the value the member typed.
+fn kept_value(definition: &crate::FieldDefinition, value: &Value) -> Result<Value, ObjectError> {
+    let mut kept = json!({
+        "label": definition.label,
+        "type": serde_json::to_value(definition.field_type).map_err(|_| ObjectError::Invariant)?,
+        "value": value,
+    });
+    if let (Some(options), Some(kept)) = (option_labels(definition, value), kept.as_object_mut()) {
+        kept.insert("options".into(), options);
+    }
+    Ok(kept)
+}
+
+/// A record the replica changed on its own while taking definitions (its
+/// unsent edits were handed back, or it took the server's copy held for a
+/// conflict that is no more), for the change feed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ReturnedEdits {
+    pub object: String,
+    pub record: String,
+    pub deleted: bool,
 }
 
 /// Whether a form draft is one for `record` of `object`: its key is
@@ -545,7 +590,7 @@ impl ObjectService {
             // The local record that left: a conflict held for it names
             // this draft, and one held for the record after it came back
             // (a new local record) never does.
-            "kept": {"reason": "access_lost", "values": values, "local_record": record.id.to_string()},
+            "kept": {"reason": KEPT_ACCESS_LOST, "values": values, "local_record": record.id.to_string()},
             "startedAt": now,
             "changedAt": now,
         });
@@ -579,6 +624,242 @@ impl ObjectService {
         .await?;
         Ok(true)
     }
+
+    /// Hands back the member's unsent edits to fields they may read but no
+    /// longer change (ADR 0024 §3), in the transaction that takes the
+    /// server's definitions: a field made read-only, or one whose write
+    /// permission they no longer hold. The server would refuse the edit,
+    /// so the push leaves it out; left in the record, the device would go
+    /// on showing a value the server never had.
+    ///
+    /// - The record takes back the value the server last sent of the field
+    ///   (its merge base), or none on a record that has not reached the
+    ///   server, where a value equal to the field's default is left alone.
+    /// - The field leaves the record's unsent changes, so nothing of it is
+    ///   pushed or merged later, even if the member may change it again.
+    /// - What the member typed is kept as their `kept` draft of the record
+    ///   ([`returned_draft_key`]), added to the one already there, and the
+    ///   record is counted once for their next notice.
+    ///
+    /// A field the member may no longer read is not handled here: its
+    /// values leave with it and nothing of them is kept. Returns the
+    /// records changed.
+    pub(crate) async fn return_unwritable_edits(
+        &self,
+        tx: &mut dyn ObjectTx,
+    ) -> Result<BTreeSet<ReturnedEdits>, ObjectError> {
+        let security = crate::field_security::FieldSecurity::for_caller(self.caller());
+        let mut returned = BTreeSet::new();
+        let country = crate::workspace_settings::workspace_country(tx).await?;
+        for listed in tx.list_objects().await? {
+            // The listing carries no fields.
+            let Some(object) = tx
+                .object_by_id(listed.id)
+                .await?
+                .filter(ObjectDefinition::is_active)
+            else {
+                continue;
+            };
+            let unwritable: Vec<&crate::FieldDefinition> = object
+                .fields
+                .iter()
+                .filter(|definition| {
+                    let access = security.field(definition);
+                    definition.is_active()
+                        && !matches!(
+                            definition.field_type,
+                            crate::FieldType::Formula | crate::FieldType::Rollup
+                        )
+                        && access.read
+                        && !access.edit
+                })
+                .collect();
+            if unwritable.is_empty() {
+                continue;
+            }
+            for record_id in tx.unsent_edit_records(object.id).await? {
+                let Some(record) = tx.record_by_id(record_id).await? else {
+                    continue;
+                };
+                let taken = tx.remote_version(record.id).await?;
+                let sent = taken.is_some();
+                let bases = tx.replica_bases(record.id).await?;
+                // The fields an automation run on the device wrote last,
+                // not the member: their values go back to the server's
+                // like any other, and are nobody's draft.
+                let mut automatic = BTreeSet::new();
+                // A change that cannot be read names nothing: its fields
+                // count as the member's, which keeps rather than loses.
+                let written = match tx
+                    .change_values(record.id, taken.map_or(0, |taken| taken.through))
+                    .await
+                {
+                    Ok(written) => written,
+                    Err(ObjectError::Invariant) => BTreeMap::new(),
+                    Err(error) => return Err(error),
+                };
+                for change in written.into_values() {
+                    for field in change.values.keys() {
+                        if change.automatic.contains(field) {
+                            automatic.insert(field.clone());
+                        } else {
+                            automatic.remove(field);
+                        }
+                    }
+                }
+                let mut restored = record.clone();
+                let mut values = Map::new();
+                let mut changed = false;
+                for definition in &unwritable {
+                    let field = definition.api_name.as_str();
+                    let typed = record.values.get(field).cloned().unwrap_or(Value::Null);
+                    let back = match bases.get(field) {
+                        Some(base) => base.clone(),
+                        // Never sent: the server holds no value of it, and
+                        // a default the device filled in, as the server
+                        // will, was not typed.
+                        None if !sent
+                            && !typed.is_null()
+                            && crate::values::default_for(definition, country).as_ref()
+                                != Some(&typed) =>
+                        {
+                            Value::Null
+                        }
+                        None => continue,
+                    };
+                    tx.forget_field_edit(record.id, field).await?;
+                    changed = true;
+                    // A field changed and changed back is no edit, and a
+                    // value an automation set is not the member's.
+                    if !crate::push::same_value(&typed, &back) && !automatic.contains(field) {
+                        values.insert(field.to_owned(), kept_value(definition, &typed)?);
+                    }
+                    if back.is_null() {
+                        restored.values.remove(field);
+                    } else {
+                        restored.values.insert(field.to_owned(), back);
+                    }
+                }
+                if !changed {
+                    continue;
+                }
+                if restored.values != record.values {
+                    if !tx.update_record(&restored, record.version).await? {
+                        return Err(ObjectError::VersionConflict);
+                    }
+                    crate::replica::index_replica_record(tx, &object, &restored).await?;
+                    // Roll-ups the device computed over the member's value
+                    // follow the value back.
+                    self.refresh_rollups(
+                        tx,
+                        &object,
+                        &restored,
+                        None,
+                        crate::MutationContext::new(Uuid::now_v7()),
+                    )
+                    .await?;
+                }
+                returned.insert(ReturnedEdits {
+                    object: object.api_name.clone(),
+                    record: record.public_id.clone(),
+                    deleted: record.deleted_at.is_some(),
+                });
+                if !values.is_empty() {
+                    self.keep_returned_edits(tx, &object, &record, values)
+                        .await?;
+                }
+            }
+        }
+        Ok(returned)
+    }
+
+    /// Keeps the values handed back from one record as the member's `kept`
+    /// draft, with those an earlier pass handed back and the member has not
+    /// discarded, and counts the record for their next notice: once, until
+    /// they acknowledge it. A field handed back again holds the later
+    /// value, and the draft's time, which its expiry counts from, is now.
+    async fn keep_returned_edits(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        record: &Record,
+        mut values: Map<String, Value>,
+    ) -> Result<(), ObjectError> {
+        let member = self.caller().user_id();
+        let now = Utc::now().timestamp_millis();
+        let key = returned_draft_key(&object.api_name, &record.public_id);
+        let existing = tx
+            .local_drafts(member)
+            .await?
+            .into_iter()
+            .find(|draft| draft.kind == KEPT_DRAFT_KIND && draft.key == key);
+        let mut started = now;
+        // A record handed back again before the member saw the notice of
+        // the first time is still one record to tell them of.
+        let counted = existing.as_ref().is_some_and(|found| {
+            found.document.pointer("/kept/counted") == Some(&Value::Bool(true))
+        });
+        if let Some(found) = &existing {
+            if let Some(earlier) = found
+                .document
+                .pointer("/kept/values")
+                .and_then(Value::as_object)
+            {
+                for (field, kept) in earlier {
+                    if !values.contains_key(field) {
+                        values.insert(field.clone(), kept.clone());
+                    }
+                }
+            }
+            started = found
+                .document
+                .get("startedAt")
+                .and_then(Value::as_i64)
+                .unwrap_or(now);
+        }
+        let document = json!({
+            "format": DOCUMENT_FORMAT,
+            "key": {"kind": KEPT_DRAFT_KIND, "object": object.api_name, "record": record.public_id},
+            "object": object.api_name,
+            "objectLabel": object.label,
+            "fields": {},
+            // `counted` stands until the member acknowledges the notice.
+            "kept": {"reason": KEPT_NOT_WRITABLE, "values": values, "counted": true},
+            "startedAt": started,
+            "changedAt": now,
+        });
+        let size = document.to_string().len();
+        let expected = existing.as_ref().map_or(0, |found| found.revision);
+        let draft = LocalDraft {
+            id: existing
+                .as_ref()
+                .map_or_else(Uuid::now_v7, |found| found.id),
+            key,
+            kind: KEPT_DRAFT_KIND.to_owned(),
+            object: object.api_name.clone(),
+            changed_at: now,
+            revision: expected + 1,
+            writer: "replica".to_owned(),
+            size: i64::try_from(size).map_err(|_| ObjectError::Invariant)?,
+            document,
+        };
+        // Like any kept draft, it does not count against the form limit:
+        // refusing it would lose the member's work silently.
+        if !tx.put_local_draft(member, &draft, expected).await? {
+            return Err(ObjectError::Invariant);
+        }
+        if counted {
+            return Ok(());
+        }
+        tx.add_local_draft_notices(
+            member,
+            LocalDraftNotices {
+                returned: 1,
+                ..LocalDraftNotices::default()
+            },
+        )
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -590,6 +871,10 @@ mod tests {
         assert_eq!(
             kept_draft_key("custom:visit", "rec1"),
             r#"["kept","custom:visit","rec1"]"#
+        );
+        assert_eq!(
+            returned_draft_key("custom:visit", "rec1"),
+            r#"["kept","custom:visit","rec1","not_writable"]"#
         );
     }
 

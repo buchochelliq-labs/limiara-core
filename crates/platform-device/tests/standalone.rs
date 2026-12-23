@@ -209,11 +209,81 @@ async fn the_owner_keeps_drafts_in_a_standalone_workspace() {
         .call("GET", &world.path("/drafts/notices"), None)
         .await;
     assert_eq!(status, 200);
-    assert_eq!(notices, json!({"expired": 0, "dropped": 0, "kept": 0}));
+    assert_eq!(
+        notices,
+        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0})
+    );
     let (status, _) = world.call("DELETE", &one, None).await;
     assert_eq!(status, 204);
     let (status, _) = world.call("GET", &one, None).await;
     assert_eq!(status, 404);
+}
+
+/// A standalone workspace has one member and no server: nothing is ever
+/// sent, so nothing is ever handed back (ADR 0024 §3). A field its owner
+/// makes read-only keeps the value they gave it, with no draft and no
+/// notice, and takes no further change.
+#[tokio::test]
+async fn a_field_made_read_only_keeps_its_value_in_a_standalone_workspace() {
+    let world = World::new();
+    world
+        .ok(
+            "POST",
+            "/objects",
+            Some(json!({"name": "ticket", "label": "Ticket", "plural_label": "Tickets"})),
+        )
+        .await;
+    let field = world
+        .ok(
+            "POST",
+            "/objects/custom:ticket/fields",
+            Some(json!({"name": "grade", "label": "Grade", "field_type": "text"})),
+        )
+        .await;
+    let created = world
+        .ok(
+            "POST",
+            "/objects/custom:ticket/records",
+            Some(json!({"name": "Printer jam", "custom:grade": "silver"})),
+        )
+        .await;
+    let id = created["id"].as_str().expect("id").to_owned();
+    let one = format!("/objects/custom:ticket/records/{id}");
+    world
+        .ok(
+            "PATCH",
+            &one,
+            Some(json!({"expected_version": created["version"], "custom:grade": "gold"})),
+        )
+        .await;
+    world
+        .ok(
+            "PATCH",
+            "/objects/custom:ticket/fields/custom:grade",
+            Some(json!({"expected_version": field["version"], "read_only": true})),
+        )
+        .await;
+
+    let record = world.ok("GET", &one, None).await;
+    assert_eq!(record["custom:grade"], json!("gold"), "{record}");
+    let (status, refused) = world
+        .call(
+            "PATCH",
+            &world.path(&one),
+            Some(json!({"expected_version": record["version"], "custom:grade": "platinum"})),
+        )
+        .await;
+    assert_eq!(status, 403, "{refused}");
+    let (_, listed) = world.call("GET", &world.path("/drafts"), None).await;
+    assert_eq!(listed["data"], json!([]), "{listed}");
+    let (_, notices) = world
+        .call("GET", &world.path("/drafts/notices"), None)
+        .await;
+    assert_eq!(
+        notices,
+        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0})
+    );
+    world.finish().await;
 }
 
 #[tokio::test]

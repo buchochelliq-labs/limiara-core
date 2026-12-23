@@ -5467,6 +5467,14 @@ impl ObjectTx for SqliteObjectTx {
                    size = length(CAST(json_remove(document, ?6, ?7) AS BLOB)), \
                    revision = revision + 1, writer = 'replica' WHERE {DRAFTS}"
             ),
+            // A kept draft that held nothing else holds nothing the member
+            // can read or use: it goes, already counted above.
+            "DELETE FROM replica_drafts WHERE tenant_id = ?1 AND object = ?8 AND kind = 'kept' \
+             AND CASE WHEN json_valid(document) \
+               THEN json_type(document, '$.kept.values') = 'object' \
+                 AND NOT EXISTS (SELECT 1 FROM json_each(document, '$.kept.values')) \
+               ELSE 0 END"
+                .to_owned(),
         ];
         for statement in statements {
             sqlx::query(&statement)
@@ -5480,6 +5488,55 @@ impl ObjectTx for SqliteObjectTx {
                 .bind(&object.api_name)
                 .bind(field.id.to_string())
                 .bind(member.to_string())
+                .execute(&mut *self.tx)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn unsent_edit_records(&mut self, object_id: Uuid) -> Result<Vec<Uuid>, ObjectError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT held.id FROM records AS held \
+             WHERE held.tenant_id = ?1 AND held.object_id = ?2 \
+               AND (EXISTS (SELECT 1 FROM replica_bases AS base \
+                      WHERE base.tenant_id = ?1 AND base.record_id = held.id) \
+                 OR (held.deleted_at IS NULL AND NOT EXISTS (SELECT 1 \
+                      FROM replica_versions AS taken \
+                      WHERE taken.tenant_id = ?1 AND taken.record_id = held.id))) \
+             ORDER BY held.id",
+        )
+        .bind(&self.tenant)
+        .bind(object_id.to_string())
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter()
+            .map(|id| Uuid::parse_str(id).map_err(|_| ObjectError::Invariant))
+            .collect()
+    }
+
+    async fn forget_field_edit(&mut self, record_id: Uuid, field: &str) -> Result<(), ObjectError> {
+        // The name goes into a JSON path as a quoted label.
+        if field.contains(['"', '\\']) {
+            return Err(ObjectError::Invariant);
+        }
+        // ?1 tenant, ?2 the record, ?3 the field, ?4 its path in a change's
+        // values.
+        let statements = [
+            "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2 AND field = ?3",
+            // Both columns hold JSON by their tables' own checks.
+            "UPDATE replica_change_values SET change = json_remove(change, ?4) \
+             WHERE tenant_id = ?1 AND record_id = ?2 AND json_type(change, ?4) IS NOT NULL",
+            "UPDATE record_changes SET fields = (SELECT json_group_array(named.value) \
+               FROM json_each(record_changes.fields) AS named WHERE named.value <> ?3) \
+             WHERE tenant_id = ?1 AND record_id = ?2 AND EXISTS (SELECT 1 \
+               FROM json_each(record_changes.fields) AS named WHERE named.value = ?3)",
+        ];
+        for statement in statements {
+            sqlx::query(statement)
+                .bind(&self.tenant)
+                .bind(record_id.to_string())
+                .bind(field)
+                .bind(format!("$.values.\"{field}\""))
                 .execute(&mut *self.tx)
                 .await?;
         }
@@ -6156,16 +6213,18 @@ impl ObjectTx for SqliteObjectTx {
         notices: crate::LocalDraftNotices,
     ) -> Result<(), ObjectError> {
         sqlx::query(
-            "INSERT INTO replica_draft_notices (tenant_id, member_id, expired, kept, dropped) \
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (tenant_id, member_id) DO UPDATE SET \
+            "INSERT INTO replica_draft_notices \
+               (tenant_id, member_id, expired, kept, dropped, returned) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (tenant_id, member_id) DO UPDATE SET \
              expired = expired + excluded.expired, kept = kept + excluded.kept, \
-             dropped = dropped + excluded.dropped",
+             dropped = dropped + excluded.dropped, returned = returned + excluded.returned",
         )
         .bind(&self.tenant)
         .bind(member.to_string())
         .bind(notices.expired)
         .bind(notices.kept)
         .bind(notices.dropped)
+        .bind(notices.returned)
         .execute(&mut *self.tx)
         .await?;
         Ok(())
@@ -6175,8 +6234,8 @@ impl ObjectTx for SqliteObjectTx {
         &mut self,
         member: Uuid,
     ) -> Result<crate::LocalDraftNotices, ObjectError> {
-        let found: Option<(i64, i64, i64)> = sqlx::query_as(
-            "SELECT expired, kept, dropped FROM replica_draft_notices \
+        let found: Option<(i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT expired, kept, dropped, returned FROM replica_draft_notices \
              WHERE tenant_id = ?1 AND member_id = ?2",
         )
         .bind(&self.tenant)
@@ -6184,11 +6243,12 @@ impl ObjectTx for SqliteObjectTx {
         .fetch_optional(&mut *self.tx)
         .await?;
         Ok(
-            found.map_or_else(Default::default, |(expired, kept, dropped)| {
+            found.map_or_else(Default::default, |(expired, kept, dropped, returned)| {
                 crate::LocalDraftNotices {
                     expired,
                     kept,
                     dropped,
+                    returned,
                 }
             }),
         )
@@ -6201,7 +6261,8 @@ impl ObjectTx for SqliteObjectTx {
     ) -> Result<(), ObjectError> {
         sqlx::query(
             "UPDATE replica_draft_notices SET expired = max(expired - ?3, 0), \
-             kept = max(kept - ?4, 0), dropped = max(dropped - ?5, 0) \
+             kept = max(kept - ?4, 0), dropped = max(dropped - ?5, 0), \
+             returned = max(returned - ?6, 0) \
              WHERE tenant_id = ?1 AND member_id = ?2",
         )
         .bind(&self.tenant)
@@ -6209,11 +6270,27 @@ impl ObjectTx for SqliteObjectTx {
         .bind(seen.expired.max(0))
         .bind(seen.kept.max(0))
         .bind(seen.dropped.max(0))
+        .bind(seen.returned.max(0))
         .execute(&mut *self.tx)
         .await?;
+        if seen.returned > 0 {
+            // The records handed back are told of: one handed back again
+            // from now on is counted again.
+            sqlx::query(
+                "UPDATE replica_drafts SET document = json_remove(document, '$.kept.counted'), \
+                   size = length(CAST(json_remove(document, '$.kept.counted') AS BLOB)) \
+                 WHERE tenant_id = ?1 AND member_id = ?2 AND kind = 'kept' \
+                   AND CASE WHEN json_valid(document) \
+                     THEN json_type(document, '$.kept.counted') IS NOT NULL ELSE 0 END",
+            )
+            .bind(&self.tenant)
+            .bind(member.to_string())
+            .execute(&mut *self.tx)
+            .await?;
+        }
         sqlx::query(
             "DELETE FROM replica_draft_notices WHERE tenant_id = ?1 AND member_id = ?2 \
-             AND expired = 0 AND kept = 0 AND dropped = 0",
+             AND expired = 0 AND kept = 0 AND dropped = 0 AND returned = 0",
         )
         .bind(&self.tenant)
         .bind(member.to_string())

@@ -428,17 +428,21 @@ impl ObjectService {
     }
 
     /// Releases the conflicts held on `objects` that no longer need the
-    /// member's choice: a field that left the device took its conflict
-    /// with it, and a card with nothing to choose would stay for ever. The
-    /// record still holds the member's other unsent edits, which merge on
-    /// their own at the next sync.
+    /// member's choice: a field that left the device, or an edit handed
+    /// back to the member, took its conflict with it, and a card with
+    /// nothing to choose would stay for ever. A record that still holds
+    /// unsent edits merges on its own at the next sync, when its push meets
+    /// the server's version. One with nothing left to send would never be
+    /// read again, since the change log has passed it: it takes the held
+    /// copy, the server's, here. Returns the records that did.
     pub(crate) async fn release_automatic_conflicts(
         &self,
         tx: &mut dyn ObjectTx,
         objects: &BTreeSet<String>,
-    ) -> Result<(), ObjectError> {
+    ) -> Result<Vec<crate::local_drafts::ReturnedEdits>, ObjectError> {
+        let mut taken = Vec::new();
         if objects.is_empty() {
-            return Ok(());
+            return Ok(taken);
         }
         for row in tx.held_replica_conflicts().await? {
             if !objects.contains(&row.object) {
@@ -458,11 +462,33 @@ impl ObjectService {
                 Err(ObjectError::NotFound) => continue,
                 Err(error) => return Err(error),
             };
-            if plan.local.id == row.record_id && plan.merge.is_automatic() {
-                tx.release_replica_conflict(row.record_id).await?;
+            if plan.local.id != row.record_id || !plan.merge.is_automatic() {
+                continue;
             }
+            tx.release_replica_conflict(row.record_id).await?;
+            // Nothing of the member's is left on the record: no changed
+            // field, and no deletion or restore of theirs.
+            let unsent = match tx.remote_version(plan.local.id).await? {
+                Some(known) => {
+                    !plan.local_changed.is_empty()
+                        || known.deleted != plan.local.deleted_at.is_some()
+                        || remote.version <= known.version
+                }
+                None => true,
+            };
+            if unsent {
+                continue;
+            }
+            let record = self
+                .take_remote(tx, &plan.object, Some(&plan.local), &remote)
+                .await?;
+            taken.push(crate::local_drafts::ReturnedEdits {
+                object: row.object.clone(),
+                record: record.public_id,
+                deleted: record.deleted_at.is_some(),
+            });
         }
-        Ok(())
+        Ok(taken)
     }
 
     async fn held_rows(&self) -> Result<Vec<HeldConflictRow>, ObjectError> {

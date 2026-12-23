@@ -109,8 +109,8 @@ pub use held_conflicts::{
     SettledConflict, CHOICE_INVALID, CONFLICT_AVAILABLE, CONFLICT_NOT_HELD, CONFLICT_UNAVAILABLE,
 };
 pub use local_drafts::{
-    kept_draft_key, LocalDraft, LocalDraftNotices, PutLocalDraft, KEPT_DRAFT_KIND,
-    LOCAL_DRAFTS_MAX, LOCAL_DRAFT_BYTES_MAX,
+    kept_draft_key, returned_draft_key, LocalDraft, LocalDraftNotices, PutLocalDraft,
+    KEPT_ACCESS_LOST, KEPT_DRAFT_KIND, KEPT_NOT_WRITABLE, LOCAL_DRAFTS_MAX, LOCAL_DRAFT_BYTES_MAX,
 };
 pub use model::*;
 pub use personal_widgets::{

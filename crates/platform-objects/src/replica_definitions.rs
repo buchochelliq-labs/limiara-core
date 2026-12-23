@@ -656,9 +656,24 @@ impl ObjectService {
                 reindex(tx.as_mut(), &object).await?;
             }
         }
-        self.release_automatic_conflicts(tx.as_mut(), &scrubbed)
-            .await?;
+        // The member's unsent edits to fields they may read but no longer
+        // change go back to them (ADR 0024 §3), under the definitions and
+        // the member's permissions as they now are.
+        let mut returned = self.return_unwritable_edits(tx.as_mut()).await?;
+        scrubbed.extend(returned.iter().map(|edits| edits.object.clone()));
+        returned.extend(
+            self.release_automatic_conflicts(tx.as_mut(), &scrubbed)
+                .await?,
+        );
         tx.commit().await?;
+        // The records whose values changed, for the change feed.
+        for edits in returned {
+            self.observe(crate::ReplicaEvent::RecordStored {
+                object: edits.object,
+                record: edits.record,
+                deleted: edits.deleted,
+            });
+        }
         if !retired_objects.is_empty() {
             self.observe(crate::ReplicaEvent::ObjectsRetired {
                 objects: retired_objects,

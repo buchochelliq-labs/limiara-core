@@ -160,25 +160,28 @@ export class HostDraftStore implements DraftStore {
   }
 
   /** Reads the counts, then acknowledges only those named in `only`, so the device never resets a count nobody showed. */
-  async takeNotices(only: readonly NoticeKind[] = ['expired', 'dropped', 'kept', 'changes']): Promise<DraftNotices> {
+  async takeNotices(only: readonly NoticeKind[] = ['expired', 'dropped', 'kept', 'changes', 'returned']): Promise<DraftNotices> {
     const dropped = only.includes('dropped') ? this.dropped : 0;
     if (only.includes('dropped')) this.dropped = 0;
     const response = await this.call('/notices').catch(() => null);
-    if (!response?.ok) return {expired: 0, dropped, kept: 0, changes: 0};
+    if (!response?.ok) return {expired: 0, dropped, kept: 0, changes: 0, returned: 0};
     // The device's `dropped` is its own count: the member's unsent changes
     // that went with a field that left it. Drafts this shell could not
     // read are counted here, above, and never sent.
-    const body = await response.json() as {expired?: unknown; kept?: unknown; dropped?: unknown};
+    const body = await response.json() as {expired?: unknown; kept?: unknown; dropped?: unknown; returned?: unknown};
     const count = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
     const expired = only.includes('expired') ? count(body.expired) : 0;
     const kept = only.includes('kept') ? count(body.kept) : 0;
     const changes = only.includes('changes') ? count(body.dropped) : 0;
-    if (expired > 0 || kept > 0 || changes > 0) {
-      const acknowledged = await this.call('/notices', {method: 'POST', json: {expired, kept, dropped: changes}}).catch(() => null);
+    // A device from before edits were handed back sends no such count, and is sent none.
+    const returned = only.includes('returned') ? count(body.returned) : 0;
+    if (expired > 0 || kept > 0 || changes > 0 || returned > 0) {
+      const seen = {expired, kept, dropped: changes, ...(returned > 0 ? {returned} : {})};
+      const acknowledged = await this.call('/notices', {method: 'POST', json: seen}).catch(() => null);
       // Not acknowledged: shown now, and again next time rather than never.
-      if (!acknowledged?.ok) return {expired, dropped, kept, changes};
+      if (!acknowledged?.ok) return {expired, dropped, kept, changes, returned};
     }
-    return {expired, dropped, kept, changes};
+    return {expired, dropped, kept, changes, returned};
   }
 
   /** Whether a document is over the limit, measured as the bridge measures it. */

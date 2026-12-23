@@ -1776,8 +1776,8 @@ routes as the signed-in member, over the workspace's encrypted replica:
 | `PUT /drafts/{draft}` | Writes a form's whole draft (below). |
 | `DELETE /drafts/{draft}` | Discards one (`204`, also when it is not there). |
 | `POST /drafts/sweep` | Deletes drafts past the expiry now, by the lease's trusted time: `{"expired": 1}`. |
-| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1}`. `dropped` counts the member's unsent changes that went with a field that left the device, with no field and no value; the shell shows one sentence for it, not the number. |
-| `POST /drafts/notices` | Acknowledges the counts shown, `{"expired", "kept", "dropped"}` (non-negative; each optional), and answers what is left. |
+| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1, "returned": 0}`. `dropped` counts the member's unsent changes that went with a field that left the device, with no field and no value; the shell shows one sentence for it, not the number. `returned` counts the records whose unsent changes were handed back because the member may no longer change those fields (below). |
+| `POST /drafts/notices` | Acknowledges the counts shown, `{"expired", "kept", "dropped", "returned"}` (non-negative; each optional), and answers what is left. |
 
 On a synced device, the drafts of an object the member can no longer read
 (the server no longer describes it to them, so the replica holds it as
@@ -1834,6 +1834,37 @@ owner, and none of the server's other values. Only the replica writes it;
 the member reads, copies and discards it on the Drafts page. Draft writes
 enter no change log, push queue, change feed or assistant operation, and a
 backup copy of a local workspace is made without them.
+
+**Edits handed back.** On a synced device, when the member may no longer
+change a field they edited and had not sent (the field was made
+read-only, or a role of theirs lost its write permission) but still reads
+it, the replica hands the edit back as it takes the server's definitions
+(ADR 0024, "Unsent edits the member may no longer make"). The record
+shows the server's value of the field again, the field leaves the
+record's unsent changes, and what the member typed is kept as a `kept`
+draft whose key is `["kept", object, record, "not_writable"]`:
+
+```json
+"kept": {"reason": "not_writable", "values": {"custom:grade": {"label": "Grade", "type": "text", "value": "gold"}}}
+```
+
+Its document's `key` names the record, which the member still reads, so
+the Drafts page offers the way to it. Edits handed back from one record
+share one draft, where a field handed back again holds the later value.
+The record is counted once in `returned` until the member acknowledges
+the notice (the document's `kept.counted` stands until then), and the
+record's other unsent changes are sent as before. Only what the member
+wrote is handed back: a value an automation set on the device, or a
+default the device filled in on a record it made, goes back to the
+server's value with no draft. The draft expires like any other, the
+workspace's expiry days after it last changed, and is counted in
+`expired`; a later hand-back on the same record renews that time. Nothing of the edit is
+sent afterwards, even if the member may change the field again: they make
+the change again themselves. A field the member may no longer read is not
+handed back: its values leave the device and the changes are counted in
+`dropped`. A member who loses the right to edit a whole object or record
+keeps their unsent edits queued, refused by the server at each sync
+(`auth.permission_denied`); those are not handed back yet.
 
 ### The browser draft key
 

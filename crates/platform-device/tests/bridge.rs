@@ -2054,7 +2054,10 @@ async fn notices_are_read_then_acknowledged() {
         .call("GET", &world.path("/drafts/notices"), None)
         .await;
     assert_eq!(status, 200, "{notices}");
-    assert_eq!(notices, json!({"expired": 0, "dropped": 0, "kept": 0}));
+    assert_eq!(
+        notices,
+        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0})
+    );
     let (status, refused) = world
         .call(
             "POST",
