@@ -1131,13 +1131,125 @@ written but not yet run on an iPhone).
 - **Asked once.** A place asked about, whatever the answer (Not now,
   closing the sheet, ignoring it), is not asked about again until the
   phone has left the circle and entered it again after the start of the
-  earliest visit there, as the text above says. What was asked is kept
-  in memory only, by token, in the plugin and in the shell, never
-  stored: if iOS ends the app in between, the next entry asks again.
+  earliest visit there, as the text above says.
   With "While Using" a position at the circle's edge neither enters nor
   leaves it: leaving needs 50 metres beyond the radius, or the
   position's own uncertainty if that is more, and two questions about
   one place are at least five minutes apart.
+- **What was asked outlasts the app** (23 December 2026; written, not
+  yet run on an iPhone). iOS ends the app and starts it again in the
+  background for each entry and each leave, so a memory held only while
+  the app ran was lost, and the next entry asked again. Three things
+  were lost: which places were asked about, whether the phone had left
+  each since, and when each was asked (the five minutes).
+  - **One owner: the plugin.** When iOS reports an entry or a leave
+    behind a locked phone, the shell can read neither its stored session
+    nor a workspace's file, so it has nowhere of its own to answer an
+    entry from or record a leave in. The plugin keeps the memory itself,
+    where it can be read then; the shell keeps no copy that outlasts the
+    app. The shell's own guard stays as it was, in memory for one run,
+    and after a restart takes the plugin's word.
+  - **What is written:** for each place asked about and still watched,
+    its circle's token, whether the phone has left since, and the end
+    of the circle's window (already in the circle's identifier). No
+    position, no address, no record id or name, and no time of arriving
+    or leaving: when a place was asked about is not written. The file
+    is the app's own, outside the replica's protection as the circles
+    are, readable once the phone has been unlocked since it was
+    switched on, in a folder marked to be left out of the phone's
+    backups before anything is written in it.
+  - **The file's own times, an accepted residual.** The file is
+    rewritten at each entry that asks and each leave. The plugin sets
+    the times an app can set, created and modified, of the file and of
+    its folder, to one fixed date after every change. The time the file
+    system records for the last change to the file's and the folder's
+    own entry cannot be set by an app. So someone who can read the
+    app's files learns, from that time, when the phone last entered or
+    left one of the watched places, and from `left` which of the two it
+    was. This is accepted: it is one time, not a history, it names no
+    place by itself, and it goes when the file does, no later than the
+    first run of the app after the window.
+  - **What it tells** someone who can read the app's files, beside
+    that time: that the phone reached that many of today's watched
+    places, and for each whether it has left and when its window ends.
+    The token is the keyed digest the circle already has, and names
+    nothing without the device's key, which is in the keychain and is
+    dropped when the prompt is turned off. Someone who can also read
+    iOS's own region list, where the same token stands beside the
+    circle's centre, learns that the phone was at that centre at some
+    time since the window opened. Hashing the token again would not
+    prevent that: the plugin has to match the two behind a locked
+    phone, with nothing but what is on the phone. It adds no place to
+    what iOS already holds for the circle (above), and only what the
+    member may read reaches the device at all (ADR 0024 §4). As in
+    [ADR 0054](0054-notifications-the-phone-writes.md) §3, what the app
+    cannot remove while it is not running stays until it next runs:
+    here, no longer than the window.
+  - **Per member and workspace** because the token is: it is made with
+    the key kept with the member's setting, so another member's
+    circles, another workspace's, or the same member's after turning
+    the prompt off and on, have other tokens.
+  - **Forgotten wherever the circles are removed, by the same list.**
+    Each watch list makes the memory hold only the places on it, with
+    their windows as they are now, and an empty list removes the file:
+    so signing out, a wipe, a locked lease, turning the prompt off, a
+    disabled plugin, and closing or deleting the workspace forget
+    everything, and a visit started, done, cancelled, deleted or moved
+    off today forgets its place. If the plugin cannot make the memory
+    follow a list, it refuses the list after removing the circles, and
+    the shell hands the list again every ten seconds until it is taken.
+    A list that never arrived (the app ended first) is handed when the
+    app is next seen unlocked, and the next member's first list removes
+    what is not theirs. A launch forgets only the places whose window
+    is over, which needs no list: until the app has said what is
+    watched, nothing else is touched. At most 40 places are kept; past
+    that the one whose window ends first goes. A file that cannot be
+    read on an unlocked phone is removed, so the phone asks again
+    rather than never.
+  - **A leave is written first,** in iOS's own callback, before the app
+    is told and before anything else runs: iOS may have started the app
+    only to say it.
+  - **A leave iOS did not report.** Without a leave a place is not
+    asked about again until its window ends, and visits at one address
+    with overlapping windows share a circle that lasts until the last
+    of them ends. So at each launch and each watch list the plugin asks
+    iOS which side of its circle the phone is on, for each place asked
+    about and not known to be left (`requestState(for:)`, iOS 5), and
+    takes "outside" as the leave (`didDetermineState`, iOS 7, which
+    iOS also calls at each crossing: a leave is kept once).
+  - **Asked means shown.** In the background the place is marked only
+    if the question's words can be read, and the mark is taken back if
+    iOS refuses the notification.
+  - **"While Using"** has no entries or leaves from iOS while the app
+    is closed. After a restart, a place asked about and not left since
+    counts as one the phone was inside: the first position clearly
+    outside it (the same 50 metres) is the leave, and the next entry
+    asks.
+  - **Still not kept.** The five minutes between two questions hold
+    within one run of the app only. A leave iOS did not report is
+    found only if the app runs, or is handed a list, while the phone is
+    still away: if it next runs on the way back in, the place is not
+    asked about again in that window. With "While Using", a member who
+    leaves and comes back with the app closed both times is not asked
+    again: nothing saw them leave. Before the phone's first unlock
+    since it was switched on the memory cannot be read: an entry asks
+    nothing then, and a leave then is not recorded. If the file cannot
+    be written, the member is asked all the same and may be asked once
+    more at the next entry. A local workspace the member has to open by
+    hand has its list emptied when the app is seen with nothing open
+    (above), and what was asked goes with it: a member still at the
+    place is not asked on reopening it, since nothing enters a circle
+    from inside, but one who then leaves and returns before the visit's
+    start is asked.
+  - **The rule in two languages.** The rule is `AskedPlaces` in
+    `platform-device`, tested there against a table of cases
+    (`crates/platform-device/tests/asked_places.json`) and through the
+    controller with a stand-in for the native half. The Swift half does
+    not call it: it has the same rule written again
+    (`AskedPlaces.swift`), checked by reading. Running the same table
+    against the Swift in CI is on the
+    [roadmap](../roadmap/README.md), with the privacy manifest the
+    file-time calls need.
 - **iOS versions.** Region monitoring and the notification need iOS 13;
   the authorization status is read through the iOS 14 API where it
   exists; time-sensitive delivery is set on iOS 15 and later and takes

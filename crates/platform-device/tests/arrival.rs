@@ -11,7 +11,7 @@ use platform_device::app::{
     MemoryLocalWorkspaces, MemoryVault, Phase, ProfileMember, ProfileWorkspace, Services,
     SessionVault, StoredSession,
 };
-use platform_device::arrival::{ArrivalHandle, ArrivalSettings, Watch};
+use platform_device::arrival::{ArrivalHandle, ArrivalSettings, AskedPlaces, Circle, Watch};
 use platform_device::capabilities::PluginDeclaration;
 use platform_device::{device_databases, MemoryKeys};
 use platform_objects::store::sqlite::SqliteObjectStore;
@@ -21,7 +21,7 @@ use platform_objects::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -855,5 +855,469 @@ async fn a_place_asked_about_is_not_asked_about_again_until_the_member_left_and_
     let yes = asked(arrival.clone()).await.expect("the answer");
     assert!(yes.accepted && yes.records.len() == 1, "{yes:?}");
     controller.close_local().await;
+    controller.shut_down().await;
+}
+
+/// What the phone's native half keeps of the places it asked about. It
+/// outlives the app; `None` is nothing kept at all.
+type Kept = Arc<Mutex<Option<Vec<u8>>>>;
+
+fn kept_text(kept: &Kept) -> Option<String> {
+    kept.lock()
+        .expect("kept")
+        .clone()
+        .map(|bytes| String::from_utf8(bytes).expect("text"))
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// The phone's native half, standing in for the one on iOS. It owns what
+/// was asked about and keeps it itself (`kept`), follows [`AskedPlaces`]
+/// as that half does in its own language, and tells the app only what the rule lets
+/// through.
+struct Native {
+    handle: ArrivalHandle,
+    kept: Kept,
+    places: AskedPlaces,
+}
+
+impl Native {
+    /// The app launched, perhaps behind a locked phone: what was kept is
+    /// read, and only the places whose window is over are forgotten.
+    fn launch(controller: &Controller, kept: &Kept) -> Self {
+        let places = kept
+            .lock()
+            .expect("kept")
+            .as_deref()
+            .map(AskedPlaces::stored)
+            .unwrap_or_default();
+        let mut native = Self {
+            handle: circles(controller),
+            kept: kept.clone(),
+            places,
+        };
+        native.places.expire(now());
+        native.keep();
+        native
+    }
+
+    fn keep(&self) {
+        *self.kept.lock().expect("kept") =
+            (!self.places.is_empty()).then(|| self.places.to_stored());
+    }
+
+    /// Takes every list the app hands over, in order, until one has
+    /// `count` circles: each makes the memory hold only what it watches.
+    async fn handed(&mut self, count: usize) -> Watch {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let watch = self.handle.changed().await.expect("the app is running");
+                self.places.watched(&watch.circles);
+                self.keep();
+                if watch.circles.len() == count {
+                    return watch;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the phone was never handed {count} circles"))
+    }
+
+    /// Takes whatever lists the app hands over in the next moment.
+    async fn drained(&mut self) {
+        while let Ok(watch) =
+            tokio::time::timeout(Duration::from_millis(500), self.handle.changed()).await
+        {
+            let watch = watch.expect("the app is running");
+            self.places.watched(&watch.circles);
+            self.keep();
+        }
+    }
+
+    /// The OS says the phone entered `circle`. Answers whether the member
+    /// is asked; the app hears of the entry only then.
+    fn enter(&mut self, circle: &Circle) -> bool {
+        let asks = self.places.enters(circle, now());
+        self.keep();
+        if asks {
+            self.handle.entered(&circle.token);
+        }
+        asks
+    }
+
+    /// The OS says the phone left the circle `token`: kept first.
+    fn leave(&mut self, token: &str) {
+        self.places.leaves(token);
+        self.keep();
+        self.handle.left(token);
+    }
+}
+
+async fn prompted(controller: &Controller) -> bool {
+    controller
+        .local_services()
+        .arrival()
+        .next_prompt(Duration::from_millis(600))
+        .await
+        .is_some()
+}
+
+#[tokio::test]
+async fn what_was_asked_about_survives_a_restart_of_the_app() {
+    let phone = Phone::new();
+    let kept = Kept::default();
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut native = Native::launch(&controller, &kept);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    let visit = visit_now(&controller, local.id, "Boiler", 38.7101).await;
+    turn(&controller, true).await;
+    let circle = native.handed(1).await.circles[0].clone();
+    assert_eq!(kept_text(&kept), None, "nothing asked, nothing kept");
+
+    assert!(native.enter(&circle), "asked on arriving");
+    assert!(prompted(&controller).await);
+    // What is kept: the circle's token, that the phone has not left, and
+    // the end of the circle's window. Nothing else.
+    let stored = kept_text(&kept).expect("kept");
+    assert_eq!(
+        stored,
+        format!(
+            r#"{{"{}":{{"left":false,"until":{}}}}}"#,
+            circle.token, circle.not_after
+        )
+    );
+    let workspace = local.id.to_string();
+    for private in [
+        "Boiler",
+        "Rua das Flores",
+        "38.7",
+        "9.14",
+        visit["id"].as_str().expect("id"),
+        workspace.as_str(),
+        "Ada",
+    ] {
+        assert!(!stored.contains(private), "{stored}");
+    }
+
+    // The OS ended the app and started it again, on an entry: before the
+    // app knows what is open, and after, the place is not asked about.
+    controller.shut_down().await;
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut native = Native::launch(&controller, &kept);
+    assert_eq!(kept_text(&kept).as_deref(), Some(stored.as_str()));
+    assert!(!native.enter(&circle), "asked again after a restart");
+    controller.open_local(local.id).await.expect("reopened");
+    native.handed(1).await;
+    assert_eq!(kept_text(&kept).as_deref(), Some(stored.as_str()));
+    assert!(!native.enter(&circle), "asked again once the list is known");
+    assert!(!prompted(&controller).await);
+
+    // The phone left while the app was not running: the OS started the
+    // app to say so. Started again on the way back, the member is asked.
+    controller.shut_down().await;
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut native = Native::launch(&controller, &kept);
+    native.leave(&circle.token);
+    assert_eq!(
+        kept_text(&kept).expect("kept"),
+        format!(
+            r#"{{"{}":{{"left":true,"until":{}}}}}"#,
+            circle.token, circle.not_after
+        )
+    );
+    controller.shut_down().await;
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut native = Native::launch(&controller, &kept);
+    assert!(native.enter(&circle), "not asked on return after a restart");
+    // The entry waits for the workspace, as an answer does.
+    controller.open_local(local.id).await.expect("reopened");
+    native.handed(1).await;
+    assert!(prompted(&controller).await);
+    assert!(!native.enter(&circle), "asked twice");
+    controller.close_local().await;
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn closing_or_deleting_a_workspace_or_turning_it_off_forgets_what_was_asked() {
+    let phone = Phone::new();
+    let kept = Kept::default();
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut native = Native::launch(&controller, &kept);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    visit_now(&controller, local.id, "Boiler", 38.7101).await;
+
+    // Turned off, even when the workspace cannot be read.
+    turn(&controller, true).await;
+    let circle = native.handed(1).await.circles[0].clone();
+    assert!(native.enter(&circle));
+    assert!(kept_text(&kept).is_some());
+    controller.suspend_local().await;
+    turn(&controller, false).await;
+    native.handed(0).await;
+    assert_eq!(kept_text(&kept), None, "turning it off forgets");
+    controller.resume_local().await;
+
+    // Turned on again the circle has another token, and starts clean.
+    turn(&controller, true).await;
+    let again = native.handed(1).await.circles[0].clone();
+    assert_ne!(again.token, circle.token);
+    assert!(native.enter(&again));
+    // Closed by the member.
+    controller.close_local().await;
+    native.handed(0).await;
+    assert_eq!(kept_text(&kept), None, "closing the workspace forgets");
+
+    // Deleted.
+    controller.open_local(local.id).await.expect("reopened");
+    let circle = native.handed(1).await.circles[0].clone();
+    assert!(native.enter(&circle), "a reopened workspace starts clean");
+    controller.delete_local(local.id).await.expect("deleted");
+    native.handed(0).await;
+    assert_eq!(kept_text(&kept), None, "deleting the workspace forgets");
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_place_no_longer_watched_or_whose_window_is_over_is_forgotten() {
+    let phone = Phone::new();
+    let kept = Kept::default();
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut native = Native::launch(&controller, &kept);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    let first = visit_now(&controller, local.id, "Boiler", 38.7101).await;
+    visit_now(&controller, local.id, "Radiator", 38.7301).await;
+    turn(&controller, true).await;
+    let watch = native.handed(2).await;
+    for circle in &watch.circles {
+        assert!(native.enter(circle));
+    }
+    let gone = watch
+        .circles
+        .iter()
+        .find(|circle| circle.latitude == 38.7101)
+        .expect("the first visit's circle");
+    let stays = watch
+        .circles
+        .iter()
+        .find(|circle| circle.latitude == 38.7301)
+        .expect("the second visit's circle");
+    // The first visit is started: its circle goes, and its memory with it.
+    let (status, started) = call(
+        &controller,
+        "POST",
+        &format!(
+            "/api/v1/workspaces/{}/objects/{VISIT}/records/{}/quick-actions/start",
+            local.id,
+            first["id"].as_str().expect("id")
+        ),
+        Some(json!({"expected_version": first["version"]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    native.handed(1).await;
+    let stored = kept_text(&kept).expect("kept");
+    assert!(stored.contains(&stays.token), "{stored}");
+    assert!(!stored.contains(&gone.token), "{stored}");
+
+    // The app did not run until after the other's window: the next
+    // launch, before it knows anything, forgets it.
+    controller.shut_down().await;
+    let over = format!(
+        r#"{{"{}":{{"left":false,"until":{}}}}}"#,
+        stays.token,
+        now() - 1
+    );
+    *kept.lock().expect("kept") = Some(over.into_bytes());
+    let controller = phone.launch();
+    controller.resume().await;
+    Native::launch(&controller, &kept);
+    assert_eq!(kept_text(&kept), None);
+    controller.shut_down().await;
+}
+
+/// A signed-in member, asked about their visit's place.
+async fn asked_signed_in(phone: &Phone, kept: &Kept) -> (Replica, Arc<Controller>, Native, Circle) {
+    let replica = replica(phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut native = Native::launch(&controller, kept);
+    controller.resume().await;
+    let circle = native.handed(1).await.circles[0].clone();
+    assert!(native.enter(&circle));
+    assert!(kept_text(kept).is_some());
+    (replica, controller, native, circle)
+}
+
+#[tokio::test]
+async fn signing_out_forgets_what_was_asked_and_the_next_member_starts_clean() {
+    let phone = Phone::new();
+    let kept = Kept::default();
+    let (_, controller, mut native, circle) = asked_signed_in(&phone, &kept).await;
+    let left_behind = kept.lock().expect("kept").clone();
+    controller.sign_out().await;
+    native.handed(0).await;
+    assert_eq!(kept_text(&kept), None, "signing out forgets");
+    controller.shut_down().await;
+
+    // Another member signs in on the same phone. Even had the first one's
+    // memory stayed (the app ended before the phone was told), their
+    // first list removes it: their circles have tokens of their own.
+    *kept.lock().expect("kept") = left_behind;
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut native = Native::launch(&controller, &kept);
+    controller.resume().await;
+    let theirs = native.handed(1).await.circles[0].clone();
+    assert_ne!(theirs.token, circle.token);
+    assert_eq!(kept_text(&kept), None, "the next member starts clean");
+    assert!(native.enter(&theirs), "the next member is asked");
+    controller.sign_out().await;
+    native.handed(0).await;
+    assert_eq!(kept_text(&kept), None);
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_wipe_forgets_what_was_asked() {
+    let app = axum::Router::new().route(
+        "/oauth/token",
+        post(|| async {
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": "invalid_grant", "wipe": true})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("port");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let phone = Phone::new();
+    // Something asked about at an earlier launch, its window still open.
+    let kept = Kept::default();
+    let before = format!(
+        r#"{{"00112233445566778899aabbccddeeff":{{"left":false,"until":{}}}}}"#,
+        now() + 3_600
+    );
+    *kept.lock().expect("kept") = Some(before.clone().into_bytes());
+    replica(&phone, format!("http://{address}")).await;
+    let controller = phone.launch();
+    let mut native = Native::launch(&controller, &kept);
+    assert_eq!(kept_text(&kept), Some(before), "a launch forgets nothing");
+    // The sync loop's first request meets the refusal and wipes.
+    controller.resume().await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while controller.bridge().is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("wiped");
+    native.handed(0).await;
+    assert_eq!(kept_text(&kept), None, "a wipe forgets");
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_locked_lease_or_a_disabled_plugin_forgets_what_was_asked() {
+    // The lease runs out: the replica locks.
+    let phone = Phone::new();
+    let kept = Kept::default();
+    let (replica_a, controller, mut native, _) = asked_signed_in(&phone, &kept).await;
+    let (engine, files) = replica_a.engine(&phone, replica_a.member());
+    engine
+        .with_replica()
+        .record_contact_at(chrono::Utc::now() - chrono::Duration::hours(2))
+        .await
+        .expect("contact two hours ago");
+    controller.local_services().arrival().refresh().await;
+    native.handed(0).await;
+    assert_eq!(kept_text(&kept), None, "a locked lease forgets");
+    files.close_all().await;
+    controller.sign_out().await;
+    controller.shut_down().await;
+
+    // The plugin is disabled in the workspace.
+    let phone = Phone::new();
+    let kept = Kept::default();
+    let (replica_b, controller, mut native, _) = asked_signed_in(&phone, &kept).await;
+    let (installer, files) = replica_b.engine(
+        &phone,
+        ObjectCaller::plugin_installer(
+            replica_b.session.profile.workspace.id,
+            replica_b.session.profile.member.id,
+            PLUGIN,
+        ),
+    );
+    installer
+        .suspend_plugin_objects(PLUGIN, MutationContext::new(Uuid::now_v7()))
+        .await
+        .expect("out of service");
+    controller.local_change();
+    native.handed(0).await;
+    assert_eq!(kept_text(&kept), None, "a disabled plugin forgets");
+    files.close_all().await;
+    controller.sign_out().await;
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_launch_behind_a_locked_phone_or_a_quit_forgets_nothing() {
+    let phone = Phone::new();
+    let kept = Kept::default();
+    let (_, controller, mut native, circle) = asked_signed_in(&phone, &kept).await;
+    let stored = kept_text(&kept);
+    // Quitting: the member is still signed in, and the native half, which
+    // takes every list it is handed, is handed none that forgets.
+    controller.shut_down().await;
+    native.drained().await;
+    assert_eq!(kept_text(&kept), stored, "quitting must forget nothing");
+
+    // The OS starts the app behind a locked phone: nothing can be read,
+    // the list is unknown, and what was asked stays as it is.
+    phone
+        .vault
+        .locked
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let controller = phone.launch();
+    let mut native = Native::launch(&controller, &kept);
+    controller.resume().await;
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
+    controller.local_services().arrival().refresh().await;
+    assert_eq!(controller.local_services().arrival().watching(), None);
+    native.drained().await;
+    assert_eq!(kept_text(&kept), stored);
+    assert!(!native.enter(&circle), "asked again behind a locked phone");
+    // Unlocked and in front: the workspace reopens, and it still stays.
+    phone
+        .vault
+        .locked
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    controller.arrival_foreground().await;
+    native.handed(1).await;
+    assert_eq!(kept_text(&kept), stored);
+    assert!(!native.enter(&circle));
+    controller.sign_out().await;
+    native.handed(0).await;
+    assert_eq!(kept_text(&kept), None);
     controller.shut_down().await;
 }
