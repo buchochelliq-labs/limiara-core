@@ -359,11 +359,15 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   useEffect(() => {
     if (!drafts.loaded || !record) return;
     const before = returnedSeen.current;
+    if (before === returnedMark) return;
+    // A hand-back that arrives under an open form stays unseen until the
+    // form closes, so the record is read then.
+    if (before !== null && returnedMark && (editing || running)) return;
     returnedSeen.current = returnedMark;
-    if (before === null || before === returnedMark || !returnedMark || editing || running) return;
+    if (before === null || !returnedMark) return;
     void refreshRecord();
-    // Only a hand-back arriving reads the record again, so the effect follows the mark alone.
-  }, [drafts.loaded, returnedMark]);
+    // A hand-back arriving, or the form over one closing, reads the record again.
+  }, [drafts.loaded, returnedMark, editing, running]);
   // Call (the record's own phone, or the first related record's): a link only, so it grants nothing.
   const call = useCallTarget(client, object, record && !record.isDeleted ? record : undefined);
   useEffect(() => { if (record) document.title = `${record.name} - Limiara`; }, [record]);

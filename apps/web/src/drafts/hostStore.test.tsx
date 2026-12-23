@@ -435,6 +435,31 @@ describe('the Drafts page on a device', () => {
     await until(() => getRecord.mock.calls.length > reads);
   });
 
+  it('reads the record again when the form that was open over a hand-back closes', async () => {
+    const bridge = fakeBridge([], {expired: 0, kept: 0});
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    const runtime: DraftRuntime = {status: 'ready', store, contribution, member, workspace};
+    const client = createFixtureObjectsClient();
+    const getRecord = vi.spyOn(client, 'getRecord');
+    await act(async () => root.render(<DraftsContext.Provider value={runtime}><ObjectRecordPage client={client} apiName="custom:project" recordId={apollo} onNavigate={() => undefined} /></DraftsContext.Provider>));
+    await until(() => container.querySelector('h1')?.textContent !== undefined && getRecord.mock.calls.length > 0 && !text().includes('Loading'));
+    const button = (label: string) => [...container.querySelectorAll('button')].find(item => plain(item.textContent) === label);
+    await act(async () => { button('Edit')?.click(); });
+    await until(() => container.querySelector('[role="dialog"]') !== null);
+    // The hand-back lands while the form is open: the record is left alone under it.
+    const row = returnedRow();
+    (row.document as DraftDocument).key = {kind: 'kept', object: 'custom:project', record: apollo};
+    (row.document as DraftDocument).object = 'custom:project';
+    bridge.rows.push({...row, object: 'custom:project', key: `["kept","custom:project","${apollo}","not_writable"]`});
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await until(() => text().includes('A change you made here was not sent'));
+    const reads = getRecord.mock.calls.length;
+    // Closing the form reads it, so the page stops showing the value that was not sent.
+    await act(async () => { button('Cancel')?.click(); });
+    await until(() => container.querySelector('[role="dialog"]') === null);
+    await until(() => getRecord.mock.calls.length > reads);
+  });
+
   it('tells the member on the record itself, in their language, with the way to what they typed', async () => {
     const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', fakeBridge([returnedRow(), keptRow(), editRow('AP-9')]).fetcher);
     const drafts = await store.list();
