@@ -104,7 +104,18 @@ describe('the time in progress on a record’s own page (ADR 0054 §2)', () => {
   });
 
   it('counts a start in the future from now', async () => {
-    await show(phone(declared), 'example.plugin:task', task({...started, 'example.plugin:started_at': '2026-05-04T15:00:00Z'}));
+    const client = phone(declared);
+    const ahead = {...started, 'example.plugin:started_at': '2026-05-04T15:00:00Z'};
+    await show(client, 'example.plugin:task', task(ahead));
     expect(container.querySelector('time')?.textContent).toBe('0:00');
+    // It keeps counting from the moment it was first shown, as the lock screen does.
+    await act(async () => { vi.advanceTimersByTime(65_000); });
+    expect(container.querySelector('time')?.textContent).toBe('1:05');
+    // The record read again with the same start does not start the count again.
+    await show(client, 'example.plugin:task', task(ahead));
+    expect(container.querySelector('time')?.textContent).toBe('1:05');
+    // A corrected start counts from itself.
+    await show(client, 'example.plugin:task', task(started));
+    expect(container.querySelector('time')?.textContent).toBe('42:35');
   });
 });

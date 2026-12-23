@@ -303,13 +303,23 @@ impl ActivityService {
         locked(&self.0.state).settings.clone()
     }
 
-    /// A workspace opened: `engine` reads it as its member.
+    /// A workspace opened: `engine` reads it as its member. The open
+    /// workspace also gets a new engine when its member's profile changes:
+    /// the record shown is then still the one shown, with its token, so an
+    /// activity the member swiped away stays away. The refresh reads it
+    /// again as the member they are now, and ends it if they no longer may.
     pub fn opened(&self, engine: ObjectService) {
         {
             let mut state = locked(&self.0.state);
+            let same = state.engine.as_ref().is_some_and(|open| {
+                let (open, new) = (open.caller(), engine.caller());
+                open.tenant_id() == new.tenant_id() && open.user_id() == new.user_id()
+            });
             state.engine = Some(engine);
             state.offers.clear();
-            state.shown = None;
+            if !same {
+                state.shown = None;
+            }
         }
         self.ask();
         // A tap that came before the workspace opened is read now.

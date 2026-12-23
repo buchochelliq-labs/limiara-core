@@ -1234,11 +1234,31 @@ async fn a_sync_ends_the_activity_of_a_record_the_server_gave_to_someone_else() 
         .set_activity(Some((ACTIVITY, true)), None)
         .await
         .expect("turned on");
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while handle.changed().await.expect("running").is_none() {}
+    let first = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(showing) = handle.changed().await.expect("running") {
+                return showing;
+            }
+        }
     })
     .await
     .expect("the visit in progress is shown");
+
+    // The member's profile changes with the workspace open: the same
+    // record keeps its token, so one they swiped away stays away.
+    world.member_becomes(
+        &[
+            OBJECTS_MANAGE_PERMISSION,
+            RECORDS_MODIFY_ALL_PERMISSION,
+            GRADE_WRITE,
+        ],
+        &[world.role],
+    );
+    controller.refresh_profile().await.expect("profile");
+    let activity = controller.local_services().activity().clone();
+    activity.refresh().await;
+    let again = activity.showing().flatten().expect("still shown");
+    assert_eq!(again.token, first.token);
 
     // The server gives the visit to someone else; nothing on the device
     // changes until it syncs.

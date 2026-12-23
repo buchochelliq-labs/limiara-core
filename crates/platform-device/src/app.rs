@@ -1205,24 +1205,29 @@ impl Controller {
         activity: Option<(&str, bool)>,
         language: Option<String>,
     ) -> Result<(), ActivitySettingsError> {
-        let mut settings = self.local.activity().settings();
-        if let Some((activity, on)) = activity {
-            // Only what the open workspace declares for this member can
-            // be turned on; anything can be turned off.
-            if on && !self.local.activity().offers(activity) {
+        // Only what the open workspace declares for this member can be
+        // turned on; anything can be turned off.
+        if let Some((activity, true)) = activity {
+            if !self.local.activity().offers(activity) {
                 self.local.activity().refresh().await;
                 if !self.local.activity().offers(activity) {
                     return Err(ActivitySettingsError::NotOffered);
                 }
             }
-            if on && !settings.is_on(activity) && !settings.holds_more() {
-                return Err(ActivitySettingsError::TooMany);
+        }
+        let changed = |kept: &ActivitySettings| {
+            let mut settings = kept.clone();
+            if let Some((activity, on)) = activity {
+                if on && !settings.is_on(activity) && !settings.holds_more() {
+                    return Err(ActivitySettingsError::TooMany);
+                }
+                settings = settings.turned(activity, on);
             }
-            settings = settings.turned(activity, on);
-        }
-        if let Some(language) = language {
-            settings.language = Some(language);
-        }
+            if let Some(language) = &language {
+                settings.language = Some(language.clone());
+            }
+            Ok(settings)
+        };
         let not_saved = |error: &dyn std::fmt::Display| {
             tracing::warn!(%error, "the activity setting was not kept");
             ActivitySettingsError::NotSaved
@@ -1233,17 +1238,21 @@ impl Controller {
             .await
             .as_ref()
             .map(|active| active.sink.clone());
+        // What is kept is read, changed, saved and put in force under one
+        // lock, so two changes at once both count: a change of language
+        // never brings back an activity the member is turning off.
         if let Some(sink) = sink {
             let mut stored = sink.stored.lock().await;
             if sink.closed.load(Ordering::SeqCst) {
                 return Err(ActivitySettingsError::NoWorkspace);
             }
-            stored.activity = settings.clone();
-            self.services
-                .vault
-                .save(&stored)
-                .await
-                .map_err(|error| not_saved(&error))?;
+            let settings = changed(&stored.activity)?;
+            let before = std::mem::replace(&mut stored.activity, settings.clone());
+            if let Err(error) = self.services.vault.save(&stored).await {
+                stored.activity = before;
+                return Err(not_saved(&error));
+            }
+            self.local.activity().set_settings(settings);
         } else {
             let open = self.local_open.lock().await;
             let Some((id, _)) = open.as_ref() else {
@@ -1257,12 +1266,13 @@ impl Controller {
                 .iter_mut()
                 .find(|local| local.id == *id)
                 .ok_or(ActivitySettingsError::NoWorkspace)?;
+            let settings = changed(&entry.activity.clone().unwrap_or_default())?;
             entry.activity = (!settings.is_default()).then(|| settings.clone());
             self.save_local_list(&workspaces)
                 .await
                 .map_err(|error| not_saved(&error))?;
+            self.local.activity().set_settings(settings);
         }
-        self.local.activity().set_settings(settings);
         self.local.activity().forward().await;
         Ok(())
     }

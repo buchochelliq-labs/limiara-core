@@ -46,6 +46,10 @@ impl Browser for NoBrowser {
 struct LockableVault {
     inner: MemoryVault,
     locked: std::sync::atomic::AtomicBool,
+    /// While set, a save waits here once it has begun.
+    slow: std::sync::atomic::AtomicBool,
+    saving: tokio::sync::Notify,
+    go_on: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -60,6 +64,10 @@ impl SessionVault for LockableVault {
     }
 
     async fn save(&self, session: &StoredSession) -> Result<(), platform_device::app::VaultError> {
+        if self.slow.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.saving.notify_one();
+            self.go_on.notified().await;
+        }
         self.inner.save(session).await
     }
 
@@ -1261,5 +1269,81 @@ async fn opening_another_local_workspace_ends_the_activity() {
     activity.refresh().await;
     assert_eq!(activity.showing(), Some(None));
     controller.close_local().await;
+    controller.shut_down().await;
+}
+
+/// The web shell follows the page's language on its own, so a change of
+/// language can overlap the member turning the activity off: it never
+/// brings back what they turned off.
+#[tokio::test]
+async fn a_language_change_during_a_turn_off_does_not_turn_it_on_again() {
+    let phone = Phone::new();
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = lock_screen(&controller);
+    controller.resume().await;
+    shown(&mut handle).await;
+
+    // Turning it off is still being saved when the language changes.
+    phone
+        .vault
+        .slow
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let off = tokio::spawn({
+        let controller = controller.clone();
+        async move { controller.set_activity(Some((ACTIVITY, false)), None).await }
+    });
+    phone.vault.saving.notified().await;
+    let language = tokio::spawn({
+        let controller = controller.clone();
+        async move { controller.set_activity(None, Some("pt-PT".into())).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    phone.vault.go_on.notify_one();
+    off.await.expect("ran").expect("saved");
+    language.await.expect("ran").expect("saved");
+
+    let settings = controller.activity_settings();
+    assert!(settings.on.is_empty(), "{settings:?}");
+    assert_eq!(settings.language.as_deref(), Some("pt-PT"));
+    let stored = phone.vault.load().await.expect("vault").expect("session");
+    assert_eq!(stored.activity, settings);
+    assert_eq!(controller.local_services().activity().showing(), Some(None));
+    controller.shut_down().await;
+}
+
+/// The member's profile can change while the workspace stays open: it gets
+/// an engine for the member as they are now. The record shown stays the
+/// one shown, so an activity they swiped away stays away; one they may no
+/// longer read ends.
+#[tokio::test]
+async fn a_new_engine_for_the_same_member_keeps_the_token_and_rechecks_the_record() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = lock_screen(&controller);
+    controller.resume().await;
+    let first = shown(&mut handle).await;
+    let activity = controller.local_services().activity().clone();
+    let (same, files) = replica.engine(&phone, replica.member());
+    activity.opened(same);
+    activity.refresh().await;
+    let again = activity.showing().flatten().expect("still shown");
+    assert_eq!(again.token, first.token);
+    assert_eq!(again.since, first.since);
+
+    let profile = &replica.session.profile;
+    let without = ObjectCaller::new(
+        profile.workspace.id,
+        profile.member.id,
+        BTreeSet::new(),
+        Vec::new(),
+    );
+    let (less, fewer_files) = replica.engine(&phone, without);
+    activity.opened(less);
+    activity.refresh().await;
+    assert_eq!(activity.showing(), Some(None));
+    files.close_all().await;
+    fewer_files.close_all().await;
     controller.shut_down().await;
 }

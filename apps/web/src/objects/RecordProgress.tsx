@@ -1,4 +1,4 @@
-import {useContext, useEffect, useState} from 'react';
+import {useContext, useEffect, useRef, useState} from 'react';
 import {elapsedText, progressSince, type ActivityOffer} from '../device/activity';
 import {ActivityContext} from '../device/activityContext';
 import {useLanguage} from '../i18n';
@@ -27,7 +27,15 @@ export function RecordProgress({object, record}: {object: string; record: Object
     }, () => undefined);
     return () => controller.abort();
   }, [client, language, object]);
-  const since = offer ? progressSince(offer, record.values, now) : undefined;
+  // A start in the future counts from the moment it was first shown, and
+  // keeps counting from there, as on the lock screen.
+  const first = useRef({key: '', at: 0});
+  let since: number | undefined;
+  if (offer) {
+    const key = JSON.stringify([offer.id, record.id, record.values[offer.whenField], record.values[offer.sinceField]]);
+    if (first.current.key !== key) first.current = {key, at: Date.now()};
+    since = progressSince(offer, record.values, first.current.at);
+  }
   const running = since !== undefined;
   useEffect(() => {
     if (!running) return;
