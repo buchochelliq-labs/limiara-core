@@ -6296,7 +6296,7 @@ async fn a_returned_field_never_shows_a_value_left_from_before() {
 
 // --- Access that changes without a definition (ADR 0024) -----------------
 
-const TIER_WRITE: &str = "pricing.tier.write";
+const TIER_WRITE: &str = "accounts.tier.write";
 
 /// The app's side of the loop: what the server's profile route says of the
 /// member, and the replica engine the app builds from it. Like the app, it

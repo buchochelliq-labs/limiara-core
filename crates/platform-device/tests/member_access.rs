@@ -30,8 +30,8 @@ use tower::ServiceExt;
 use tower_http::request_id::{MakeRequestUuid, SetRequestIdLayer};
 use uuid::Uuid;
 
-const TIER_READ: &str = "pricing.tier.read";
-const TIER_WRITE: &str = "pricing.tier.write";
+const GRADE_READ: &str = "accounts.grade.read";
+const GRADE_WRITE: &str = "accounts.grade.write";
 
 /// What the server holds of one member: the permissions their roles give
 /// them and the roles they are in.
@@ -151,7 +151,7 @@ fn set(values: &[&str]) -> BTreeSet<String> {
 
 impl World {
     /// A server with an account object the role may read and change, a
-    /// `tier` field, and a member in the role holding `permissions`.
+    /// `grade` field, and a member in the role holding `permissions`.
     async fn new(permissions: &[&str]) -> Self {
         let server_directory = tempfile::tempdir().expect("server dir");
         let server_files = Arc::new(SqliteTenantDatabases::new(
@@ -169,8 +169,8 @@ impl World {
                     permissions: set(&[
                         OBJECTS_MANAGE_PERMISSION,
                         RECORDS_MODIFY_ALL_PERMISSION,
-                        TIER_READ,
-                        TIER_WRITE,
+                        GRADE_READ,
+                        GRADE_WRITE,
                     ]),
                     roles: Vec::new(),
                 },
@@ -321,7 +321,7 @@ impl World {
             )
             .await;
         assert_eq!(status, 201, "{body}");
-        for field in ["tier", "notes"] {
+        for field in ["grade", "notes"] {
             let (status, body) = self
                 .call(
                     self.admin,
@@ -346,8 +346,8 @@ impl World {
         assert_eq!(status, 200, "{body}");
     }
 
-    /// A setting of the `tier` field changes, as an administrator's does.
-    async fn tier_needs(&self, change: Value) {
+    /// A setting of the `grade` field changes, as an administrator's does.
+    async fn grade_needs(&self, change: Value) {
         let (_, described) = self
             .call(self.admin, "GET", "/objects/custom:account", None)
             .await;
@@ -355,8 +355,8 @@ impl World {
             .as_array()
             .expect("fields")
             .iter()
-            .find(|field| field["api_name"] == json!("custom:tier"))
-            .expect("tier")["version"]
+            .find(|field| field["api_name"] == json!("custom:grade"))
+            .expect("grade")["version"]
             .clone();
         let mut change = change;
         change["expected_version"] = version;
@@ -364,7 +364,7 @@ impl World {
             .call(
                 self.admin,
                 "PATCH",
-                "/objects/custom:account/fields/custom:tier",
+                "/objects/custom:account/fields/custom:grade",
                 Some(change),
             )
             .await;
@@ -546,11 +546,11 @@ where
     }
 }
 
-/// Waits until the device shows the record with `tier` as given.
-async fn device_shows_tier(world: &World, controller: &Controller, id: &str, tier: Option<&str>) {
-    eventually(&format!("the device shows tier {tier:?}"), || async {
+/// Waits until the device shows the record with `grade` as given.
+async fn device_shows_grade(world: &World, controller: &Controller, id: &str, grade: Option<&str>) {
+    eventually(&format!("the device shows grade {grade:?}"), || async {
         let (status, record) = world.device_record(controller, id).await;
-        status == 200 && record.get("custom:tier").and_then(Value::as_str) == tier
+        status == 200 && record.get("custom:grade").and_then(Value::as_str) == grade
     })
     .await;
 }
@@ -569,15 +569,15 @@ async fn sync_now(controller: &Controller) {
 /// fetched.
 #[tokio::test]
 async fn a_field_lost_through_a_role_leaves_the_device_at_the_next_sync() {
-    let world = World::new(&[TIER_READ]).await;
+    let world = World::new(&[GRADE_READ]).await;
     world
-        .tier_needs(json!({"read_permission": TIER_READ}))
+        .grade_needs(json!({"read_permission": GRADE_READ}))
         .await;
     let id = world
-        .account(json!({"name": "Acme", "custom:tier": "Sapphire", "custom:notes": "Back door"}))
+        .account(json!({"name": "Acme", "custom:grade": "Sapphire", "custom:notes": "Back door"}))
         .await;
-    let controller = world.device(&[TIER_READ]).await;
-    device_shows_tier(&world, &controller, &id, Some("Sapphire")).await;
+    let controller = world.device(&[GRADE_READ]).await;
+    device_shows_grade(&world, &controller, &id, Some("Sapphire")).await;
     assert!(!world.replica_cells_holding("Sapphire").await.is_empty());
 
     // The role loses the permission. The device has not heard: the member
@@ -588,7 +588,7 @@ async fn a_field_lost_through_a_role_leaves_the_device_at_the_next_sync() {
             &controller,
             "PATCH",
             &format!("/objects/custom:account/records/{id}"),
-            Some(json!({"expected_version": 1, "custom:tier": "Emerald"})),
+            Some(json!({"expected_version": 1, "custom:grade": "Emerald"})),
         )
         .await;
     assert_eq!(status, 200, "{body}");
@@ -604,13 +604,13 @@ async fn a_field_lost_through_a_role_leaves_the_device_at_the_next_sync() {
     // The bridge acts as the member they are now, and the rest stayed.
     let (status, record) = world.device_record(&controller, &id).await;
     assert_eq!(status, 200, "{record}");
-    assert_eq!(record.get("custom:tier"), None, "{record}");
+    assert_eq!(record.get("custom:grade"), None, "{record}");
     assert_eq!(record["custom:notes"], json!("Back door"));
     let (_, me) = world
         .on_device(&controller, "GET", "/ui/contributions", None)
         .await;
     assert!(
-        !me.to_string().contains(TIER_READ),
+        !me.to_string().contains(GRADE_READ),
         "the bridge still holds the permission: {me}"
     );
     let (status, notices) = world
@@ -627,7 +627,7 @@ async fn a_field_lost_through_a_role_leaves_the_device_at_the_next_sync() {
             None,
         )
         .await;
-    assert_eq!(server["custom:tier"], json!("Sapphire"));
+    assert_eq!(server["custom:grade"], json!("Sapphire"));
 
     // Nothing changed since: another sync takes no definitions.
     let profiles = world.server.profiles_read.load(Ordering::SeqCst);
@@ -646,18 +646,18 @@ async fn a_field_lost_through_a_role_leaves_the_device_at_the_next_sync() {
 async fn a_field_gained_through_a_role_arrives_when_the_profile_is_reread() {
     let world = World::new(&[]).await;
     world
-        .tier_needs(json!({"read_permission": TIER_READ}))
+        .grade_needs(json!({"read_permission": GRADE_READ}))
         .await;
     let id = world
-        .account(json!({"name": "Acme", "custom:tier": "Sapphire"}))
+        .account(json!({"name": "Acme", "custom:grade": "Sapphire"}))
         .await;
     let controller = world.device(&[]).await;
-    device_shows_tier(&world, &controller, &id, None).await;
+    device_shows_grade(&world, &controller, &id, None).await;
     assert!(world.replica_cells_holding("Sapphire").await.is_empty());
 
-    world.member_becomes(&[TIER_READ], &[world.role]);
+    world.member_becomes(&[GRADE_READ], &[world.role]);
     controller.refresh_profile().await.expect("profile");
-    device_shows_tier(&world, &controller, &id, Some("Sapphire")).await;
+    device_shows_grade(&world, &controller, &id, Some("Sapphire")).await;
     world.finish(&controller).await;
 }
 
@@ -670,11 +670,11 @@ async fn leaving_a_role_takes_its_object_off_the_device_and_joining_brings_it_ba
     let world = World::new(&[]).await;
     let id = world
         .account(
-            json!({"name": "Acme Holdings", "custom:tier": "Sapphire", "custom:notes": "Back door"}),
+            json!({"name": "Acme Holdings", "custom:grade": "Sapphire", "custom:notes": "Back door"}),
         )
         .await;
     let controller = world.device(&[]).await;
-    device_shows_tier(&world, &controller, &id, Some("Sapphire")).await;
+    device_shows_grade(&world, &controller, &id, Some("Sapphire")).await;
 
     world.member_becomes(&[], &[]);
     eventually("the object's records leave the device", || async {
@@ -695,7 +695,7 @@ async fn leaving_a_role_takes_its_object_off_the_device_and_joining_brings_it_ba
     assert_eq!(objects["data"], json!([]), "{objects}");
 
     world.member_becomes(&[], &[world.role]);
-    device_shows_tier(&world, &controller, &id, Some("Sapphire")).await;
+    device_shows_grade(&world, &controller, &id, Some("Sapphire")).await;
     world.finish(&controller).await;
 }
 
@@ -708,14 +708,14 @@ async fn leaving_a_role_takes_its_object_off_the_device_and_joining_brings_it_ba
 async fn a_write_permission_gained_through_a_role_is_pushed_in_the_same_session() {
     let world = World::new(&[]).await;
     world
-        .tier_needs(json!({"write_permission": TIER_WRITE}))
+        .grade_needs(json!({"write_permission": GRADE_WRITE}))
         .await;
     let id = world
-        .account(json!({"name": "Acme", "custom:tier": "silver"}))
+        .account(json!({"name": "Acme", "custom:grade": "silver"}))
         .await;
     let controller = world.device(&[]).await;
-    device_shows_tier(&world, &controller, &id, Some("silver")).await;
-    let change = json!({"expected_version": 1, "custom:tier": "gold"});
+    device_shows_grade(&world, &controller, &id, Some("silver")).await;
+    let change = json!({"expected_version": 1, "custom:grade": "gold"});
     let (status, body) = world
         .on_device(
             &controller,
@@ -726,7 +726,7 @@ async fn a_write_permission_gained_through_a_role_is_pushed_in_the_same_session(
         .await;
     assert_eq!(status, 403, "{body}");
 
-    world.member_becomes(&[TIER_WRITE], &[world.role]);
+    world.member_becomes(&[GRADE_WRITE], &[world.role]);
     controller.refresh_profile().await.expect("profile");
     let (status, body) = world
         .on_device(
@@ -746,7 +746,7 @@ async fn a_write_permission_gained_through_a_role_is_pushed_in_the_same_session(
                 None,
             )
             .await;
-        server["custom:tier"] == json!("gold")
+        server["custom:grade"] == json!("gold")
     })
     .await;
     world.finish(&controller).await;
@@ -760,7 +760,7 @@ async fn a_write_permission_gained_through_a_role_is_pushed_in_the_same_session(
 /// none.
 #[tokio::test]
 async fn the_change_feed_names_each_members_own_access_version() {
-    let world = World::new(&[TIER_READ]).await;
+    let world = World::new(&[GRADE_READ]).await;
     let version = |body: &Value| body["access_version"].as_str().map(str::to_owned);
     let changes = "/objects/changes?limit=1";
     let (status, ada) = world.call(world.member, "GET", changes, None).await;
@@ -777,7 +777,7 @@ async fn the_change_feed_names_each_members_own_access_version() {
         ObjectCaller::new(
             world.workspace,
             world.member,
-            set(&[TIER_READ]),
+            set(&[GRADE_READ]),
             vec![world.role]
         )
         .access_version()
@@ -794,7 +794,7 @@ async fn the_change_feed_names_each_members_own_access_version() {
     world.server.members.lock().expect("members").insert(
         other,
         Access {
-            permissions: set(&[TIER_READ]),
+            permissions: set(&[GRADE_READ]),
             roles: vec![world.role],
         },
     );
@@ -808,7 +808,7 @@ async fn the_change_feed_names_each_members_own_access_version() {
         },
     );
     world
-        .tier_needs(json!({"read_permission": TIER_READ}))
+        .grade_needs(json!({"read_permission": GRADE_READ}))
         .await;
     let (_, after) = world.call(world.member, "GET", changes, None).await;
     assert_eq!(version(&after).as_deref(), Some(ada.as_str()));
@@ -823,12 +823,12 @@ async fn the_change_feed_names_each_members_own_access_version() {
     world.member_becomes(&[], &[]);
     let (_, none) = world.call(world.member, "GET", changes, None).await;
     assert_ne!(version(&none).as_deref(), Some(fewer.as_str()));
-    world.member_becomes(&[TIER_READ], &[world.role]);
+    world.member_becomes(&[GRADE_READ], &[world.role]);
     let (_, back) = world.call(world.member, "GET", changes, None).await;
     assert_eq!(version(&back).as_deref(), Some(ada.as_str()));
 
     // The device's bridge is no sync server.
-    let controller = world.device(&[TIER_READ]).await;
+    let controller = world.device(&[GRADE_READ]).await;
     eventually("the device has synced", || async {
         controller.status().await.last_synced_at.is_some()
     })

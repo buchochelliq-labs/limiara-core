@@ -1048,6 +1048,27 @@ first entries and again whenever the version moves. These events have no
 definitions again when the version moves, before it applies the entries
 that follow.
 
+Each page also carries `access_version`, for the member who asked (ADR
+0024, "Access that changes without a definition"). It is a short text
+that differs whenever what the server describes to this member may differ
+while no definition moved: a role of theirs gained or lost a permission,
+or they were put in or taken out of a role. Treat it as opaque and compare
+it only with the one before. The server derives it at each request from
+the workspace, the member, their permissions and their role ids, which
+their own profile already tells them (`GET /devices/current`), and from
+nothing about any other member, so it holds no count of changes made
+elsewhere. Two members never share a value, and a member's value returns
+to an earlier one when their access does. The `metadata` event of a
+stream carries it too, as `{"metadata_version": n, "access_version":
+"…"}`, and is sent again when it differs. A stream looks the member's
+roles up as it polls but keeps the permissions its request began with, so
+a change to what a role holds shows on the next request, not on a stream
+already open. A synced client fetches definitions again when the value
+differs from the one it last fetched them under, as it does when
+`metadata_version` moves, and then asks for the revocation set. A client
+that does not know the field ignores it. A server older than the field
+sends none, and the client then follows `metadata_version` alone.
+
 ## Device sync
 
 The change log omits records a member can no longer read, so it cannot
@@ -1073,7 +1094,7 @@ its validation rules, its quick actions and its before-save automations
 set only the record's own fields and are safe to run twice, readable by
 every member who reads the object, without those that name a field hidden
 from the caller) for each object, whenever a change page's `metadata_version` is newer than the one it
-applied. It reads each changed record with `include_deleted=true`, and pushes
+applied, or its `access_version` differs from the one it applied them under. It reads each changed record with `include_deleted=true`, and pushes
 its queued changes as composite requests (ADR 0024). A related-to field
 keeps, on the device, only the objects of its allowlist the device holds.
 A field the device does not have yet is left out when it holds none of
