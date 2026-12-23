@@ -248,7 +248,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> i64 {
         .answer_dashboard_card(&plugins, &names.card_id(), false)
         .await
         .expect("list answered");
-    let CardBody::List { records } = &answer.body else {
+    let CardBody::List { records, .. } = &answer.body else {
         panic!("a list: {:?}", answer.body);
     };
     assert_eq!(records.len(), 1);

@@ -1,0 +1,250 @@
+//! Records on a map on every backend (ADR 0041 §10): a list card's map
+//! gives each record's address, times, status and fields through a lookup
+//! as the member reads them, and `record_places` names and places only the
+//! records the member can open, at the coordinates they can read and that
+//! were saved, never at a guess.
+
+use super::field_service::field_service;
+use super::{body, caller, context, service, ADMIN_PERMISSIONS};
+use platform_objects::record_places::RecordPlace;
+use platform_objects::*;
+use plugin_contract::Manifest;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const PLUGIN: &str = "platform.fieldservice";
+const JOB: &str = "platform.fieldservice:job";
+const VISIT: &str = "platform.fieldservice:visit";
+const ADDRESS: &str = "platform.fieldservice:address";
+const CARD: &str = "platform.fieldservice:todays_visits";
+const GUARD: &str = "platform.fieldservice.guarded.read";
+
+fn field(name: &str) -> String {
+    format!("{PLUGIN}:{name}")
+}
+
+/// Field Service with `name` of `object` behind a permission nobody has.
+fn hiding(object: &str, name: &str) -> Manifest {
+    let mut manifest = field_service();
+    manifest.permissions.push(plugin_contract::PermissionDecl {
+        id: GUARD.to_owned(),
+        description: "Read a guarded field".to_owned(),
+    });
+    manifest
+        .objects
+        .iter_mut()
+        .find(|decl| decl.name == object)
+        .and_then(|decl| decl.fields.iter_mut().find(|field| field.name == name))
+        .expect("the field")
+        .read_permission = Some(GUARD.to_owned());
+    manifest
+}
+
+async fn card(member: &ObjectService, plugins: &[&Manifest]) -> Value {
+    serde_json::to_value(
+        member
+            .answer_dashboard_card(plugins, CARD, true)
+            .await
+            .expect("the card"),
+    )
+    .expect("json")
+}
+
+async fn places(member: &ObjectService, ids: &[&str]) -> Vec<RecordPlace> {
+    let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+    member
+        .record_places(VISIT, ADDRESS, &ids)
+        .await
+        .expect("places")
+}
+
+pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    let office_id = Uuid::now_v7();
+    let office = service(&store, caller(tenant, office_id, &ADMIN_PERMISSIONS, &[]));
+    let installer = service(
+        &store,
+        ObjectCaller::plugin_installer(tenant, office_id, PLUGIN),
+    );
+    let manifest = field_service();
+    let plugins: [&Manifest; 1] = [&manifest];
+    let install = |manifest: Manifest| {
+        let installer = installer.clone();
+        async move {
+            installer
+                .install_plugin_objects(&manifest, context())
+                .await
+                .expect("install");
+        }
+    };
+    install(field_service()).await;
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("resume");
+    let technician = Uuid::now_v7();
+    let read_only = AccessFlags {
+        read: true,
+        ..AccessFlags::default()
+    };
+    let own = AccessFlags {
+        read: true,
+        create: true,
+        edit: true,
+        ..AccessFlags::default()
+    };
+    for (object, access) in [(JOB, read_only), (VISIT, own)] {
+        office
+            .set_object_permission(object, technician, access, context())
+            .await
+            .expect("technician access");
+    }
+    let ana = service(&store, caller(tenant, Uuid::now_v7(), &[], &[technician]));
+    let ben = service(&store, caller(tenant, Uuid::now_v7(), &[], &[technician]));
+    let nobody = service(&store, caller(tenant, Uuid::now_v7(), &[], &[]));
+
+    let job = office
+        .create_record(
+            JOB,
+            &body(json!({"name": "Boiler job", field("client_name"): "João Ferreira"})),
+            context(),
+        )
+        .await
+        .expect("job");
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let visit = |member: &ObjectService, name: &str, hour: u32, address: Value| {
+        let member = member.clone();
+        let values = json!({
+            "name": name,
+            field("job"): job.public_id,
+            field("scheduled_start"): format!("{today}T{hour:02}:00:00Z"),
+            field("scheduled_end"): format!("{today}T{hour:02}:45:00Z"),
+            ADDRESS: address,
+        });
+        async move {
+            member
+                .create_record(VISIT, &body(values), context())
+                .await
+                .expect("visit")
+        }
+    };
+    let placed = json!({"line1": "Rua Garrett 45", "locality": "Lisboa", "country": "PT",
+                        "latitude": 38.7106, "longitude": -9.1423});
+    let unplaced = json!({"line1": "Rua sem ponto", "locality": "Lisboa", "country": "PT"});
+    let first = visit(&ana, "Boiler service", 9, placed.clone()).await;
+    let second = visit(&ana, "Quote", 11, unplaced).await;
+    let third = visit(&ana, "Survey", 13, Value::Null).await;
+    let bens = visit(&ben, "Ben's own", 10, placed).await;
+
+    // --- The card: its records in the order of the day, with what a map
+    // and its list need of each -------------------------------------------
+    let answer = card(&ana, &plugins).await;
+    assert_eq!(
+        answer["map"],
+        json!({
+            "object": VISIT,
+            "address": ADDRESS,
+            "starts": field("scheduled_start"),
+            "ends": field("scheduled_end"),
+            "status": field("status"),
+        })
+    );
+    let records = answer["records"].as_array().expect("records");
+    let ids: Vec<_> = records.iter().map(|record| &record["id"]).collect();
+    assert_eq!(ids, [&first.public_id, &second.public_id, &third.public_id]);
+    assert_eq!(records[0]["address"]["line1"], json!("Rua Garrett 45"));
+    assert_eq!(
+        records[0]["map"],
+        json!({
+            "starts": format!("{today}T09:00:00.000000Z"),
+            "ends": format!("{today}T09:45:00.000000Z"),
+            "status": "scheduled",
+        })
+    );
+    assert_eq!(records[0]["through"][0]["value"], json!("João Ferreira"));
+    assert!(records[2].get("address").is_none());
+    // The fields the card shows are those it declares, as before.
+    assert_eq!(records[0]["fields"].as_array().map(Vec::len), Some(2));
+
+    // --- Where they are: only what Ana can open, in the order asked -------
+    let all = [
+        second.public_id.as_str(),
+        first.public_id.as_str(),
+        bens.public_id.as_str(),
+        "vis_nothing",
+        third.public_id.as_str(),
+    ];
+    let place = |record: &Record, at| RecordPlace {
+        record: record.public_id.clone(),
+        name: record.name.clone(),
+        at,
+    };
+    assert_eq!(
+        places(&ana, &all).await,
+        [
+            place(&second, None),
+            place(&first, Some((38.7106, -9.1423))),
+            place(&third, None),
+        ]
+    );
+    for (object, address) in [
+        (VISIT, field("status")),
+        (VISIT, field("nothing")),
+        ("example.none:thing", ADDRESS.to_owned()),
+    ] {
+        assert!(matches!(
+            ana.record_places(object, &address, std::slice::from_ref(&first.public_id))
+                .await,
+            Err(ObjectError::NotFound)
+        ));
+    }
+    // A member who cannot read the object learns no more than that.
+    assert!(matches!(
+        nobody
+            .record_places(VISIT, ADDRESS, std::slice::from_ref(&first.public_id))
+            .await,
+        Err(ObjectError::NotFound)
+    ));
+
+    // --- Field-level security ----------------------------------------------
+    // An address she may not read: the card stays and has no map, and no
+    // record is placed.
+    install(hiding("visit", "address")).await;
+    let hidden = card(&ana, &plugins).await;
+    assert!(hidden.get("map").is_none());
+    for record in hidden["records"].as_array().expect("records") {
+        for key in ["map", "address", "through"] {
+            assert!(record.get(key).is_none(), "{key}");
+        }
+    }
+    assert!(matches!(
+        ana.record_places(VISIT, ADDRESS, std::slice::from_ref(&first.public_id))
+            .await,
+        Err(ObjectError::NotFound)
+    ));
+    // An end she may not read is left out, and so is the client.
+    install(hiding("visit", "scheduled_end")).await;
+    let open_ended = card(&ana, &plugins).await;
+    assert!(open_ended["map"].get("ends").is_none());
+    assert!(open_ended["records"][0]["map"].get("ends").is_none());
+    for (object, name) in [("job", "client_name"), ("visit", "job")] {
+        install(hiding(object, name)).await;
+        let nameless = card(&ana, &plugins).await;
+        assert_eq!(nameless["map"]["object"], json!(VISIT), "{name}");
+        assert!(nameless["records"][0].get("through").is_none(), "{name}");
+    }
+    install(field_service()).await;
+
+    // --- Deleted: it leaves both ----------------------------------------
+    ana.delete_record(VISIT, &first.public_id, first.version, context())
+        .await
+        .ok();
+    office
+        .delete_record(VISIT, &first.public_id, first.version, context())
+        .await
+        .ok();
+    assert_eq!(
+        places(&ana, &[&first.public_id, &third.public_id]).await,
+        [place(&third, None)]
+    );
+}

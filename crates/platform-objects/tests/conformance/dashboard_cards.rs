@@ -225,7 +225,7 @@ fn ids(names: &[&str]) -> Vec<String> {
 
 fn records(answer: &CardAnswer) -> Vec<String> {
     match &answer.body {
-        CardBody::List { records } => records
+        CardBody::List { records, .. } => records
             .iter()
             .map(|record| record.name.as_str().unwrap_or_default().to_owned())
             .collect(),

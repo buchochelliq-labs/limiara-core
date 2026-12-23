@@ -139,6 +139,7 @@ impl PersonalWidget {
             checklist: None,
             actions: Vec::new(),
             through: None,
+            map: None,
         }
     }
 }
