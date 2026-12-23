@@ -39,28 +39,27 @@ private func say(_ message: String) {
 /// centre before it counts as having left it, while positions are compared
 /// here: a position wandering at the edge is neither an entry nor a leave.
 private let leaveMargin: CLLocationDistance = 50
-/// The least time between two questions about one circle.
-private let askAgainAfter: TimeInterval = 5 * 60
 
 /// A circle's id, as the app wrote it:
 /// `<token>.<not before>.<not after>.<question>.<starts>`.
 private struct CircleId {
     let token: String
-    let notBefore: TimeInterval
-    let notAfter: TimeInterval
+    /// Whole seconds since the Unix epoch, as the app wrote them.
+    let notBefore: Int
+    let notAfter: Int
     let question: Int
     /// A circle already asked about is asked about again only on an entry
     /// after this, once the phone has left it.
-    let starts: TimeInterval
+    let starts: Int
 
     init?(_ identifier: String) {
         guard identifier.hasPrefix(prefix) else { return nil }
         let parts = identifier.dropFirst(prefix.count).split(separator: ".")
         guard parts.count == 5,
-            let notBefore = TimeInterval(parts[1]),
-            let notAfter = TimeInterval(parts[2]),
+            let notBefore = Int(parts[1]),
+            let notAfter = Int(parts[2]),
             let question = Int(parts[3]),
-            let starts = TimeInterval(parts[4])
+            let starts = Int(parts[4])
         else { return nil }
         self.token = String(parts[0])
         self.notBefore = notBefore
@@ -70,8 +69,110 @@ private struct CircleId {
     }
 
     var open: Bool {
-        let now = Date().timeIntervalSince1970
+        let now = Int(Date().timeIntervalSince1970)
         return notBefore <= now && now <= notAfter
+    }
+}
+
+/// Where the places asked about (`AskedPlaces`) are kept, so they outlast
+/// the app: iOS ends it and starts it again in the background for each
+/// entry and each leave. A file in a folder of the app's own, readable
+/// behind a locked phone once the phone has been unlocked since it was
+/// switched on, as the questions' words are. The folder is marked to be
+/// left out of the phone's backups before anything is written in it.
+///
+/// What is written holds no time. The file system keeps times of its own
+/// for the file and its folder: after each change the ones that can be
+/// set (created, modified) are set to one fixed date. The time of the last
+/// change to the file's and the folder's own record cannot be set by an
+/// app, so it says when the phone last entered or left one of the watched
+/// places, to someone who can read the app's files. That is accepted, and
+/// lasts no longer than the window (ADR 0041 §13).
+///
+/// Everything here runs on the main thread.
+private enum Kept {
+    private static let fixed = Date(timeIntervalSinceReferenceDate: 0)
+
+    private static func folder() -> URL? {
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.appendingPathComponent("device.arrival", isDirectory: true)
+    }
+
+    private static func file() -> URL? {
+        return folder()?.appendingPathComponent("asked.json")
+    }
+
+    /// The folder, there and left out of backups: checked each time, and
+    /// nothing is written when it cannot be.
+    private static func ready() -> URL? {
+        guard var home = folder() else { return nil }
+        do {
+            try FileManager.default.createDirectory(
+                at: home, withIntermediateDirectories: true, attributes: nil)
+            let values = try home.resourceValues(forKeys: [.isExcludedFromBackupKey])
+            if values.isExcludedFromBackup != true {
+                var excluded = URLResourceValues()
+                excluded.isExcludedFromBackup = true
+                try home.setResourceValues(excluded)
+            }
+            return home
+        } catch {
+            return nil
+        }
+    }
+
+    /// Sets the times an app can set, so they say nothing.
+    private static func still(_ urls: [URL?]) {
+        for case let url? in urls {
+            do {
+                try FileManager.default.setAttributes(
+                    [.creationDate: fixed, .modificationDate: fixed], ofItemAtPath: url.path)
+            } catch {
+                say("a file's times could not be set")
+            }
+        }
+    }
+
+    /// What is kept: nothing when there is no file or it is not one of
+    /// these; `nil` when the file is there and cannot be read now, behind
+    /// a phone not unlocked since it was switched on. It is then left
+    /// alone, not written over. A file that cannot be read on an unlocked
+    /// phone never will be: it is removed, so the phone asks again.
+    static func read() -> AskedPlaces? {
+        guard let url = file() else { return nil }
+        guard FileManager.default.fileExists(atPath: url.path) else { return AskedPlaces() }
+        guard let data = try? Data(contentsOf: url) else {
+            if UIApplication.shared.isProtectedDataAvailable && remove() {
+                say("what was asked could not be read, and was forgotten")
+                return AskedPlaces()
+            }
+            return nil
+        }
+        return AskedPlaces(stored: data)
+    }
+
+    /// Keeps exactly `places`; with none, no file is left.
+    static func write(_ places: AskedPlaces) -> Bool {
+        guard !places.isEmpty else { return remove() }
+        guard let home = ready(), let data = places.stored() else { return false }
+        let url = home.appendingPathComponent("asked.json")
+        do {
+            try data.write(
+                to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            return false
+        }
+        still([url, home])
+        return true
+    }
+
+    /// Removes the file, readable or not.
+    static func remove() -> Bool {
+        guard let url = file() else { return false }
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
+        guard (try? FileManager.default.removeItem(at: url)) != nil else { return false }
+        still([folder()])
+        return true
     }
 }
 
@@ -90,8 +191,14 @@ private struct CircleId {
 ///
 /// A circle asked about once, whatever the member answered, is not asked
 /// about again until the phone has left it and come back after the start
-/// its id carries. What was asked is remembered here in memory only, by
-/// token: it is gone when iOS ends the app.
+/// its id carries. What was asked is kept by this plugin (`AskedPlaces`
+/// in `Kept`), by token, across a restart of the app: this half owns it,
+/// since it is the one that answers when iOS reports an entry or a leave
+/// behind a locked phone. It is made to hold only what is watched each
+/// time the app says what that is, so an empty list forgets everything,
+/// and a launch forgets only the places whose window is over. iOS does
+/// not always report a leave, so at each launch and each list it is asked
+/// which side of the circles asked about the phone is on.
 ///
 /// Untested until a device has it; see docs/plugins/device-plugins.md.
 class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenterDelegate {
@@ -114,9 +221,10 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     private var seen: Set<String> = []
     private var inside: Set<String> = []
     private var comparing = false
-    /// The circles asked about, by token: when, and whether the phone has
-    /// left since. In memory only.
-    private var asked: [String: (at: Date, left: Bool)] = [:]
+    /// When each circle was last asked about, by token, for the spacing
+    /// of two questions. In memory only: a time kept beside a token would
+    /// say when the phone was at a place. What was asked is in `Kept`.
+    private var askedAt: [String: Int] = [:]
     private var asking: [Invoke] = []
     /// Counts the times iOS was asked for the position permission, so a
     /// request's give-up timer ends only its own wait.
@@ -137,6 +245,7 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
             manager.delegate = self
             self.locations = manager
             self.prune()
+            self.recheck()
         }
         observers.append(
             NotificationCenter.default.addObserver(
@@ -214,9 +323,18 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
             // a changed list does not ask twice about one place.
             self.seen.formIntersection(tokens)
             self.inside.formIntersection(tokens)
-            self.asked = self.asked.filter { tokens.contains($0.key) }
+            let remembered = self.rememberOnly(args.circles)
+            self.askedAt = self.askedAt.filter { tokens.contains($0.key) }
+            self.recheck()
             self.compareWhileInFront()
             say(args.circles.isEmpty ? "nothing is watched" : "the watch list changed")
+            // The circles are as the list says, but what was asked is not:
+            // the app is told, and hands the list again.
+            guard remembered else {
+                say("what was asked could not be made to follow the list")
+                invoke.reject("what was asked could not be forgotten")
+                return
+            }
             invoke.resolve()
         }
     }
@@ -256,12 +374,55 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
         }
     }
 
-    /// Stops watching the circles whose window is over. It needs no list
-    /// from the app, so it runs at every launch, in the background too:
-    /// a centre does not stay with iOS past the next time the app runs.
+    /// Makes what was asked hold only the circles watched, each with its
+    /// window as it is now. An empty list removes the file itself, whether
+    /// or not it can be read. Answers whether it did.
+    private func rememberOnly(_ circles: [CircleArgs]) -> Bool {
+        var windows: [String: Int] = [:]
+        for circle in circles {
+            if let id = CircleId(prefix + circle.id) {
+                windows[id.token] = id.notAfter
+            }
+        }
+        guard !windows.isEmpty else { return Kept.remove() }
+        guard var places = Kept.read() else { return false }
+        let before = places
+        places.watched(windows)
+        return places == before || Kept.write(places)
+    }
+
+    /// Asks iOS which side of its circle the phone is on, for each place
+    /// asked about that it is not known to have left: iOS does not always
+    /// report a leave, and without one the place would not be asked about
+    /// again before its window ends. The answer arrives in
+    /// `didDetermineState`.
+    private func recheck() {
+        guard let manager = locations, let places = Kept.read() else { return }
+        let unsure = Set(places.unsure)
+        guard !unsure.isEmpty else { return }
+        for region in manager.monitoredRegions where region.identifier.hasPrefix(prefix) {
+            if let circle = CircleId(region.identifier), unsure.contains(circle.token) {
+                manager.requestState(for: region)
+            }
+        }
+    }
+
+    /// Stops watching the circles whose window is over, and forgets the
+    /// places asked about whose window is over. It needs no list from the
+    /// app, so it runs at every launch, in the background too: a centre
+    /// does not stay with iOS past the next time the app runs. Nothing
+    /// else is forgotten here: until the app has said what is watched,
+    /// what was asked stays as it is.
     private func prune() {
+        let now = Int(Date().timeIntervalSince1970)
+        if var places = Kept.read() {
+            let before = places
+            places.expire(now: now)
+            if places != before && !Kept.write(places) {
+                say("what was asked could not be kept")
+            }
+        }
         guard let manager = locations else { return }
-        let now = Date().timeIntervalSince1970
         for region in manager.monitoredRegions where region.identifier.hasPrefix(prefix) {
             if let circle = CircleId(region.identifier), circle.notAfter >= now {
                 continue
@@ -327,6 +488,19 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
         left(region.identifier)
     }
 
+    /// iOS says which side of a circle the phone is on: when asked
+    /// (`recheck`), and at each crossing too, beside the entry or the
+    /// leave. Outside is a leave, kept once; the app is told only when it
+    /// was news.
+    func locationManager(
+        _ manager: CLLocationManager, didDetermineState state: CLRegionState, for region: CLRegion
+    ) {
+        guard state == .outside, let circle = CircleId(region.identifier) else { return }
+        if keepLeft(circle.token) {
+            emit(["kind": "left", "token": circle.token])
+        }
+    }
+
     func locationManager(
         _ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?, withError error: Error
     ) {
@@ -345,48 +519,90 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
     private func entered(_ identifier: String) {
         guard let circle = CircleId(identifier), circle.open else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.mayAsk(circle) else { return }
-            self.asked[circle.token] = (at: Date(), left: false)
+            guard let self = self else { return }
             // `.inactive` is still on screen (a system sheet over the app,
             // or on its way to the front): the app asks then too.
             if UIApplication.shared.applicationState == .background {
-                self.ask(circle)
+                // Without its words there is no question to show, and the
+                // place is not marked as asked about.
+                guard let text = self.words(circle), self.asks(circle) else { return }
+                self.ask(circle, text)
             } else {
+                guard self.asks(circle) else { return }
                 self.emit(["kind": "entered", "token": circle.token])
             }
         }
     }
 
-    /// Whether the member may be asked about `circle` now: the first time,
-    /// or once they have left and come back after its start, and not
-    /// within a few minutes of the last question.
-    private func mayAsk(_ circle: CircleId) -> Bool {
-        guard let before = asked[circle.token] else { return true }
-        let now = Date()
-        return before.left && now.timeIntervalSince1970 >= circle.starts
-            && now.timeIntervalSince(before.at) >= askAgainAfter
+    /// Whether the member is asked about `circle` now, keeping that they
+    /// were: the first time, or once they have left and come back after
+    /// its start, and not within a few minutes of the last question since
+    /// this launch. When what is kept is there and cannot be read (the
+    /// phone has not been unlocked since it was switched on) nobody is
+    /// asked and nothing is written over it. When nothing is kept yet and
+    /// it cannot be written, the member is asked all the same.
+    private func asks(_ circle: CircleId) -> Bool {
+        let now = Int(Date().timeIntervalSince1970)
+        guard var places = Kept.read() else { return false }
+        let before = places
+        let asked = places.enters(
+            token: circle.token, notBefore: circle.notBefore, notAfter: circle.notAfter,
+            starts: circle.starts, now: now, lastAsked: askedAt[circle.token])
+        if places != before && !Kept.write(places) {
+            // The next entry may then ask once more.
+            say("what was asked could not be kept")
+        }
+        if asked {
+            askedAt[circle.token] = now
+        }
+        return asked
     }
 
-    /// The phone left the circle `identifier`. Only a token is told to the
-    /// app, which remembers it for a place it asked about.
-    private func left(_ identifier: String) {
-        guard let circle = CircleId(identifier) else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            if let before = self.asked[circle.token] {
-                self.asked[circle.token] = (at: before.at, left: true)
-            }
-            self.emit(["kind": "left", "token": circle.token])
+    /// The question for `token` could not be shown after all: the place
+    /// is not left marked as asked about.
+    private func notAsked(_ token: String) {
+        askedAt.removeValue(forKey: token)
+        guard var places = Kept.read() else { return }
+        let before = places
+        places.notAsked(token)
+        if places != before && !Kept.write(places) {
+            say("what was asked could not be kept")
         }
     }
 
-    /// Shows the question for `circle`: its words, and nothing else.
-    private func ask(_ circle: CircleId) {
+    /// The phone left the circle `identifier`. That is kept first, here
+    /// and now, before anything else can fail: iOS may have started the
+    /// app only to say this, and may end it again at once. Only a token is
+    /// then told to the app. Called on the main thread, as everything that
+    /// touches what is kept.
+    private func left(_ identifier: String) {
+        guard let circle = CircleId(identifier) else { return }
+        keepLeft(circle.token)
+        emit(["kind": "left", "token": circle.token])
+    }
+
+    /// Keeps that the phone left the circle `token`. Answers whether that
+    /// was news: only for a place asked about, and only once.
+    @discardableResult
+    private func keepLeft(_ token: String) -> Bool {
+        guard var places = Kept.read(), places.leaves(token) else { return false }
+        if !Kept.write(places) {
+            say("a leave could not be kept")
+        }
+        return true
+    }
+
+    /// The words of the question for `circle`, when they can be read.
+    private func words(_ circle: CircleId) -> String? {
         guard
             let stored = UserDefaults.standard.array(forKey: questionsKey) as? [[String: String]],
-            stored.indices.contains(circle.question),
-            let text = stored[circle.question]["text"]
-        else { return }
+            stored.indices.contains(circle.question)
+        else { return nil }
+        return stored[circle.question]["text"]
+    }
+
+    /// Shows the question for `circle`: its words, and nothing else.
+    private func ask(_ circle: CircleId, _ text: String) {
         let content = UNMutableNotificationContent()
         content.body = text
         content.sound = .default
@@ -399,8 +615,13 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
         // One question a circle: a second entry replaces the first.
         let request = UNNotificationRequest(
             identifier: prefix + circle.token, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request) { error in
+        UNUserNotificationCenter.current().add(request) { [weak self] error in
             say(error == nil ? "asked" : "the question could not be shown")
+            if error != nil {
+                DispatchQueue.main.async {
+                    self?.notAsked(circle.token)
+                }
+            }
         }
     }
 
@@ -487,21 +708,33 @@ class ArrivalPlugin: Plugin, CLLocationManagerDelegate, UNUserNotificationCenter
         guard comparing, let position = locations.last, position.horizontalAccuracy >= 0 else {
             return
         }
+        // Read only for a circle not seen since this launch.
+        var kept: AskedPlaces?
         for circle in circles {
             let identifier = prefix + circle.id
             guard let token = CircleId(identifier)?.token else { continue }
             let centre = CLLocation(latitude: circle.latitude, longitude: circle.longitude)
             let distance = position.distance(from: centre)
-            let wasInside = inside.contains(token)
+            let first = !seen.contains(token)
+            if first && kept == nil {
+                kept = Kept.read() ?? AskedPlaces()
+            }
+            // A place asked about that the phone has not left since: the
+            // phone was inside its circle when it was last known, before
+            // this launch too.
+            let wasInside = first ? (kept?.inside(token) ?? false) : inside.contains(token)
             // Entering needs the circle itself; leaving needs to be clearly
             // outside it, by more than the position's own uncertainty.
             let margin = max(leaveMargin, position.horizontalAccuracy)
             let isInside = wasInside ? distance <= circle.radius + margin : distance <= circle.radius
-            if !seen.contains(token) {
-                // The first position only says where the phone already is.
+            if first {
+                // The first position only says where the phone already is,
+                // but for a place asked about that it has since left.
                 seen.insert(token)
                 if isInside {
                     inside.insert(token)
+                } else if wasInside {
+                    left(identifier)
                 }
             } else if isInside && !wasInside {
                 inside.insert(token)

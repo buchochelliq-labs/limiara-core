@@ -9,6 +9,7 @@ use http::Request;
 use platform_device::app::{
     AppSettings, Browser, Controller, LoopbackRedirects, MemoryVault, Services,
 };
+use platform_device::arrival::{AskedPlaces, Circle};
 use platform_device::MemoryKeys;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -29,6 +30,11 @@ struct Phone {
     allowed: Mutex<device_arrival::Location>,
     asked: Mutex<usize>,
     handed: Mutex<Vec<device_arrival::Watching>>,
+    /// What the phone keeps of the places it asked about, as the native
+    /// half does: each list makes it hold only what is watched.
+    places: Mutex<AskedPlaces>,
+    /// How many times more the phone fails to make it follow a list.
+    failing: Mutex<usize>,
 }
 
 impl Phone {
@@ -37,6 +43,8 @@ impl Phone {
             allowed: Mutex::new(allowed),
             asked: Mutex::new(0),
             handed: Mutex::new(Vec::new()),
+            places: Mutex::new(AskedPlaces::default()),
+            failing: Mutex::new(0),
         })
     }
 
@@ -58,6 +66,19 @@ impl Circles for Phone {
         watching: &device_arrival::Watching,
     ) -> Result<(), device_arrival::ArrivalError> {
         self.handed.lock().expect("handed").push(watching.clone());
+        let circles: Vec<Circle> = watching.circles.iter().map(circle_of).collect();
+        let mut places = self.places.lock().expect("places");
+        let mut follows = places.clone();
+        follows.watched(&circles);
+        let mut failing = self.failing.lock().expect("failing");
+        if follows != *places && *failing > 0 {
+            // The circles are as the list says; what was asked is not.
+            *failing -= 1;
+            return Err(device_arrival::ArrivalError::Platform(
+                "what was asked could not be forgotten".into(),
+            ));
+        }
+        *places = follows;
         Ok(())
     }
 
@@ -68,6 +89,22 @@ impl Circles for Phone {
     fn request(&self) -> Result<device_arrival::Permission, device_arrival::ArrivalError> {
         *self.asked.lock().expect("asked") += 1;
         Ok(self.permission_now())
+    }
+}
+
+/// The circle the phone reads from what it was handed.
+fn circle_of(handed: &device_arrival::Circle) -> Circle {
+    let parts: Vec<&str> = handed.id.split('.').collect();
+    let number = |index: usize| parts[index].parse::<i64>().expect("a number");
+    Circle {
+        token: parts[0].to_owned(),
+        latitude: handed.latitude,
+        longitude: handed.longitude,
+        radius_m: 150,
+        not_before: number(1),
+        not_after: number(2),
+        starts: number(4),
+        prompt: 0,
     }
 }
 
@@ -351,6 +388,88 @@ async fn the_member_turns_it_on_and_off_and_the_phone_is_asked_only_then() {
         (&json!(false), &json!(0))
     );
     assert_eq!(*phone.asked.lock().expect("asked"), 2);
+    shell.controller().close_local().await;
+    shell.controller().shut_down().await;
+}
+
+#[tokio::test]
+async fn a_list_the_phone_could_not_forget_by_is_handed_again() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(device_arrival::Location::Always);
+    let shell = shell(directory.path(), Some(phone.clone()));
+    shell.controller().resume().await;
+    let local = shell
+        .controller()
+        .create_local_with("Tuga", "Ada", &["platform.fieldservice".to_owned()])
+        .await
+        .expect("created");
+    let base = format!("/api/v1/workspaces/{}/objects", local.id);
+    let (status, job) = call(
+        &shell,
+        "POST",
+        &format!("{base}/platform.fieldservice:job/records"),
+        Some(json!({"name": "Boiler job"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{job}");
+    let now = chrono::Utc::now();
+    let (status, visit) = call(
+        &shell,
+        "POST",
+        &format!("{base}/platform.fieldservice:visit/records"),
+        Some(json!({
+            "name": "Boiler",
+            "platform.fieldservice:job": job["id"],
+            "platform.fieldservice:address": {
+                "line1": "Rua das Flores 12", "locality": "Lisboa", "country": "PT",
+                "latitude": 38.7101, "longitude": -9.1427,
+            },
+            "platform.fieldservice:scheduled_start": now.to_rfc3339(),
+            "platform.fieldservice:scheduled_end": (now + chrono::Duration::hours(1)).to_rfc3339(),
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{visit}");
+    let (status, state) = call(
+        &shell,
+        "PUT",
+        arrival::ARRIVAL_PATH,
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(status, 200, "{state}");
+    let list = handed(&phone, 1).await;
+    // The phone asked about the place, and keeps that.
+    let circle = circle_of(&list.circles[0]);
+    assert!(phone
+        .places
+        .lock()
+        .expect("places")
+        .enters(&circle, now.timestamp()));
+
+    // Turned off, but the phone fails once to forget what it asked: it
+    // says so, and is handed the empty list again until it has.
+    *phone.failing.lock().expect("failing") = 1;
+    let (status, state) = call(
+        &shell,
+        "PUT",
+        arrival::ARRIVAL_PATH,
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, 200, "{state}");
+    handed(&phone, 0).await;
+    let forgotten = tokio::time::timeout(Duration::from_secs(30), async {
+        while !phone.places.lock().expect("places").is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        forgotten.is_ok(),
+        "what was asked stayed after the prompt was turned off"
+    );
+    assert_eq!(*phone.failing.lock().expect("failing"), 0);
     shell.controller().close_local().await;
     shell.controller().shut_down().await;
 }
