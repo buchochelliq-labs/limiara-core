@@ -466,6 +466,7 @@ impl World {
                 energy: Default::default(),
                 arrival: Default::default(),
                 activity: Default::default(),
+                reminders: Default::default(),
             })
             .await
             .expect("saved");
