@@ -615,6 +615,10 @@ struct Inner {
     /// Reads of the engine hold it; closing a workspace waits for them, so
     /// none touches the workspace's files after they are closed or deleted.
     gate: tokio::sync::RwLock<()>,
+    /// One refresh at a time, from its read to what it publishes: a read
+    /// that began before a change, or before the member turned the prompt
+    /// off, never publishes after one that began after it.
+    order: tokio::sync::Mutex<()>,
     asked: AtomicBool,
     prompted: tokio::sync::Notify,
     clock: ArrivalClock,
@@ -656,6 +660,7 @@ impl ArrivalService {
             state: Mutex::new(State::default()),
             watch: tokio::sync::watch::channel(None).0,
             gate: tokio::sync::RwLock::new(()),
+            order: tokio::sync::Mutex::new(()),
             asked: AtomicBool::new(false),
             prompted: tokio::sync::Notify::new(),
             clock,
@@ -768,6 +773,8 @@ impl ArrivalService {
     /// file) leaves it, since every circle ends with its own window.
     pub async fn refresh(&self) {
         let _reading = self.0.gate.read().await;
+        // Held until this refresh has published: see `Inner::order`.
+        let _ordered = self.0.order.lock().await;
         let (engine, settings) = {
             let state = locked(&self.0.state);
             (state.engine.clone(), state.settings.clone())

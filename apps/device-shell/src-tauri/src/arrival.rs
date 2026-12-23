@@ -26,10 +26,10 @@
 use device_arrival::ArrivalError;
 use http::{Method, Request, Response, StatusCode};
 use platform_device::app::{Controller, Phase};
-use platform_device::arrival::ArrivalSettingsError;
 use platform_device::arrival::{
     language_tag, ArrivalHandle, Watch, RADIUS_DEFAULT_M, RADIUS_MAX_M, RADIUS_MIN_M,
 };
+use platform_device::arrival::{ArrivalSettings, ArrivalSettingsError};
 use platform_device::capabilities::{CapabilityError, PluginDeclaration};
 use serde::Deserialize;
 use serde_json::json;
@@ -296,7 +296,6 @@ impl Arrivals {
                 "open a workspace first",
             );
         }
-        let mut settings = controller.arrival_settings();
         if let Some(radius) = change.radius_m {
             let allowed = i64::from(RADIUS_MIN_M)..=i64::from(RADIUS_MAX_M);
             if !allowed.contains(&radius) {
@@ -306,38 +305,48 @@ impl Arrivals {
                     "the radius is between 50 and 500 metres",
                 );
             }
-            settings.radius_m = platform_device::arrival::clamp_radius(radius);
         }
-        if let Some(language) = &change.language {
-            let Some(language) = language_tag(language) else {
+        let mut language = None;
+        if let Some(tag) = &change.language {
+            language = language_tag(tag);
+            if language.is_none() {
                 return invalid("the language is a short tag such as pt-PT");
-            };
-            settings.language = Some(language);
+            }
         }
         let mut permission = None;
-        match change.enabled {
-            Some(true) => {
-                // The phone asks the member now, after the page explained.
-                permission = Self::permission(circles, true).await;
-                let allowed = permission.is_some_and(|permission| {
-                    matches!(
-                        permission.location,
-                        device_arrival::Location::WhenInUse | device_arrival::Location::Always
-                    )
-                });
-                if !allowed {
-                    return crate::problem(
-                        StatusCode::FORBIDDEN,
-                        "arrival.location_denied",
-                        "the phone does not let this app use its position",
-                    );
-                }
-                settings = settings.turned(true);
+        if change.enabled == Some(true) {
+            // The phone asks the member now, after the page explained.
+            permission = Self::permission(circles, true).await;
+            let allowed = permission.is_some_and(|permission| {
+                matches!(
+                    permission.location,
+                    device_arrival::Location::WhenInUse | device_arrival::Location::Always
+                )
+            });
+            if !allowed {
+                return crate::problem(
+                    StatusCode::FORBIDDEN,
+                    "arrival.location_denied",
+                    "the phone does not let this app use its position",
+                );
             }
-            Some(false) => settings = settings.turned(false),
-            None => {}
         }
-        if let Err(error) = controller.set_arrival_settings(settings).await {
+        // Changed from what is kept when it is saved, not from what it was
+        // before the phone asked: another change may have come meanwhile.
+        let apply = |kept: &ArrivalSettings| {
+            let mut settings = kept.clone();
+            if let Some(radius) = change.radius_m {
+                settings.radius_m = platform_device::arrival::clamp_radius(radius);
+            }
+            if language.is_some() {
+                settings.language = language;
+            }
+            match change.enabled {
+                Some(on) => settings.turned(on),
+                None => settings,
+            }
+        };
+        if let Err(error) = controller.change_arrival_settings(apply).await {
             let status = match error {
                 ArrivalSettingsError::NoWorkspace => StatusCode::CONFLICT,
                 ArrivalSettingsError::NotSaved => StatusCode::INTERNAL_SERVER_ERROR,

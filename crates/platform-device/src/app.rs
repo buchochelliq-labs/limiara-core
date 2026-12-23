@@ -1093,9 +1093,14 @@ impl Controller {
     /// Changes the member's arrival prompt on this device and keeps it
     /// with the stored session or the local workspace's entry, never in
     /// the workspace. Turning it off empties what the phone watches.
-    pub async fn set_arrival_settings(
+    ///
+    /// `change` is given the settings as they are kept, and what it answers
+    /// is saved and put in force under the same lock: two changes at once
+    /// both count, so one of the language never turns back on what the
+    /// member is turning off.
+    pub async fn change_arrival_settings(
         &self,
-        settings: ArrivalSettings,
+        change: impl FnOnce(&ArrivalSettings) -> ArrivalSettings + Send,
     ) -> Result<(), ArrivalSettingsError> {
         let not_saved = |error: &dyn std::fmt::Display| {
             tracing::warn!(%error, "the arrival setting was not kept");
@@ -1112,12 +1117,13 @@ impl Controller {
             if sink.closed.load(Ordering::SeqCst) {
                 return Err(ArrivalSettingsError::NoWorkspace);
             }
-            stored.arrival = settings.clone();
-            self.services
-                .vault
-                .save(&stored)
-                .await
-                .map_err(|error| not_saved(&error))?;
+            let settings = change(&stored.arrival);
+            let before = std::mem::replace(&mut stored.arrival, settings.clone());
+            if let Err(error) = self.services.vault.save(&stored).await {
+                stored.arrival = before;
+                return Err(not_saved(&error));
+            }
+            self.local.arrival().set_settings(settings);
         } else {
             let open = self.local_open.lock().await;
             let Some((id, _)) = open.as_ref() else {
@@ -1131,12 +1137,13 @@ impl Controller {
                 .iter_mut()
                 .find(|local| local.id == *id)
                 .ok_or(ArrivalSettingsError::NoWorkspace)?;
+            let settings = change(&entry.arrival.clone().unwrap_or_default());
             entry.arrival = (!settings.is_default()).then(|| settings.clone());
             self.save_local_list(&workspaces)
                 .await
                 .map_err(|error| not_saved(&error))?;
+            self.local.arrival().set_settings(settings);
         }
-        self.local.arrival().set_settings(settings);
         self.local.arrival().refresh().await;
         Ok(())
     }
