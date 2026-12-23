@@ -16,7 +16,7 @@
 //!   text in the member's language, the time it is shown, and an id made
 //!   of a random token and that same time. No record id, no name, no
 //!   address and no status.
-//! - **Which** ([`plan`]): for the member's own records in the next seven
+//! - **Which** ([`schedule`]): for the member's own records in the next seven
 //!   days, the lead time before each; never one whose time to be shown has
 //!   passed, since its text would be false; one for records that share a
 //!   time; none after the offline lease runs out; at most [`MAX_NOTICES`]
@@ -217,7 +217,7 @@ pub struct Planned {
 ///
 /// A record's time counts to the minute, as every page shows it, so two
 /// records shown at the same time of day share one notice.
-pub fn plan(
+pub fn schedule(
     candidates: &[ReminderCandidate],
     settings: &ReminderSettings,
     now: DateTime<Utc>,
@@ -511,7 +511,7 @@ impl ReminderService {
             return;
         };
         let plugins = self.manifests();
-        let (pending, shown) = plan(&read.candidates, &state.settings, now, read.lease_expires);
+        let (pending, shown) = schedule(&read.candidates, &state.settings, now, read.lease_expires);
         let id = |planned: &Planned| format!("{token}.{}", planned.at);
         self.publish(Notices {
             pending: pending
@@ -702,7 +702,7 @@ impl ReminderService {
             return None;
         }
         let planned = state.read.as_ref().and_then(|read| {
-            let (pending, shown) = plan(&read.candidates, &state.settings, now, None);
+            let (pending, shown) = schedule(&read.candidates, &state.settings, now, None);
             shown
                 .into_iter()
                 .chain(pending)
@@ -877,20 +877,20 @@ mod tests {
             candidate(TASK, at(9, 31, 0)),
             candidate(TASK, at(12, 0, 0)),
         ];
-        let (pending, shown) = plan(&candidates, &on(), now, None);
+        let (pending, shown) = schedule(&candidates, &on(), now, None);
         assert_eq!(times(&pending), [at(9, 1, 0), at(11, 30, 0)]);
         assert_eq!(times(&shown), [at(8, 40, 0), at(9, 0, 0)]);
         // A shorter lead: the one at 9:30 is ahead again.
-        let (pending, shown) = plan(&candidates, &on().leading(15), now, None);
+        let (pending, shown) = schedule(&candidates, &on().leading(15), now, None);
         assert_eq!(times(&pending), [at(9, 15, 0), at(9, 16, 0), at(11, 45, 0)]);
         assert_eq!(times(&shown), [at(8, 55, 0)]);
         // Once a record's own time has come, nothing of it is kept.
-        let (pending, shown) = plan(&candidates, &on(), at(9, 30, 0), None);
+        let (pending, shown) = schedule(&candidates, &on(), at(9, 30, 0), None);
         assert_eq!(times(&pending), [at(11, 30, 0)]);
         assert_eq!(times(&shown), [at(9, 1, 0)]);
         // Off: nothing, whatever is ahead.
         let off = ReminderSettings::default();
-        assert_eq!(plan(&candidates, &off, now, None), (vec![], vec![]));
+        assert_eq!(schedule(&candidates, &off, now, None), (vec![], vec![]));
     }
 
     #[test]
@@ -903,7 +903,7 @@ mod tests {
             candidate(CALL, at(9, 0, 0)),
             candidate(TASK, at(9, 0, 0)),
         ];
-        let (pending, _) = plan(&shared, &settings, now, None);
+        let (pending, _) = schedule(&shared, &settings, now, None);
         assert_eq!(times(&pending), [at(8, 30, 0)]);
         assert_eq!(pending[0].reminder, CALL, "the same one every time");
         // Two for each of twelve hours, given in any order: the cap counts
@@ -918,7 +918,7 @@ mod tests {
             })
             .collect();
         many.push(candidate(CALL, at(7, 0, 0)));
-        let (pending, _) = plan(&many, &settings, now, None);
+        let (pending, _) = schedule(&many, &settings, now, None);
         assert_eq!(pending.len(), MAX_NOTICES);
         assert_eq!(times(&pending)[0], at(6, 30, 0));
         assert_eq!(times(&pending)[7], at(13, 30, 0));
@@ -932,9 +932,9 @@ mod tests {
             candidate(TASK, at(10, 0, 0)),
             candidate(TASK, at(11, 0, 0)),
         ];
-        let (pending, _) = plan(&candidates, &on(), now, Some(at(9, 30, 0)));
+        let (pending, _) = schedule(&candidates, &on(), now, Some(at(9, 30, 0)));
         assert_eq!(times(&pending), [at(8, 30, 0)]);
-        let (pending, _) = plan(&candidates, &on(), now, Some(at(9, 30, 1)));
+        let (pending, _) = schedule(&candidates, &on(), now, Some(at(9, 30, 1)));
         assert_eq!(times(&pending), [at(8, 30, 0), at(9, 30, 0)]);
     }
 
@@ -954,7 +954,7 @@ mod tests {
                     .with_timezone(&Utc)
             };
             let before = time(record);
-            let (pending, _) = plan(
+            let (pending, _) = schedule(
                 &[candidate(TASK, before)],
                 &on(),
                 before - chrono::Duration::days(3),

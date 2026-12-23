@@ -486,7 +486,7 @@ async fn a_workspace_on_the_phone_only_is_reminded_of_the_members_visits_ahead()
     let twin = visit_at(&controller, local.id, "Twin", start).await;
     let soon = visit_at(&controller, local.id, "Soon", in_minutes(10)).await;
     let both = handed(&mut handle, |notices| !notices.shown.is_empty()).await;
-    assert_eq!(both.pending, [first.clone()]);
+    assert_eq!(both.pending, std::slice::from_ref(&first));
     assert_eq!(both.shown.len(), 1);
     change(
         &controller,
