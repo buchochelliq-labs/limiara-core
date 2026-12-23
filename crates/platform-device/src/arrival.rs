@@ -129,6 +129,11 @@ impl fmt::Debug for ArrivalSettings {
 }
 
 impl ArrivalSettings {
+    /// Whether anything is watched: turned on, with a key for the tokens.
+    fn asks(&self) -> bool {
+        self.on && self.key.is_some()
+    }
+
     /// Whether the entry needs keeping: anything but the defaults.
     pub fn is_default(&self) -> bool {
         *self == Self::default()
@@ -615,6 +620,10 @@ struct Inner {
     /// Reads of the engine hold it; closing a workspace waits for them, so
     /// none touches the workspace's files after they are closed or deleted.
     gate: tokio::sync::RwLock<()>,
+    /// One refresh at a time, from its read to what it publishes: a read
+    /// that began before a change, or before the member turned the prompt
+    /// off, never publishes after one that began after it.
+    order: tokio::sync::Mutex<()>,
     asked: AtomicBool,
     prompted: tokio::sync::Notify,
     clock: ArrivalClock,
@@ -656,6 +665,7 @@ impl ArrivalService {
             state: Mutex::new(State::default()),
             watch: tokio::sync::watch::channel(None).0,
             gate: tokio::sync::RwLock::new(()),
+            order: tokio::sync::Mutex::new(()),
             asked: AtomicBool::new(false),
             prompted: tokio::sync::Notify::new(),
             clock,
@@ -668,9 +678,24 @@ impl ArrivalService {
     }
 
     /// The member's settings for the workspace about to open, or as they
-    /// just changed them.
+    /// just changed them. Turning the prompt off counts at once: the watch
+    /// list is empty before anything is read, even while a slow read that
+    /// began with it on is still running.
     pub fn set_settings(&self, settings: ArrivalSettings) {
-        locked(&self.0.state).settings = settings;
+        let mut state = locked(&self.0.state);
+        state.settings = settings;
+        if state.engine.is_some() && !state.settings.asks() {
+            state.places.clear();
+            self.publish(Watch::default());
+        }
+    }
+
+    /// Whose workspace is open, by workspace and member: `None` while none
+    /// is.
+    pub fn whose(&self) -> Option<(uuid::Uuid, uuid::Uuid)> {
+        let state = locked(&self.0.state);
+        let caller = state.engine.as_ref()?.caller();
+        Some((caller.tenant_id(), caller.user_id()))
     }
 
     pub fn settings(&self) -> ArrivalSettings {
@@ -689,10 +714,8 @@ impl ArrivalService {
     /// device was wiped. Nothing is watched from now on, and prompts not
     /// yet answered are dropped.
     pub fn closed(&self) {
-        {
-            let mut state = locked(&self.0.state);
-            *state = State::default();
-        }
+        let mut state = locked(&self.0.state);
+        *state = State::default();
         self.publish(Watch::default());
     }
 
@@ -716,11 +739,14 @@ impl ArrivalService {
     /// The phone is unlocked and the app knows what it holds: with no
     /// workspace open, nothing is watched.
     pub fn settle(&self) {
-        if locked(&self.0.state).engine.is_none() {
+        let state = locked(&self.0.state);
+        if state.engine.is_none() {
             self.publish(Watch::default());
         }
     }
 
+    /// Makes `watch` the list. Called with the state locked, so a list made
+    /// from it is never published after a later close or turn-off.
     fn publish(&self, watch: Watch) {
         self.0.watch.send_if_modified(|current| {
             let changed = current.as_ref() != Some(&watch);
@@ -768,6 +794,8 @@ impl ArrivalService {
     /// file) leaves it, since every circle ends with its own window.
     pub async fn refresh(&self) {
         let _reading = self.0.gate.read().await;
+        // Held until this refresh has published: see `Inner::order`.
+        let _ordered = self.0.order.lock().await;
         let (engine, settings) = {
             let state = locked(&self.0.state);
             (state.engine.clone(), state.settings.clone())
@@ -775,13 +803,12 @@ impl ArrivalService {
         let Some(engine) = engine else {
             return;
         };
-        if !settings.on || settings.key.is_none() {
+        if !settings.asks() {
             // Off: nothing is watched, whatever can or cannot be read.
             // The read below only says whether there is something to ask.
             let mut state = locked(&self.0.state);
             if state.engine.is_some() {
                 state.places.clear();
-                drop(state);
                 self.publish(Watch::default());
             }
         }
@@ -789,6 +816,11 @@ impl ArrivalService {
         let mut state = locked(&self.0.state);
         // The workspace closed while this read: its answer is nobody's.
         if state.engine.is_none() {
+            return;
+        }
+        // The member changed the setting while this read: the refresh that
+        // follows every change answers with the new one.
+        if state.settings != settings {
             return;
         }
         match read {
@@ -803,7 +835,6 @@ impl ArrivalService {
             }
         }
         let watch = self.watch_of(&state.places, &state.settings);
-        drop(state);
         self.publish(watch);
     }
 

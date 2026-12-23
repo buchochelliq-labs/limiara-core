@@ -11,7 +11,9 @@ use platform_device::app::{
     MemoryLocalWorkspaces, MemoryVault, Phase, ProfileMember, ProfileWorkspace, Services,
     SessionVault, StoredSession,
 };
-use platform_device::arrival::{ArrivalHandle, ArrivalSettings, AskedPlaces, Circle, Watch};
+use platform_device::arrival::{
+    ArrivalHandle, ArrivalService, ArrivalSettings, AskedPlaces, Circle, Watch,
+};
 use platform_device::capabilities::PluginDeclaration;
 use platform_device::{device_databases, MemoryKeys};
 use platform_objects::store::sqlite::SqliteObjectStore;
@@ -42,6 +44,12 @@ impl Browser for NoBrowser {
 struct LockableVault {
     inner: MemoryVault,
     locked: std::sync::atomic::AtomicBool,
+    /// While set, the next save fails.
+    refuse: std::sync::atomic::AtomicBool,
+    /// While set, a save waits here once it has begun.
+    slow: std::sync::atomic::AtomicBool,
+    saving: tokio::sync::Notify,
+    go_on: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -56,6 +64,13 @@ impl SessionVault for LockableVault {
     }
 
     async fn save(&self, session: &StoredSession) -> Result<(), platform_device::app::VaultError> {
+        if self.refuse.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(platform_device::app::VaultError("no room".into()));
+        }
+        if self.slow.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.saving.notify_one();
+            self.go_on.notified().await;
+        }
         self.inner.save(session).await
     }
 
@@ -195,7 +210,7 @@ async fn visit_now(controller: &Controller, workspace: Uuid, name: &str, latitud
 
 async fn turn(controller: &Controller, on: bool) {
     controller
-        .set_arrival_settings(controller.arrival_settings().turned(on))
+        .change_arrival_settings(|kept| Some(kept.clone().turned(on)))
         .await
         .expect("saved");
 }
@@ -320,9 +335,15 @@ async fn a_workspace_on_the_phone_only_is_watched_as_a_signed_in_one_is() {
         .is_none());
 
     // The member's radius, within its limits, is the circle's.
-    let mut wider = controller.arrival_settings();
-    wider.radius_m = platform_device::arrival::clamp_radius(9_000);
-    controller.set_arrival_settings(wider).await.expect("saved");
+    controller
+        .change_arrival_settings(|kept| {
+            Some(ArrivalSettings {
+                radius_m: platform_device::arrival::clamp_radius(9_000),
+                ..kept.clone()
+            })
+        })
+        .await
+        .expect("saved");
     let watch = watching(&mut handle, 1).await;
     assert_eq!(watch.circles[0].radius_m, 500);
 
@@ -549,7 +570,7 @@ async fn a_wipe_removes_every_circle() {
     // The sync loop's first request meets the refusal and wipes.
     controller.resume().await;
     tokio::time::timeout(Duration::from_secs(20), async {
-        while controller.bridge().is_some() {
+        while controller.status().await.phase != Phase::SignedOut {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -1228,7 +1249,7 @@ async fn a_wipe_forgets_what_was_asked() {
     // The sync loop's first request meets the refusal and wipes.
     controller.resume().await;
     tokio::time::timeout(Duration::from_secs(20), async {
-        while controller.bridge().is_some() {
+        while controller.status().await.phase != Phase::SignedOut {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -1321,5 +1342,188 @@ async fn a_launch_behind_a_locked_phone_or_a_quit_forgets_nothing() {
     controller.sign_out().await;
     native.handed(0).await;
     assert_eq!(kept_text(&kept), None);
+    controller.shut_down().await;
+}
+
+/// A clock that stops the refresh that reads it while `hold` is set,
+/// until `release` is called: a read that is slow to finish.
+#[derive(Default)]
+struct SlowClock {
+    hold: std::sync::atomic::AtomicBool,
+    held: std::sync::atomic::AtomicBool,
+    released: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
+
+impl SlowClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        use std::sync::atomic::Ordering;
+        if self.hold.swap(false, Ordering::SeqCst) {
+            self.held.store(true, Ordering::SeqCst);
+            let mut released = self.released.0.lock().expect("lock");
+            while !*released {
+                released = self.released.1.wait(released).expect("wait");
+            }
+        }
+        chrono::Utc::now()
+    }
+
+    fn release(&self) {
+        *self.released.0.lock().expect("lock") = true;
+        self.released.1.notify_all();
+    }
+}
+
+async fn until(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The web shell follows the page's language on its own, so a change of
+/// language can overlap the member turning the prompt off: it never turns
+/// it on again.
+#[tokio::test]
+async fn a_language_change_during_a_turn_off_does_not_turn_it_on_again() {
+    let phone = Phone::new();
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = circles(&controller);
+    controller.resume().await;
+    watching(&mut handle, 1).await;
+
+    // Turning it off is still being saved when the language changes.
+    phone
+        .vault
+        .slow
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let off = tokio::spawn({
+        let controller = controller.clone();
+        async move { turn(&controller, false).await }
+    });
+    phone.vault.saving.notified().await;
+    let language = tokio::spawn({
+        let controller = controller.clone();
+        async move {
+            controller
+                .change_arrival_settings(|kept| {
+                    Some(ArrivalSettings {
+                        language: Some("pt-PT".into()),
+                        ..kept.clone()
+                    })
+                })
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    phone.vault.go_on.notify_one();
+    off.await.expect("ran");
+    language.await.expect("ran").expect("saved");
+
+    let settings = controller.arrival_settings();
+    assert!(!settings.on && settings.key.is_none(), "{settings:?}");
+    assert_eq!(settings.language.as_deref(), Some("pt-PT"));
+    let stored = phone.vault.load().await.expect("vault").expect("session");
+    assert!(stored.arrival == settings);
+    assert_eq!(
+        controller.local_services().arrival().watching(),
+        Some(Watch::default())
+    );
+    controller.shut_down().await;
+}
+
+/// A read that began with the prompt on and is slow to finish does not
+/// bring the circles back after the member turned it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_read_begun_before_a_turn_off_never_watches_again() {
+    use std::sync::atomic::Ordering;
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let clock = Arc::new(SlowClock::default());
+    let reads = clock.clone();
+    let service = ArrivalService::new(Arc::new(move || reads.now()));
+    let on = ArrivalSettings::default().turned(true);
+    service.set_settings(on.clone());
+    service.opened(engine);
+    until("the place is watched", || {
+        service
+            .watching()
+            .is_some_and(|watch| watch.circles.len() == 1)
+    })
+    .await;
+    clock.hold.store(true, Ordering::SeqCst);
+    let slow = tokio::spawn({
+        let service = service.clone();
+        async move { service.refresh().await }
+    });
+    until("the slow read has read", || {
+        clock.held.load(Ordering::SeqCst)
+    })
+    .await;
+    let mut seen = service.subscribe();
+    service.set_settings(on.turned(false));
+    let at_once = seen.borrow_and_update().clone();
+    let off = tokio::spawn({
+        let service = service.clone();
+        async move { service.refresh().await }
+    });
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    clock.release();
+    slow.await.expect("slow read");
+    assert_eq!(
+        at_once,
+        Some(Watch::default()),
+        "off counts at once, not after the slow read"
+    );
+    assert_eq!(service.watching(), Some(Watch::default()));
+    off.await.expect("the read after it was turned off");
+    assert_eq!(service.watching(), Some(Watch::default()));
+    assert!(
+        !seen.has_changed().expect("running"),
+        "nothing was handed out after it was off"
+    );
+    service.closed();
+    files.close_all().await;
+}
+
+/// A change the phone could not keep changes nothing: what is watched
+/// stays, and the next change that is kept does not carry it along.
+#[tokio::test]
+async fn a_change_that_could_not_be_saved_leaves_the_setting_as_it_was() {
+    let phone = Phone::new();
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = circles(&controller);
+    controller.resume().await;
+    watching(&mut handle, 1).await;
+    let before = controller.arrival_settings();
+    phone
+        .vault
+        .refuse
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    controller
+        .change_arrival_settings(|kept| Some(kept.clone().turned(false)))
+        .await
+        .expect_err("not saved");
+    assert!(controller.arrival_settings() == before);
+    controller
+        .change_arrival_settings(|kept| {
+            Some(ArrivalSettings {
+                language: Some("pt-PT".into()),
+                ..kept.clone()
+            })
+        })
+        .await
+        .expect("saved");
+    let stored = phone.vault.load().await.expect("vault").expect("session");
+    assert!(stored.arrival.on && stored.arrival.key == before.key);
+    // A change its maker no longer wants is not made either.
+    controller
+        .change_arrival_settings(|_| None)
+        .await
+        .expect_err("not wanted");
+    assert!(controller.arrival_settings() == stored.arrival);
     controller.shut_down().await;
 }
