@@ -267,10 +267,10 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 - Notifications the phone writes ([ADR 0054](../adr/0054-notifications-the-phone-writes.md), proposed): on iPhone, off until the member turns each on, naming no client, address or record; pushes still carry nothing. Not built yet, in this order:
   - a Live Activity for the visit in progress (#364), through a generic `device.activity` capability and a widget extension, which needs a second App ID;
   - a time-sensitive reminder before the next visit, scheduled on the phone, through `device.notices`.
-  - Deferred: the client's name as a per-device opt-in the workspace allows; action buttons on a notice; a next-visit widget; Android; CarPlay; a "new visit today" notice after a sync.
+  - Deferred: the client's name as a per-device opt-in the workspace allows; action buttons on a notice; a next-visit widget; Android and iPad; a CarPlay app; a "new visit today" notice after a sync.
 - Maps: a web map view through a provider the workspace administrator configures, rendered by bundled first-party code with tiles proxied by the server by default, and no map when none is configured; a native MapKit map on iOS through a plugin with the `device.map` local capability.
 - A first-run setup wizard (kind of business, features, CSV import with preview #210, invitations, a first job) and a sample-data workspace.
-- Later: a Live Activity, a next-visit widget and App Intents through the assistant bridge on iOS; a dispatch board, route optimisation and geofenced time tracking, with live location only on each member's explicit opt-in. Invoices and the payment side are parked, to be decided later, including whether Limiara issues certified invoices itself or hands them to certified invoicing software; quotes are likely but not started. Invoices and payments need their own ADR. A customer-facing portal is out of scope for the open core.
+- Later: App Intents through the assistant bridge on iOS; a dispatch board, route optimisation and geofenced time tracking, with live location only on each member's explicit opt-in. Invoices and the payment side are parked, to be decided later, including whether Limiara issues certified invoices itself or hands them to certified invoicing software; quotes are likely but not started. Invoices and payments need their own ADR. A customer-facing portal is out of scope for the open core.
 
 ## Later — CRM application
 
