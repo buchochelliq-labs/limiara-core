@@ -2,19 +2,20 @@
 
 ## Status
 
-Accepted (2026-12-23), built in part: §2's `device.arrival` clause came
-with the arrival prompt (#367, ADR 0041 §13), and the activity in
-progress with #364 (see "As built" below). The reminder is designed
-here and not built. Amends
+Accepted (2026-12-23), built: §2's `device.arrival` clause came with the
+arrival prompt (#367, ADR 0041 §13), the activity in progress with #364,
+and the reminder after it (see "As built" below). Neither is checked on
+an iPhone yet. Amends
 ADR 0030 (content-free pushes), ADR 0041 (§8, §13, §17) and ADR 0024
 ("Standalone workspaces", §2 below). Builds on ADR 0034 §7 and ADR 0042.
 Issue #364.
 
-As built (2026-12-23, #364): the first half of §11, the activity in
-progress, is built: `device.activity` in the `device-notices` plugin,
+As built (2026-12-23): both halves of §11. The activity in progress
+(#364): `device.activity` in the `device-notices` plugin,
 `[[progress_activities]]`, Field Service's declaration, the setting, the
-widget extension and its signing. The reminder (`device.notices`,
-`[[reminders]]`) is not. See [As built](#as-built) for what differs from
+widget extension and its signing. The reminder: `device.notices` in the
+same plugin, `[[reminders]]`, Field Service's declaration, the setting
+and the time-sensitive entitlement. See [As built](#as-built) for what differs from
 the text below and what is not yet checked.
 
 Decided by the product owner (2026-12-23): the phone may raise
@@ -271,7 +272,7 @@ The build PRs give the steps and update `docs/operations/testflight.md`.
 
 ## As built
 
-The activity in progress (#364), 2026-12-23.
+### The activity in progress (#364), 2026-12-23
 
 - **What iOS is handed** is the label, the start time and a random token,
   as the activity's content state, and, from iOS 16.2, the moment the
@@ -335,6 +336,57 @@ The activity in progress (#364), 2026-12-23.
   Swift. The first compile is CI's iOS simulator job. See
   `docs/plugins/device-plugins.md` and `docs/operations/testflight.md`.
 
+### The reminder, 2026-12-23
+
+- **What iOS is handed** for each notice is the text, the time and an
+  identifier: a fixed prefix, a random token and the time again. The
+  token is one for the workspace on this device, not one for each notice
+  (§3): 16 random bytes made when the member turns the first reminder on,
+  kept with the setting and dropped with the last. It is kept because a
+  launch must know the notices the last one left; it says that two
+  notices are from one member and workspace, and nothing else.
+- **`before` must be indexed** (§2 asks only for a date-and-time field):
+  the phone reads the records soonest first, and the engine orders only
+  by an indexed field.
+- **The text** is one plural message over `minutes` with nothing around
+  it. The number is the lead time, so it is true whenever the notice is
+  shown on time. A record's time counts to the minute, as pages show it.
+- **Renewing** changes only what differs (§5 says clear and write again):
+  a notice with the same identifier and text is left alone, so a renewal
+  cut short loses none.
+- **Moments, not clock readings.** The time is a moment, handed to iOS as
+  a date in UTC: summer time and another time zone do not move it.
+- **A notice already shown** stays until its record's time, and goes
+  sooner when the record is no longer one to be reminded of, or the lead
+  time changed.
+- **The setting** is kept as the activity's is, with the lead time, one
+  for every declaration (§7), on this device (an open question below).
+  Turning off, and a change of lead time or language, count at once from
+  what was last read. An answer to iOS's question that comes after the
+  member turned a reminder off, or in another workspace, turns nothing
+  on.
+- **The explanation** comes before iOS's question only while iOS has
+  never asked; the page always says what the notice says.
+- **The page's words** differ from §8's drafts: the page is called
+  "Reminders", its lead times read "30 minutes" under "How long before",
+  and no text names the app.
+- **After a silent push** the app waits up to two seconds, once it has
+  synced, for iOS to hold the renewed notices before it says it is done.
+  A clear iOS refuses is tried again every ten seconds while the app
+  runs.
+- **A tap** gives the shell the identifier only. The page opens the home
+  of the app that lists the object, as for the activity; a notice of
+  another workspace opens nothing.
+- **The arrival prompt** gains from the same entitlement: its question is
+  time-sensitive too, as it already asked to be.
+- **Residuals.** A phone that was switched off at the time may show the
+  notice late, when its minutes are no longer true. Two declarations at
+  one time share one notice, with the words of the first by id. A phone
+  not opened, and with no push, keeps what it last had (§3).
+- **Not built:** the simulator test of §10 (a notice pending, then gone
+  after a clear), and the OS background refresh of §5, which the app does
+  not have.
+
 ## Deferred
 
 - **The client's name** in the reminder and the activity: a per-device
@@ -360,7 +412,8 @@ The activity in progress (#364), 2026-12-23.
   owner to confirm.
 - **A workspace switch to forbid them.** Recommended: none now; add it
   with the client's name.
-- **Lead time per device or per member.** Recommended: per device.
+- **Lead time per device or per member.** Recommended: per device; built
+  so, for each member and workspace on it.
 - **A stale activity.** Recommended: from iOS 16.2, set the stale date to
   the lease's expiry and show the app's name only once stale.
 - **The same timer on the visit's page** while In progress, so the lock

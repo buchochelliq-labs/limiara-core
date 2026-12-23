@@ -365,6 +365,43 @@ The setting is the member's, for the open workspace on this device: it is
 kept with the session or with the local workspace's entry, and starts off
 for whoever signs in next.
 
+## Reminders on a device
+
+The notices the phone writes some minutes before the member's own records
+([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §5). They are
+the app shell's, on the iPhone app; elsewhere `available` is false and a
+change answers `503 reminders.unavailable`. No route takes or answers a
+record.
+
+- `GET /api/device/reminders` answers `available`, `system` (`ready`,
+  `not_asked` while the phone has not asked the member yet, or
+  `off_in_system`), `language` (the notices'), `lead_minutes`,
+  `lead_options`, and `reminders`: what the open workspace declares for
+  this member, each with `id`, `setting` (the switch's words), `text` (the
+  whole notice with the lead time in it) and `enabled`. With
+  `?language=<tag>` the words are in that language; any other query
+  answers `400 reminders.invalid`.
+- `PUT /api/device/reminders` takes `{"reminder", "enabled"}` together,
+  `{"lead_minutes"}` (one of `lead_options`), `{"language"}`, or any of
+  them at once. Turning one on has the phone ask the member for the
+  notification permission, if it never did, and waits for the answer: a
+  refusal, then or earlier, answers `403 reminders.off_in_system` and
+  leaves it off. An answer that comes after the member turned a reminder
+  off again answers `409 reminders.changed`, and one that comes once
+  another workspace is open `409 reminders.no_workspace`; neither turns
+  anything on. A declaration the workspace does not have for the member
+  answers `404 reminders.not_offered`, anything else unexpected `400
+  reminders.invalid`, no open workspace `409 reminders.no_workspace`,
+  more turned on than the device keeps (16) `409 reminders.too_many`, and
+  a setting the device could not keep `500 reminders.not_saved`. Turning
+  one off always clears its notices.
+- `GET /api/device/reminders/opened` waits up to 25 seconds for the member
+  to tap a notice: `200` with `object`, the API name of the object whose
+  list the page opens, or `204`. It never names a record.
+
+The setting is kept as the activity's is, and starts off for whoever
+signs in next.
+
 ## Speech on a device
 
 Voice answers and voice notes (ADR 0051) turn what the member says into

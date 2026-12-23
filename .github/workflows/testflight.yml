@@ -261,6 +261,9 @@ jobs:
           aps=$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$entitlements" 2>/dev/null || true)
           [[ "$aps" == production ]] ||
             { echo "::error::the project's entitlements have aps-environment '$aps', expected production"; exit 1; }
+          sensitive=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.usernotifications.time-sensitive' "$entitlements" 2>/dev/null || true)
+          [[ "$sensitive" == true ]] ||
+            { echo "::error::the project's entitlements have no time-sensitive notifications"; exit 1; }
 
       - name: Build, sign and export the IPA
         env:
