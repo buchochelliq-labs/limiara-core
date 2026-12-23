@@ -353,7 +353,8 @@ answers a record.
   off for the app answers `403 activity.off_in_system` and leaves it off;
   a declaration the workspace does not have for the member answers `404
   activity.not_offered`, anything else unexpected `400 activity.invalid`,
-  no open workspace `409 activity.no_workspace`, and a setting the device
+  no open workspace `409 activity.no_workspace`, more turned on than the
+  device keeps (16) `409 activity.too_many`, and a setting the device
   could not keep `500 activity.not_saved`. Turning one off always ends
   what the phone shows.
 - `GET /api/device/activity/opened` waits up to 25 seconds for the member

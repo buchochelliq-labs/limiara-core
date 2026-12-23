@@ -730,7 +730,9 @@ fn phone_activity(
                     tauri::async_runtime::block_on(controller.activity_foreground());
                 }
                 Err(error) => {
-                    eprintln!("the notices plugin could not be read: {error}");
+                    // The code, and the platform's words only when they
+                    // are plain: never a label or a time.
+                    eprintln!("{}", crate::activity::failure_line(&error));
                     std::thread::sleep(delay);
                     delay = (delay * 2).min(std::time::Duration::from_secs(30));
                     continue;

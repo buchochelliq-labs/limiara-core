@@ -76,13 +76,21 @@ impl ActivitySettings {
     }
 
     /// The settings with the declaration `activity` turned on or off.
+    /// Turning one on past [`Self::holds_more`] changes nothing: ask it
+    /// first.
     pub fn turned(mut self, activity: &str, on: bool) -> Self {
+        let was_on = self.is_on(activity);
         self.on.retain(|known| known != activity);
-        if on && self.on.len() < MAX_ON {
+        if on && (was_on || self.on.len() < MAX_ON) {
             self.on.push(activity.to_owned());
             self.on.sort_unstable();
         }
         self
+    }
+
+    /// Whether one more declaration can be turned on.
+    pub fn holds_more(&self) -> bool {
+        self.on.len() < MAX_ON
     }
 
     fn language(&self) -> &str {
@@ -91,13 +99,19 @@ impl ActivitySettings {
 }
 
 /// What the OS is handed, and all it is handed: the label, when the
-/// record started, and a token that says nothing about what it is for.
+/// record started, when what is shown stops being known to be true, and
+/// a token that says nothing about what it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Showing {
     /// The declaring plugin's label, in the member's language.
     pub label: String,
     /// Seconds since the Unix epoch: never after now.
     pub since: i64,
+    /// Seconds since the Unix epoch: when the workspace's lease runs out
+    /// unless the device reaches its server first. From then on the OS
+    /// shows neither the label nor the time. None for a workspace that
+    /// lives on the device only, which has no lease.
+    pub stale_at: Option<i64>,
     /// Thirty-two random hexadecimal digits.
     pub token: String,
 }
@@ -167,6 +181,9 @@ pub enum ActivitySettingsError {
     /// The device could not keep the setting.
     #[error("the setting could not be kept on this device")]
     NotSaved,
+    /// The member already has as many on as the device keeps.
+    #[error("too many activities are turned on")]
+    TooMany,
 }
 
 impl ActivitySettingsError {
@@ -176,6 +193,7 @@ impl ActivitySettingsError {
             Self::NoWorkspace => "activity.no_workspace",
             Self::NotOffered => "activity.not_offered",
             Self::NotSaved => "activity.not_saved",
+            Self::TooMany => "activity.too_many",
         }
     }
 }
@@ -186,6 +204,9 @@ struct Shown {
     object: String,
     record: String,
     token: String,
+    /// What the OS counts from: the record's start, or the moment it was
+    /// first shown when its start was after that.
+    since: i64,
 }
 
 #[derive(Default)]
@@ -210,6 +231,10 @@ struct Inner {
     /// Reads of the engine hold it; closing a workspace waits for them, so
     /// none touches the workspace's files after they are closed or deleted.
     gate: tokio::sync::RwLock<()>,
+    /// One refresh at a time, from its read to what it publishes: a read
+    /// that began before a change never publishes after one that began
+    /// after it.
+    order: tokio::sync::Mutex<()>,
     asked: AtomicBool,
     taps: tokio::sync::Notify,
     clock: ActivityClock,
@@ -252,6 +277,7 @@ impl ActivityService {
             state: Mutex::new(State::default()),
             showing: tokio::sync::watch::channel(None).0,
             gate: tokio::sync::RwLock::new(()),
+            order: tokio::sync::Mutex::new(()),
             asked: AtomicBool::new(false),
             taps: tokio::sync::Notify::new(),
             clock,
@@ -382,23 +408,27 @@ impl ActivityService {
     /// leaves it.
     pub async fn refresh(&self) {
         let _reading = self.0.gate.read().await;
-        let (engine, settings) = {
-            let state = locked(&self.0.state);
-            (state.engine.clone(), state.settings.clone())
-        };
-        let Some(engine) = engine else {
-            return;
-        };
-        if settings.on.is_empty() {
-            // Off: nothing is shown, whatever can or cannot be read. The
-            // read below only says what there is to turn on.
+        // Held until this refresh has published: see `Inner::order`.
+        let _ordered = self.0.order.lock().await;
+        let engine = {
             let mut state = locked(&self.0.state);
-            if state.engine.is_some() {
+            let Some(engine) = state.engine.clone() else {
+                return;
+            };
+            // Off, or the declaration of what is shown was turned off:
+            // nothing is shown, whatever can or cannot be read. The read
+            // below only says what else there is.
+            let off = match &state.shown {
+                Some(shown) => !state.settings.is_on(&shown.activity),
+                None => state.settings.on.is_empty(),
+            };
+            if off {
                 state.shown = None;
                 drop(state);
                 self.publish(None);
             }
-        }
+            engine
+        };
         let read = self.read(&engine).await;
         let now = self.now();
         let mut state = locked(&self.0.state);
@@ -406,19 +436,23 @@ impl ActivityService {
         if state.engine.is_none() {
             return;
         }
-        let candidate = match read {
-            Ok(answer) => {
+        let (candidate, stale_at) = match read {
+            Ok((answer, stale_at)) => {
                 state.offers = answer.offers;
                 // The setting as it is now: it may have changed meanwhile.
-                chosen(&answer.candidates, &state.settings).cloned()
+                (
+                    chosen(&answer.candidates, &state.settings).cloned(),
+                    stale_at,
+                )
             }
-            Err(ObjectError::Conflict(LEASE_EXPIRED)) => None,
+            Err(ObjectError::Conflict(LEASE_EXPIRED)) => (None, None),
             Err(error) => {
                 tracing::debug!(%error, "the activity in progress was not refreshed");
                 return;
             }
         };
-        let showing = candidate.and_then(|candidate| self.show(&mut state, &candidate, now));
+        let showing =
+            candidate.and_then(|candidate| self.show(&mut state, &candidate, now, stale_at));
         if showing.is_none() {
             state.shown = None;
         }
@@ -433,6 +467,7 @@ impl ActivityService {
         state: &mut State,
         candidate: &ProgressCandidate,
         now: DateTime<Utc>,
+        stale_at: Option<DateTime<Utc>>,
     ) -> Option<Showing> {
         let label = progress_texts(
             &self.manifests(),
@@ -440,40 +475,56 @@ impl ActivityService {
             state.settings.language(),
         )?
         .label;
-        let token = match &state.shown {
+        let since = clamped(candidate.since, now);
+        let (token, since) = match &state.shown {
             Some(shown)
                 if shown.activity == candidate.activity
                     && shown.object == candidate.object
                     && shown.record == candidate.record =>
             {
-                shown.token.clone()
+                // A start still in the future keeps the moment it was
+                // first shown: the count does not start again each time
+                // this is read.
+                (shown.token.clone(), since.min(shown.since))
             }
-            _ => new_token()?,
+            _ => (new_token()?, since),
         };
         state.shown = Some(Shown {
             activity: candidate.activity.clone(),
             object: candidate.object.clone(),
             record: candidate.record.clone(),
             token: token.clone(),
+            since,
         });
         Some(Showing {
             label,
-            since: clamped(candidate.since, now),
+            since,
+            stale_at: stale_at.map(|at| at.timestamp()),
             token,
         })
     }
 
+    /// The member's records in progress, and when the workspace's lease
+    /// runs out.
     async fn read(
         &self,
         engine: &ObjectService,
-    ) -> Result<platform_objects::progress_activities::ProgressAnswer, ObjectError> {
+    ) -> Result<
+        (
+            platform_objects::progress_activities::ProgressAnswer,
+            Option<DateTime<Utc>>,
+        ),
+        ObjectError,
+    > {
         // A standalone workspace has no lease and never locks.
-        match engine.lease().await {
+        let stale_at = match engine.lease().await {
             Ok(lease) if lease.locked => return Err(ObjectError::Conflict(LEASE_EXPIRED)),
-            Ok(_) | Err(ObjectError::PermissionDenied) => {}
+            Ok(lease) => lease.expires_at,
+            Err(ObjectError::PermissionDenied) => None,
             Err(error) => return Err(error),
-        }
-        engine.progress_candidates(&self.manifests()).await
+        };
+        let answer = engine.progress_candidates(&self.manifests()).await?;
+        Ok((answer, stale_at))
     }
 
     /// What the settings screen and a record's page show, worded in

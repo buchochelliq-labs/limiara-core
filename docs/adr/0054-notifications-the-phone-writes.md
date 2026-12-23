@@ -2,9 +2,10 @@
 
 ## Status
 
-Proposed (2026-12-23). A design only: nothing in it is built but §2's
-`device.arrival` clause, which the arrival prompt (#367, ADR 0041 §13)
-built: a local workspace grants `device.arrival`. Amends
+Accepted (2026-12-23), built in part: §2's `device.arrival` clause came
+with the arrival prompt (#367, ADR 0041 §13), and the activity in
+progress with #364 (see "As built" below). The reminder is designed
+here and not built. Amends
 ADR 0030 (content-free pushes), ADR 0041 (§8, §13, §17) and ADR 0024
 ("Standalone workspaces", §2 below). Builds on ADR 0034 §7 and ADR 0042.
 Issue #364.
@@ -114,7 +115,7 @@ ordinary quick actions; nothing here changes a record.
 
 | | Handed to iOS | Never |
 | --- | --- | --- |
-| Activity | The label, the start time, a random token | Any id, name, address or status |
+| Activity | The label, the start time, the time the lease runs out (its stale date, iOS 16.2), a random token | Any id, name, address or status |
 | Notice | The text, the time it fires, a random token | The same |
 
 - **Removed while the app runs.** Everything is cleared, delivered
@@ -273,8 +274,11 @@ The build PRs give the steps and update `docs/operations/testflight.md`.
 The activity in progress (#364), 2026-12-23.
 
 - **What iOS is handed** is the label, the start time and a random token,
-  as the activity's content state; its attributes are empty, so the one
-  activity can move on to the next record. The token is 16 random bytes,
+  as the activity's content state, and, from iOS 16.2, the moment the
+  workspace's lease runs out as the activity's stale date (none for a
+  workspace that lives on the phone only, which has no lease). Its
+  attributes are empty, so the one activity can move on to the next
+  record. The token is 16 random bytes,
   new for each record shown and kept in memory only. The activity is
   requested without a push type.
 - **The setting** is a list of the declarations the member turned on,
@@ -297,9 +301,29 @@ The activity in progress (#364), 2026-12-23.
 - **At most 50** of the member's records in progress are read per
   declaration, and the earliest is chosen in memory: the engine does not
   order by a field without an index.
-- **Not built:** the stale date of the open questions (nothing changes
-  what is shown once the lease has run out while the app is closed; the
-  next launch ends it); the simulator test that lists and ends an
+- **Once stale** (the lease ran out and the app has not said since that
+  the record is still in progress), the extension shows neither the label
+  nor the time: only the app's name. Each sync moves the stale date on
+  with the lease. **The residual with the app closed** is then: until the
+  lease runs out, the label and timer of a record that may have been
+  done, reassigned or wiped elsewhere; after it, the app's name, until
+  iOS takes the activity away (8 hours active, up to 4 more on the lock
+  screen). On iOS 16.1, which has no stale date, and in a workspace on
+  the phone only, the label and timer stay for those 12 hours at most. A
+  wipe decided while the app is closed is acted on at the next launch,
+  as §3 says; the stale date only bounds what the lock screen says
+  meanwhile.
+- **Taken off by the member.** An activity the member removes from the
+  lock screen is not started again each time the app comes forward: the
+  native half remembers, in memory only, the token it last asked iOS to
+  show and when, and leaves that token off unless iOS's own eight hours
+  had passed. It comes back with the next record, or after the app is
+  started again.
+- **A start in the future** counts from the moment the record is first
+  shown, and keeps counting from there.
+- **One refresh at a time:** a read that began before a change never
+  publishes after one that began after it.
+- **Not built:** the simulator test that lists and ends an
   activity (§10: CI compiles the extension and checks it is embedded);
   an explanation screen before the first switch (the page says what is
   shown beside the switch; iOS asks Allow or Don't Allow itself).

@@ -100,7 +100,7 @@ Clear the clipboard afterwards by copying something else. Encode the file exactl
 
 ### Manual signing
 
-Use manual signing only if automatic signing cannot be used, for example because the API key must not have the Admin role. Add all four of these secrets; the workflow rejects a partial set and names what is missing:
+Use manual signing only if automatic signing cannot be used, for example because the API key must not have the Admin role. Add all four of these secrets; the workflow rejects a partial set and names each one that is not set. An environment that already has the first three, from before the widget extension existed, must add the fourth, `IOS_ACTIVITY_EXTENSION_PROFILE_BASE64`, before its next run, or remove all three to sign automatically:
 
 | Secret | Value |
 | --- | --- |

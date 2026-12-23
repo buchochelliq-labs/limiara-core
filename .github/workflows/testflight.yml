@@ -63,7 +63,11 @@ jobs:
           present=0
           for name in "${manual[@]}"; do [[ -n "${!name}" ]] && present=$((present + 1)); done
           if ((present > 0 && present < ${#manual[@]})); then
-            for name in "${manual[@]}"; do [[ -n "${!name}" ]] || missing+=("$name"); done
+            partial=()
+            for name in "${manual[@]}"; do [[ -n "${!name}" ]] || { partial+=("$name"); missing+=("$name"); }; done
+            # Named one by one: an environment set up before the widget
+            # extension existed has three of the four.
+            echo "::error title=Manual signing is incomplete::Manual signing needs all four of ${manual[*]}. Not set: ${partial[*]}. Add what is not set, or remove all four to sign automatically. See docs/operations/testflight.md, Manual signing."
           fi
           if ((${#missing[@]} > 0)); then
             echo "::error title=Missing secrets::The testflight environment is missing: ${missing[*]}. See docs/operations/testflight.md."
@@ -271,7 +275,10 @@ jobs:
         run: |
           cd "$APP_DIR"
           # The extension carries the app's build number: the App Store
-          # wants the two equal.
+          # wants the two equal. Set here, by name, and kept even if the
+          # build's own versioning turns out to reach every target: Tauri
+          # writes the number into the app's Info.plist, and nothing here
+          # shows that it also reaches a target Tauri did not generate.
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" gen/apple/ActivityExtension/Info.plist
           if [[ "$SIGNING_MODE" == manual ]]; then
             # The extension's own profile. Tauri knows one profile, the

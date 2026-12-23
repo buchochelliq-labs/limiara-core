@@ -21,9 +21,10 @@ export function RecordProgress({object, record}: {object: string; record: Object
   useEffect(() => {
     if (!client) return;
     const controller = new AbortController();
+    // A read that failed shows no timer; the page itself is unaffected.
     void client.state(language, controller.signal).then(state => {
       if (!controller.signal.aborted) setOffer(state.activities.find(item => item.object === object));
-    });
+    }, () => undefined);
     return () => controller.abort();
   }, [client, language, object]);
   const since = offer ? progressSince(offer, record.values, now) : undefined;

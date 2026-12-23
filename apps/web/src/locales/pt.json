@@ -1137,5 +1137,7 @@
   "settings.lock_screen.off_in_system_title": "O telemóvel não o permite",
   "settings.lock_screen.off_in_system": "As Atividades em Direto estão desligadas para esta aplicação. Ligue-as para ela nas Definições do telemóvel e volte a ligar esta definição.",
   "settings.lock_screen.failed_title": "Não foi guardado",
-  "settings.lock_screen.failed": "Não foi possível guardar. Tente novamente daqui a pouco."
+  "settings.lock_screen.failed": "Não foi possível guardar. Tente novamente daqui a pouco.",
+  "settings.lock_screen.load_failed_title": "Não carregado",
+  "settings.lock_screen.load_failed": "Não foi possível ler a definição. Tente novamente dentro de momentos."
 }

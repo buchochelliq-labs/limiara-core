@@ -14,7 +14,8 @@ export function useActivityState(): ActivityState | undefined {
   useEffect(() => {
     if (!client) return;
     const controller = new AbortController();
-    void client.state(language, controller.signal).then(next => { if (!controller.signal.aborted) setState(next); });
+    // A read that failed leaves the list without the link; the next visit reads again.
+    void client.state(language, controller.signal).then(next => { if (!controller.signal.aborted) setState(next); }, () => undefined);
     return () => controller.abort();
   }, [client, language]);
   return state;
@@ -34,13 +35,20 @@ export function ActivitySettingsPage({onNavigate, headingRef}: {onNavigate: (rou
   const [state, setState] = useState<ActivityState>();
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<ActivityFailure | null>(null);
+  // The read failed: said as that, with a way to try again, never as "this device cannot".
+  const [unread, setUnread] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => { document.title = t('shell.document_title', {page: t('settings.lock_screen.title')}); }, [t]);
   useEffect(() => {
     if (!client) return;
     const controller = new AbortController();
-    void client.state(language, controller.signal).then(next => { if (!controller.signal.aborted) setState(next); });
+    setUnread(false);
+    void client.state(language, controller.signal).then(
+      next => { if (!controller.signal.aborted) setState(next); },
+      () => { if (!controller.signal.aborted) setUnread(true); },
+    );
     return () => controller.abort();
-  }, [client, language]);
+  }, [client, language, attempt]);
   const turn = useCallback(async (offer: ActivityOffer, enabled: boolean) => {
     if (!client) return;
     setBusy(offer.id);
@@ -62,6 +70,10 @@ export function ActivitySettingsPage({onNavigate, headingRef}: {onNavigate: (rou
     <p>{t('settings.lock_screen.intro')}</p>
   </div></header>;
   if (!client || state?.available === false) return <div className="content-canvas">{header}<p className="activity-settings__note">{t('settings.lock_screen.unavailable')}</p></div>;
+  if (!state && unread) return <div className="content-canvas">{header}<section className="activity-settings">
+    <Alert variant="danger" title={t('settings.lock_screen.load_failed_title')}>{t('settings.lock_screen.load_failed')}</Alert>
+    <div><Button variant="secondary" onClick={() => setAttempt(count => count + 1)}>{t('common.try_again')}</Button></div>
+  </section></div>;
   if (!state) return <div className="content-canvas">{header}<Skeleton label={t('settings.lock_screen.loading')} lines={3} /></div>;
   if (state.activities.length === 0) return <div className="content-canvas">{header}<p className="activity-settings__note">{t('settings.lock_screen.not_offered')}</p></div>;
   // Said before any press (ADR 0054 §7): the switch would be refused.

@@ -419,7 +419,7 @@ async fn the_member_turns_it_on_and_the_phone_shows_the_visit_from_start_to_done
     );
     assert_eq!(
         serde_json::to_value(&show).expect("json"),
-        json!({"activity": {"label": "Visita em curso", "since": shown.since, "token": shown.token}})
+        json!({"activity": {"label": "Visita em curso", "since": shown.since, "staleAt": null, "token": shown.token}})
     );
     let text = serde_json::to_string(&show).expect("json");
     for private in [

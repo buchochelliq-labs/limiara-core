@@ -7,7 +7,9 @@
 //! wiped, after its lease locks, or once the member turns it off.
 
 use axum::routing::post;
-use platform_device::activity::{ActivityHandle, ActivitySettings, ActivitySettingsError, Showing};
+use platform_device::activity::{
+    ActivityHandle, ActivityService, ActivitySettings, ActivitySettingsError, Showing,
+};
 use platform_device::app::{
     AppSettings, Browser, Controller, DeviceProfile, LoopbackRedirects, MemoryLocalKeys,
     MemoryLocalWorkspaces, MemoryVault, Phase, ProfileMember, ProfileWorkspace, Services,
@@ -302,6 +304,8 @@ async fn a_workspace_on_the_phone_only_shows_the_visit_in_progress_from_start_to
         Showing {
             label: "Visit in progress".into(),
             since: seconds(&started["platform.fieldservice:started_at"]),
+            // A workspace on the phone only has no lease: never stale.
+            stale_at: None,
             token: first.token.clone(),
         }
     );
@@ -481,6 +485,12 @@ async fn a_start_in_the_future_counts_as_now_and_a_blank_start_shows_nothing() {
         (before..=after).contains(&showing.since),
         "a start in the future counts as now: {showing:?}"
     );
+    // It keeps counting from there: reading it again a moment later does
+    // not start the count again.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    let activity = controller.local_services().activity().clone();
+    activity.refresh().await;
+    assert_eq!(activity.showing(), Some(Some(showing.clone())));
     controller.close_local().await;
     controller.shut_down().await;
 }
@@ -716,10 +726,25 @@ async fn a_locked_lease_ends_the_activity() {
     let controller = phone.launch();
     let mut handle = lock_screen(&controller);
     controller.resume().await;
-    shown(&mut handle).await;
+    let first = shown(&mut handle).await;
     // The replica's own engine, over the same files, to set its lease.
     let (engine, files) = replica.engine(&phone, replica.member());
     let engine = engine.with_replica();
+    // Half an hour of the hour's lease is left: the phone is handed the
+    // label, the start, the moment the lease runs out, and the token, and
+    // nothing else.
+    let contact = chrono::Utc::now() - chrono::Duration::minutes(30);
+    engine.record_contact_at(contact).await.expect("contact");
+    controller.local_services().activity().refresh().await;
+    assert_eq!(
+        controller.local_services().activity().showing(),
+        Some(Some(Showing {
+            label: "Visit in progress".into(),
+            since: replica.started,
+            stale_at: Some((contact + chrono::Duration::hours(1)).timestamp()),
+            token: first.token.clone(),
+        }))
+    );
     // The lease ran out: the replica locks, and nothing is shown.
     engine
         .record_contact_at(chrono::Utc::now() - chrono::Duration::hours(2))
@@ -1020,5 +1045,221 @@ async fn a_launch_behind_a_locked_phone_shows_again_once_the_app_is_seen() {
         .expect("running");
     assert_eq!(again, Some(showing));
     controller.sign_out().await;
+    controller.shut_down().await;
+}
+
+/// A clock that stops the refresh that reads it while `hold` is set,
+/// until `release` is called: a read that is slow to finish.
+#[derive(Default)]
+struct SlowClock {
+    hold: std::sync::atomic::AtomicBool,
+    held: std::sync::atomic::AtomicBool,
+    released: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
+
+impl SlowClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        use std::sync::atomic::Ordering;
+        if self.hold.swap(false, Ordering::SeqCst) {
+            self.held.store(true, Ordering::SeqCst);
+            let mut released = self.released.0.lock().expect("lock");
+            while !*released {
+                released = self.released.1.wait(released).expect("wait");
+            }
+        }
+        chrono::Utc::now()
+    }
+
+    fn release(&self) {
+        *self.released.0.lock().expect("lock") = true;
+        self.released.1.notify_all();
+    }
+}
+
+async fn until(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Two reads at once: one that began while the record was in progress and
+/// is slow, and one that began after it was gone. Whatever order they
+/// finish in, the phone ends with nothing shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_read_begun_before_the_record_ended_never_shows_it_again() {
+    use std::sync::atomic::Ordering;
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let clock = Arc::new(SlowClock::default());
+    let reads = clock.clone();
+    let service =
+        ActivityService::with_plugins(Arc::new(move || reads.now()), vec![field_service()]);
+    service.set_settings(ActivitySettings::default().turned(ACTIVITY, true));
+    service.opened(engine.clone());
+    until("the record in progress is shown", || {
+        matches!(service.showing(), Some(Some(_)))
+    })
+    .await;
+    // A read begins, finds the record in progress, and is slow.
+    clock.hold.store(true, Ordering::SeqCst);
+    let slow = tokio::spawn({
+        let service = service.clone();
+        async move { service.refresh().await }
+    });
+    until("the slow read has read", || {
+        clock.held.load(Ordering::SeqCst)
+    })
+    .await;
+    // The record ends, and a second read begins after that.
+    engine
+        .delete_record(
+            VISIT,
+            &replica.visit,
+            replica.visit_version,
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("deleted");
+    let later = tokio::spawn({
+        let service = service.clone();
+        async move { service.refresh().await }
+    });
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    clock.release();
+    slow.await.expect("slow read");
+    later.await.expect("later read");
+    assert_eq!(service.showing(), Some(None));
+    service.closed();
+    service.drained().await;
+    files.close_all().await;
+}
+
+/// Two declarations, one of them shown. Turning that one off ends what
+/// the phone shows even when the workspace cannot be read, with the other
+/// still on.
+#[tokio::test]
+async fn turning_off_the_declaration_shown_ends_it_with_another_still_on() {
+    const OTHER: &str = "platform.fieldservice:second";
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let mut plugin = field_service();
+    let mut second = plugin.progress_activities[0].clone();
+    second.name = "second".into();
+    plugin.progress_activities.push(second);
+    let service = ActivityService::with_plugins(Arc::new(chrono::Utc::now), vec![plugin]);
+    service.set_settings(ActivitySettings::default().turned(OTHER, true));
+    service.opened(engine);
+    until("the record in progress is shown", || {
+        matches!(service.showing(), Some(Some(_)))
+    })
+    .await;
+    // The phone locked the workspace's file: no read succeeds, and what
+    // is shown is left as it is.
+    files.suspend().await;
+    service.refresh().await;
+    assert!(matches!(service.showing(), Some(Some(_))));
+    // The member turns the one shown off, and the other on.
+    service.set_settings(ActivitySettings::default().turned(ACTIVITY, true));
+    service.refresh().await;
+    assert_eq!(service.showing(), Some(None));
+    files.resume().await;
+    service.closed();
+    service.drained().await;
+    files.close_all().await;
+}
+
+/// The device keeps a bounded list of what is on: one more is refused
+/// with its own code, never dropped while the answer says it was kept.
+#[tokio::test]
+async fn one_more_than_the_device_keeps_is_refused_not_dropped() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let mut session = replica.session.clone();
+    session.activity = (0..16).fold(ActivitySettings::default(), |settings, n| {
+        settings.turned(&format!("example.plugin:activity_{n:02}"), true)
+    });
+    assert_eq!(session.activity.on.len(), 16);
+    phone.vault.save(&session).await.expect("saved");
+    let controller = phone.launch();
+    controller.resume().await;
+    let refused = controller.set_activity(Some((ACTIVITY, true)), None).await;
+    assert_eq!(refused, Err(ActivitySettingsError::TooMany));
+    assert_eq!(ActivitySettingsError::TooMany.code(), "activity.too_many");
+    assert!(!controller.activity_settings().is_on(ACTIVITY));
+    // One already on can be turned off, and then there is room.
+    controller
+        .set_activity(Some(("example.plugin:activity_00", false)), None)
+        .await
+        .expect("turned off");
+    controller
+        .set_activity(Some((ACTIVITY, true)), None)
+        .await
+        .expect("turned on");
+    controller.sign_out().await;
+    controller.shut_down().await;
+}
+
+/// The plugin is taken out of service in the workspace: what the phone
+/// shows for it ends.
+#[tokio::test]
+async fn disabling_the_plugin_ends_the_activity() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = lock_screen(&controller);
+    controller.resume().await;
+    shown(&mut handle).await;
+    let (installer, files) = replica.engine(&phone, replica.installer());
+    installer
+        .suspend_plugin_objects(PLUGIN, MutationContext::new(Uuid::now_v7()))
+        .await
+        .expect("out of service");
+    controller.local_change();
+    nothing(&mut handle).await;
+    assert!(controller
+        .local_services()
+        .activity()
+        .status(None)
+        .activities
+        .is_empty());
+    files.close_all().await;
+    controller.sign_out().await;
+    controller.shut_down().await;
+}
+
+/// The member opens another workspace on the phone: what the phone showed
+/// for the first ends when it closes, and the second, where the member
+/// never turned it on, shows nothing even with a record in progress.
+#[tokio::test]
+async fn opening_another_local_workspace_ends_the_activity() {
+    let phone = Phone::new();
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut handle = lock_screen(&controller);
+    let first = controller
+        .create_local_with("First", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    let visit = visit_now(&controller, first.id, "Boiler", json!({})).await;
+    tap(&controller, first.id, &visit, "start").await;
+    turn(&controller, true).await;
+    shown(&mut handle).await;
+    controller.close_local().await;
+    nothing(&mut handle).await;
+    let second = controller
+        .create_local_with("Second", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    assert!(controller.activity_settings().on.is_empty());
+    let elsewhere = visit_now(&controller, second.id, "Elsewhere", json!({})).await;
+    tap(&controller, second.id, &elsewhere, "start").await;
+    let activity = controller.local_services().activity().clone();
+    activity.refresh().await;
+    assert_eq!(activity.showing(), Some(None));
+    controller.close_local().await;
     controller.shut_down().await;
 }

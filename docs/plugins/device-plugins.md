@@ -17,7 +17,7 @@ so sharing, permissions and the offline lease still decide.
 | `device.replica_changes` | The replica change feed: what changed in the device's copy of the workspace, by id. |
 | `device.route_context` | The current-route context: which object or record the web shell shows, by id. |
 | `device.assistant` | The assistant bridge: the `assistant.v1` operations and the index stream, for a system assistant. |
-| `device.activity` | What the phone shows as in progress on its lock screen ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a label, a start time and an opaque token, or nothing; and reporting that it was tapped. It reads no record, but what it shows comes from the member's records and a tap is taken as the member's, so it is the shell's own: no plugin an app adds may declare it. |
+| `device.activity` | What the phone shows as in progress on its lock screen ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a label, a start time, the time from which that is no longer known to be true and an opaque token, or nothing; and reporting that it was tapped. It reads no record, but what it shows comes from the member's records and a tap is taken as the member's, so it is the shell's own: no plugin an app adds may declare it. |
 | `device.arrival` | The arrival prompt's circles (ADR 0041 §13): an opaque token, a centre, a radius and a window each, with the question's words; and reporting that one was entered, left or answered. It reads no record, but the centres come from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
 
 Declare them with `platform_device::capabilities::PluginDeclaration`, and
@@ -45,8 +45,11 @@ the route context and the assistant stay closed there.
 
 `grant.activity()` gives an `ActivityHandle`. `changed()` answers what
 the OS should show once the app knows it, then each time it changes and
-each time the app comes in front: `Some` of a label, a start time (in
-seconds since the Unix epoch) and a token, or `None` for nothing. Make
+each time the app comes in front: `Some` of a label, a start time, the
+time from which that is no longer known to be true (both in seconds
+since the Unix epoch; the second is the end of the workspace's lease,
+and none in a workspace on the phone only) and a token, or `None` for
+nothing. Make
 the OS show exactly that. Until the first answer, touch nothing the OS
 holds: a launch that cannot yet tell what is open ends nothing, and
 quitting the app says nothing either. `tapped()` reports that the member
@@ -79,6 +82,13 @@ the activity's type.
   app's own minimum is unchanged, and an older iOS, an iPad and Android
   answer `unavailable`. The Dynamic Island exists on iPhone 14 Pro and
   later; other iPhones show the lock screen only.
+- **Stale.** From iOS 16.2 the activity carries the time the app gives
+  (the end of the workspace's lease) as its stale date, and once it has
+  passed the extension shows only the app's name. iOS 16.1 has none.
+- **Taken off by the member.** The plugin remembers, in memory only,
+  which token it last asked iOS to show and when; if iOS no longer shows
+  it before its own eight hours, the member removed it, and it is not
+  started again for that token.
 - **Not yet run.** The Swift is compiled first by CI's iOS simulator job,
   which also checks the extension is inside the app. It has not run on
   an iPhone: the lock screen and the Dynamic Island, a start from the

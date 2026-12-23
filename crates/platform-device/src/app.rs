@@ -1215,6 +1215,9 @@ impl Controller {
                     return Err(ActivitySettingsError::NotOffered);
                 }
             }
+            if on && !settings.is_on(activity) && !settings.holds_more() {
+                return Err(ActivitySettingsError::TooMany);
+            }
             settings = settings.turned(activity, on);
         }
         if let Some(language) = language {

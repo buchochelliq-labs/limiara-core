@@ -69,13 +69,14 @@ pub fn declaration() -> Result<PluginDeclaration, CapabilityError> {
     PluginDeclaration::new(device_notices::NAME, &["device.activity"])
 }
 
-/// What the native half is handed: a label, a start time and a token, or
-/// nothing.
+/// What the native half is handed: a label, a start time, the time it
+/// goes stale and a token, or nothing.
 pub fn shown(showing: Option<&Showing>) -> device_notices::Show {
     device_notices::Show {
         activity: showing.map(|showing| device_notices::Shown {
             label: showing.label.clone(),
             since: showing.since,
+            stale_at: showing.stale_at,
             token: showing.token.clone(),
         }),
     }
@@ -122,7 +123,7 @@ pub async fn follow(mut handle: ActivityHandle, screen: Arc<dyn LockScreen>) {
 
 /// What is logged when the phone's call fails: its code, and the
 /// platform's reason when it is plain words, never a label or a time.
-fn failure_line(error: &NoticesError) -> String {
+pub fn failure_line(error: &NoticesError) -> String {
     let code = error.code();
     let reason = error.to_string();
     let plain = reason.len() <= 80
@@ -353,6 +354,9 @@ impl Activities {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "the setting could not be saved",
                 ),
+                ActivitySettingsError::TooMany => {
+                    (StatusCode::CONFLICT, "too many activities are turned on")
+                }
             };
             return crate::problem(status, error.code(), detail);
         }
@@ -368,17 +372,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_phone_is_handed_a_label_a_start_and_a_token() {
-        let handed = shown(Some(&Showing {
+    fn the_phone_is_handed_a_label_a_start_a_stale_time_and_a_token() {
+        let showing = Showing {
             label: "In progress".into(),
             since: 1_800_000_000,
+            stale_at: Some(1_800_003_600),
             token: "00112233445566778899aabbccddeeff".into(),
-        }));
+        };
         assert_eq!(
-            serde_json::to_value(&handed).expect("json"),
+            serde_json::to_value(shown(Some(&showing))).expect("json"),
             json!({"activity": {
                 "label": "In progress",
                 "since": 1_800_000_000_i64,
+                "staleAt": 1_800_003_600_i64,
+                "token": "00112233445566778899aabbccddeeff",
+            }})
+        );
+        // A workspace on the phone only has no lease: no stale time.
+        assert_eq!(
+            serde_json::to_value(shown(Some(&Showing {
+                stale_at: None,
+                ..showing
+            })))
+            .expect("json"),
+            json!({"activity": {
+                "label": "In progress",
+                "since": 1_800_000_000_i64,
+                "staleAt": null,
                 "token": "00112233445566778899aabbccddeeff",
             }})
         );

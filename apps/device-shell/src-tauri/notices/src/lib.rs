@@ -71,7 +71,7 @@ pub enum Event {
     Active,
 }
 
-/// Everything the OS is given to show: these three and nothing else.
+/// Everything the OS is given to show: these four and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Shown {
     /// The words, already in the member's language.
@@ -79,6 +79,11 @@ pub struct Shown {
     /// When it started, in seconds since the Unix epoch: the OS counts up
     /// from it.
     pub since: i64,
+    /// When what is shown stops being known to be true, in seconds since
+    /// the Unix epoch: from then on the OS shows neither the words nor the
+    /// time. None when it never does.
+    #[serde(rename = "staleAt")]
+    pub stale_at: Option<i64>,
     /// An opaque token, new for each thing shown. It says nothing of what
     /// is shown.
     pub token: String,
@@ -205,18 +210,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_os_is_handed_a_label_a_start_and_a_token_and_nothing_else() {
+    fn the_os_is_handed_a_label_a_start_a_stale_time_and_a_token_and_nothing_else() {
         let show = Show {
             activity: Some(Shown {
                 label: "In progress".into(),
                 since: 1_800_000_000,
+                stale_at: Some(1_800_003_600),
                 token: "ab12".into(),
             }),
         };
         assert_eq!(
             serde_json::to_value(&show).expect("json"),
             serde_json::json!({
-                "activity": {"label": "In progress", "since": 1_800_000_000_i64, "token": "ab12"},
+                "activity": {"label": "In progress", "since": 1_800_000_000_i64,
+                    "staleAt": 1_800_003_600_i64, "token": "ab12"},
             })
         );
         assert_eq!(

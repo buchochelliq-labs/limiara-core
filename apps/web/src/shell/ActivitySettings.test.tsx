@@ -120,6 +120,60 @@ describe('Settings → Lock screen (ADR 0054 §7)', () => {
     expect(container.textContent).toContain('Live Activities are turned off for this app.');
   });
 
+  it('says a read failed, never that the device cannot, and reads again when asked', async () => {
+    const client = phone(off);
+    vi.mocked(client.state).mockRejectedValueOnce(new ActivityError('failed'));
+    await open(client);
+    expect(container.textContent).toContain('Not loaded');
+    expect(container.textContent).toContain('The setting could not be read. Try again in a moment.');
+    expect(container.textContent).not.toContain('This device cannot show');
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    await press('Try again');
+    expect(container.textContent).not.toContain('Not loaded');
+    expect(status()).toBe('Off');
+    expect(button('Turn on')).toBeDefined();
+  });
+
+  // ADR 0054 §10: every state of the page on a phone 390 points wide. The
+  // test DOM has no layout, so what is checked here is that each state
+  // says what it is, keeps one heading, and names every control; that
+  // nothing is wider than the screen is measured in a real browser when
+  // the screenshots are taken.
+  it('says what it is in every state on a phone 390 points wide', async () => {
+    const width = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+    Object.defineProperty(window, 'innerWidth', {configurable: true, value: 390});
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({matches: query.includes('48rem'), media: query, onchange: null, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, dispatchEvent: () => false}) as MediaQueryList);
+    try {
+      const failing = phone(off);
+      vi.mocked(failing.state).mockRejectedValue(new ActivityError('failed'));
+      const states: Array<[string, ActivityClient | null, string, string | undefined]> = [
+        ['off', phone(off), 'Off', 'Turn on'],
+        ['on', phone({...off, showing: true, activities: [{...offer, enabled: true}]}), 'On', 'Turn off'],
+        ['off in iOS', phone({...off, system: 'off_in_system'}), 'The phone does not allow it', 'Turn on'],
+        // An Android phone, an iPad, a desktop and an iOS too old all answer this.
+        ['not available', phone(activityUnavailable), 'This device cannot show what is in progress on its lock screen. It works in the iPhone app, on iOS 16.1 or later.', undefined],
+        ['no native half', null, 'This device cannot show what is in progress on its lock screen.', undefined],
+        ['nothing declared', phone({...off, activities: []}), 'Nothing in this workspace can be shown on the lock screen.', undefined],
+        ['not read', failing, 'The setting could not be read. Try again in a moment.', 'Try again'],
+      ];
+      for (const [name, client, words, control] of states) {
+        act(() => root.unmount());
+        root = createRoot(container);
+        await open(client);
+        expect(said(), name).toContain(words);
+        expect(container.querySelectorAll('h1'), name).toHaveLength(1);
+        const buttons = Array.from(container.querySelectorAll('button'));
+        expect(buttons.map(item => item.textContent?.trim()), name).toEqual(control ? [control] : []);
+        for (const item of buttons) expect((item.getAttribute('aria-label') ?? item.textContent ?? '').trim(), name).not.toBe('');
+        // Every sentence is whole: no key shows through, and no text is cut by the page.
+        expect(said(), name).not.toMatch(/settings\.lock_screen\./);
+      }
+    } finally {
+      media.mockRestore();
+      if (width) Object.defineProperty(window, 'innerWidth', width);
+    }
+  });
+
   it('says so when the change could not be saved', async () => {
     await open(phone(off, async () => { throw new ActivityError('failed'); }));
     expect(container.textContent).not.toContain('The phone does not allow it');
@@ -156,9 +210,14 @@ describe('the lock screen activity’s client', () => {
     expect(state).toEqual({available: true, system: 'ready', language: 'en', showing: true, activities: [{id: 'p:a', setting: 'S', label: 'L', enabled: true, object: 'p:o', whenField: 'p:s', whenValues: ['x'], sinceField: 'p:t'}]});
   });
 
-  it('is unavailable when the shell does not answer', async () => {
-    expect(await createActivityClient((async () => json(500, {})) as unknown as typeof fetch).state()).toEqual(activityUnavailable);
-    expect(await createActivityClient((async () => { throw new Error('offline'); }) as unknown as typeof fetch).state()).toEqual(activityUnavailable);
+  it('tells a read that failed from a device without it', async () => {
+    // Failed: a refusal, a dropped connection, an answer that is not JSON.
+    await expect(createActivityClient((async () => json(500, {})) as unknown as typeof fetch).state()).rejects.toMatchObject({reason: 'failed'});
+    await expect(createActivityClient((async () => { throw new Error('offline'); }) as unknown as typeof fetch).state()).rejects.toMatchObject({reason: 'failed'});
+    await expect(createActivityClient((async () => new Response('<html>', {status: 200})) as unknown as typeof fetch).state()).rejects.toMatchObject({reason: 'failed'});
+    // Not here: the shell says so, or has no such route.
+    expect(await createActivityClient((async () => json(200, {available: false})) as unknown as typeof fetch).state()).toEqual(activityUnavailable);
+    expect(await createActivityClient((async () => json(404, {})) as unknown as typeof fetch).state()).toEqual(activityUnavailable);
   });
 
   it('sends a change as the shell reads it, and names each refusal', async () => {
@@ -239,6 +298,42 @@ describe('a tap on what the lock screen shows (ADR 0054 §2)', () => {
     expect(client.change).toHaveBeenCalledWith({language: 'pt-PT'});
     expect(opened).toHaveBeenCalledTimes(1);
     expect(opened).toHaveBeenCalledWith('example.plugin:task');
+  });
+
+  it('reads again after a read that failed, and still hears the tap', async () => {
+    const client = phone({...off, language: 'en', activities: [{...offer, enabled: true}]});
+    vi.mocked(client.state).mockRejectedValueOnce(new ActivityError('failed'));
+    const taps: Array<string | null> = ['example.plugin:task'];
+    client.nextOpened = vi.fn((signal?: AbortSignal) => {
+      const next = taps.shift();
+      if (next !== undefined) return Promise.resolve(next);
+      return new Promise<string | null>(resolve => signal?.addEventListener('abort', () => resolve(null)));
+    });
+    const opened = vi.fn();
+    await watch(client, opened);
+    await until(() => opened.mock.calls.length > 0);
+    expect(vi.mocked(client.state).mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(opened).toHaveBeenCalledWith('example.plugin:task');
+  });
+
+  it('asks nothing more while everything is off, until the member changes it', async () => {
+    vi.useFakeTimers();
+    try {
+      const allOff = phone(off);
+      await act(async () => root.render(<LanguageProvider preferred={['en-GB']}>
+        <ActivityContext.Provider value={allOff}><ActivityWatcher onOpen={() => undefined} retryAfterMs={20} /></ActivityContext.Provider>
+      </LanguageProvider>));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+      expect(allOff.state).toHaveBeenCalledTimes(1);
+      // Ten minutes with nothing on: the shell is not asked again.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+      expect(allOff.state).toHaveBeenCalledTimes(1);
+      expect(allOff.nextOpened).not.toHaveBeenCalled();
+      await act(async () => { window.dispatchEvent(new Event(activityChangedEvent)); await vi.advanceTimersByTimeAsync(10); });
+      expect(allOff.state).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('asks nothing of a device without it, or while everything is off', async () => {

@@ -24,9 +24,11 @@
 # - the signing team, when APPLE_DEVELOPMENT_TEAM is set or project.yml
 #   has one. Signing is automatic. No entitlement, no App Group.
 # - a build phase that signs the extension ad hoc when the build itself is
-#   told not to sign (as Tauri builds with an App Store Connect key): the
-#   app that embeds it is signed next, which fails over unsigned code
-#   inside it. The export signs both again for distribution.
+#   told not to sign (as Tauri builds with an App Store Connect key).
+#   Tauri then signs the built app itself, and that signature would fail
+#   over unsigned code inside the app. The export of the archive, run by
+#   Xcode with the account's key, signs the app and the extension again
+#   for distribution, each with its own profile.
 #
 # It also gives the app its privacy manifest, PrivacyInfo.xcprivacy
 # (committed beside tauri.conf.json): the file is copied beside the
@@ -125,7 +127,8 @@ targets:
         LD_RUNPATH_SEARCH_PATHS: "\$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
         "EXCLUDED_ARCHS[sdk=iphoneos*]": x86_64
 YAML
-  [[ -z "$team" ]] || echo "        DEVELOPMENT_TEAM: $team"
+  # Quoted: an identifier such as 123456E789 is a number to YAML.
+  [[ -z "$team" ]] || echo "        DEVELOPMENT_TEAM: \"$team\""
   cat <<YAML
     postBuildScripts:
       - name: Sign when the build does not

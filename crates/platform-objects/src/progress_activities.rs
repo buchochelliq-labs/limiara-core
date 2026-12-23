@@ -220,7 +220,7 @@ pub fn progress_texts(plugins: &[&Manifest], id: &str, language: &str) -> Option
         .progress_activities
         .iter()
         .find(|decl| decl.name == name)?;
-    let text = |texts| plugin_contract::ArrivalPromptDecl::text(texts, language).to_owned();
+    let text = |texts| plugin_contract::arrival::text_in(texts, language).to_owned();
     Some(ProgressTexts {
         label: text(&decl.label),
         setting: text(&decl.setting),

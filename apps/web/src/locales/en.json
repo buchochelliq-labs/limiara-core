@@ -1137,5 +1137,7 @@
   "settings.lock_screen.off_in_system_title": "The phone does not allow it",
   "settings.lock_screen.off_in_system": "Live Activities are turned off for this app. Turn them on for it in the phone's Settings, then turn this on again.",
   "settings.lock_screen.failed_title": "Not saved",
-  "settings.lock_screen.failed": "That could not be saved. Try again in a moment."
+  "settings.lock_screen.failed": "That could not be saved. Try again in a moment.",
+  "settings.lock_screen.load_failed_title": "Not loaded",
+  "settings.lock_screen.load_failed": "The setting could not be read. Try again in a moment."
 }

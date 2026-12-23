@@ -157,9 +157,13 @@ plutil -lint "$app/Settings.bundle/Root.plist" >/dev/null ||
 /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' "$app/Info.plist" >/dev/null ||
   { echo "the app's Info.plist has no Face ID usage description" >&2; exit 1; }
 # The privacy manifest: the committed file, at the top of the app.
-cmp -s apps/device-shell/src-tauri/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy" ||
-  { echo "the app does not carry the committed PrivacyInfo.xcprivacy" >&2; exit 1; }
+# Compared as XML: Xcode may rewrite a property list as binary when it
+# copies it into the app.
+[[ -f "$app/PrivacyInfo.xcprivacy" ]] ||
+  { echo "the app has no PrivacyInfo.xcprivacy" >&2; exit 1; }
 plutil -lint "$app/PrivacyInfo.xcprivacy" >/dev/null
+[[ "$(plutil -convert xml1 -o - "$app/PrivacyInfo.xcprivacy")" == "$(plutil -convert xml1 -o - apps/device-shell/src-tauri/PrivacyInfo.xcprivacy)" ]] ||
+  { echo "the app's PrivacyInfo.xcprivacy is not the committed one" >&2; exit 1; }
 # Told, not asserted: which of the C calls Apple asks a reason for the
 # app's executable names, so the manifest can be kept true to the binary.
 # A simulator build links what a device build links.

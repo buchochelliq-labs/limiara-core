@@ -51,7 +51,11 @@ export class ActivityError extends Error {
 }
 
 export type ActivityClient = {
-  /** The setting and the phone's state, worded in `language`. */
+  /**
+   * The setting and the phone's state, worded in `language`. A device
+   * without it answers `available: false`; a read that failed rejects with
+   * an `ActivityError`, so "not now" is never taken for "not here".
+   */
   state(language?: string, signal?: AbortSignal): Promise<ActivityState>;
   /** Turns one declaration on or off, or says which language the lock screen is in. */
   change(change: ActivityChange): Promise<ActivityState>;
@@ -96,14 +100,23 @@ const failures: Record<string, ActivityFailure> = {
 export function createActivityClient(fetcher: typeof fetch = fetch): ActivityClient {
   return {
     async state(language, signal) {
+      const path = language ? `${activityPath}?language=${encodeURIComponent(language)}` : activityPath;
+      let response: Response;
       try {
-        const path = language ? `${activityPath}?language=${encodeURIComponent(language)}` : activityPath;
-        const response = await fetcher(path, {signal, headers: {Accept: 'application/json'}, cache: 'no-store'});
-        if (!response.ok) return activityUnavailable;
-        return stateFrom(await response.json().catch(() => ({})));
+        response = await fetcher(path, {signal, headers: {Accept: 'application/json'}, cache: 'no-store'});
       } catch {
-        return activityUnavailable;
+        throw new ActivityError('failed');
       }
+      // A shell without these routes has no lock screen to show anything on.
+      if (response.status === 404) return activityUnavailable;
+      if (!response.ok) throw new ActivityError('failed');
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        throw new ActivityError('failed');
+      }
+      return stateFrom(body);
     },
     async change(change) {
       let response: Response;

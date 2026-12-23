@@ -29,8 +29,10 @@ export function ActivityWatcher({onOpen, retryAfterMs = 5000}: {onOpen: (object:
     const controller = new AbortController();
     const {signal} = controller;
     let changed = false;
-    const onChange = () => { changed = true; };
+    let wake: (() => void) | undefined;
+    const onChange = () => { changed = true; wake?.(); };
     window.addEventListener(activityChangedEvent, onChange);
+    signal.addEventListener('abort', () => wake?.());
     void (async () => {
       while (!signal.aborted) {
         changed = false;
@@ -43,8 +45,9 @@ export function ActivityWatcher({onOpen, retryAfterMs = 5000}: {onOpen: (object:
         }
         if (signal.aborted || !state.available) return;
         if (!state.activities.some(offer => offer.enabled)) {
-          // Off: looked at again when the member changes it, or in a while.
-          for (let waited = 0; waited < 60 && !changed && !signal.aborted; waited += 1) await wait(1000, signal);
+          // Off: nothing is asked of the shell until the member changes it.
+          if (!changed && !signal.aborted) await new Promise<void>(resolve => { wake = resolve; });
+          wake = undefined;
           continue;
         }
         // The lock screen's label follows the language the app is in.
