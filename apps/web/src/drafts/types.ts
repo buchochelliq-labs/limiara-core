@@ -87,8 +87,13 @@ export type DraftDocument = {
 /** One field the member changed on a record they no longer have: its label when kept (`null` for the name and notes), its type and the value they typed, as the record API writes values. */
 export type KeptValue = {label: string | null; type: string; value: unknown; options?: Record<string, string>};
 
-/** Why a record's unsent edits were kept, and what they were. */
-export type KeptEdits = {reason: 'access_lost'; values: Record<string, KeptValue>};
+/**
+ * Why a record's unsent edits were kept, and what they were: the record
+ * left the device (`access_lost`), or the member may no longer change
+ * those fields (`not_writable`, ADR 0024 §3), where the record is still
+ * theirs to read and shows the office's values.
+ */
+export type KeptEdits = {reason: 'access_lost' | 'not_writable'; values: Record<string, KeptValue>};
 
 /** What one step of a guided create was answered with, as typed. Values are re-checked on restore. */
 export type GuidedDraftStep =
@@ -139,11 +144,13 @@ export type PutResult = {ok: true; meta: DraftMeta} | {ok: false; reason: DraftR
  * Counts of drafts that expired or could not be restored since the member
  * last looked, and, on a device, records whose unsent edits were kept and
  * the member's unsent changes that went with a field that left the device
- * (`changes`, ADR 0036 §5.5): a count only, shown as one sentence.
+ * (`changes`, ADR 0036 §5.5): a count only, shown as one sentence; and
+ * records whose unsent changes were handed back because the member may no
+ * longer change those fields (`returned`, ADR 0024 §3).
  */
-export type DraftNotices = {expired: number; dropped: number; kept?: number; changes?: number};
+export type DraftNotices = {expired: number; dropped: number; kept?: number; changes?: number; returned?: number};
 
-export type NoticeKind = 'expired' | 'dropped' | 'kept' | 'changes';
+export type NoticeKind = 'expired' | 'dropped' | 'kept' | 'changes' | 'returned';
 
 /**
  * The one interface the shell writes drafts through (ADR 0036 §3). A store

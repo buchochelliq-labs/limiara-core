@@ -680,6 +680,15 @@ pub trait ObjectTx: Send {
         field: &FieldDefinition,
         member: Uuid,
     ) -> Result<(), ObjectError>;
+    /// The records of an object a replica holds unsent changes of: those
+    /// with a merge base, and those made on the device that have not
+    /// reached the server and are not deleted.
+    async fn unsent_edit_records(&mut self, object_id: Uuid) -> Result<Vec<Uuid>, ObjectError>;
+    /// Takes one field out of a record's unsent changes (ADR 0024 §3): its
+    /// merge base, what its queued changes wrote of it and its name in
+    /// them, so the field is neither sent nor merged as the member's. The
+    /// record's value is the caller's to put back.
+    async fn forget_field_edit(&mut self, record_id: Uuid, field: &str) -> Result<(), ObjectError>;
     /// Whether the replica has removed the values of the fields it retired
     /// before retiring removed them.
     async fn retired_fields_scrubbed(&mut self) -> Result<bool, ObjectError>;

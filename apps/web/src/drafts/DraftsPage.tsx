@@ -131,10 +131,18 @@ export function keptText(kept: Pick<KeptValue, 'type' | 'value' | 'options'>, wo
   return '';
 }
 
-/** Unsent edits kept when a record left the device (ADR 0041 §8): only what the member typed, to copy and discard. */
-function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied}: {draft: StoredDraft; objectLabel: string; expiryDays: number; failed: boolean; onDiscard: () => Promise<boolean>; onCopied: (copied: boolean) => void}) {
+/**
+ * Unsent edits kept when a record left the device (ADR 0041 §8), or handed
+ * back because the member may no longer change those fields (ADR 0024 §3):
+ * only what the member typed, to copy and discard. A record that is still
+ * theirs to read is one tap away.
+ */
+function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied, onNavigate}: {draft: StoredDraft; objectLabel: string; expiryDays: number; failed: boolean; onDiscard: () => Promise<boolean>; onCopied: (copied: boolean) => void; onNavigate: (route: string) => void}) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
+  const returned = draft.document.kept?.reason === 'not_writable';
+  const key = draft.document.key;
+  const recordRoute = returned && key.kind === 'kept' && safeId(key.record) ? `/o/${encodeURIComponent(draft.document.object)}/${encodeURIComponent(key.record)}` : null;
   const headingId = `kept-draft-${draft.meta.id}`;
   const confirmId = `kept-draft-confirm-${draft.meta.id}`;
   const values = Object.entries(draft.document.kept?.values ?? {});
@@ -157,9 +165,9 @@ function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied}
   const kept = today ? t('drafts.kept.when', {time}) : t('drafts.kept.when_date', {date: `${day(changedAt)}, ${time}`});
   const expires = expiresSoon(changedAt, expiryDays) ? t('drafts.page.expires_tomorrow') : t('drafts.kept.expires', {date: day(expiresAt(changedAt, expiryDays))});
   return <section className="kept-draft" aria-labelledby={headingId}>
-    <h2 id={headingId} tabIndex={-1}>{t('drafts.kept.title', {object: objectLabel})}</h2>
+    <h2 id={headingId} tabIndex={-1}>{returned ? t('drafts.returned.title', {object: objectLabel}) : t('drafts.kept.title', {object: objectLabel})}</h2>
     <p className="kept-draft__meta">{kept} · {expires}</p>
-    <p>{t('drafts.kept.help')}</p>
+    <p>{returned ? t('drafts.returned.help') : t('drafts.kept.help')}</p>
     <dl className="kept-draft__values">
       {values.map(([field, kept]) => <div key={field}>
         <dt>{label(field, kept)}</dt>
@@ -169,17 +177,30 @@ function KeptDraft({draft, objectLabel, expiryDays, failed, onDiscard, onCopied}
     {failed && <Alert variant="danger" title={t('drafts.page.discard_failed')} />}
     {confirming
       ? <div className="object-confirm" role="alertdialog" aria-labelledby={confirmId}>
-        <p id={confirmId}><strong>{t('drafts.kept.discard_confirm', {object: objectLabel})}</strong> {t('drafts.page.cannot_undo')}</p>
+        <p id={confirmId}><strong>{returned ? t('drafts.returned.discard_confirm', {object: objectLabel}) : t('drafts.kept.discard_confirm', {object: objectLabel})}</strong> {t('drafts.page.cannot_undo')}</p>
         <div className="draft-actions draft-actions--roomy">
           <Button type="button" variant="danger" autoFocus onClick={() => void onDiscard().then(done => { if (!done) setConfirming(false); })}>{t('drafts.kept.discard')}</Button>
           <Button type="button" variant="secondary" onClick={() => setConfirming(false)}>{t('common.cancel')}</Button>
         </div>
       </div>
       : <div className="draft-actions draft-actions--roomy">
+        {recordRoute && <Button type="button" variant="secondary" onClick={() => onNavigate(recordRoute)}>{t('drafts.returned.open')}</Button>}
         <Button type="button" variant="secondary" onClick={() => void copy()}>{t('drafts.kept.copy')}</Button>
-        <Button type="button" variant="danger" aria-label={t.accessibleName('drafts.kept.discard_named', {object: objectLabel})} onClick={() => setConfirming(true)}>{t('drafts.kept.discard')}</Button>
+        <Button type="button" variant="danger" aria-label={returned ? t.accessibleName('drafts.returned.discard_named', {object: objectLabel}) : t.accessibleName('drafts.kept.discard_named', {object: objectLabel})} onClick={() => setConfirming(true)}>{t('drafts.kept.discard')}</Button>
       </div>}
   </section>;
+}
+
+/** On a record page: a change the member made to this record was handed back, not sent (ADR 0024 §3), with the way to what they typed. */
+export function ReturnedEditsNotice({draft, onNavigate}: {draft: StoredDraft | undefined; onNavigate: (route: string) => void}) {
+  const t = useT();
+  if (!draft) return null;
+  return <div className="returned-notice">
+    <Alert variant="warning" title={t('drafts.record.returned_title')}>
+      <p>{t('drafts.record.returned_body')}</p>
+      <Button variant="secondary" onClick={() => onNavigate(`${draftsRoute}?draft=${encodeURIComponent(draft.meta.id)}`)}>{t('drafts.record.returned_see')}</Button>
+    </Alert>
+  </div>;
 }
 
 /** The member's drafts in this workspace, from the user menu (ADR 0036 §8). */
@@ -289,6 +310,7 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
     notices.expired > 0 ? t('drafts.page.notice_expired', {count: notices.expired}) : null,
     notices.dropped > 0 ? t('drafts.page.notice_dropped', {count: notices.dropped}) : null,
     (notices.kept ?? 0) > 0 ? t('drafts.page.notice_kept', {count: notices.kept ?? 0}) : null,
+    (notices.returned ?? 0) > 0 ? t('drafts.page.notice_returned', {count: notices.returned ?? 0}) : null,
     (notices.changes ?? 0) > 0 ? t('drafts.page.notice_changes') : null,
   ].filter((line): line is string => line !== null);
   return <div className="content-canvas">
@@ -300,7 +322,7 @@ export function DraftsPage({client, onNavigate, headingRef, focusDraft}: {client
     {rows.length === 0
       ? <EmptyState title={t('drafts.page.empty_title')} description={t('drafts.page.empty')} />
       : <>
-        {kept.map(({draft, objectLabel}) => <KeptDraft key={draft.meta.id} draft={draft} objectLabel={objectLabel} expiryDays={expiryDays} failed={discardFailed === draft.meta.id} onDiscard={() => discard(draft)} onCopied={copied => setAnnouncement(copied ? t('drafts.kept.copied') : t('drafts.kept.copy_failed'))} />)}
+        {kept.map(({draft, objectLabel}) => <KeptDraft key={draft.meta.id} draft={draft} objectLabel={objectLabel} expiryDays={expiryDays} failed={discardFailed === draft.meta.id} onDiscard={() => discard(draft)} onCopied={copied => setAnnouncement(copied ? t('drafts.kept.copied') : t('drafts.kept.copy_failed'))} onNavigate={onNavigate} />)}
         {forms.length > 0 && <div className="drafts-table-wrap">
           <table className="drafts-table">
             <caption className="sr-only">{t('drafts.page.caption')}</caption>

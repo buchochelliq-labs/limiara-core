@@ -256,7 +256,7 @@ impl ObjectService {
     /// Stores the server's copy of a record as the local one, whatever the
     /// member changed: its version, owner, stamps, values, archive and
     /// recycle bin state. The member's changes so far count as part of the copy.
-    async fn take_remote(
+    pub(crate) async fn take_remote(
         &self,
         tx: &mut dyn ObjectTx,
         object: &ObjectDefinition,
@@ -731,7 +731,7 @@ async fn take_notes(
 /// Writes a replica record's index rows. A lookup whose target the replica
 /// does not hold keeps its value and is remembered, so the target's arrival
 /// indexes it.
-async fn index_replica_record(
+pub(crate) async fn index_replica_record(
     tx: &mut dyn crate::ObjectTx,
     object: &ObjectDefinition,
     record: &Record,

@@ -46,6 +46,14 @@ export function editDraftFor(drafts: readonly StoredDraft[], object: string, rec
   return drafts.find(draft => draft.meta.key === key);
 }
 
+/** The draft holding the changes to a record that were handed back to the member because they may no longer change those fields (ADR 0024 §3), if any. */
+export function returnedDraftFor(drafts: readonly StoredDraft[], object: string, record: string): StoredDraft | undefined {
+  return drafts.find(draft => {
+    const key = draft.document.key;
+    return key.kind === 'kept' && draft.document.kept?.reason === 'not_writable' && key.object === object && key.record === record;
+  });
+}
+
 /** The member's drafts in this workspace, read when the component mounts and on each `refresh`; empty without drafts. */
 export function useDraftList(refresh = 0): {drafts: StoredDraft[]; loaded: boolean} {
   const runtime = useDrafts();

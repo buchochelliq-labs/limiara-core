@@ -5855,15 +5855,39 @@ async fn a_field_made_unreadable_leaves_the_device_with_its_values() {
         .is_empty());
 }
 
+/// The member's `kept` draft of the unsent edits handed back from `id`.
+async fn returned_draft(world: &World, id: &str) -> Option<platform_objects::LocalDraft> {
+    let key = platform_objects::returned_draft_key(ACCOUNT, id);
+    world
+        .device()
+        .local_drafts()
+        .await
+        .expect("drafts")
+        .into_iter()
+        .find(|draft| draft.key == key)
+}
+
+async fn returned_notices(world: &World) -> i64 {
+    world
+        .device()
+        .local_draft_notices()
+        .await
+        .expect("notices")
+        .returned
+}
+
+fn requests_sent(world: &World) -> usize {
+    world.client.transport().sent.lock().expect("sent").len()
+}
+
 /// An offline edit to a field made read-only before it was pushed never
-/// reaches the server, and the device takes no further change to the
-/// field. The member is not told. Here the record's other change goes, and
-/// the server's answer replaces the device's copy, the unsent value with
-/// it; when the field was the record's only change nothing is sent and the
-/// device keeps showing the value until the server's next copy arrives.
-/// Telling the member is a follow-up (`docs/roadmap/README.md`, G5).
+/// reaches the server, and is handed back to the member (ADR 0024 §3): the
+/// record on the device shows the server's value again, what the member
+/// typed is kept as their draft, and they are told once. The record's
+/// other change is sent as before. Nothing of the edit is sent later, not
+/// even once the field can be changed again.
 #[tokio::test]
-async fn an_offline_edit_to_a_field_since_made_read_only_never_reaches_the_server() {
+async fn an_offline_edit_to_a_field_since_made_read_only_is_handed_back() {
     let world = World::new().await;
     let acme = world
         .create(
@@ -5897,9 +5921,414 @@ async fn an_offline_edit_to_a_field_since_made_read_only_never_reaches_the_serve
     let server = world.on_server(ACCOUNT, &acme.public_id).await;
     assert_eq!(tier(&server), Some("silver"));
     assert_eq!(server.values.get("custom:notes"), Some(&json!("Back door")));
+    // The device shows what the server has.
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(tier(&held), Some("silver"));
+    assert_eq!(held.values.get("custom:notes"), Some(&json!("Back door")));
+    // What the member typed is theirs to read, and only that.
+    let draft = returned_draft(&world, &acme.public_id)
+        .await
+        .expect("handed back");
+    assert_eq!(draft.kind, KEPT_DRAFT_KIND);
+    assert_eq!(draft.document["kept"]["reason"], "not_writable");
+    let kept = &draft.document["kept"]["values"];
+    assert_eq!(kept["custom:tier"]["value"], "gold");
+    assert_eq!(kept.as_object().map(Map::len), Some(1), "{kept}");
+    let text = draft.document.to_string();
+    for other in ["silver", "Back door", "Acme"] {
+        assert!(!text.contains(other), "{other} in {text}");
+    }
+    assert_eq!(returned_notices(&world).await, 1);
     assert!(not_writable(
         device_edit(&world, &acme.public_id, json!({"custom:tier": "platinum"})).await
     ));
+
+    // Counted once, however many syncs follow.
+    let sent = requests_sent(&world);
+    world.sync().await;
+    world.sync().await;
+    assert_eq!(returned_notices(&world).await, 1);
+    assert_eq!(requests_sent(&world), sent);
+
+    // The field can be changed again: the edit handed back stays with the
+    // member, and nothing is sent for them.
+    change_field(&world, "custom:tier", json!({"read_only": false})).await;
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
+    assert!(report.pushed.is_empty(), "{report:?}");
+    assert_eq!(requests_sent(&world), sent);
+    assert_eq!(
+        tier(&world.on_server(ACCOUNT, &acme.public_id).await),
+        Some("silver")
+    );
+    assert!(world.device().push_queue().await.expect("queue").is_empty());
+    assert!(returned_draft(&world, &acme.public_id).await.is_some());
+    assert_eq!(returned_notices(&world).await, 1);
+    // The member makes the change again themselves, and it goes.
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"}))
+        .await
+        .expect("editable again");
+    world.sync().await;
+    assert_eq!(
+        tier(&world.on_server(ACCOUNT, &acme.public_id).await),
+        Some("gold")
+    );
+}
+
+/// The field was the record's only unsent change: nothing is sent, the
+/// device shows the server's value, and the edit is the member's draft.
+#[tokio::test]
+async fn a_lone_edit_to_a_field_made_read_only_is_handed_back() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "silver"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"}))
+        .await
+        .expect("offline edit");
+    change_field(&world, "custom:tier", json!({"read_only": true})).await;
+
+    let report = world.sync().await;
+    assert!(report.pushed.is_empty(), "{report:?}");
+    assert_eq!(requests_sent(&world), 0);
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &acme.public_id)
+                .await
+                .expect("held")
+        ),
+        Some("silver")
+    );
+    let draft = returned_draft(&world, &acme.public_id)
+        .await
+        .expect("handed back");
+    assert_eq!(
+        draft.document["kept"]["values"]["custom:tier"]["value"],
+        "gold"
+    );
+    assert_eq!(returned_notices(&world).await, 1);
+    assert!(world.device().push_queue().await.expect("queue").is_empty());
+    // The office's later change to the record arrives as to any record
+    // with nothing to send.
+    world
+        .edit(
+            &world.admin,
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:notes": "Called"}),
+        )
+        .await;
+    let report = world.sync().await;
+    assert!(report.conflicts.is_empty(), "{report:?}");
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(held.values.get("custom:notes"), Some(&json!("Called")));
+    assert_eq!(tier(&held), Some("silver"));
+    assert_eq!(returned_notices(&world).await, 1);
+}
+
+/// The server changed the field too before it was made read-only: the
+/// device ends on the server's current value, with no conflict to review,
+/// since the member has no say over the field any more.
+#[tokio::test]
+async fn an_edit_handed_back_leaves_the_servers_newer_value_and_no_conflict() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "silver"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"}))
+        .await
+        .expect("offline edit");
+    world
+        .edit(
+            &world.admin,
+            ACCOUNT,
+            &acme.public_id,
+            json!({"custom:tier": "platinum"}),
+        )
+        .await;
+    // Held for the member's review while they may still change the field.
+    let report = world.sync().await;
+    assert_eq!(report.conflicts.len(), 1, "{report:?}");
+    assert_eq!(
+        world
+            .device()
+            .held_conflicts()
+            .await
+            .expect("conflicts")
+            .len(),
+        1
+    );
+
+    change_field(&world, "custom:tier", json!({"read_only": true})).await;
+    let report = world.sync().await;
+    assert!(report.conflicts.is_empty(), "{report:?}");
+    assert!(world
+        .device()
+        .held_conflicts()
+        .await
+        .expect("conflicts")
+        .is_empty());
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &acme.public_id)
+                .await
+                .expect("held")
+        ),
+        Some("platinum")
+    );
+    assert_eq!(
+        tier(&world.on_server(ACCOUNT, &acme.public_id).await),
+        Some("platinum")
+    );
+    let draft = returned_draft(&world, &acme.public_id)
+        .await
+        .expect("handed back");
+    assert_eq!(
+        draft.document["kept"]["values"]["custom:tier"]["value"],
+        "gold"
+    );
+    assert!(!draft.document.to_string().contains("platinum"));
+    assert_eq!(returned_notices(&world).await, 1);
+}
+
+/// A record made on the device that has not reached the server: the value
+/// typed into a field since made read-only is left out of the create, as
+/// before, and is handed back rather than lost when the server's answer
+/// replaces the device's copy.
+#[tokio::test]
+async fn a_new_records_value_for_a_field_made_read_only_is_handed_back() {
+    let world = World::new().await;
+    world.sync().await;
+    let made = world
+        .device()
+        .create_record(
+            ACCOUNT,
+            &body(json!({"name": "Made offline", "custom:tier": "gold"})),
+            context(),
+        )
+        .await
+        .expect("offline create");
+    change_field(&world, "custom:tier", json!({"read_only": true})).await;
+
+    world.sync().await;
+    let server = world.on_server(ACCOUNT, &made.public_id).await;
+    assert_eq!(server.name, "Made offline");
+    assert_eq!(tier(&server), None);
+    assert_eq!(
+        tier(
+            &world
+                .on_device(ACCOUNT, &made.public_id)
+                .await
+                .expect("held")
+        ),
+        None
+    );
+    let draft = returned_draft(&world, &made.public_id)
+        .await
+        .expect("handed back");
+    let kept = &draft.document["kept"]["values"];
+    assert_eq!(kept["custom:tier"]["value"], "gold");
+    assert_eq!(kept.as_object().map(Map::len), Some(1), "{kept}");
+    assert_eq!(returned_notices(&world).await, 1);
+}
+
+/// Two fields of one record handed back at different times are one draft,
+/// and the record is counted each time.
+#[tokio::test]
+async fn edits_handed_back_from_one_record_share_a_draft() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "silver"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"}))
+        .await
+        .expect("offline edit");
+    change_field(&world, "custom:tier", json!({"read_only": true})).await;
+    world.sync().await;
+    let first = returned_draft(&world, &acme.public_id)
+        .await
+        .expect("handed back");
+
+    device_edit(
+        &world,
+        &acme.public_id,
+        json!({"custom:notes": "Back door"}),
+    )
+    .await
+    .expect("offline edit");
+    change_field(&world, "custom:notes", json!({"read_only": true})).await;
+    world.sync().await;
+    let drafts = world.device().local_drafts().await.expect("drafts");
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    assert_eq!(drafts[0].id, first.id);
+    let kept = &drafts[0].document["kept"]["values"];
+    assert_eq!(kept["custom:tier"]["value"], "gold");
+    assert_eq!(kept["custom:notes"]["value"], "Back door");
+    assert_eq!(returned_notices(&world).await, 2);
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(tier(&held), Some("silver"));
+    assert!(held.values.get("custom:notes").is_none_or(Value::is_null));
+    assert_eq!(requests_sent(&world), 0);
+}
+
+/// The whole-record case, as it is today and not changed here: a member
+/// who loses the right to edit an object still holds their unsent edits to
+/// its records. The device refuses further edits, but the queued one is
+/// sent at every sync, refused by the server each time, and named only in
+/// the sync's report: the record goes on showing the member's value and
+/// nothing is handed back or counted (roadmap, G5 follow-ups).
+#[tokio::test]
+async fn an_unsent_edit_to_an_object_the_member_may_no_longer_edit_still_waits_untold() {
+    let world = World::new().await;
+    let acme = world
+        .create(&world.member, ACCOUNT, json!({"name": "Acme"}))
+        .await;
+    world.sync().await;
+    device_edit(
+        &world,
+        &acme.public_id,
+        json!({"custom:notes": "Back door"}),
+    )
+    .await
+    .expect("offline edit");
+    world
+        .admin
+        .set_object_permission(
+            ACCOUNT,
+            world.role,
+            AccessFlags {
+                read: true,
+                ..AccessFlags::default()
+            },
+            context(),
+        )
+        .await
+        .expect("read only");
+
+    for _ in 0..2 {
+        let report = world.sync().await;
+        let failed: Vec<&(String, String, String)> = report
+            .pushed
+            .iter()
+            .flat_map(|pushed| pushed.failed.iter())
+            .collect();
+        assert_eq!(failed.len(), 1, "{report:?}");
+        assert_eq!(failed[0].2, "auth.permission_denied", "{report:?}");
+    }
+    assert!(matches!(
+        device_edit(&world, &acme.public_id, json!({"custom:notes": "Again"})).await,
+        Err(ObjectError::PermissionDenied)
+    ));
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(held.values.get("custom:notes"), Some(&json!("Back door")));
+    let server = world.on_server(ACCOUNT, &acme.public_id).await;
+    assert!(server.values.get("custom:notes").is_none_or(Value::is_null));
+    assert_eq!(
+        world
+            .device()
+            .push_queue()
+            .await
+            .expect("queue")
+            .operations
+            .len(),
+        1
+    );
+    let notices = world.device().local_draft_notices().await.expect("notices");
+    assert_eq!((notices.returned, notices.kept, notices.dropped), (0, 0, 0));
+    assert!(world
+        .device()
+        .local_drafts()
+        .await
+        .expect("drafts")
+        .is_empty());
+}
+
+/// A field the member may no longer read follows its own rule (ADR 0024
+/// §4): the unsent edit goes with the field and is counted as dropped,
+/// never handed back or kept. An edit already handed back goes the same
+/// way when the field then becomes unreadable.
+#[tokio::test]
+async fn an_unreadable_fields_edit_is_dropped_not_handed_back() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "silver"}),
+        )
+        .await;
+    let other = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Other", "custom:tier": "silver"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(&world, &acme.public_id, json!({"custom:tier": "Emerald"}))
+        .await
+        .expect("offline edit");
+    change_field(&world, "custom:tier", json!({"read_only": true})).await;
+    world.sync().await;
+    assert!(returned_draft(&world, &acme.public_id).await.is_some());
+    assert!(!replica_cells_holding(&world, "Emerald").await.is_empty());
+
+    // Unreadable and unwritable at once, with another edit unsent.
+    change_field(&world, "custom:tier", json!({"read_only": false})).await;
+    world.sync().await;
+    device_edit(&world, &other.public_id, json!({"custom:tier": "Topaz"}))
+        .await
+        .expect("offline edit");
+    change_field(
+        &world,
+        "custom:tier",
+        json!({"read_permission": TIER_READ, "read_only": true}),
+    )
+    .await;
+    world.sync().await;
+    for gem in ["Emerald", "Topaz"] {
+        let cells = replica_cells_holding(&world, gem).await;
+        assert!(cells.is_empty(), "{gem} is still held in {cells:?}");
+    }
+    assert!(returned_draft(&world, &other.public_id).await.is_none());
+    let notices = world.device().local_draft_notices().await.expect("notices");
+    // One record handed back earlier; then one unsent change and one
+    // draft's value went with the field.
+    assert_eq!((notices.returned, notices.dropped), (1, 2), "{notices:?}");
+    let server = privileged(&world, &[TIER_READ])
+        .get_record(ACCOUNT, &other.public_id, true)
+        .await
+        .expect("server record");
+    assert_eq!(tier(&server), Some("silver"));
 }
 
 /// Every cell of the replica's file that holds `needle`, as `table.column`.
@@ -6836,10 +7265,9 @@ async fn an_engine_handed_over_during_a_sync_is_taken_up_when_it_ends() {
     // Taken up once the sync ended, and the next one takes the definitions
     // as that member.
     assert!(!world.device().caller().has(TIER_WRITE));
-    // On the device the member's value is still in the record and its
-    // change still in the log, but the engine they now have leaves it out
-    // of what it would send: it is neither sent again nor shown as refused
-    // (the roadmap's notice for an unsent edit to a field made unwritable).
+    // Until the definitions are taken as that member, the member's value
+    // is still in the record and its change still in the log, but the
+    // engine they now have leaves it out of what it would send.
     let held = |world: &World| {
         let id = acme.public_id.clone();
         let device = world.device();
@@ -6868,9 +7296,19 @@ async fn an_engine_handed_over_during_a_sync_is_taken_up_when_it_ends() {
         world.client.transport().sent.lock().expect("sent").len(),
         sent
     );
-    assert_eq!(held(&world).await.as_deref(), Some("gold"));
+    // Taking the definitions as the member they now are handed the edit
+    // back (ADR 0024 §3): the device shows the server's value, what the
+    // member typed is their draft, and they are told once.
+    assert_eq!(held(&world).await.as_deref(), Some("silver"));
+    let draft = returned_draft(&world, &acme.public_id)
+        .await
+        .expect("handed back");
+    assert_eq!(
+        draft.document["kept"]["values"]["custom:tier"]["value"],
+        "gold"
+    );
     let notices = world.device().local_draft_notices().await.expect("notices");
-    assert_eq!((notices.dropped, notices.kept), (0, 0));
+    assert_eq!((notices.dropped, notices.kept, notices.returned), (0, 0, 1));
     assert!(world
         .device()
         .held_conflicts()
@@ -7234,10 +7672,13 @@ async fn a_revocation_request_that_fails_after_the_pull_is_made_again() {
     assert!(cells.is_empty(), "the record is still held in {cells:?}");
 }
 
-/// An edit to a field the member may not write for now is left out of the
-/// push and stays queued; once the permission is theirs again it is sent.
+/// A role of the member's loses a field's write permission while an edit
+/// to the field waits unsent: no definition moves, and the edit is handed
+/// back exactly as for a field made read-only (ADR 0024 §3). The record's
+/// other change is still sent. When the permission is theirs again nothing
+/// is sent for them: the edit is their draft, to make again if they wish.
 #[tokio::test]
-async fn an_edit_left_out_for_want_of_a_write_permission_is_sent_once_it_returns() {
+async fn an_edit_left_out_for_want_of_a_write_permission_is_handed_back_not_sent_later() {
     let (world, profile) = world_with_profile(&[TIER_WRITE]).await;
     change_field(
         &world,
@@ -7253,26 +7694,61 @@ async fn an_edit_left_out_for_want_of_a_write_permission_is_sent_once_it_returns
         )
         .await;
     world.sync().await;
-    device_edit(&world, &acme.public_id, json!({"custom:tier": "gold"}))
-        .await
-        .expect("offline edit");
+    device_edit(
+        &world,
+        &acme.public_id,
+        json!({"custom:tier": "gold", "custom:notes": "Back door"}),
+    )
+    .await
+    .expect("offline edit");
 
     member_becomes(&world, &profile, &[], &[world.role]);
     let report = world.sync().await;
     assert!(report.definitions.is_some(), "{report:?}");
+    assert!(
+        report.pushed.iter().all(|pushed| pushed.failed.is_empty()),
+        "{report:?}"
+    );
+    let sent = world.client.transport().sent.lock().expect("sent").clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        !serde_json::to_string(&sent)
+            .expect("sent")
+            .contains("custom:tier"),
+        "{sent:?}"
+    );
+    let server = world.on_server(ACCOUNT, &acme.public_id).await;
+    assert_eq!(tier(&server), Some("silver"));
+    assert_eq!(server.values.get("custom:notes"), Some(&json!("Back door")));
+    // The device shows the server's value, and the member's is their draft.
+    let held = world
+        .on_device(ACCOUNT, &acme.public_id)
+        .await
+        .expect("held");
+    assert_eq!(tier(&held), Some("silver"));
+    assert_eq!(held.values.get("custom:notes"), Some(&json!("Back door")));
+    let draft = returned_draft(&world, &acme.public_id)
+        .await
+        .expect("handed back");
+    assert_eq!(draft.document["kept"]["reason"], "not_writable");
+    let kept = &draft.document["kept"]["values"];
+    assert_eq!(kept["custom:tier"]["value"], "gold");
+    assert_eq!(kept.as_object().map(Map::len), Some(1), "{kept}");
+    assert_eq!(returned_notices(&world).await, 1);
+
+    world.sync().await;
+    assert_eq!(returned_notices(&world).await, 1);
+    assert_eq!(requests_sent(&world), 1);
+
+    member_becomes(&world, &profile, &[TIER_WRITE], &[world.role]);
+    let report = world.sync().await;
+    assert!(report.definitions.is_some(), "{report:?}");
     assert!(report.pushed.is_empty(), "{report:?}");
-    assert!(world
-        .client
-        .transport()
-        .sent
-        .lock()
-        .expect("sent")
-        .is_empty());
+    assert_eq!(requests_sent(&world), 1);
     assert_eq!(
         tier(&world.on_server(ACCOUNT, &acme.public_id).await),
         Some("silver")
     );
-    // The member's value is still on the device, unsent.
     assert_eq!(
         tier(
             &world
@@ -7280,17 +7756,18 @@ async fn an_edit_left_out_for_want_of_a_write_permission_is_sent_once_it_returns
                 .await
                 .expect("held")
         ),
-        Some("gold")
-    );
-
-    member_becomes(&world, &profile, &[TIER_WRITE], &[world.role]);
-    let report = world.sync().await;
-    assert!(report.definitions.is_some(), "{report:?}");
-    assert_eq!(
-        tier(&world.on_server(ACCOUNT, &acme.public_id).await),
-        Some("gold")
+        Some("silver")
     );
     assert!(world.device().push_queue().await.expect("queue").is_empty());
+    assert!(returned_draft(&world, &acme.public_id).await.is_some());
+    assert_eq!(returned_notices(&world).await, 1);
+    // The member may discard it.
+    world
+        .device()
+        .delete_local_draft(draft.id)
+        .await
+        .expect("discard");
+    assert!(returned_draft(&world, &acme.public_id).await.is_none());
 }
 
 /// The edits a member had not sent to a record of an object they then

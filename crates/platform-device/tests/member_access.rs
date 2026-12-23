@@ -901,6 +901,179 @@ async fn a_write_permission_gained_through_a_role_is_pushed_in_the_same_session(
     world.finish(&controller).await;
 }
 
+/// What the bridge shows of the edits handed back to the member: the
+/// draft's kept values, as the Drafts page reads them.
+async fn returned_values(world: &World, controller: &Controller) -> Vec<Value> {
+    let (status, drafts) = world.on_device(controller, "GET", "/drafts", None).await;
+    assert_eq!(status, 200, "{drafts}");
+    drafts["data"]
+        .as_array()
+        .expect("drafts")
+        .iter()
+        .filter(|draft| draft["document"]["kept"]["reason"] == json!("not_writable"))
+        .map(|draft| draft["document"]["kept"]["values"].clone())
+        .collect()
+}
+
+async fn server_grade(world: &World, id: &str) -> Value {
+    let (_, server) = world
+        .call(
+            world.admin,
+            "GET",
+            &format!("/objects/custom:account/records/{id}"),
+            None,
+        )
+        .await;
+    server["custom:grade"].clone()
+}
+
+/// What follows an unsent edit to `grade` once the member may no longer
+/// change the field (ADR 0024 §3), by whichever way that came about: the
+/// device shows the server's value, the edit is the member's draft, they
+/// are told once, the record's other change went, and nothing is sent for
+/// them afterwards.
+async fn the_edit_is_handed_back(world: &World, controller: &Controller, id: &str) {
+    device_shows_grade(world, controller, id, Some("silver")).await;
+    let values = returned_values(world, controller).await;
+    assert_eq!(values.len(), 1, "{values:?}");
+    assert_eq!(values[0]["custom:grade"]["value"], json!("gold"));
+    assert_eq!(
+        values[0].as_object().map(serde_json::Map::len),
+        Some(1),
+        "{values:?}"
+    );
+    eventually("the record's other change reaches the server", || async {
+        let (_, server) = world
+            .call(
+                world.admin,
+                "GET",
+                &format!("/objects/custom:account/records/{id}"),
+                None,
+            )
+            .await;
+        server["custom:notes"] == json!("Back door")
+    })
+    .await;
+    assert_eq!(server_grade(world, id).await, json!("silver"));
+    let (status, notices) = world
+        .on_device(controller, "GET", "/drafts/notices", None)
+        .await;
+    assert_eq!(status, 200, "{notices}");
+    assert_eq!(notices["returned"], json!(1), "{notices}");
+    assert_eq!(notices["dropped"], json!(0), "{notices}");
+    assert_eq!(notices["kept"], json!(0), "{notices}");
+
+    // More syncs count nothing again, and the shell's acknowledgement
+    // takes the count off.
+    sync_now(controller).await;
+    sync_now(controller).await;
+    let (_, notices) = world
+        .on_device(controller, "GET", "/drafts/notices", None)
+        .await;
+    assert_eq!(notices["returned"], json!(1), "{notices}");
+    let (status, left) = world
+        .on_device(
+            controller,
+            "POST",
+            "/drafts/notices",
+            Some(json!({"returned": 1})),
+        )
+        .await;
+    assert_eq!(status, 200, "{left}");
+    assert_eq!(left["returned"], json!(0), "{left}");
+    sync_now(controller).await;
+    let (_, notices) = world
+        .on_device(controller, "GET", "/drafts/notices", None)
+        .await;
+    assert_eq!(notices["returned"], json!(0), "{notices}");
+    assert_eq!(returned_values(world, controller).await.len(), 1);
+}
+
+/// An edit to `grade` and one to `notes`, made on the device and not sent:
+/// the loop is not told, so they wait for the next sync.
+async fn unsent_edits(world: &World, controller: &Controller, id: &str) {
+    let (status, body) = world
+        .on_device(
+            controller,
+            "PATCH",
+            &format!("/objects/custom:account/records/{id}"),
+            Some(
+                json!({"expected_version": 1, "custom:grade": "gold", "custom:notes": "Back door"}),
+            ),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// A field is made read-only while the member's edit to it waits unsent on
+/// the device. The next sync hands the edit back: nothing of it is sent,
+/// then or after the field can be changed again.
+#[tokio::test]
+async fn an_unsent_edit_to_a_field_made_read_only_is_handed_back_on_the_device() {
+    let world = World::new(&[]).await;
+    let id = world
+        .account(json!({"name": "Acme", "custom:grade": "silver"}))
+        .await;
+    let controller = world.device(&[]).await;
+    device_shows_grade(&world, &controller, &id, Some("silver")).await;
+    unsent_edits(&world, &controller, &id).await;
+    device_shows_grade(&world, &controller, &id, Some("gold")).await;
+
+    world.grade_needs(json!({"read_only": true})).await;
+    sync_now(&controller).await;
+    the_edit_is_handed_back(&world, &controller, &id).await;
+
+    world.grade_needs(json!({"read_only": false})).await;
+    sync_now(&controller).await;
+    sync_now(&controller).await;
+    assert_eq!(server_grade(&world, &id).await, json!("silver"));
+    device_shows_grade(&world, &controller, &id, Some("silver")).await;
+    world.finish(&controller).await;
+}
+
+/// A role of the member's loses the field's write permission while their
+/// edit waits unsent: no definition moves, and the edit is handed back in
+/// the same way. Once the permission is theirs again nothing is sent for
+/// them.
+#[tokio::test]
+async fn an_unsent_edit_is_handed_back_when_a_role_loses_the_write_permission() {
+    let world = World::new(&[GRADE_WRITE]).await;
+    world
+        .grade_needs(json!({"write_permission": GRADE_WRITE}))
+        .await;
+    let id = world
+        .account(json!({"name": "Acme", "custom:grade": "silver"}))
+        .await;
+    let controller = world.device(&[GRADE_WRITE]).await;
+    device_shows_grade(&world, &controller, &id, Some("silver")).await;
+    unsent_edits(&world, &controller, &id).await;
+    device_shows_grade(&world, &controller, &id, Some("gold")).await;
+
+    world.member_becomes(&[], &[world.role]);
+    sync_now(&controller).await;
+    the_edit_is_handed_back(&world, &controller, &id).await;
+    // The bridge refuses a further change, as the server would.
+    let (status, record) = world.device_record(&controller, &id).await;
+    assert_eq!(status, 200, "{record}");
+    let (status, body) = world
+        .on_device(
+            &controller,
+            "PATCH",
+            &format!("/objects/custom:account/records/{id}"),
+            Some(json!({"expected_version": record["version"], "custom:grade": "gold"})),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+
+    world.member_becomes(&[GRADE_WRITE], &[world.role]);
+    controller.refresh_profile().await.expect("profile");
+    sync_now(&controller).await;
+    sync_now(&controller).await;
+    assert_eq!(server_grade(&world, &id).await, json!("silver"));
+    device_shows_grade(&world, &controller, &id, Some("silver")).await;
+    world.finish(&controller).await;
+}
+
 /// The change feed tells each member their own access version and nothing
 /// of anyone else's: two members of one workspace get different values, a
 /// member's value follows their own permissions and roles only, and it is

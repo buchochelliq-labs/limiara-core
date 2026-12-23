@@ -562,8 +562,8 @@ SQLCipher with the workspace key and follow the replica's lease and wipe:
 - **Notices are read, then acknowledged.** `GET .../drafts/notices` reads
   the counts of expired, dropped and kept drafts; `POST` acknowledges the
   counts the shell showed, and only those. A form's prompt acknowledges
-  expired and dropped drafts only, so the notice of a kept draft waits for
-  the Drafts page.
+  expired and dropped drafts only, so the notice of a kept draft, and of
+  edits handed back (`returned`), waits for the Drafts page.
 - **A record that leaves.** When a record leaves the replica (reassigned,
   unshared, its object gone), `forget_remote`, in the one transaction that
   removes it, keeps the member's unsent edits as a `kept` draft, with only
@@ -586,6 +586,19 @@ SQLCipher with the workspace key and follow the replica's lease and wipe:
   held again while the card of its earlier departure is still listed has
   two conflicts: settling takes the one for the record now on the
   device, and removing a card takes the one for the record that left.
+- **An edit the member may no longer make** (2026-12-23). The replica
+  writes a `kept` draft for one more reason, `not_writable`: the member
+  edited a field offline and may no longer change it, though they still
+  read it (ADR 0024, "Unsent edits the member may no longer make"). The
+  record takes the server's value back and the draft holds what they
+  typed, under its own key so it never replaces the draft of a record
+  that left. It is counted in `returned` of the notices, shown on the
+  Drafts page as "Changes to 1 record were not sent because you can no
+  longer change those fields. What you typed is kept below." The Drafts
+  page shows it with Open the record, Copy text and Discard, and the
+  record page says "A change you made here was not sent" with the way to
+  it, for as long as the draft is kept. It is never restored into a form
+  and never sent: the member makes the change again if they may.
 - **Wipe and sign-out** delete the workspace file and its key, so drafts go
   with them. An interrupted wipe leaves nothing readable, because the key is
   destroyed first.

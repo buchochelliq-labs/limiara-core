@@ -215,7 +215,12 @@ pub(crate) async fn sweep(State(host): State<DeviceHost>) -> Response {
 }
 
 fn notices_json(notices: LocalDraftNotices) -> Value {
-    json!({"expired": notices.expired, "dropped": notices.dropped, "kept": notices.kept})
+    json!({
+        "expired": notices.expired,
+        "dropped": notices.dropped,
+        "kept": notices.kept,
+        "returned": notices.returned,
+    })
 }
 
 /// The member's notice counts, unchanged.
@@ -242,6 +247,10 @@ pub(crate) struct Seen {
     /// not read never comes here.
     #[serde(default)]
     dropped: i64,
+    /// Records whose unsent changes were handed back to the member because
+    /// they may no longer change those fields (ADR 0024 §3).
+    #[serde(default)]
+    returned: i64,
 }
 
 /// Acknowledges what the shell showed: those counts are taken off, and
@@ -260,7 +269,7 @@ pub(crate) async fn acknowledge_notices(
             "name the expired and kept counts shown",
         );
     };
-    if seen.expired < 0 || seen.kept < 0 || seen.dropped < 0 {
+    if seen.expired < 0 || seen.kept < 0 || seen.dropped < 0 || seen.returned < 0 {
         return problem(
             StatusCode::UNPROCESSABLE_ENTITY,
             "drafts.invalid",
@@ -271,6 +280,7 @@ pub(crate) async fn acknowledge_notices(
         expired: seen.expired,
         kept: seen.kept,
         dropped: seen.dropped,
+        returned: seen.returned,
     };
     match host.engine().acknowledge_local_draft_notices(seen).await {
         Ok(left) => Json(notices_json(left)).into_response(),

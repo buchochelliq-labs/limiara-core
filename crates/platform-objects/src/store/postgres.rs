@@ -3707,6 +3707,14 @@ impl ObjectTx for PostgresObjectTx {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
 
+    async fn unsent_edit_records(&mut self, _: Uuid) -> Result<Vec<Uuid>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn forget_field_edit(&mut self, _: Uuid, _: &str) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
     async fn retired_fields_scrubbed(&mut self) -> Result<bool, ObjectError> {
         Err(ObjectError::Conflict("replica.unsupported"))
     }
