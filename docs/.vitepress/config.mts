@@ -220,7 +220,18 @@ export default {
         { text: "Roadmap", items: [{ text: "Active roadmap", link: "/roadmap/README" }] }
       ]
     },
-    search: { provider: "local" },
+    search: {
+      provider: "local",
+      options: {
+        // Decision records are long and were most of the index. Search finds
+        // each one by its title; the page itself holds the rest.
+        _render(src: string, env: { relativePath?: string }, md: { render(src: string, env: unknown): string }) {
+          if (!env.relativePath?.startsWith("adr/")) return md.render(src, env);
+          const title = src.split("\n").find((line) => line.startsWith("# "));
+          return title ? md.render(title, env) : "";
+        }
+      }
+    },
     editLink: {
       pattern: "https://github.com/buchochelliq-labs/limiara-core/edit/main/docs/:path",
       text: "Edit this page on GitHub"
