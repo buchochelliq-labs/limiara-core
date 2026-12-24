@@ -106,8 +106,8 @@ export function deletionOutcome(t: Translate, {result}: DeleteReport, {kept, gon
   ]);
 }
 
-/** `now` is what the bin holds after it; null when nobody said. */
-export function emptyingOutcome(t: Translate, {deleted, featureOff, remaining, ended, mayFinish}: EmptyingResult, now: BinToEmpty | null): ReactNode {
+/** `now` is what the bin holds after it; null when nobody said. `listed`: the list still has records, which a clock set back keeps from being counted. */
+export function emptyingOutcome(t: Translate, {deleted, featureOff, remaining, ended, mayFinish}: EmptyingResult, now: BinToEmpty | null, listed: boolean): ReactNode {
   const left = now?.count ?? remaining;
   const staying = now?.staying ?? featureOff;
   const holds = now && left > 0 && t('recycle_bin.empty_holds', {count: left});
@@ -116,7 +116,7 @@ export function emptyingOutcome(t: Translate, {deleted, featureOff, remaining, e
     if (ended === 'locked') return [t(ends.locked), holds];
     if (ended === 'unanswered') return !mayFinish && holds ? [t('recycle_bin.remove_unavailable', {count: left})] : [t(deleted > 0 ? 'recycle_bin.empty_unanswered' : 'recycle_bin.empty_no_answer'), holds];
     if (left > 0) return [t(ended === null ? 'recycle_bin.empty_later' : ended === 'changed' ? 'recycle_bin.empty_changed' : ends[ended], {count: left})];
-    return [(ended === 'changed' || deleted + staying === 0) && t('recycle_bin.empty_already')];
+    return [(staying > 0 ? ended === 'changed' : !listed && (ended === 'changed' || deleted === 0)) && t('recycle_bin.empty_already')];
   };
   return sentences([
     deleted > 0 ? t('recycle_bin.removed_many', {count: deleted}) : ended !== 'unanswered' && ended !== 'locked' && t('recycle_bin.removed_none'),

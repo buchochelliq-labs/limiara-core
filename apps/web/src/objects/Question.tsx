@@ -33,11 +33,14 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
   const body = useRef<HTMLDivElement>(null);
   const answers = useRef<HTMLDivElement>(null);
   const since = useRef(0);
+  const answered = useRef(false);
   const covered = useContext(FilesLockedContext);
   /** Whether what it says is longer than its place, for the keyboard to scroll. */
   const [scrolls, setScrolls] = useState(false);
   const no = useRef(onCancel);
   useEffect(() => { no.current = onCancel; });
+  // Only the first counts: a no and a yes may come before the question is gone.
+  const answer = (say: () => void) => { if (answered.current) return; answered.current = true; say(); };
   const settled = () => performance.now() - since.current >= SETTLE_MS;
 
   // Closed before React takes it out of the page: only then does the browser free the rest of the page.
@@ -45,6 +48,7 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
     const element = dialog.current;
     if (covered) { no.current(); return; }
     if (element && !element.open) element.showModal();
+    answered.current = false;
     since.current = performance.now();
     answers.current?.querySelector<HTMLElement>('button:last-child')?.focus({preventScroll: true});
     const measure = () => setScrolls(body.current !== null && body.current.scrollHeight > body.current.clientHeight);
@@ -67,7 +71,7 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
     if (leaving === undefined) window.history.pushState({question: true}, '');
     window.clearTimeout(leaving);
     leaving = undefined;
-    const back = () => no.current();
+    const back = () => answer(() => no.current());
     window.addEventListener('popstate', back);
     return () => {
       window.removeEventListener('popstate', back);
@@ -79,16 +83,16 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
   }, []);
 
   return <dialog ref={dialog} role="alertdialog" className="ui-question" aria-labelledby={titleId} aria-describedby={bodyId}
-    onCancel={event => { event.preventDefault(); onCancel(); }} onClose={() => { if (!dialog.current?.open) onCancel(); }}
+    onCancel={event => { event.preventDefault(); answer(onCancel); }} onClose={() => { if (!dialog.current?.open) answer(onCancel); }}
     // Nor does such a tap take the focus from Cancel.
     onMouseDown={event => { if (!settled()) event.preventDefault(); }}
-    onClick={event => { if (event.target === event.currentTarget && settled()) onCancel(); }}>
+    onClick={event => { if (event.target === event.currentTarget && settled()) answer(onCancel); }}>
     <div className="ui-question__panel">
       <h2 id={titleId}>{title}</h2>
       <div ref={body} id={bodyId} className="ui-question__body" tabIndex={scrolls ? 0 : undefined}>{children}</div>
       <div ref={answers} className="ui-question__answers">
-        <Button type="button" variant="danger" onClick={() => { if (settled()) onConfirm(); }}>{confirm}</Button>
-        <Button type="button" variant="secondary" onClick={() => { if (settled()) onCancel(); }}>{t('common.cancel')}</Button>
+        <Button type="button" variant="danger" onClick={() => { if (settled()) answer(onConfirm); }}>{confirm}</Button>
+        <Button type="button" variant="secondary" onClick={() => { if (settled()) answer(onCancel); }}>{t('common.cancel')}</Button>
       </div>
     </div>
   </dialog>;

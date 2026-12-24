@@ -36,8 +36,8 @@ export type Deleted = {
   unknown: number;
 };
 export type DeleteReport = {kind: 'delete'; asked: Removal; result: DeletionResult; outcome?: Deleted};
-/** What an emptying did, and what the bin holds now; null where nobody said. */
-export type EmptyReport = {kind: 'empty'; result: EmptyingResult; outcome?: {now: BinToEmpty | null}};
+/** What an emptying did, and what the bin holds now; null where nobody said. `listed`: the list still has records. */
+export type EmptyReport = {kind: 'empty'; result: EmptyingResult; outcome?: {now: BinToEmpty | null; listed: boolean}};
 export type Report = RestoreReport | DeleteReport | EmptyReport;
 
 /** Work in the bin that goes on: the record a restore is at, or how many have gone, of how many. */

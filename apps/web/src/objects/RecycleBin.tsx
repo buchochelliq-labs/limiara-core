@@ -481,8 +481,8 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     // Their number is in the page's own message, and why with each.
     setProblems({of: new Map(outcome.kept.map(({row, code}) => [row.id, keptProblem(say, row, code)])), announce: false});
   };
-  const tellEmptying = (report: EmptyReport, {now}: NonNullable<EmptyReport['outcome']>) => {
-    setNotice(emptyingOutcome(latest.current.t, report.result, now));
+  const tellEmptying = (report: EmptyReport, {now, listed}: NonNullable<EmptyReport['outcome']>) => {
+    setNotice(emptyingOutcome(latest.current.t, report.result, now, listed));
     setProblems({of: new Map(), announce: false});
   };
 
@@ -547,7 +547,7 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     const {left, controller} = await readAfter(result.deleted > 0 || result.ended === 'unanswered' || result.ended === 'locked' ? null : new Set(), own);
     const now = await within(ANSWER_MS, undefined, signal => latest.current.client.binToEmpty(signal)).catch(() => null);
     if (!mounted.current) return;
-    report.outcome = {now};
+    report.outcome = {now, listed: left !== null && left.rows.length > 0};
     working.current = false;
     setRunning(null);
     setTypesAttempt(value => value + 1);
@@ -617,14 +617,20 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     if (working.current || stay.run) return;
     const opener = document.activeElement;
     forget();
-    const found = await countFor('empty', signal => within(ANSWER_MS, signal, ended => client.binToEmpty(ended)));
+    let listed = false;
+    const found = await countFor('empty', async signal => {
+      const counted = await within(ANSWER_MS, signal, ended => client.binToEmpty(ended));
+      if (counted.count + counted.staying > 0) return counted;
+      // Then the list most likely shows what is not there any more.
+      const {left, controller} = await readAfter(null);
+      if (left && !controller.signal.aborted && mounted.current) setLoad({status: 'ready', value: left});
+      listed = left !== null && left.rows.length > 0;
+      signal.throwIfAborted();
+      return counted;
+    });
     if (!found || !mounted.current) return;
     if (found.count > 0) setQuestion({kind: 'empty', asked: found, again: false, opener});
-    else {
-      setNotice(emptyingOutcome(t, {deleted: 0, featureOff: 0, remaining: 0, ended: null, mayFinish: false}, found));
-      // Then the list shows what is not there any more.
-      if (found.staying === 0) setAttempt(value => value + 1);
-    }
+    else setNotice(emptyingOutcome(t, {deleted: 0, featureOff: 0, remaining: 0, ended: null, mayFinish: false}, found, listed));
   };
 
   /** Does what the member said yes to. */

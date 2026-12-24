@@ -295,6 +295,18 @@ describe('the answer', () => {
     expect(client.deleteFromBin).toHaveBeenCalledTimes(1);
   });
 
+  it('takes the first of two answers: a yes after a no deletes nothing', async () => {
+    const client = workspace();
+    await show(client);
+    await askAll();
+    clock += 1000;
+    const [yes, no] = question()!.querySelectorAll('button');
+    await act(async () => { no!.click(); yes!.click(); });
+    await settle();
+    expect(client.deleteFromBin).not.toHaveBeenCalled();
+    expect([question(), selected().length]).toEqual([null, 3]);
+  });
+
   it('asks once for two taps, and drops the question when the member turns away while it counts', async () => {
     const client = workspace();
     const door = gate(client.previewBinDeletion);
@@ -780,6 +792,20 @@ describe('emptying the bin', () => {
     await press('Empty bin');
     expect([notice(), question()]).toEqual([told, null]);
     expect(words()).toContain('The recycle bin is empty');
+  });
+
+  it('does not say that nothing is left above records that are: a clock set back keeps them from being counted', async () => {
+    const client = workspace();
+    const none = {cutoff: 'c', count: 0, linked: 0, unrestorable: 0, staying: 0};
+    client.binToEmpty.mockResolvedValueOnce(none);
+    await show(client);
+    await press('Empty bin');
+    expect([notice(), question(), container.querySelectorAll('[data-bin-row]').length]).toEqual(['Nothing was deleted.', null, 3]);
+    await press('Empty bin');
+    client.emptyBin.mockRejectedValueOnce(new ObjectsApiError('conflict', 'recycle_bin.changed'));
+    client.binToEmpty.mockResolvedValueOnce(none);
+    await answer('Delete 3 for good');
+    expect([notice(), question(), container.querySelectorAll('[data-bin-row]').length]).toEqual(['Nothing was deleted.', null, 3]);
   });
 
   it('does not ask again over a list the member has filtered meanwhile', async () => {

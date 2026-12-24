@@ -51,13 +51,13 @@ describe('deleting for good', () => {
   });
 
   it('counts one that went with its master in an earlier request among those that went', async () => {
-    const rows = many(101);
-    rows[100] = row('detail');
-    const deleteFromBin = answering(records => records.map(({id}) => id === 'detail' || id === 'r50' ? stays(id, 'resource.unavailable') : gone(id, id === 'r0' ? 1 : 0)));
+    const rows = [...many(100), row('detail'), row('other')];
+    const deleteFromBin = answering(records => records.map(({id}) => ['detail', 'other', 'r50'].includes(id) ? stays(id, 'resource.unavailable') : gone(id, id === 'r0' ? 1 : 0)));
     const result = await deleteAll({deleteFromBin}, asked(rows));
     expect([result.deleted, result.gone.length]).toEqual([100, 100]);
     // One of the same request as its master is answered with it, so this one was gone before.
-    expect(result.kept.map(({row: {id}}) => id)).toEqual(['r50']);
+    // Only one linked record went, so only one of the two that are missing later went with it.
+    expect(result.kept.map(({row: {id}}) => id)).toEqual(['r50', 'other']);
   });
 
   it('stops before the next request when told to, when another member is signed in, and once the workspace is left', async () => {

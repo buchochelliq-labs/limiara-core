@@ -477,7 +477,7 @@ label.bin-row__content { cursor: pointer; }
 .ui-question[open] { display: flex; }
 .ui-question__panel { flex: 1; display: grid; grid-template-rows: auto minmax(4.5em, 1fr) auto; gap: var(--space-4); min-width: 0; padding: var(--space-6) var(--space-5) var(--space-5); overflow-wrap: anywhere; }
 .ui-question h2 { margin: 0; font-size: var(--text-xl); }
-.ui-question__body { display: grid; align-content: start; gap: var(--space-3); min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ui-question__body { display: grid; align-content: start; gap: var(--space-3); min-height: 0; overflow-y: auto; }
 /* Longer than its place: a line may end just there, and what cannot be undone is said last. */
 .ui-question__body[tabindex] { border-block-end: 1px solid var(--border-default); }
 .ui-question__body p { margin: 0; }
