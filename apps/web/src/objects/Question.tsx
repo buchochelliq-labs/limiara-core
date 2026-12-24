@@ -1,9 +1,10 @@
-import {useEffect, useId, useLayoutEffect, useRef, type ReactNode} from 'react';
+import {useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
 import {Button} from '../components/ui';
 import {useT} from '../i18n';
+import {FilesLockedContext} from '../shell/FilesLocked';
 
 /** How long taps count for nothing after the question appears: the second of two may be on its way. */
-export const SETTLE_MS = 600;
+const SETTLE_MS = 600;
 
 /** The history entry of a question that has just gone, to be taken back unless it comes again at once. */
 let leaving: number | undefined;
@@ -13,6 +14,8 @@ let leaving: number | undefined;
  * phone, a dialog elsewhere. Cancel has the focus, and so have Escape, Back
  * and a tap beside it the meaning of Cancel. The focus then returns to
  * `opener`. A native modal dialog, so the page behind it cannot be reached.
+ * While the phone's files are locked it does not open, and the answer is no;
+ * one that was open waits under their cover.
  */
 export function Question({title, confirm, opener, onConfirm, onCancel, children}: {
   title: ReactNode;
@@ -27,28 +30,36 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
   const titleId = useId();
   const bodyId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const answers = useRef<HTMLDivElement>(null);
   const since = useRef(0);
-  const answered = useRef(false);
+  const covered = useContext(FilesLockedContext);
+  /** Whether what it says is longer than its place, for the keyboard to scroll. */
+  const [scrolls, setScrolls] = useState(false);
   const no = useRef(onCancel);
   useEffect(() => { no.current = onCancel; });
-  const answer = (say: () => void) => { if (answered.current) return; answered.current = true; say(); };
   const settled = () => performance.now() - since.current >= SETTLE_MS;
 
   // Closed before React takes it out of the page: only then does the browser free the rest of the page.
   useLayoutEffect(() => {
     const element = dialog.current;
+    if (covered) { no.current(); return; }
     if (element && !element.open) element.showModal();
-    answered.current = false;
     since.current = performance.now();
-    answers.current?.querySelector<HTMLElement>('button:last-child')?.focus();
+    answers.current?.querySelector<HTMLElement>('button:last-child')?.focus({preventScroll: true});
+    const measure = () => setScrolls(body.current !== null && body.current.scrollHeight > body.current.clientHeight);
+    measure();
+    window.addEventListener('resize', measure);
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
+      window.removeEventListener('resize', measure);
       document.body.style.overflow = overflow;
       element?.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
+    // Only the lock at the moment it would open: a later one covers it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opener]);
 
   // An entry of its own at the same address, so that Back takes away the question and not the page.
@@ -56,7 +67,7 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
     if (leaving === undefined) window.history.pushState({question: true}, '');
     window.clearTimeout(leaving);
     leaving = undefined;
-    const back = () => answer(() => no.current());
+    const back = () => no.current();
     window.addEventListener('popstate', back);
     return () => {
       window.removeEventListener('popstate', back);
@@ -68,16 +79,16 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
   }, []);
 
   return <dialog ref={dialog} role="alertdialog" className="ui-question" aria-labelledby={titleId} aria-describedby={bodyId}
-    onCancel={event => { event.preventDefault(); answer(onCancel); }} onClose={() => { if (!dialog.current?.open) answer(onCancel); }}
+    onCancel={event => { event.preventDefault(); onCancel(); }} onClose={() => { if (!dialog.current?.open) onCancel(); }}
     // Nor does such a tap take the focus from Cancel.
     onMouseDown={event => { if (!settled()) event.preventDefault(); }}
-    onClick={event => { if (event.target === event.currentTarget && settled()) answer(onCancel); }}>
+    onClick={event => { if (event.target === event.currentTarget && settled()) onCancel(); }}>
     <div className="ui-question__panel">
       <h2 id={titleId}>{title}</h2>
-      <div id={bodyId} className="ui-question__body">{children}</div>
+      <div ref={body} id={bodyId} className="ui-question__body" tabIndex={scrolls ? 0 : undefined}>{children}</div>
       <div ref={answers} className="ui-question__answers">
-        <Button type="button" variant="danger" onClick={() => { if (settled()) answer(onConfirm); }}>{confirm}</Button>
-        <Button type="button" variant="secondary" onClick={() => { if (settled()) answer(onCancel); }}>{t('common.cancel')}</Button>
+        <Button type="button" variant="danger" onClick={() => { if (settled()) onConfirm(); }}>{confirm}</Button>
+        <Button type="button" variant="secondary" onClick={() => { if (settled()) onCancel(); }}>{t('common.cancel')}</Button>
       </div>
     </div>
   </dialog>;

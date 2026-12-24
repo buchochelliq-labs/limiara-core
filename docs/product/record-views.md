@@ -41,8 +41,9 @@ records before their day, except on a synced phone:
   while a search or filter is on. It says how many records would go, how many
   of those the list does not show, and what stays.
 
-Neither can be undone, so Cancel has the focus. If something changed since the
-question, the page asks again with the new number. Both show how far they are,
+Neither can be undone, so Cancel has the focus. If more would go than the
+question said, or the bin changed since, the page asks again with the new
+number. Both show how far they are,
 go on while the member opens other pages, and then say what stayed and why.
 
 ## Rows and swipe actions on a phone

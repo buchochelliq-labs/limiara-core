@@ -9,7 +9,7 @@ import {ANSWER_MS, isInBin, isRestorable, isSeen, isUnsure, mayFinish, readBin, 
 import {recycleBinRoute} from './binRoute';
 import {describeLookupRestore, failed, type Load} from './ObjectPages';
 import {within} from '../shell/within';
-import {afterSilence, previewRemoval, type BinToEmpty, type Removal} from './binRemoval';
+import {afterSilence, previewAgain, previewRemoval, type BinToEmpty, type Removal} from './binRemoval';
 import {askFailure, deletionOutcome, EmptyQuestion, emptyingOutcome, keptProblem, RemovalQuestion} from './removalWords';
 import {createStay, type Deleted, type DeleteReport, type EmptyReport, type Failure, type Outcome, type Report, type RestoreReport, type Stay} from './stay';
 
@@ -486,11 +486,11 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     setProblems({of: new Map(), announce: false});
   };
 
-  /** Reads the list again after records went for good; what it had, without `gone`, where it cannot be read. */
-  const readAfter = async (gone: ReadonlySet<string>, own?: Own) => {
+  /** Reads the list again after records went for good. Where it cannot be read, it is what it had without `gone`; null when others of it may have gone too. */
+  const readAfter = async (gone: ReadonlySet<string> | null, own?: Own) => {
     const now = latest.current;
     const shown = now.load.status === 'ready' ? now.load.value : null;
-    let left: Shown | null = own && shown && now.query === own.query && now.client === own.client ? {...shown, rows: shown.rows.filter(row => !gone.has(row.id)), searching: false} : null;
+    let left: Shown | null = gone && own && shown && now.query === own.query && now.client === own.client ? {...shown, rows: shown.rows.filter(row => !gone.has(row.id)), searching: false} : null;
     const controller = begin();
     try {
       left = {...await within(ANSWER_MS, controller.signal, signal => readBin(now.client, now.query, Math.max(shown?.rows.length ?? 0, PAGE), signal)), searching: false};
@@ -504,7 +504,9 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
   const concludeDeletion = async (report: DeleteReport, own?: Own) => {
     const {asked: about, result} = report;
     working.current = true;
-    const {left, controller} = await readAfter(new Set(result.gone.map(row => row.id)), own);
+    // Linked records may have rows of their own, and an answer that never came or a lock may have followed the deletion.
+    const others = result.deleted > result.gone.length || result.unanswered.length > 0 || result.ended === 'locked';
+    const {left, controller} = await readAfter(others ? null : new Set(result.gone.map(row => row.id)), own);
     const silent = result.unanswered.length > 0 ? await afterSilence(latest.current.client, result.unanswered) : null;
     if (!mounted.current) return;
     for (const row of silent ? [...silent.there, ...silent.unknown] : []) stay.unsure.add(row.id);
@@ -534,14 +536,15 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     if (!own) return;
     // More would go with these than the member was told: they are asked again, with the new number.
     const more = new Set(result.ended === null ? result.kept.filter(({code}) => code === 'recycle_bin.linked_changed').map(({row}) => row.id) : []);
-    const askAgain = (left?.rows ?? []).filter(row => more.has(row.id)).map(named);
+    const askAgain = (left?.rows ?? []).filter(row => more.has(row.id)).map(row => ({row: named(row), linked: about.going.find(item => item.row.id === row.id)?.linked ?? 0}));
     focusAfter(own, [...about.going, ...about.kept].map(({row}) => row), own.rows.find(row => still.has(row.id))?.id, here, left);
-    if (select && askAgain.length > 0) await askDelete(askAgain, true);
+    if (select && askAgain.length > 0) await askMore(askAgain);
   };
 
   const concludeEmptying = async (report: EmptyReport, own?: Own) => {
     working.current = true;
-    const {left, controller} = await readAfter(new Set(), own);
+    const {result} = report;
+    const {left, controller} = await readAfter(result.deleted > 0 || result.ended === 'unanswered' || result.ended === 'locked' ? null : new Set(), own);
     const now = await within(ANSWER_MS, undefined, signal => latest.current.client.binToEmpty(signal)).catch(() => null);
     if (!mounted.current) return;
     report.outcome = {now};
@@ -554,7 +557,7 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     if (!own) return;
     if (!left || left.rows.length === 0) moveFocus({on: 'heading'}, own.from);
     // It no longer held what the question said, so it is asked again, with the new number.
-    if (report.result.ended === 'changed' && left && now && now.count > 0 && !latest.current.filtering) setQuestion({kind: 'empty', asked: now, again: true, opener: own.from});
+    if (result.ended === 'changed' && left && now && now.count > 0 && !latest.current.filtering && !latest.current.searchWaits) setQuestion({kind: 'empty', asked: now, again: true, opener: own.from});
   };
 
   const conclude = (report: Report, own?: Own) => report.kind === 'restore' ? concludeRestore(report, own) : report.kind === 'delete' ? concludeDeletion(report, own) : concludeEmptying(report, own);
@@ -562,7 +565,7 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
   /** The count a question is asked with; the member may give it up. */
   const countingFor = useRef<AbortController | null>(null);
   useEffect(() => () => countingFor.current?.abort(), []);
-  const countFor = async <Value,>(kind: 'delete' | 'empty', read: (signal: AbortSignal) => Promise<Value>): Promise<Value | null> => {
+  const countFor = async <Value,>(kind: 'delete' | 'empty', read: (signal: AbortSignal) => Promise<Value>, quiet = false): Promise<Value | null> => {
     const controller = new AbortController();
     countingFor.current = controller;
     working.current = true;
@@ -570,7 +573,7 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     try {
       return await read(controller.signal);
     } catch (reason) {
-      if (!controller.signal.aborted) setNotice(askFailure(latest.current.t, reason));
+      if (!quiet && !controller.signal.aborted) setNotice(askFailure(latest.current.t, reason));
       return null;
     } finally {
       if (!controller.signal.aborted) { working.current = false; setCounting(null); }
@@ -583,19 +586,31 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     working.current = false;
     setCounting(null);
   };
+  // Another list than the one that was asked about: neither the count nor its question is for it.
+  useEffect(() => {
+    giveUpCounting();
+    setQuestion(null);
+    // Only a change of the list, not of what is being counted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, query, typed]);
 
   /** Asks whether `picked` go for good, once it is known what goes with them. */
-  const askDelete = async (picked: readonly BinRow[], again = false) => {
+  const askDelete = async (picked: readonly BinRow[]) => {
     if (working.current || stay.run || picked.length === 0) return;
-    const opener = again ? null : document.activeElement;
-    if (!again) forget();
+    const opener = document.activeElement;
+    forget();
     const removal = await countFor('delete', signal => previewRemoval(client, picked, signal));
     if (!removal || !mounted.current) return;
-    if (removal.going.length > 0) { setQuestion({kind: 'delete', asked: removal, again, opener: opener ?? document.activeElement}); return; }
+    if (removal.going.length > 0) { setQuestion({kind: 'delete', asked: removal, again: false, opener}); return; }
     // Nothing of it can go: that is told as a deletion of nothing.
     const report: DeleteReport = {kind: 'delete', asked: removal, result: {gone: [], deleted: 0, kept: [], unanswered: [], mayFinish: false, left: [], ended: null}};
     stay.last = report;
-    await concludeDeletion(report, {client, query, rows, searching: false, from: opener ?? document.activeElement});
+    await concludeDeletion(report, {client, query, rows, searching: false, from: opener});
+  };
+  /** Asks again about what stayed, `shown` with too low a number. What the deletion did stays told, whatever comes of this. */
+  const askMore = async (shown: Removal['going']) => {
+    const removal = await countFor('delete', signal => previewAgain(client, shown, signal), true);
+    if (removal && mounted.current) setQuestion({kind: 'delete', asked: removal, again: true, opener: document.activeElement});
   };
 
   const askEmpty = async () => {
@@ -605,12 +620,17 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     const found = await countFor('empty', signal => within(ANSWER_MS, signal, ended => client.binToEmpty(ended)));
     if (!found || !mounted.current) return;
     if (found.count > 0) setQuestion({kind: 'empty', asked: found, again: false, opener});
-    else setNotice(emptyingOutcome(t, {deleted: 0, featureOff: 0, remaining: 0, ended: null}, found));
+    else {
+      setNotice(emptyingOutcome(t, {deleted: 0, featureOff: 0, remaining: 0, ended: null, mayFinish: false}, found));
+      // Then the list shows what is not there any more.
+      if (found.staying === 0) setAttempt(value => value + 1);
+    }
   };
 
   /** Does what the member said yes to. */
   const confirmed = async () => {
-    if (!question || working.current || stay.run || load.status !== 'ready') { setQuestion(null); return; }
+    // The second of two quick yeses.
+    if (!question || working.current) return;
     const own: Own = {client, query, rows, searching: false, from: question.opener};
     setQuestion(null);
     forget();
@@ -618,7 +638,7 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     setSaid('');
     // Whatever is being read now would show what goes.
     begin();
-    if (load.value.searching) setLoad({status: 'ready', value: {...load.value, searching: false}});
+    if (load.status === 'ready' && load.value.searching) setLoad({status: 'ready', value: {...load.value, searching: false}});
     const run = question.kind === 'delete' ? stay.remove(client, question.asked) : stay.empty(client, question.asked);
     follow('progress');
     const report = await run.done;
@@ -709,7 +729,7 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
       {running.stoppable && <Button type="button" variant="secondary" size="small" aria-disabled={running.stopping || undefined} onClick={() => stay.run?.stop()}>{t(running.stopping ? 'recycle_bin.stopping' : 'recycle_bin.stop')}</Button>}
     </div>}
     <div role="status" aria-live="polite" className="bin-page__notice">{notice && <Alert variant="info" role={undefined} title={notice} />}</div>
-    {lost.map(([id, text]) => <Alert key={id} variant="danger" title={text} />)}
+    {lost.length > 0 && <div role="alert" className="bin-page__lost">{lost.map(([id, text]) => <Alert key={id} variant="danger" role={undefined} title={text} />)}</div>}
 
     {selecting ? <div className="object-toolbar bin-toolbar">
       <Button type="button" variant="secondary" size="small" data-bin-all="" aria-disabled={busy || undefined} onClick={() => { if (!busy) setSelected(new Set(rows.filter(selectable).map(row => row.id))); }}>{t('recycle_bin.select_all')}</Button>

@@ -164,7 +164,7 @@ function LimiaraApp() {
   // Sign-out clears this member's drafts, then revokes the session and the browser's draft key (ADR 0036 §11).
   // The device app signs out through its own gate.
   const onSignOut = inDeviceShell() || debugStatus ? undefined : () => { forgetUnanswered(); void signOut(model.user.id); };
-  return <><FilesLocked locked={filesLocked} /><AppShell model={model} route={route} search={search} announcement={announcement} onNavigate={navigate} onWorkspaceChange={changeWorkspace} onRetry={() => setReloadKey(value => value + 1)} onSignOut={onSignOut} /></>;
+  return <FilesLocked locked={filesLocked}><AppShell model={model} route={route} search={search} announcement={announcement} onNavigate={navigate} onWorkspaceChange={changeWorkspace} onRetry={() => setReloadKey(value => value + 1)} onSignOut={onSignOut} /></FilesLocked>;
 }
 
 const showDevelopmentShowcase = import.meta.env.DEV && window.location.pathname === '/__ui';

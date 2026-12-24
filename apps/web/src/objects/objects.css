@@ -420,6 +420,7 @@ textarea.ui-field__control.action-message__text { height: auto; min-height: 8rem
 .bin-page__running .ui-button { flex: none; min-height: var(--target-min); }
 /* Always there, so that a screen reader hears its first message; it takes no room while empty. */
 .bin-page__notice:empty { position: absolute; }
+.bin-page__lost { display: grid; gap: var(--space-3); }
 /* The page header's own line is just above. */
 .bin-page .ui-empty-state { border-top: 0; }
 .bin-toolbar { gap: var(--space-2); align-items: center; }
@@ -472,9 +473,13 @@ label.bin-row__content { cursor: pointer; }
 /* A question before something that cannot be undone: a dialog, and a sheet from the bottom of a phone. */
 .ui-question { width: min(100% - 2 * var(--space-4), 32rem); max-width: none; max-height: calc(100dvh - 2 * var(--space-6)); margin: auto; padding: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border-default); border-radius: var(--radius-lg, 1rem); color: var(--text-primary); background: var(--surface-raised); box-shadow: var(--shadow-md); }
 .ui-question::backdrop { background: var(--scrim); }
-.ui-question__panel { display: grid; gap: var(--space-4); padding: var(--space-6) var(--space-5) var(--space-5); overflow-wrap: anywhere; }
+/* Only what it says scrolls, between its heading and the answers. On the smallest screens with the largest text, where next to nothing of it would show, all of it does. */
+.ui-question[open] { display: flex; }
+.ui-question__panel { flex: 1; display: grid; grid-template-rows: auto minmax(4.5em, 1fr) auto; gap: var(--space-4); min-width: 0; padding: var(--space-6) var(--space-5) var(--space-5); overflow-wrap: anywhere; }
 .ui-question h2 { margin: 0; font-size: var(--text-xl); }
-.ui-question__body { display: grid; gap: var(--space-3); }
+.ui-question__body { display: grid; align-content: start; gap: var(--space-3); min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+/* Longer than its place: a line may end just there, and what cannot be undone is said last. */
+.ui-question__body[tabindex] { border-block-end: 1px solid var(--border-default); }
 .ui-question__body p { margin: 0; }
 .ui-question__body ul { display: grid; gap: var(--space-1); margin: 0; padding-inline-start: var(--space-5); }
 .ui-question__answers { display: flex; flex-wrap: wrap; gap: var(--space-3); }
@@ -482,4 +487,10 @@ label.bin-row__content { cursor: pointer; }
 @media (max-width: 48rem) {
   .ui-question { width: 100%; max-height: calc(100dvh - var(--safe-top, 0px) - var(--space-6)); margin: auto 0 0; border-width: 0; border-radius: 1.5rem 1.5rem 0 0; }
   .ui-question__panel { padding: var(--space-6) var(--space-4) calc(var(--space-6) + env(safe-area-inset-bottom, 0px)); }
+}
+/* A phone on its side: every line counts. */
+@media (max-height: 30rem) {
+  .ui-question { max-height: calc(100dvh - var(--safe-top, 0px) - var(--space-2)); }
+  .ui-question__panel { grid-template-rows: auto minmax(3em, 1fr) auto; gap: var(--space-2); padding-block: var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); }
+  .ui-question h2 { font-size: var(--text-lg); }
 }

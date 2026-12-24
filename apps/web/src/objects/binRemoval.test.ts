@@ -52,11 +52,12 @@ describe('deleting for good', () => {
 
   it('counts one that went with its master in an earlier request among those that went', async () => {
     const rows = many(101);
-    rows[100] = row('detail', {belongsTo: {id: 'r0', object: 'custom:plan', label: 'Plan', name: 'Plan', version: 1}});
-    const deleteFromBin = answering(records => records.map(({id}) => id === 'detail' ? stays(id, 'resource.unavailable') : gone(id)));
+    rows[100] = row('detail');
+    const deleteFromBin = answering(records => records.map(({id}) => id === 'detail' || id === 'r50' ? stays(id, 'resource.unavailable') : gone(id, id === 'r0' ? 1 : 0)));
     const result = await deleteAll({deleteFromBin}, asked(rows));
-    expect(result.gone).toHaveLength(101);
-    expect(result.kept).toEqual([]);
+    expect([result.deleted, result.gone.length]).toEqual([100, 100]);
+    // One of the same request as its master is answered with it, so this one was gone before.
+    expect(result.kept.map(({row: {id}}) => id)).toEqual(['r50']);
   });
 
   it('stops before the next request when told to, when another member is signed in, and once the workspace is left', async () => {
@@ -68,6 +69,20 @@ describe('deleting for good', () => {
     const run = stay.remove({deleteFromBin}, {going: asked(many(150)), kept: [], linked: 0, atMost: false});
     stay.end();
     expect(await run.done).toMatchObject({kind: 'delete', result: {deleted: 0, ended: 'stopped'}});
+  });
+
+  it('stops when told to while it finds out who is signed in, and when nobody can say who is', async () => {
+    const deleteFromBin = answering(records => records.map(({id}) => gone(id)));
+    let stopping = false;
+    expect(await deleteAll({deleteFromBin}, asked(many(2)), {same: async () => { stopping = true; return true; }, stopped: () => stopping})).toMatchObject({deleted: 0, ended: 'stopped'});
+    for (const same of [async () => null, async () => { throw new Error('offline'); }]) {
+      expect(await deleteAll({deleteFromBin}, asked(many(2)), {same})).toMatchObject({deleted: 0, ended: 'unchecked', left: {length: 2}});
+    }
+    expect(deleteFromBin).not.toHaveBeenCalled();
+    // A restore takes nothing away: it goes on, and finds out itself.
+    const undeleteRecord = vi.fn(async () => ({lookupsRestored: null}));
+    await createStay(async () => null).begin({undeleteRecord}, [{id: 'a', object: 'custom:job', name: 'a', version: 1, rows: ['a']}], {picked: [], several: false, names: new Map(), featureOff: new Set()}).done;
+    expect(undeleteRecord).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -107,14 +122,14 @@ describe('emptying', () => {
   it('sends each batch what the last one left, and goes on after one that deleted nothing', async () => {
     const emptyBin = batches(batch(103, 111, 'a', 2), batch(0, 111, 'b'), batch(110, 1, null));
     const at = vi.fn();
-    expect(await emptyAll({emptyBin}, asks, {at})).toEqual({deleted: 213, featureOff: 2, remaining: 1, ended: null});
+    expect(await emptyAll({emptyBin}, asks, {at})).toMatchObject({deleted: 213, featureOff: 2, remaining: 1, ended: null});
     expect(emptyBin.mock.calls.map(([sent]) => sent)).toEqual([asks, {cutoff: asks.cutoff, count: 111, cursor: 'a'}, {cutoff: asks.cutoff, count: 111, cursor: 'b'}]);
     expect(at.mock.calls).toEqual([[103], [103], [213]]);
   });
 
   it('ends at a changed bin, an answer that never came, a lock and Stop, with what it did', async () => {
     for (const [reason, ended] of [[new ObjectsApiError('conflict', 'recycle_bin.changed'), 'changed'], [new ObjectsApiError('unavailable'), 'unanswered'], [new ObjectsApiError('conflict', 'storage.workspace_locked'), 'locked']] as const) {
-      expect(await emptyAll({emptyBin: batches(batch(100, 114, 'a'), reason)}, asks)).toEqual({deleted: 100, featureOff: 0, remaining: 114, ended});
+      expect(await emptyAll({emptyBin: batches(batch(100, 114, 'a'), reason)}, asks)).toMatchObject({deleted: 100, featureOff: 0, remaining: 114, ended});
     }
     let done = false;
     expect(await emptyAll({emptyBin: batches(batch(100, 114, 'a'))}, asks, {at: () => { done = true; }, stopped: () => done})).toMatchObject({deleted: 100, ended: 'stopped'});
@@ -146,6 +161,13 @@ describe('the routes', () => {
       answers.push(wrong);
       await expect(client.previewBinDeletion(records)).rejects.toThrow();
     }
+    // Only a deletion that says so counts as one.
+    for (const fate of [{id: 'a', linked: 0}, {id: 'a', linked: 0, deleted: false}]) {
+      answers.push({data: [fate], deleted: 1});
+      await expect(client.deleteFromBin([{...records[0]!, linked: 0}])).rejects.toThrow();
+    }
+    answers.push({data: [{id: 'a', linked: 0, deleted: true}], deleted: 1});
+    expect((await client.deleteFromBin([{...records[0]!, linked: 0}])).fates).toEqual([gone('a')]);
     expect(() => binToEmptyFromApi({cutoff: 'c', count: 3, linked: 0, unrestorable: 0})).toThrow();
   });
 });

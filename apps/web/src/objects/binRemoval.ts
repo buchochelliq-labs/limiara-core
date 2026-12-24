@@ -37,25 +37,25 @@ function counted(value: Record<string, unknown>, name: string): number {
   return count;
 }
 
-/** One answer for each record sent, in their order; anything else says nothing about any of them. */
-function fatesFromApi(value: Record<string, unknown>, sent: readonly BinChoice[]): BinFate[] {
+/** One answer for each record sent, in their order; anything else says nothing about any of them. `went`: they count as deleted only where it says so. */
+function fatesFromApi(value: Record<string, unknown>, sent: readonly BinChoice[], went: boolean): BinFate[] {
   const {data} = value;
   if (!Array.isArray(data) || data.length !== sent.length) throw new ObjectsApiError('unavailable');
   return sent.map(({id}, index) => {
     const fate: unknown = data[index];
     if (!isObject(fate) || fate.id !== id) throw new ObjectsApiError('unavailable');
     if (isObject(fate.error)) return {id, linked: 0, code: typeof fate.error.code === 'string' ? fate.error.code : ''};
-    if (fate.deleted === false) throw new ObjectsApiError('unavailable');
+    if (went && fate.deleted !== true) throw new ObjectsApiError('unavailable');
     return {id, linked: counted(fate, 'linked'), code: null};
   });
 }
 export function binPreviewFromApi(value: unknown, sent: readonly BinChoice[]): BinPreview {
   if (!isObject(value)) throw new ObjectsApiError('unavailable');
-  return {fates: fatesFromApi(value, sent), linked: counted(value, 'linked')};
+  return {fates: fatesFromApi(value, sent, false), linked: counted(value, 'linked')};
 }
 export function binDeletionFromApi(value: unknown, sent: readonly BinChoice[]): BinDeletion {
   if (!isObject(value)) throw new ObjectsApiError('unavailable');
-  return {fates: fatesFromApi(value, sent), deleted: counted(value, 'deleted')};
+  return {fates: fatesFromApi(value, sent, true), deleted: counted(value, 'deleted')};
 }
 export function binToEmptyFromApi(value: unknown): BinToEmpty {
   if (!isObject(value) || typeof value.cutoff !== 'string' || !value.cutoff) throw new ObjectsApiError('unavailable');
@@ -105,8 +105,25 @@ export async function previewRemoval(client: Pick<RemovalClient, 'previewBinDele
   return removal;
 }
 
-/** Why a run ended before it was through. */
-export type RemovalEnd = 'signed_out' | 'another' | 'stopped' | 'locked' | 'denied' | 'unanswered' | 'unavailable' | 'refused';
+/**
+ * What to ask again about records that stayed because more would go with them
+ * than was shown: only those with a higher number now, counted without the
+ * rest. The server says the same of a record it keeps for another reason, and
+ * the same question would come back for ever. Null when there is nothing new to ask.
+ */
+export async function previewAgain(client: Pick<RemovalClient, 'previewBinDeletion'>, shown: Removal['going'], signal?: AbortSignal): Promise<Removal | null> {
+  let ask = shown;
+  while (ask.length > 0) {
+    const removal = await previewRemoval(client, ask.map(({row}) => row), signal);
+    const higher = ask.filter(({row, linked}) => removal.going.some(now => now.row.id === row.id && now.linked > linked));
+    if (higher.length === ask.length) return removal;
+    ask = higher;
+  }
+  return null;
+}
+
+/** Why a run ended before it was through; `unchecked` when nobody could say who is signed in. */
+export type RemovalEnd = 'signed_out' | 'another' | 'unchecked' | 'stopped' | 'locked' | 'denied' | 'unanswered' | 'unavailable' | 'refused';
 
 function endOf(reason: unknown): RemovalEnd {
   if (reason instanceof ObjectsApiError) {
@@ -119,8 +136,8 @@ function endOf(reason: unknown): RemovalEnd {
 
 export type RemovalControls = {
   stopped?: () => boolean;
-  /** Whether the member is still the one signed in, asked before each request. */
-  same?: () => Promise<boolean>;
+  /** Whether the member is still the one signed in, asked before each request; null when nobody could say. */
+  same?: () => Promise<boolean | null>;
   /** Told how many records have gone. */
   at?: (deleted: number) => void;
 };
@@ -128,7 +145,8 @@ export type RemovalControls = {
 /** Why the next request may not be sent. */
 async function barred({stopped, same}: RemovalControls): Promise<RemovalEnd | null> {
   if (stopped?.()) return 'stopped';
-  if (same && !await same()) return 'another';
+  const who = same ? await same().catch(() => null) : true;
+  if (who !== true) return who === null ? 'unchecked' : 'another';
   return stopped?.() ? 'stopped' : null;
 }
 
@@ -156,7 +174,6 @@ export async function deleteAll(client: Pick<RemovalClient, 'deleteFromBin'>, go
   const result: DeletionResult = {gone: [], deleted: 0, kept: [], unanswered: [], mayFinish: false, left: [], ended: null};
   const parts = inParts(going);
   const from = (part: number) => parts.slice(part).flat().map(({row}) => row);
-  const taken = new Set<string>();
   for (const [at, part] of parts.entries()) {
     const ended = await barred(controls);
     if (ended) return {...result, left: from(at), ended};
@@ -167,13 +184,14 @@ export async function deleteAll(client: Pick<RemovalClient, 'deleteFromBin'>, go
       const ended = endOf(reason);
       return ended === 'unanswered' ? {...result, unanswered: part.map(({row}) => row), mayFinish: mayFinish(reason), left: from(at + 1), ended} : {...result, left: from(at), ended};
     }
+    // Linked records that went in earlier requests. One of them that was chosen too is not there any more, as was asked.
+    let taken = result.deleted - result.gone.length;
     result.deleted += answer.deleted;
     const untried: BinRow[] = [];
     for (const [index, {row}] of part.entries()) {
       const code = answer.fates[index]?.code;
-      const master = row.belongsTo === null || row.belongsTo === 'unnamed' ? null : row.belongsTo.id;
-      // One that went with its master in an earlier request is not there any more, as was asked.
-      if (code === null || (code === 'resource.unavailable' && master !== null && taken.has(master))) { result.gone.push(row); taken.add(row.id); }
+      if (code === null) result.gone.push(row);
+      else if (code === 'resource.unavailable' && taken > 0) { result.gone.push(row); taken -= 1; }
       else if (code === 'platform.unavailable') untried.push(row);
       else result.kept.push({row, code: code ?? ''});
     }
@@ -191,11 +209,13 @@ export type EmptyingResult = {
   remaining: number;
   /** `changed`: the bin no longer held what the question said, so the rest was not deleted. */
   ended: RemovalEnd | 'changed' | null;
+  /** With `unanswered`: nothing of the server answered, so it may still be at it. */
+  mayFinish: boolean;
 };
 
 /** Empties the bin of what the member was asked about, batch after batch. */
 export async function emptyAll(client: Pick<RemovalClient, 'emptyBin'>, {cutoff, count}: Pick<BinToEmpty, 'cutoff' | 'count'>, controls: RemovalControls = {}): Promise<EmptyingResult> {
-  const result: EmptyingResult = {deleted: 0, featureOff: 0, remaining: count, ended: null};
+  const result: EmptyingResult = {deleted: 0, featureOff: 0, remaining: count, ended: null, mayFinish: false};
   let cursor: string | null = null;
   do {
     const ended = await barred(controls);
@@ -205,7 +225,7 @@ export async function emptyAll(client: Pick<RemovalClient, 'emptyBin'>, {cutoff,
     try {
       batch = await within(REMOVE_MS, undefined, () => client.emptyBin({cutoff, count: result.remaining, ...(asked === null ? {} : {cursor: asked})}));
     } catch (reason) {
-      return {...result, ended: reason instanceof ObjectsApiError && reason.code === 'recycle_bin.changed' ? 'changed' : endOf(reason)};
+      return {...result, ended: reason instanceof ObjectsApiError && reason.code === 'recycle_bin.changed' ? 'changed' : endOf(reason), mayFinish: mayFinish(reason)};
     }
     result.deleted += batch.deleted;
     result.featureOff += batch.featureOff;
