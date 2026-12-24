@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {Alert, Button} from '../components/ui';
 import {FEATURES_CHANGED_EVENT} from '../device/DeviceGate';
-import {useT} from '../i18n';
+import {quote, useT} from '../i18n';
 import {recycleBinRoute} from './ObjectPages';
 import type {RemovalClient, RemovalStatus} from './removal';
 
@@ -113,10 +113,11 @@ export function RecycleBinRemovalNotice({client, onNavigate, onDismissed}: {clie
   return <div className="removal-notice" ref={noticeRef}>
     <Alert variant="warning" title={t('recycle_bin.removal.title')}>
       <p data-removal-part>{t('recycle_bin.removal.body', {count, date})}{status.bins.some(bin => bin.restorable) && ` ${t('recycle_bin.removal.restore')}`}</p>
+      {/* The links are flex boxes: the inner span keeps the space between a bin's name and its count. */}
       <ul className="removal-notice__bins" aria-label={t('recycle_bin.removal.bins')}>
         {status.bins.map(bin => <li key={bin.object}>
-          {bin.restorable ? <a data-removal-part href={recycleBinRoute(bin.object)} onClick={event => { event.preventDefault(); onNavigate(recycleBinRoute(bin.object)); }}>{t('recycle_bin.removal.bin', {object: bin.pluralLabel, count: bin.records})}</a>
-            : <span data-removal-part>{t('recycle_bin.removal.bin_gone', {object: bin.pluralLabel, count: bin.records})}</span>}
+          {bin.restorable ? <a data-removal-part href={recycleBinRoute(bin.object)} onClick={event => { event.preventDefault(); onNavigate(recycleBinRoute(bin.object)); }}><span>{t.rich('recycle_bin.removal.bin', {object: quote(bin.pluralLabel), count: bin.records})}</span></a>
+            : <span data-removal-part><span>{t.rich('recycle_bin.removal.bin_gone', {object: quote(bin.pluralLabel), count: bin.records})}</span></span>}
         </li>)}
       </ul>
       {failed && <p role="alert">{t('recycle_bin.removal.dismiss_failed')}</p>}

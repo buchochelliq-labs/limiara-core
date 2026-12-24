@@ -207,9 +207,9 @@ export function Avatar({name, src, size = 'medium'}: AvatarProps) {
   </span>;
 }
 
-export type AlertProps = React.HTMLAttributes<HTMLDivElement> & {
+export type AlertProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'title'> & {
   variant?: 'info' | 'success' | 'warning' | 'danger';
-  title: string;
+  title: React.ReactNode;
 };
 
 const alertIcons = {info: Info, success: CheckCircle, warning: Warning, danger: WarningCircle};

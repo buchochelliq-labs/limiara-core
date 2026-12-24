@@ -47,7 +47,7 @@
 .removal-notice .ui-alert__body { display: grid; gap: var(--space-3); justify-items: start; }
 .removal-notice p { margin: 0; }
 .removal-notice__bins { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); margin: 0; padding: 0; list-style: none; }
-.removal-notice__bins a, .removal-notice__bins span { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.removal-notice__bins > li > * { display: inline-flex; align-items: center; min-height: 2.75rem; }
 
 @media (max-width: 40rem) {
   .object-section { padding: var(--space-4); }

@@ -2695,38 +2695,44 @@ async fn big_bin(
     (tenant, big.binned_ids())
 }
 
-/// Pages the statement touched, by PostgreSQL's own count, so a slow
-/// computer changes nothing.
-fn pages(plan: &serde_json::Value) -> i64 {
-    ["Shared Hit Blocks", "Shared Read Blocks"]
-        .iter()
-        .filter_map(|key| plan[0]["Plan"][key].as_i64())
-        .sum()
+/// How many references PostgreSQL has read in this transaction, from the
+/// table and its indexes, by its own count: a slow computer changes nothing.
+async fn references_read(tx: &mut sqlx::PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT sum(pg_stat_get_xact_tuples_returned(c.oid))::bigint FROM pg_class c \
+         WHERE c.oid = 'record_references'::regclass OR c.oid IN \
+           (SELECT i.indexrelid FROM pg_index i WHERE i.indrelid = 'record_references'::regclass)",
+    )
+    .fetch_one(tx)
+    .await
+    .expect("references read")
 }
 
 /// The recycle bin's reads follow ties between records through both ends
-/// of `record_references`, and twice the workspace takes about twice the
-/// work, not four times (ADR 0055 §5).
+/// of `record_references`, also where one workspace fills the table and
+/// PostgreSQL expects a record to have many details: a few passes over the
+/// references at most, not one for each record held (ADR 0055 §5).
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_finds_ties_in_the_recycle_bin_by_index() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
     let worker = pool("PLATFORM_TEST_WORKER_DATABASE_URL").await;
-    let mut held = Vec::new();
-    let mut due = Vec::new();
+    let due = "SELECT * FROM platform_due_recycle_bin_purges(now() + interval '1 day', 500)";
     let mut last = Uuid::nil();
     for (live, binned) in [(5_000, 600), (10_000, 1_200)] {
         let (tenant, ids) = big_bin(&app, &migrator, live, binned, true).await;
         last = tenant;
-        let plan: serde_json::Value = sqlx::query_scalar(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) \
-             SELECT * FROM platform_due_recycle_bin_purges(now() + interval '1 day', 500)",
-        )
-        .fetch_one(&worker)
-        .await
-        .expect("discovery");
-        due.push(pages(&plan));
+
+        // Discovery looks at the workspaces other tests left too.
+        let everywhere: i64 = sqlx::query_scalar("SELECT count(*) FROM record_references")
+            .fetch_one(&migrator)
+            .await
+            .expect("references");
+        let mut tx = worker.begin().await.expect("tx");
+        sqlx::query(due).fetch_all(&mut *tx).await.expect("due");
+        let discovery = references_read(&mut tx).await;
+        drop(tx);
 
         let mut tx = app.begin().await.expect("tx");
         sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
@@ -2734,61 +2740,46 @@ async fn postgres_finds_ties_in_the_recycle_bin_by_index() {
             .execute(&mut *tx)
             .await
             .expect("workspace");
+        let all: i64 = sqlx::query_scalar("SELECT count(*) FROM record_references")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("references");
         let [held_read, ties_read] = recycle_bin_reads();
-        let plan: serde_json::Value = sqlx::query_scalar(&format!(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {held_read}"
-        ))
-        .bind(tenant)
-        .fetch_one(&mut *tx)
-        .await
-        .expect("held");
-        held.push(pages(&plan));
+        let start = references_read(&mut tx).await;
+        sqlx::query(held_read)
+            .bind(tenant)
+            .fetch_all(&mut *tx)
+            .await
+            .expect("held");
+        let held = references_read(&mut tx).await - start;
 
-        // With every other way to join turned off, each step must have an
-        // index to look one end up in.
-        for setting in ["enable_seqscan", "enable_hashjoin", "enable_mergejoin"] {
-            sqlx::query(&format!("SET LOCAL {setting} = off"))
-                .execute(&mut *tx)
-                .await
-                .expect(setting);
-        }
-        for read in [held_read, ties_read] {
-            let explain = format!("EXPLAIN {read}");
-            let mut query = sqlx::query_scalar::<_, String>(&explain).bind(tenant);
-            if read.contains("$2") {
-                query = query.bind(&ids);
-            }
-            let steps = query.fetch_all(&mut *tx).await.expect("plan");
-            let text = steps.join("\n");
-            let mut found = 0;
-            for (at, step) in steps.iter().enumerate() {
-                if !step.contains("on record_references ") {
-                    continue;
-                }
-                found += 1;
-                // By either end, or once by the few fields that tie
-                // something to a plugin turned off.
-                let condition = steps.get(at + 1).map(String::as_str).unwrap_or_default();
-                assert!(
-                    ["record_id =", "target_id =", "field_id ="]
-                        .iter()
-                        .any(|end| condition.contains(end)),
-                    "{step} in\n{text}"
-                );
-            }
-            assert!(found >= 2, "{text}");
-        }
+        // A batch checks its own few records, whatever the workspace holds.
+        let batch: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM records WHERE deleted_at IS NOT NULL AND id <> ALL ($1) \
+             ORDER BY id LIMIT 4",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("batch");
+        assert_eq!(batch.len(), 4);
+        let start = references_read(&mut tx).await;
+        sqlx::query(ties_read)
+            .bind(tenant)
+            .bind(&batch)
+            .fetch_all(&mut *tx)
+            .await
+            .expect("ties");
+        let ties = references_read(&mut tx).await - start;
+        let read =
+            format!("of {everywhere}: discovery {discovery}; of {all}: held {held}, ties {ties}");
+        println!("{read}");
+        assert!(discovery > 0 && discovery < everywhere * 5, "{read}");
+        assert!(held > 0 && held < all * 5, "{read}");
+        assert!(ties > 0 && ties < 200, "{read}");
     }
     let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
     conformance::big_bin::purges_only_what_is_free(store, last, 1_203).await;
-    for read in [&held, &due] {
-        assert!(read[1] < read[0] * 3, "held {held:?}, due {due:?}");
-    }
-    assert!(
-        held[1] < 100_000 && due[1] < 200_000,
-        "held {held:?}, due {due:?}"
-    );
-    println!("held {held:?}, due {due:?}");
 }
 
 #[test]

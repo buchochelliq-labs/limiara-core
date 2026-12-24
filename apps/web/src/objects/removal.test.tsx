@@ -82,6 +82,8 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(text).toContain('12 records in your recycle bins will be removed from January 15.');
     expect(text).toContain('Restore any you want to keep.');
     expect(container.querySelector('[role="status"]')).not.toBeNull();
+    // One element holds the name and the count: apart in a flex box they lose the space between them.
+    expect([...(link('Boats')?.childNodes ?? [])].map(node => node.textContent)).toEqual(['Boats (9)']);
     expect(link('Boats')?.getAttribute('href')).toBe('/o/custom%3Aboat?view=recycle-bin');
     expect(removal.told).not.toHaveBeenCalled();
     await pass(2_000);
@@ -221,7 +223,7 @@ describe('the delete question', () => {
     await pass(50);
     await act(async () => { button('Delete')?.click(); });
     const dialog = container.querySelector('[role="alertdialog"]');
-    const words = (id: string | null | undefined) => document.getElementById(id ?? '')?.textContent?.replace(/[\u2066-\u2069]/g, '');
+    const words = (id: string | null | undefined) => document.getElementById(id ?? '')?.textContent;
     expect(words(dialog?.getAttribute('aria-labelledby'))).toBe(`Delete ${record?.name}?`);
     expect(words(dialog?.getAttribute('aria-describedby'))).toBe('It moves to the recycle bin, where it can be restored for 15 days.');
   });

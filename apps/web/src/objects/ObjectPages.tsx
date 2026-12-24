@@ -29,7 +29,7 @@ import {issueMessage} from './issues';
 import {PhoneInput} from './PhoneInput';
 import {RecordNotes} from './RecordNotes';
 import {DeletedRows, RecordRows, RestoreButton} from './RecordRows';
-import {useT} from '../i18n';
+import {quote, useT} from '../i18n';
 import {telHref, useCallTarget} from './callTarget';
 import {AddToContactsButton} from './contactExport';
 import './objects.css';
@@ -70,7 +70,7 @@ export function useObject(client: ObjectsClient, apiName: string): [Load<ObjectD
   return [load, () => setAttempt(value => value + 1)];
 }
 
-function PageHeader({breadcrumb, title, headingRef, badge, children}: {breadcrumb: string; title: string; headingRef?: RefObject<HTMLHeadingElement | null>; badge?: React.ReactNode; children?: React.ReactNode}) {
+function PageHeader({breadcrumb, title, headingRef, badge, children}: {breadcrumb: React.ReactNode; title: React.ReactNode; headingRef?: RefObject<HTMLHeadingElement | null>; badge?: React.ReactNode; children?: React.ReactNode}) {
   return <header className="page-header">
     <div><p className="page-header__breadcrumb">{breadcrumb}</p><h1 ref={headingRef} tabIndex={-1}>{title}</h1>{badge}</div>
     {children && <div className="object-page__actions">{children}</div>}
@@ -107,14 +107,15 @@ export function describeLookupRestore(t: ReturnType<typeof useT>, lookups: Looku
 }
 
 /** Why a record could not be restored, and what to do. */
-function restoreProblem(t: ReturnType<typeof useT>, reason: unknown, name: string): string {
+function restoreProblem(t: ReturnType<typeof useT>, reason: unknown, record: string): React.ReactNode {
+  const name = quote(record);
   if (reason instanceof ObjectsApiError) {
-    if (reason.code === 'records.duplicate_value') return t('recycle_bin.restore_duplicate', {name});
-    if (reason.code === 'records.master_deleted') return t('recycle_bin.restore_master', {name});
-    if (reason.reason === 'conflict' || reason.reason === 'missing') return t('objects.rows.conflict', {name});
-    if (reason.reason === 'denied') return t('objects.rows.denied', {name});
+    if (reason.code === 'records.duplicate_value') return t.rich('recycle_bin.restore_duplicate', {name});
+    if (reason.code === 'records.master_deleted') return t.rich('recycle_bin.restore_master', {name});
+    if (reason.reason === 'conflict' || reason.reason === 'missing') return t.rich('objects.rows.conflict', {name});
+    if (reason.reason === 'denied') return t.rich('objects.rows.denied', {name});
   }
-  return t('recycle_bin.restore_failed', {name});
+  return t.rich('recycle_bin.restore_failed', {name});
 }
 
 /** Object home: the record list for one engine object. */
@@ -133,7 +134,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   const [cursor, setCursor] = useState<string | undefined>();
   const [page, setPage] = useState<Load<RecordPage>>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<React.ReactNode>('');
   // The New form, with the values a calendar slot starts it with.
   const [creating, setCreating] = useState<false | {presets?: Presets}>(false);
   // A completion from a list row that needs more values: the record form, with the closing value set.
@@ -180,7 +181,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   const columns = useMemo(() => object ? readableFields(object.fields).slice(0, 4) : [], [object]);
   const [restoring, setRestoring] = useState<string | null>(null);
   /** Why a record was not restored, said at its row: the top of the page may be out of sight. */
-  const [restoreFailure, setRestoreFailure] = useState<{id: string; text: string} | null>(null);
+  const [restoreFailure, setRestoreFailure] = useState<{id: string; text: React.ReactNode} | null>(null);
   const deletedOn = (record: ObjectRecord) => t.intl.formatDate(new Date(record.deletedAt ?? record.updatedAt), {dateStyle: 'medium'});
   const restore = async (record: ObjectRecord) => {
     if (!object) return;
@@ -189,7 +190,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     setNotice('');
     try {
       const restored = await client.undeleteRecord(object.apiName, record.id, record.version);
-      setNotice(`${t('recycle_bin.restored', {name: record.name})}${describeLookupRestore(t, restored.lookupsRestored)}`);
+      setNotice(<>{t.rich('recycle_bin.restored', {name: quote(record.name)})}{describeLookupRestore(t, restored.lookupsRestored)}</>);
       setAttempt(value => value + 1);
     } catch (error) {
       setRestoreFailure({id: record.id, text: restoreProblem(t, error, record.name)});
@@ -208,7 +209,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
       </div>;
 
   return <div className="content-canvas object-page">
-    <PageHeader breadcrumb={t('objects.breadcrumb', {object: object.label})} title={bin ? t('recycle_bin.title', {objects: object.pluralLabel}) : object.pluralLabel} headingRef={headingRef}>
+    <PageHeader breadcrumb={t.rich('objects.breadcrumb', {object: quote(object.label)})} title={bin ? t.rich('recycle_bin.title', {objects: quote(object.pluralLabel)}) : object.pluralLabel} headingRef={headingRef}>
       {object.access.create && !bin && <Button aria-haspopup="dialog" onClick={() => guided ? setGuiding(true) : setCreating({})}>{guided ? guided.label : `New ${object.label.toLowerCase()}`}</Button>}
     </PageHeader>
     {guiding && guided && <GuidedCreateModal client={client} guided={guided} onNavigate={onNavigate} onClose={() => setGuiding(false)} onFullForm={() => { setGuiding(false); setCreating({}); }} />}
@@ -223,7 +224,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
       {viewSwitch}
     </div>}
     <form id={`object-filters-${object.keyPrefix}`} hidden={!showFilters} className="object-toolbar" role="search" onSubmit={event => { event.preventDefault(); setCursor(undefined); setSubmitted(search.trim()); }}>
-      <TextField label={searchLabel} hideLabel placeholder={searchLabel} value={search} maxLength={100} onChange={event => setSearch(event.target.value)} />
+      <TextField label={t.accessibleName('objects.list.search_label', {objects: object.pluralLabel.toLowerCase()})} hideLabel placeholder={searchLabel} value={search} maxLength={100} onChange={event => setSearch(event.target.value)} />
       <Button type="submit" variant="secondary">{t('objects.list.search')}</Button>
       {!bin && <Select label="Show" value={shown} onChange={event => { setCursor(undefined); setShown(event.target.value as typeof shown); }}>
         <option value="active">Active records</option>
@@ -546,7 +547,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <ReturnedEditsNotice draft={returnedDraft} onNavigate={onNavigate} />
     {editDraft && !editing && canEdit && <p className="draft-notice">Unsaved draft from {formatDraftTime(editDraft.meta.changedAt)} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Continue editing</Button></p>}
     {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title" aria-describedby="object-confirm-help">
-      <p><strong id="object-confirm-title">{t('objects.rows.delete_confirm', {name: record.name})}</strong> <span id="object-confirm-help">{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
+      <p><strong id="object-confirm-title">{t.rich('objects.rows.delete_confirm', {name: quote(record.name)})}</strong> <span id="object-confirm-help">{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
       <div className="object-page__actions"><Button variant="danger" onClick={() => void remove()} autoFocus>{t('common.delete')}</Button><Button variant="secondary" onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</Button></div>
     </div>}
     {editing && <RecordModal client={client} object={object} record={record} resume={resume} onNavigate={onNavigate} onClose={() => { setEditing(false); closeForm(); }} onSaved={(saved, next) => {

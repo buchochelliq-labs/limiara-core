@@ -28,64 +28,15 @@ use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-/// [`ObjectTx::held_in_bin`] for workspace `$1`, as
-/// `platform_due_recycle_bin_purges` reads it (migration 0081). Every step
-/// from a record to those it is tied to can look up one end in an index:
-/// `record_references_record_idx` or `record_references_target_idx`.
-const HELD_IN_BIN: &str = "\
-     WITH RECURSIVE hiding (id) AS MATERIALIZED ( \
-       SELECT o.id FROM object_definitions o WHERE o.tenant_id = $1 AND o.suspended), \
-     hidden_ties (id) AS MATERIALIZED ( \
-       SELECT f.id FROM field_definitions f \
-       WHERE f.tenant_id = $1 AND f.field_type = 'master_detail' \
-         AND (f.object_id IN (SELECT hiding.id FROM hiding) \
-           OR f.reference_object_id IN (SELECT hiding.id FROM hiding))), \
-     held (id) AS ( \
-       SELECT d.id FROM records d \
-       WHERE d.tenant_id = $1 AND d.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM hiding) \
-         AND (d.object_id IN (SELECT hiding.id FROM hiding) \
-           OR EXISTS (SELECT 1 FROM record_references l WHERE l.tenant_id = $1 \
-             AND l.record_id = d.id AND l.field_id IN (SELECT hidden_ties.id FROM hidden_ties)) \
-           OR EXISTS (SELECT 1 FROM record_references l WHERE l.tenant_id = $1 \
-             AND l.target_id = d.id AND l.field_id IN (SELECT hidden_ties.id FROM hidden_ties))) \
-       UNION \
-       SELECT n.id FROM held h \
-       CROSS JOIN LATERAL ( \
-         SELECT m.field_id, m.target_id AS id FROM record_references m \
-         WHERE m.tenant_id = $1 AND m.record_id = h.id \
-         UNION ALL \
-         SELECT c.field_id, c.record_id FROM record_references c \
-         WHERE c.tenant_id = $1 AND c.target_id = h.id) l \
-       JOIN field_definitions f ON f.tenant_id = $1 AND f.id = l.field_id \
-         AND f.field_type = 'master_detail' \
-       JOIN records n ON n.tenant_id = $1 AND n.id = l.id AND n.deleted_at IS NOT NULL) \
-     SELECT id FROM held";
+/// [`ObjectTx::held_in_bin`] for workspace `$1`, by the function
+/// `platform_due_recycle_bin_purges` leaves records out with (migration
+/// 0081). Every step from a record to those it is tied to looks up one end
+/// in an index: `record_references_record_idx` or
+/// `record_references_target_idx`.
+const HELD_IN_BIN: &str = "SELECT held FROM platform_records_held_in_bin($1) AS held";
 
-/// [`ObjectTx::bin_ties`] for the ids `$2`.
-const BIN_TIES: &str = "\
-     WITH wanted (id) AS MATERIALIZED (SELECT unnest($2::uuid[])) \
-     SELECT r.id, NULL::uuid, true \
-     FROM wanted w \
-     JOIN records r ON r.tenant_id = $1 AND r.id = w.id \
-     JOIN object_definitions o ON o.tenant_id = $1 AND o.id = r.object_id AND o.suspended \
-     UNION ALL \
-     SELECT w.id, CASE WHEN n.deleted_at IS NOT NULL THEN n.id END, o.suspended \
-     FROM wanted w \
-     JOIN record_references l ON l.tenant_id = $1 AND l.record_id = w.id \
-     JOIN field_definitions f ON f.tenant_id = $1 AND f.id = l.field_id \
-       AND f.field_type = 'master_detail' \
-     JOIN records n ON n.tenant_id = $1 AND n.id = l.target_id \
-     JOIN object_definitions o ON o.tenant_id = $1 AND o.id = n.object_id \
-     WHERE n.deleted_at IS NOT NULL OR o.suspended \
-     UNION ALL \
-     SELECT w.id, CASE WHEN n.deleted_at IS NOT NULL THEN n.id END, o.suspended \
-     FROM wanted w \
-     JOIN record_references l ON l.tenant_id = $1 AND l.target_id = w.id \
-     JOIN field_definitions f ON f.tenant_id = $1 AND f.id = l.field_id \
-       AND f.field_type = 'master_detail' \
-     JOIN records n ON n.tenant_id = $1 AND n.id = l.record_id \
-     JOIN object_definitions o ON o.tenant_id = $1 AND o.id = n.object_id \
-     WHERE n.deleted_at IS NOT NULL OR o.suspended";
+/// [`ObjectTx::bin_ties`] for the ids `$2` (migration 0081).
+const BIN_TIES: &str = "SELECT record_id, other_id, hidden FROM platform_recycle_bin_ties($1, $2)";
 
 /// The recycle bin's reads that follow ties between records, for the tests
 /// of how PostgreSQL runs them.
