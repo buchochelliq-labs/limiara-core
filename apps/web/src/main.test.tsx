@@ -16,8 +16,8 @@ const workspaces = [{id: '018f0000-0000-7000-8000-000000000001', name: 'Tuga'}, 
 const features = {navigation: [{id: 'reports', label: 'Reports', route: '/reports', icon: 'reports', order: 1}], permissions: [], revision: 'one', apps: [], guided_creates: []};
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
 
-/** What the host answers for the workspace's features now: a refusal, or a failure to answer. */
-let answer: {status: number; body: unknown} | 'unreachable';
+/** What the host answers for the workspace's features now: a refusal, or a failure to answer, at once or never. */
+let answer: {status: number; body: unknown} | 'unreachable' | 'silent' | 'web page' | Promise<never>;
 let asked = 0;
 let visible: 'visible' | 'hidden';
 
@@ -36,7 +36,10 @@ beforeEach(() => {
     if (path === '/api/v1/me') return json(200, {user: {id: 'u1', display_name: 'Ada'}});
     if (path.endsWith('/ui/contributions')) {
       asked += 1;
+      if (answer instanceof Promise) return answer;
       if (answer === 'unreachable') throw new TypeError('no answer');
+      if (answer === 'silent') return new Promise<Response>(() => undefined);
+      if (answer === 'web page') return new Response('<!doctype html><p>Sign in to the network</p>', {status: 200, headers: {'content-type': 'text/html'}});
       return json(answer.status, answer.body);
     }
     return json(404, {status: 404});
@@ -56,6 +59,7 @@ async function start() {
   await pass(50);
 }
 const refresh = async () => { await act(async () => { window.dispatchEvent(new Event('focus')); }); await pass(1); };
+const leaves = async () => { visible = 'hidden'; await act(async () => { document.dispatchEvent(new Event('visibilitychange')); }); };
 const returns = async () => { visible = 'visible'; await act(async () => { document.dispatchEvent(new Event('visibilitychange')); }); await pass(1); };
 const page = () => document.querySelector('main h1');
 const cover = () => document.querySelector<HTMLDialogElement>('dialog.files-locked');
@@ -155,5 +159,120 @@ describe('the workspace\'s features, read again', slow, () => {
     await act(async () => { select!.value = other; select!.dispatchEvent(new Event('change', {bubbles: true})); });
     await pass(1);
     expect(before?.isConnected).toBe(false);
+  });
+
+  it('gives up on a read that is never answered, and reads again', async () => {
+    await start();
+    const before = page();
+    answer = 'silent';
+    await refresh();
+    expect(asked).toBe(2);
+    await pass(12_000);
+    expect(page()).toBe(before);
+    expect(asked).toBeGreaterThan(2);
+    answer = {status: 200, body: features};
+    await pass(12_000);
+    expect(page()).toBe(before);
+    answer = 'silent';
+    await refresh();
+    await pass(75_000);
+    expect(failed()).toBe(true);
+  });
+
+  it('ends the hold on time while a read is still out', async () => {
+    await start();
+    const before = page();
+    answer = locked;
+    await refresh();
+    answer = 'silent';
+    await pass(59_000);
+    expect(page()).toBe(before);
+    expect(cover()?.open).toBe(true);
+    await pass(1_500);
+    expect(before?.isConnected).toBe(false);
+    expect(cover()).toBeNull();
+    expect(failed()).toBe(true);
+  });
+
+  it('goes on counting where it stopped when the app comes back, so that leaving it buys no time', async () => {
+    await start();
+    const before = page();
+    answer = {status: 503, body: {}};
+    await refresh();
+    await pass(40_000);
+    await leaves();
+    await pass(5 * 60_000);
+    expect(page()).toBe(before);
+    await returns();
+    await pass(15_000);
+    expect(page()).toBe(before);
+    await pass(8_000);
+    expect(failed()).toBe(true);
+  });
+
+  it('takes a page of the network\'s own, answered as a success, for no answer that may pass', async () => {
+    await start();
+    answer = 'web page';
+    await refresh();
+    expect(failed()).toBe(true);
+  });
+
+  it('asks nothing more once it has left, also when a read fails after', async () => {
+    await start();
+    let fail: (reason: unknown) => void = () => undefined;
+    answer = new Promise<never>((_resolve, reject) => { fail = reject; });
+    await refresh();
+    const before = asked;
+    act(() => { for (const root of roots.splice(0)) root.unmount(); });
+    answer = 'unreachable';
+    await act(async () => { fail(new TypeError('no answer')); });
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(60_000);
+    expect(asked).toBe(before);
+  });
+
+  it('lets no key reach the page behind the cover, and every key after', async () => {
+    await start();
+    const heard: string[] = [];
+    const listen = (event: Event) => { heard.push(`${event.type} ${(event as KeyboardEvent).key}`); };
+    const types = ['keydown', 'keypress', 'keyup'];
+    // As a drag does: at the window, before anything else hears it.
+    for (const type of types) { document.addEventListener(type, listen); window.addEventListener(type, listen, true); }
+    const press = (key: string) => {
+      const down = new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true});
+      act(() => {
+        const at = cover() ?? document.body;
+        at.dispatchEvent(down);
+        for (const type of types.slice(1)) at.dispatchEvent(new KeyboardEvent(type, {key, bubbles: true}));
+      });
+      return down;
+    };
+    answer = locked;
+    await refresh();
+    expect(press('Escape').defaultPrevented).toBe(true);
+    // The browser's own keys still work.
+    expect(press('r').defaultPrevented).toBe(false);
+    expect(heard).toEqual([]);
+    expect(cover()?.open).toBe(true);
+    answer = {status: 200, body: features};
+    await pass(1_100);
+    press('Escape');
+    expect(heard).toHaveLength(6);
+    for (const type of types) { document.removeEventListener(type, listen); window.removeEventListener(type, listen, true); }
+  });
+
+  it('closes the cover while it is still in the page, so that the browser gives focus back', async () => {
+    const closed: boolean[] = [];
+    const close = HTMLDialogElement.prototype.close;
+    vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) { closed.push(this.isConnected); close.call(this); });
+    const opened = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+    await start();
+    answer = locked;
+    await refresh();
+    answer = {status: 200, body: features};
+    await pass(1_100);
+    expect(cover()).toBeNull();
+    expect(closed).toEqual([true]);
+    expect(opened).toHaveBeenCalledTimes(1);
   });
 });

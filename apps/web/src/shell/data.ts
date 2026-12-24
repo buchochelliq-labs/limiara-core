@@ -36,7 +36,32 @@ async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
     const problem = await response.json().catch(() => ({})) as ApiProblem;
     throw {...problem, status: response.status};
   }
-  return response.json() as Promise<T>;
+  try {
+    return await response.json() as T;
+  } catch (reason) {
+    // It answered, but not with this API's answer: a network's sign-in page, say.
+    // A connection that broke off part of the way is another kind of error.
+    if (reason instanceof SyntaxError) throw {code: 'response.invalid', status: response.status};
+    throw reason;
+  }
+}
+
+/** How long the workspace's features may take to arrive, before the read counts as not answered. */
+export const FEATURES_READ_MS = 10_000;
+
+/** Ends `read` after `ms`, or with `signal`, also where its request does not listen to being ended. */
+function within<T>(ms: number, signal: AbortSignal | undefined, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  return new Promise<T>((resolve, reject) => {
+    const end = () => { controller.abort(); reject(new DOMException('The read was ended.', 'AbortError')); };
+    const timer = setTimeout(end, ms);
+    if (signal?.aborted) end();
+    signal?.addEventListener('abort', end);
+    read(controller.signal).then(resolve, reject).finally(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', end);
+    });
+  });
 }
 
 export async function loadShellContext(signal?: AbortSignal): Promise<{workspaces: Workspace[]; user: SessionUser}> {
@@ -169,7 +194,7 @@ export function appsFromApi(value: unknown): AppContribution[] {
 }
 
 export async function loadWorkspaceNavigation(workspaceId: string, signal?: AbortSignal): Promise<WorkspaceActivation> {
-  const result = await api<ContributionResponse>(`/workspaces/${workspaceId}/ui/contributions`, signal);
+  const result = await within(FEATURES_READ_MS, signal, ending => api<ContributionResponse>(`/workspaces/${workspaceId}/ui/contributions`, ending));
   return {
     navigation: result.navigation.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
     permissions: [...result.permissions].sort(),

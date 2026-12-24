@@ -23,7 +23,7 @@ export function revalidated(
 export function refusalOf(reason: unknown): 'locked' | 'passing' | 'final' {
   const {status, code} = (typeof reason === 'object' && reason !== null ? reason : {}) as {status?: unknown; code?: unknown};
   if (status === 409 && code === 'storage.workspace_locked') return 'locked';
-  // Without a status there was no answer.
+  // Without a status there was no answer. One that is no answer of the API's, whatever its status, will not pass.
   return typeof status !== 'number' || status >= 500 || status === 408 || status === 429 ? 'passing' : 'final';
 }
 

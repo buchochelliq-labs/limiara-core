@@ -952,14 +952,22 @@ Android are not offered.
   storage.workspace_locked`) the card and the map show no name; after the
   last try they stay so until the member tries again, the app comes back to
   the front or the shell, on an unlock, has read the map again. What the
-  member typed on a `next` card is kept for the same record. The page's own
-  features, read every 15 seconds and when the app comes back, are refused
-  with the same code, never answered as an empty list. The page then stays
-  mounted for up to 60 seconds with the app in front, under a cover that
-  hides all of it while the files are locked, and through a server or
-  connection failure without one. After that it gives way to an error. Any
-  other refusal of the card or the features, a card that is gone, a change
-  of access and another workspace take effect at once.
+  member typed on a `next` card is kept for the same record, and an action
+  still being saved cannot be sent again, whatever the card showed since.
+  Both belong to one record: when another takes the card, nothing typed
+  for the first can be confirmed on it. The page's own features, read every
+  15 seconds and when the app comes back, are refused with the same code,
+  never answered as an empty list. A read without an answer in 10 seconds
+  counts as failed. From the first failure the page stays mounted for up to
+  60 seconds with the app in front, also while a read is still out, under a
+  cover that hides all of it while the files are locked, and through a
+  server or connection failure without one. Leaving the app stops that
+  time, and coming back goes on from there; only a read that succeeds
+  starts it anew. No key reaches the page under the cover, and focus
+  returns to where it was after it. After the 60 seconds the page gives way
+  to an error. Any other refusal of the card or the features, an answer
+  that is not the API's, a card that is gone, a change of access and
+  another workspace take effect at once.
 - **The list and the pins change together.** After a change the shell reads
   the pins again and tells the page, also when no pin moved: the page reads
   its card again, so a new address, time, status or owner shows in the list,
