@@ -299,7 +299,8 @@ the letter:
 - **The menu entry is the shell's own.** Slice 1 left it out of the
   contribution endpoint, so the shell draws it in the places §2 names. It is
   offered as §2 says, to members who can read any object: where neither the
-  navigation nor an app shows one, the shell asks for the member's objects.
+  navigation nor an app shows one, the shell asks for the member's objects,
+  and asks again if that failed.
 - **Restoring several sends one undelete for each record,** in the order of §4,
   instead of one `POST .../recycle-bin/restore`, which is not built. The
   outcomes are the same: each record already had its own transaction.
@@ -320,10 +321,16 @@ the letter:
   what fails is still in the bin, so the rest is finished while they are on
   other pages of the workspace. Switching workspace or signing out stops it
   before the next record, as does "Stop" on the page, and a session that ended
-  stops it at once. The page says how many are left, and keeps them selected.
+  stops it at once, and so does another member signing in in another tab. The
+  page says how many are left, and keeps them selected.
+- **One restore runs at a time in a workspace.** A member who comes back to the
+  page finds it busy, with how far the restore is and a way to stop it. What it
+  did is told when they are back, once.
 - **An answer that never came is not a failure.** The page looks whether the
   record is still in the bin. If not, it says that the record may have been
-  restored; if that cannot be told either, it says so.
+  restored; if that cannot be told either, it says so. A record still there may
+  be restored yet, when something on the way gave up before the server did, and
+  the page says that too. It waits half a minute for an answer.
 - **A workspace kept only on a phone** promises no 15 days on the page, since
   its records go from its own date (ADR 0055 §5): the page points to the day
   on each record.

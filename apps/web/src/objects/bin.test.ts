@@ -91,6 +91,13 @@ describe('the order several are restored in (ADR 0056 §4)', () => {
     expect({left: ids(stopped.left), ended: stopped.ended}).toEqual({left: ['c'], ended: 'stopped'});
   });
 
+  it('stops once another member is signed in', async () => {
+    const undeleteRecord = vi.fn(async () => ({lookupsRestored: null}));
+    const ended = await restoreAll({undeleteRecord}, restoreSteps([row('a', 1), row('b', 2)]), {same: async () => undeleteRecord.mock.calls.length < 1});
+    expect(undeleteRecord).toHaveBeenCalledTimes(1);
+    expect({left: ids(ended.left), ended: ended.ended}).toEqual({left: ['b'], ended: 'another'});
+  });
+
   it('goes on after a failure', async () => {
     const client = {undeleteRecord: vi.fn(async (_object: string, id: string) => {
       if (id === 'b') throw new ObjectsApiError('conflict', 'records.duplicate_value');
@@ -129,6 +136,10 @@ describe('reading the bin', () => {
     expect(await isInBin(found, step)).toBe(true);
     expect(found.listBin).toHaveBeenCalledWith({type: 'custom:thing', search: 'n'.repeat(100), limit: 200}, undefined);
     expect(await isInBin(answers([row('b', 1)], null), step)).toBe(false);
+    // Whole characters, as the server counts them: half of one matches nothing.
+    const emoji = answers([], null);
+    await isInBin(emoji, {...step, name: `${'n'.repeat(99)}\u{1F600} tail`});
+    expect(emoji.listBin).toHaveBeenCalledWith(expect.objectContaining({search: `${'n'.repeat(99)}\u{1F600}`}), undefined);
     expect(await isInBin(answers([row('b', 1)], 'more'), step)).toBeNull();
     expect(await isInBin({listBin: async () => { throw new ObjectsApiError('unavailable'); }}, step)).toBeNull();
   });

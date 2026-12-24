@@ -2,7 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createFixtureObjectsClient, type ObjectsClient} from '../objects/api';
+import {createFixtureObjectsClient, ObjectsApiError, type ObjectsClient} from '../objects/api';
 import type {BinRow} from '../objects/bin';
 import {AppShell} from './AppShell';
 import {shellFixture} from './data';
@@ -17,7 +17,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); window.localStorage.clear(); });
+afterEach(() => { act(() => root.unmount()); container.remove(); window.localStorage.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 const base = shellFixture('ready');
 const things = {id: 'custom:thing', label: 'Things', route: '/o/custom:thing', icon: 'cube', order: 1};
@@ -107,7 +107,8 @@ describe('the recycle bin in the shell (ADR 0056)', () => {
 
   it('is offered to a member who can read an object that no menu shows', async () => {
     const link = () => container.querySelector('.shell-nav a[href="/recycle-bin"]');
-    const none = {...inMode(undefined, []), apps: []};
+    // What the app makes of a workspace whose features add nothing to the menus.
+    const none: ShellViewModel = {...inMode(undefined, []), status: 'empty', apps: [], message: 'no-features'};
     const summaries = (await createFixtureObjectsClient().listObjects()).objects;
     const reads = (read: boolean) => ({...client([]), listObjects: vi.fn(async () => ({objects: summaries.map(object => ({...object, access: {...object.access, read}})), canManage: false}))});
     await show(none, reads(false), {route: '/settings'});
@@ -123,5 +124,80 @@ describe('the recycle bin in the shell (ADR 0056)', () => {
     await show(inMode(undefined), shown, {route: '/settings'});
     expect(link()).not.toBeNull();
     expect(shown.listObjects).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing without a workspace, and asks again after a failure', async () => {
+    const link = () => container.querySelector('.shell-nav a[href="/recycle-bin"]');
+    const none: ShellViewModel = {...inMode(undefined, []), status: 'empty', apps: [], message: 'no-features'};
+    const objects = (await createFixtureObjectsClient().listObjects()).objects.map(object => ({...object, access: {...object.access, read: true}}));
+    const listObjects = vi.fn(async () => ({objects, canManage: false}));
+    const asked = {...client([]), listObjects};
+    await show({...none, workspaces: [], activeWorkspaceId: '', message: 'no-workspaces'}, asked, {route: '/settings'});
+    expect(listObjects).not.toHaveBeenCalled();
+    listObjects.mockRejectedValueOnce(new ObjectsApiError('unavailable'));
+    await show(none, asked, {route: '/settings'});
+    expect(link()).toBeNull();
+    // Back in front, as the features are read again.
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await settle();
+    expect(link()).not.toBeNull();
+    expect(listObjects).toHaveBeenCalledTimes(2);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(listObjects).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks again by itself after a while, unless it was refused', async () => {
+    const none: ShellViewModel = {...inMode(undefined, []), status: 'empty', apps: [], message: 'no-features'};
+    for (const [reason, times] of [['unavailable', 2], ['denied', 1]] as const) {
+      vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+      const listObjects = vi.fn(async () => { throw new ObjectsApiError(reason); });
+      await act(async () => { root.render(<AppShell model={none} route="/settings" onNavigate={() => undefined} onWorkspaceChange={() => undefined} onRetry={() => undefined} objectsClient={{...client([]), listObjects}} />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
+      expect(listObjects).toHaveBeenCalledTimes(times);
+      vi.useRealTimers();
+      act(() => root.unmount());
+      root = createRoot(container);
+    }
+  });
+
+  it('keeps an outcome through a change of features, and drops it once seen and left', async () => {
+    const objects = client([row('1', 'x')]);
+    objects.undeleteRecord.mockRejectedValue(new ObjectsApiError('denied'));
+    await show(inMode(undefined), objects);
+    await press('Restore Thing 1');
+    const why = 'You do not have permission to restore Thing 1.';
+    expect(text()).toContain(why);
+    const changed = {...inMode(undefined), activationRevision: 'another'};
+    await show(changed, objects);
+    expect(text()).toContain(why);
+    await show(changed, objects, {route: '/settings'});
+    await show(changed, objects);
+    expect(button('Restore Thing 1')).toBeDefined();
+    expect(text()).not.toContain(why);
+  });
+
+  it('stops when another member signed in in another tab', async () => {
+    for (const id of [base.user.id, 'another']) {
+      const asked = vi.fn(async () => new Response(JSON.stringify({user: {id, display_name: 'X'}})));
+      vi.stubGlobal('fetch', asked);
+      const objects = client([row('1', 'x'), row('2', 'x')]);
+      await show(inMode(undefined), objects);
+      asked.mockClear();
+      await press('Select');
+      await press('Select all shown');
+      let answer: () => void = () => undefined;
+      objects.undeleteRecord.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({lookupsRestored: null} as Awaited<ReturnType<ObjectsClient['undeleteRecord']>>); }));
+      await press('Restore 2');
+      // Nobody can have signed in elsewhere while this page kept the focus.
+      expect(asked).not.toHaveBeenCalled();
+      await act(async () => { window.dispatchEvent(new Event('blur')); });
+      await act(async () => { answer(); });
+      await settle();
+      expect(asked).toHaveBeenCalledWith('/api/v1/me', expect.anything());
+      expect(objects.undeleteRecord).toHaveBeenCalledTimes(id === 'another' ? 1 : 2);
+      if (id === 'another') expect(text()).toContain('Someone else is signed in now, so 1 record was not restored. Load the page again.');
+      act(() => root.unmount());
+      root = createRoot(container);
+    }
   });
 });

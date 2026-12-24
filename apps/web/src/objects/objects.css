@@ -414,6 +414,10 @@ textarea.ui-field__control.action-message__text { height: auto; min-height: 8rem
 
 /* The workspace's one recycle bin (ADR 0056). */
 .bin-page > .object-page__hint { font-size: var(--text-sm); }
+/* Stop stays at the end of the line, away from what the toolbar below begins with. */
+.bin-page__running { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--target-min); padding: var(--space-2) var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); }
+.bin-page__running p { flex: 1; min-width: 0; margin: 0; }
+.bin-page__running .ui-button { flex: none; min-height: var(--target-min); }
 /* Always there, so that a screen reader hears its first message; it takes no room while empty. */
 .bin-page__notice:empty { position: absolute; }
 /* The page header's own line is just above. */

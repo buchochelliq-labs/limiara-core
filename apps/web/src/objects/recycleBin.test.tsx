@@ -275,8 +275,9 @@ describe('restoring one', () => {
       [new ObjectsApiError('conflict', 'records.version_conflict'), 'Boiler cover was not restored, because it changed while you were looking at it. Check it, then try again.'],
       [new ObjectsApiError('denied', 'auth.permission_denied'), 'You do not have permission to restore Boiler cover.'],
       [new ObjectsApiError('missing', 'resource.unavailable'), 'Boiler cover could not be restored: it is no longer in the recycle bin, or you can no longer see it.'],
-      [new ObjectsApiError('unavailable'), 'Boiler cover could not be restored. Try again in a moment.'],
-      [new TypeError('no network'), 'Boiler cover could not be restored. Try again in a moment.'],
+      [new ObjectsApiError('unavailable'), 'No answer came for Boiler cover, and it is still in the recycle bin. It may be restored yet: check before you try again.'],
+      [new ObjectsApiError('unavailable', 'server.failed'), 'Boiler cover could not be restored. Try again in a moment.'],
+      [new TypeError('no network'), 'No answer came for Boiler cover, and it is still in the recycle bin. It may be restored yet: check before you try again.'],
     ] as const) for (const compact of [true, false]) {
       narrow = compact;
       const client = workspace(all, {b1: reason});
@@ -487,7 +488,7 @@ describe('the states, in both languages at 390 points', () => {
       [new ObjectsApiError('conflict', 'records.version_conflict'), 'O registo Boiler cover não foi restaurado, porque mudou enquanto o via. Verifique-o e tente novamente.'],
       [new ObjectsApiError('denied'), 'Não tem permissão para restaurar Boiler cover.'],
       [new ObjectsApiError('missing'), 'Não foi possível restaurar Boiler cover: já não está na reciclagem, ou já não o pode ver.'],
-      [new ObjectsApiError('unavailable'), 'Não foi possível restaurar Boiler cover. Tente novamente dentro de momentos.'],
+      [new ObjectsApiError('unavailable', 'server.failed'), 'Não foi possível restaurar Boiler cover. Tente novamente dentro de momentos.'],
     ];
     for (const [reason, text] of reasons) {
       await show(workspace(all, {b1: reason, a1: {restored: 2, skipped: 1}}), {language: 'pt-PT'});
@@ -646,7 +647,7 @@ describe('what overlaps a restore', () => {
     await tick('Leak');
     await tick('João');
     await press('Restore 2');
-    expect(words(container.querySelector('.page-header p'))).toBe('Restoring 2 of 2');
+    expect(words(container.querySelector('.bin-page__running p'))).toBe('Restoring 2 of 2');
     await tick('Boiler cover');
     expect(box('Boiler cover')?.checked).toBe(false);
     expect(button('Restore 2')?.getAttribute('aria-busy')).toBe('true');
@@ -661,7 +662,12 @@ describe('what overlaps a restore', () => {
     await press('Select');
     await press('Select all shown');
     await press('Restore 3');
-    expect(button('Cancel')).toBeUndefined();
+    // Cancel keeps its place, and does nothing; a second tap on Stop finds the outcome there, not Cancel.
+    await press('Cancel');
+    expect(button('Restore 3')).toBeDefined();
+    const [at] = [...container.querySelector('.bin-page')!.children].filter(item => item.contains(button('Stop')!));
+    expect(at?.contains(button('Cancel')!)).toBe(false);
+    expect(at?.nextElementSibling?.className).toBe('bin-page__notice');
     await press('Stop');
     expect(button('Stopping…')).toBeDefined();
     await door.open();
@@ -739,7 +745,7 @@ describe('an answer that never came', () => {
       await show(client);
       await press('Restore Record 3');
       expect(client.listBin).toHaveBeenLastCalledWith(expect.objectContaining({type: 'custom:job', search: 'Record 3'}), expect.anything());
-      expect(spoken()).toEqual([there ? 'Record 3 could not be restored. Try again in a moment.' : 'Record 3 is no longer in the recycle bin, and may have been restored.']);
+      expect(spoken()).toEqual([there ? 'No answer came for Record 3, and it is still in the recycle bin. It may be restored yet: check before you try again.' : 'Record 3 is no longer in the recycle bin, and may have been restored.']);
       again();
     }
   });
@@ -886,6 +892,10 @@ describe('selecting and the search', () => {
     await settle();
     expect(container.querySelector('input[type="checkbox"]')).toBeNull();
     expect(button('Restore Boiler cover')).toBeDefined();
+    // Not kept out of sight either.
+    await press('Select');
+    expect(box('Boiler cover')?.checked).toBe(false);
+    expect(words(container.querySelector('.page-header p'))).toBe('None selected');
   });
 
   it('gives a master shown its place by when it was deleted', async () => {
@@ -971,5 +981,161 @@ describe('what a row and a message say', () => {
     // A least width in rem doubles with the text, and pushes the end of every row off a phone's screen.
     expect(readFileSync(join(here, '../styles/global.css'), 'utf8')).toMatch(/body \{[^}]*min-width: 320px/);
     expect(readFileSync(join(here, 'objects.css'), 'utf8')).toMatch(/\.bin-row__body \{[^}]*flex-wrap: wrap/);
+  });
+});
+
+describe('coming back to a restore', () => {
+  /** Leaves the page and opens it again, in the same workspace. */
+  const back = async (client: ObjectsClient, stay: Stay) => { again(); await show(client, {stay}); };
+
+  it('is busy until it ends, says how far it is, and lets it be stopped', async () => {
+    const client = workspace(many(5));
+    const stay = createStay();
+    const door = held(client, 2);
+    await show(client, {stay});
+    await press('Select');
+    await press('Select all shown');
+    await press('Restore 5');
+    await back(client, stay);
+    expect(words(container.querySelector('.bin-page__running p'))).toBe('A restore you started is still running. Restoring 2 of 5');
+    expect(button('Restore Record 4')?.getAttribute('aria-disabled')).toBe('true');
+    await press('Restore Record 4');
+    await press('Select');
+    expect(client.undeleteRecord).toHaveBeenCalledTimes(2);
+    expect(button('Restore Record 4')).toBeDefined();
+    await press('Stop');
+    await door.open();
+    expect(client.undeleteRecord).toHaveBeenCalledTimes(2);
+    expect(notice()).toBe('2 records were restored. Stopped, with 3 records left to restore.');
+    expect(container.querySelector('.bin-page__running')).toBeNull();
+    expect(rowsShown()).toHaveLength(3);
+    // The next one is restored as ever, and nothing comes back.
+    await press('Cancel');
+    await press('Restore Record 4');
+    expect(rowsShown()).toHaveLength(2);
+    expect(client.state.held).toHaveLength(2);
+  });
+
+  it('reads no more rows until it ends, whose list would show what it restores', async () => {
+    const client = workspace(many(50));
+    client.listBin.mockImplementation(async ({cursor}) => cursor ? {rows: [joao], nextCursor: null} : {rows: client.state.held, nextCursor: 'next'});
+    const stay = createStay();
+    const door = held(client);
+    await show(client, {stay});
+    await press('Restore Record 0');
+    await back(client, stay);
+    await press('Show more');
+    expect(rowsShown()).toHaveLength(50);
+    await door.open();
+    // The list is filled up again from the next page.
+    expect(rowOf('Record 0')).toBeUndefined();
+    expect(rowsShown()).toHaveLength(50);
+    expect(notice()).toBe('Record 0 was restored.');
+  });
+
+  it('tells what failed while the member was away, once, and again if the page is drawn anew', async () => {
+    const client = workspace(all, {b1: new ObjectsApiError('conflict', 'records.duplicate_value')});
+    const stay = createStay();
+    const door = held(client);
+    await show(client, {stay});
+    await press('Restore Boiler cover');
+    again();
+    await door.open();
+    const why = 'Boiler cover could not be restored because another record now uses one of its unique values.';
+    await show(client, {stay});
+    expect(spoken()).toContain(why);
+    expect(rowsShown()).toHaveLength(3);
+    await back(client, stay);
+    expect(words(rowOf('Boiler cover'))).toContain(why);
+    // Turning to something else puts it away.
+    await press('Select');
+    await back(client, stay);
+    expect(words()).not.toContain('could not be restored');
+  });
+
+  it('tells what came of several, and keeps what is left selected', async () => {
+    const client = workspace(all, {b1: new ObjectsApiError('denied')});
+    const stay = createStay();
+    const door = held(client);
+    await show(client, {stay});
+    await press('Select');
+    await press('Select all shown');
+    await press('Restore 3');
+    again();
+    await door.open();
+    await show(client, {stay});
+    expect(notice()).toBe('2 restored, 1 could not be.');
+    expect(rowsShown().map(item => item.getAttribute('data-bin-row'))).toEqual(['b1']);
+    expect(box('Boiler cover')?.checked).toBe(true);
+  });
+});
+
+describe('an answer that is late', () => {
+  it('waits no longer than half a minute for one, also after Stop', async () => {
+    const client = workspace();
+    client.undeleteRecord.mockImplementation(() => new Promise(() => undefined));
+    await show(client);
+    await press('Select');
+    await press('Select all shown');
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+    try {
+      const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await act(async () => { button('Restore 3')?.click(); });
+      await act(async () => { button('Stop')?.click(); });
+      await wait(29_000);
+      expect(button('Stopping…')).toBeDefined();
+      await wait(2_000);
+    } finally { vi.useRealTimers(); }
+    await settle();
+    expect(client.undeleteRecord).toHaveBeenCalledTimes(1);
+    expect(notice()).toBe('No answer came for 1 record, still in the recycle bin. It may be restored yet. Stopped, with 2 records left to restore.');
+    expect(button('Stopping…')).toBeUndefined();
+  });
+
+  it('does not wait for ever for the list either', async () => {
+    const client = workspace(all, {b1: lost});
+    await show(client);
+    client.listBin.mockImplementation(() => new Promise(() => undefined));
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+    try {
+      await act(async () => { button('Restore Boiler cover')?.click(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    } finally { vi.useRealTimers(); }
+    await settle();
+    expect(spoken()).toEqual(['No answer came for Boiler cover, so it may have been restored. Check before you try again.']);
+    expect(button('Restore Boiler cover')?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('knows a record that the server restored after all', async () => {
+    for (const language of ['en-GB', 'pt-PT']) {
+      const client = workspace();
+      client.undeleteRecord.mockImplementationOnce(async () => { throw lost; });
+      await show(client, {language});
+      const name = language === 'pt-PT' ? 'Restaurar Boiler cover' : 'Restore Boiler cover';
+      await press(name);
+      expect(spoken()).toEqual([language === 'pt-PT' ? 'Não houve resposta sobre Boiler cover, que continua na reciclagem. Ainda pode vir a ser restaurado: verifique antes de tentar novamente.' : 'No answer came for Boiler cover, and it is still in the recycle bin. It may be restored yet: check before you try again.']);
+      client.state.held = client.state.held.filter(item => item.id !== 'b1');
+      await press(name);
+      expect(spoken()).toEqual([language === 'pt-PT' ? 'O registo Boiler cover já não está na reciclagem e pode ter sido restaurado.' : 'Boiler cover is no longer in the recycle bin, and may have been restored.']);
+      again();
+    }
+  });
+
+  it('leaves the list the member asked for while the last one was read again', async () => {
+    const client = workspace(all, {b1: lost});
+    await show(client);
+    await press('Search and filters');
+    const real = client.listBin.getMockImplementation()!;
+    const list = gate();
+    const lookup = gate();
+    client.listBin.mockImplementation(async query => { const page = await real(query); if (query.search) await lookup.wait; else if (query.sort !== 'name') await list.wait; return page; });
+    await press('Restore Boiler cover');
+    await set('Sort', 'name');
+    const order = ['b1', 'c1', 'a1'];
+    expect(rowsShown().map(item => item.getAttribute('data-bin-row'))).toEqual(order);
+    await list.open();
+    await lookup.open();
+    expect(rowsShown().map(item => item.getAttribute('data-bin-row'))).toEqual(order);
+    expect(words(rowOf('Boiler cover'))).toContain('No answer came for Boiler cover, and it is still in the recycle bin.');
   });
 });

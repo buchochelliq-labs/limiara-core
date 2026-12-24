@@ -34,6 +34,11 @@ async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
   }
 }
 
+/** Who the browser's session belongs to now, which another tab can change. */
+export async function loadMemberId(): Promise<string> {
+  return (await within(FEATURES_READ_MS, undefined, ending => api<{user: {id: string}}>('/me', ending))).user.id;
+}
+
 /** How long the workspace's features may take to arrive, before their read is ended. */
 export const FEATURES_READ_MS = 30_000;
 

@@ -82,8 +82,9 @@ import {RecycleBinRemovalNotice} from '../objects/RecycleBinRemovalNotice';
 import {createRemovalClient} from '../objects/removal';
 import {RecycleBinPage} from '../objects/RecycleBin';
 import {movedBinRoute, recycleBinRoute} from '../objects/binRoute';
-import {createStay, type Stay} from '../objects/stay';
+import type {Stay} from '../objects/stay';
 import {useOffersRecycleBin} from './useOffersRecycleBin';
+import {useStay} from './useStay';
 import {ConflictsNotice, ConflictsPage} from '../conflicts/ConflictsPage';
 import {DraftSettingsPage, draftSettingsRoute} from '../drafts/DraftSettingsPage';
 import {TimeZoneSettingsPage, timeZoneSettingsRoute} from '../workspace/TimeZoneSettingsPage';
@@ -706,11 +707,8 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   };
   const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
-  const offersBin = useOffersRecycleBin(model, searchClient);
-  // Work that outlives its page ends with the workspace, the member or the session (ADR 0056 §4).
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const stay = useMemo(createStay, [workspaceId, memberId]);
-  useEffect(() => () => stay.end(), [stay]);
+  const offersBin = useOffersRecycleBin(model, pagesOpen, searchClient);
+  const stay = useStay(workspaceId, memberId, route);
 
   return <AppearanceProvider scope={appearanceScope} themes={themes} client={appearanceClient}><DraftsContext.Provider value={drafts}><GuidedCreatesContext.Provider value={guidedCreates}><AddressLookupContext.Provider value={addressLookup}><div className="shell" aria-label={shellLabel} data-tab-bar={shellFormFactor === 'compact' && model.status === 'ready' ? 'shown' : undefined}>
     <a className="skip-link" href="#main-content">{t('shell.skip_to_main')}</a>

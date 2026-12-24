@@ -2,6 +2,7 @@
  * The workspace's one recycle bin (ADR 0056): the rows a server or a device
  * answers, the order several are restored in, and the restores themselves.
  */
+import {within} from '../shell/within';
 import {ObjectsApiError, type LookupRestore, type ObjectsClient, type RestoredRecord, type UserReference} from './api';
 
 export type BinSort = '-deleted_at' | 'deleted_at' | 'name';
@@ -177,6 +178,9 @@ export function restoreSteps(chosen: readonly BinRow[], shown: readonly BinRow[]
   return ordered;
 }
 
+/** How long a restore, or a read after it, may go without an answer. */
+export const ANSWER_MS = 30_000;
+
 export type RestoreFailure = {step: RestoreStep; reason: unknown};
 
 export type RestoreResult = {
@@ -185,7 +189,7 @@ export type RestoreResult = {
   /** What was not tried, since the run ended before it. */
   left: RestoreStep[];
   /** Why the run ended early, if it did. */
-  ended: 'signed_out' | 'stopped' | null;
+  ended: 'signed_out' | 'another' | 'stopped' | null;
   /** How many came back archived, as they were before they were deleted. */
   archived: number;
   /** What became of links to the restored records; null when nobody said, as on a synced device. */
@@ -195,15 +199,18 @@ export type RestoreResult = {
 /**
  * Restores each record with a request of its own, one after another. A
  * record's failure stops nothing else; a session that ended does, since
- * every other request would fail alike. `at` is told which one starts.
+ * every other request would fail alike, and so does another member's, who
+ * asked for none of this. `at` is told which one starts.
  */
-export async function restoreAll(client: {undeleteRecord(apiName: string, id: string, version: number): Promise<Pick<RestoredRecord, 'lookupsRestored'> & {archivedAt?: string | null}>}, steps: readonly RestoreStep[], {stopped, at}: {stopped?: () => boolean; at?: (step: number) => void} = {}): Promise<RestoreResult> {
+export async function restoreAll(client: {undeleteRecord(apiName: string, id: string, version: number): Promise<Pick<RestoredRecord, 'lookupsRestored'> & {archivedAt?: string | null}>}, steps: readonly RestoreStep[], {stopped, same, at}: {stopped?: () => boolean; same?: () => Promise<boolean>; at?: (step: number) => void} = {}): Promise<RestoreResult> {
   const result: RestoreResult = {restored: [], failures: [], left: [], ended: null, archived: 0, links: null};
   for (const [index, step] of steps.entries()) {
     if (stopped?.()) return {...result, left: steps.slice(index), ended: 'stopped'};
+    if (same && !await same()) return {...result, left: steps.slice(index), ended: 'another'};
+    if (stopped?.()) return {...result, left: steps.slice(index), ended: 'stopped'};
     at?.(index + 1);
     try {
-      const {lookupsRestored, archivedAt} = await client.undeleteRecord(step.object, step.id, step.version);
+      const {lookupsRestored, archivedAt} = await within(ANSWER_MS, undefined, () => client.undeleteRecord(step.object, step.id, step.version));
       result.restored.push(step);
       if (archivedAt) result.archived += 1;
       if (lookupsRestored) result.links = {restored: (result.links?.restored ?? 0) + lookupsRestored.restored, skipped: (result.links?.skipped ?? 0) + lookupsRestored.skipped};
@@ -218,10 +225,13 @@ export async function restoreAll(client: {undeleteRecord(apiName: string, id: st
 /** Whether a failure leaves open that the record was restored: nobody answered, or not with a refusal. */
 export const isUnsure = (reason: unknown): boolean => !(reason instanceof ObjectsApiError) || reason.reason === 'unavailable';
 
+/** Whether the server may still finish: nothing of it answered, but perhaps something on the way. */
+export const mayFinish = (reason: unknown): boolean => isUnsure(reason) && !(reason instanceof ObjectsApiError && reason.code !== '');
+
 /** Whether a record is in the bin, looked up by its name; null when that cannot be told. */
 export async function isInBin(client: Pick<ObjectsClient, 'listBin'>, {id, object, name}: {id: string; object: string; name: string}, signal?: AbortSignal): Promise<boolean | null> {
   try {
-    const page = await client.listBin({type: object, search: name.trim().slice(0, 100), limit: 200}, signal);
+    const page = await client.listBin({type: object, search: [...name.trim()].slice(0, 100).join(''), limit: 200}, signal);
     if (page.rows.some(row => row.id === id)) return true;
     return page.nextCursor ? null : false;
   } catch {
