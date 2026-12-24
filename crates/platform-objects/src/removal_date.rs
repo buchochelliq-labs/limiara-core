@@ -12,7 +12,8 @@
 //!   ([`ObjectService::removal_told`]).
 //! - **It is [`REMOVAL_NOTICE`] ahead,** the 15 days of the bin and 7 more:
 //!   the largest jump of the clock that goes unnoticed ([`CLOCK_JUMP`]).
-//! - **A jump of the clock sets it again** from the clock's new time. The
+//! - **A jump of the clock sets it again** from the clock's new time: more
+//!   than an hour back ([`CLOCK_CORRECTION`]) or 7 days on. The
 //!   latest time the workspace has seen is kept beside it and compared when
 //!   the app opens the workspace, each hour while it is open, before each
 //!   purge transaction and in the transaction of each delete, since a
@@ -37,8 +38,13 @@ use uuid::Uuid;
 /// How far ahead the date is set: the bin's 15 days and [`CLOCK_JUMP`].
 pub const REMOVAL_NOTICE: TimeDelta = TimeDelta::days(22);
 /// The clock moved on by more than this since the workspace last looked is
-/// taken as a jump, and so is any move back.
+/// taken as a jump.
 pub const CLOCK_JUMP: TimeDelta = TimeDelta::days(7);
+/// How far the clock may fall behind the latest time seen before it is taken
+/// as a jump: phones correct theirs by a second or so now and then. The
+/// latest time seen stays where it was meanwhile, so steps back do not add
+/// up unnoticed, and none takes more than this off a record's 15 days.
+pub const CLOCK_CORRECTION: TimeDelta = TimeDelta::hours(1);
 
 /// The device's wall clock, which its owner can set.
 pub trait WallClock: Send + Sync {
@@ -67,6 +73,12 @@ pub struct RemovalState {
 }
 
 impl RemovalState {
+    /// The date set now: from the latest time seen, so that a clock up to
+    /// [`CLOCK_CORRECTION`] behind it does not shorten the notice.
+    fn next_date(&self) -> DateTime<Utc> {
+        self.seen_at + REMOVAL_NOTICE
+    }
+
     /// The state once the clock has been read as `now`.
     fn seen(kept: Option<Self>, now: DateTime<Utc>) -> Self {
         let now = now.trunc_subsecs(6);
@@ -77,9 +89,9 @@ impl RemovalState {
                 notice_open: false,
             };
         };
-        let jumped = now < kept.seen_at || now - kept.seen_at > CLOCK_JUMP;
+        let jumped = kept.seen_at - now > CLOCK_CORRECTION || now - kept.seen_at > CLOCK_JUMP;
         Self {
-            seen_at: now,
+            seen_at: if jumped { now } else { now.max(kept.seen_at) },
             removes_from: match kept.removes_from {
                 Some(_) if jumped => Some(now + REMOVAL_NOTICE),
                 kept => kept,
@@ -96,6 +108,9 @@ pub struct RemovalBin {
     pub object: String,
     pub plural_label: String,
     pub records: i64,
+    /// Whether the bin opens and its records can be restored; not once the
+    /// object itself was deleted, which cannot be undone.
+    pub restorable: bool,
 }
 
 /// What the page needs to tell the member.
@@ -177,7 +192,6 @@ impl ObjectService {
     async fn removal_status_in(
         tx: &mut dyn ObjectTx,
         state: RemovalState,
-        now: DateTime<Utc>,
     ) -> Result<RemovalStatus, ObjectError> {
         // Once the date is set, only what will have been 15 days in the bin
         // by then goes on it.
@@ -185,7 +199,7 @@ impl ObjectService {
         let bins = tx.removal_bins(before).await?;
         Ok(RemovalStatus {
             set: state.removes_from.is_some(),
-            removes_from: state.removes_from.unwrap_or(now + REMOVAL_NOTICE),
+            removes_from: state.removes_from.unwrap_or_else(|| state.next_date()),
             notice: !bins.is_empty() && (state.removes_from.is_none() || state.notice_open),
             bins,
         })
@@ -194,8 +208,8 @@ impl ObjectService {
     /// The removal date, and what the notice says about it.
     pub async fn removal_status(&self) -> Result<RemovalStatus, ObjectError> {
         let mut tx = self.begin().await?;
-        let (state, now) = self.read_removal(tx.as_mut()).await?;
-        let status = Self::removal_status_in(tx.as_mut(), state, now).await?;
+        let (state, _) = self.read_removal(tx.as_mut()).await?;
+        let status = Self::removal_status_in(tx.as_mut(), state).await?;
         tx.commit().await?;
         Ok(status)
     }
@@ -211,11 +225,11 @@ impl ObjectService {
         dismissed: bool,
     ) -> Result<RemovalStatus, ObjectError> {
         let mut tx = self.begin().await?;
-        let (mut state, now) = self.read_removal(tx.as_mut()).await?;
+        let (mut state, _) = self.read_removal(tx.as_mut()).await?;
         if state.removes_from.is_none() {
             let holding = tx.removal_bins(None).await?;
             if holding.iter().all(|bin| bins.contains(&bin.object)) {
-                state.removes_from = Some(now + REMOVAL_NOTICE);
+                state.removes_from = Some(state.next_date());
                 state.notice_open = !holding.is_empty();
             }
         }
@@ -223,7 +237,7 @@ impl ObjectService {
             state.notice_open = false;
         }
         tx.put_removal_state(&state).await?;
-        let status = Self::removal_status_in(tx.as_mut(), state, now).await?;
+        let status = Self::removal_status_in(tx.as_mut(), state).await?;
         tx.commit().await?;
         Ok(status)
     }

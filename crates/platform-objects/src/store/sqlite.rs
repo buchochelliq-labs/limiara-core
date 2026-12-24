@@ -1597,17 +1597,32 @@ pub const COPY_CLEARED_TABLES: &[&str] = &["replica_drafts", "replica_draft_noti
 /// anything is removed (ADR 0055 §5).
 pub const RESTORE_CLEARED_TABLES: &[&str] = &["recycle_bin_removal"];
 
-/// The condition on a record aliased `r` that keeps the purge off what a
-/// turned-off plugin hides (ADR 0055 §5): its object is in service, and so
-/// is every object with details of it. A master is never a detail itself.
-const IN_SERVICE: &str = "NOT EXISTS (SELECT 1 FROM object_definitions o \
-     WHERE o.tenant_id = r.tenant_id AND o.id = r.object_id AND o.suspended) \
-   AND NOT EXISTS (SELECT 1 FROM record_references l \
-     JOIN field_definitions f ON f.tenant_id = l.tenant_id AND f.id = l.field_id \
-       AND f.field_type = 'master_detail' \
-     JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
-       AND o.suspended \
-     WHERE l.tenant_id = r.tenant_id AND l.target_id = r.id)";
+/// The deleted records of workspace `?1` the purge leaves alone because a
+/// turned-off plugin hides them or something they are tied to (ADR 0055 §5):
+/// records of an object out of service, their masters and their details, and
+/// every deleted record tied to one of those in turn, as a junction record
+/// ties its two masters. A detail comes back only with its master, and a
+/// master is restored with its details, so none goes without the others.
+const HELD: &str = "\
+     WITH RECURSIVE held (id) AS ( \
+       SELECT d.id FROM records d \
+       WHERE d.tenant_id = ?1 AND d.deleted_at IS NOT NULL \
+         AND EXISTS (SELECT 1 FROM object_definitions o WHERE o.tenant_id = ?1 AND o.suspended) \
+         AND (EXISTS (SELECT 1 FROM object_definitions o \
+             WHERE o.tenant_id = d.tenant_id AND o.id = d.object_id AND o.suspended) \
+           OR EXISTS (SELECT 1 FROM field_definitions f \
+             JOIN object_definitions o ON o.tenant_id = f.tenant_id \
+               AND o.id IN (f.object_id, f.reference_object_id) AND o.suspended \
+             JOIN record_references l ON l.tenant_id = f.tenant_id AND l.field_id = f.id \
+               AND (l.record_id = d.id OR l.target_id = d.id) \
+             WHERE f.tenant_id = d.tenant_id AND f.field_type = 'master_detail')) \
+       UNION \
+       SELECT n.id FROM held h \
+       JOIN record_references l ON l.tenant_id = ?1 AND (l.record_id = h.id OR l.target_id = h.id) \
+       JOIN field_definitions f ON f.tenant_id = l.tenant_id AND f.id = l.field_id \
+         AND f.field_type = 'master_detail' \
+       JOIN records n ON n.tenant_id = l.tenant_id AND n.id IN (l.record_id, l.target_id) \
+         AND n.deleted_at IS NOT NULL)";
 
 #[derive(Clone)]
 pub struct SqliteObjectStore {
@@ -5786,8 +5801,8 @@ impl ObjectTx for SqliteObjectTx {
         limit: u32,
     ) -> Result<Vec<Uuid>, ObjectError> {
         let ids: Vec<String> = sqlx::query_scalar(&format!(
-            "SELECT r.id FROM records r WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL \
-                 AND r.deleted_at < ?2 AND {IN_SERVICE} ORDER BY r.deleted_at, r.id LIMIT ?3"
+            "{HELD} SELECT r.id FROM records r WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL \
+                 AND r.deleted_at < ?2 AND r.id NOT IN (SELECT id FROM held) ORDER BY r.deleted_at, r.id LIMIT ?3"
         ))
         .bind(&self.tenant)
         .bind(timestamp(before))
@@ -5947,12 +5962,14 @@ impl ObjectTx for SqliteObjectTx {
         before: Option<DateTime<Utc>>,
     ) -> Result<Vec<crate::RemovalBin>, ObjectError> {
         let rows = sqlx::query(&format!(
-            "SELECT b.api_name, b.plural_label, count(*) AS records \
+            "{HELD} SELECT b.api_name, b.plural_label, b.status = 'active' AS restorable, \
+               count(*) AS records \
              FROM records r JOIN object_definitions b \
-               ON b.tenant_id = r.tenant_id AND b.id = r.object_id AND b.status = 'active' \
+               ON b.tenant_id = r.tenant_id AND b.id = r.object_id \
              WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL \
-               AND (?2 IS NULL OR r.deleted_at < ?2) AND {IN_SERVICE} \
-             GROUP BY b.id, b.api_name, b.plural_label ORDER BY b.plural_label, b.api_name"
+               AND (?2 IS NULL OR r.deleted_at < ?2) \
+               AND r.id NOT IN (SELECT id FROM held) \
+             GROUP BY b.id, b.api_name, b.plural_label, b.status ORDER BY b.plural_label, b.api_name"
         ))
         .bind(&self.tenant)
         .bind(before.map(timestamp))
@@ -5964,6 +5981,7 @@ impl ObjectTx for SqliteObjectTx {
                     object: row.try_get("api_name")?,
                     plural_label: row.try_get("plural_label")?,
                     records: row.try_get("records")?,
+                    restorable: row.try_get("restorable")?,
                 })
             })
             .collect()

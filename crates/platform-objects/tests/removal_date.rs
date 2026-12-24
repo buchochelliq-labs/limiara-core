@@ -192,7 +192,8 @@ async fn nothing_is_purged_without_a_date_however_long_a_record_waits() {
         [RemovalBin {
             object: NOTE.into(),
             plural_label: "Notes".into(),
-            records: 1
+            records: 1,
+            restorable: true,
         }]
     );
 }
@@ -289,7 +290,7 @@ async fn a_large_jump_either_way_sets_the_date_again() {
 }
 
 #[tokio::test]
-async fn a_small_move_forward_keeps_the_date_and_any_move_back_does_not() {
+async fn moves_of_7_days_forward_or_an_hour_back_keep_the_date() {
     let world = World::new().await;
     world.deleted_note().await;
     world.told(&[NOTE], false).await;
@@ -302,8 +303,81 @@ async fn a_small_move_forward_keeps_the_date_and_any_move_back_does_not() {
         day(36) + TimeDelta::microseconds(1),
         "one microsecond more than 7 days"
     );
-    world.at(day(14));
-    assert_eq!(world.status().await.removes_from, day(36));
+    // An hour back is the clock being corrected; more is a jump.
+    let seen = day(14) + TimeDelta::microseconds(1);
+    world.at(seen - TimeDelta::hours(1));
+    assert_eq!(world.status().await.removes_from, jumped.removes_from);
+    let back = seen - TimeDelta::hours(1) - TimeDelta::microseconds(1);
+    world.at(back);
+    assert_eq!(
+        world.status().await.removes_from,
+        back + TimeDelta::days(22)
+    );
+}
+
+/// A phone corrects its clock by a second or so now and then.
+#[tokio::test]
+async fn small_corrections_of_the_clock_never_put_the_purge_off() {
+    let world = World::new().await;
+    let note = world.deleted_note().await;
+    world.told(&[NOTE], false).await;
+    for next in 1..=22 {
+        world.at(day(next));
+        assert_eq!(world.status().await.removes_from, day(22));
+        world.at(day(next) - TimeDelta::seconds(2));
+        world.told(&[NOTE], false).await;
+        assert_eq!(world.status().await.removes_from, day(22));
+    }
+    world.at(day(22) - TimeDelta::seconds(2));
+    assert_eq!(world.purge().await, OwnPurge::Held);
+    world.at(day(22));
+    assert_eq!(world.purge().await, purged(1));
+    assert!(!world.holds(&note).await);
+}
+
+/// The steps do not add up: the latest time seen stays where it was, so
+/// together they are a jump once they pass an hour.
+#[tokio::test]
+async fn many_small_steps_back_are_a_jump_once_they_pass_an_hour() {
+    let world = World::new().await;
+    world.told(&[], false).await;
+    for minutes in [20, 40, 60] {
+        world.at(day(0) - TimeDelta::minutes(minutes));
+        assert_eq!(world.status().await.removes_from, day(22));
+    }
+    let past = day(0) - TimeDelta::minutes(80);
+    world.at(past);
+    assert_eq!(
+        world.status().await.removes_from,
+        past + TimeDelta::days(22)
+    );
+}
+
+/// The most an unnoticed clock can take: the date counts from the latest
+/// time seen, so the notice always leaves 15 days; a record deleted during
+/// a step back is kept 15 days less that step.
+#[tokio::test]
+async fn a_step_back_takes_no_more_than_itself() {
+    let world = World::new().await;
+    let old = world.deleted_note().await;
+    world.at(day(0) - TimeDelta::hours(1));
+    let status = world.told(&[NOTE], false).await;
+    assert_eq!(status.removes_from, day(22), "from the latest time seen");
+    world.use_until(30).await;
+    assert_eq!(world.purge().await, purged(1));
+    assert!(!world.holds(&old).await);
+
+    world.at(day(30) - TimeDelta::hours(1));
+    let note = world.deleted_note().await;
+    assert_eq!(note.deleted_at, Some(day(30) - TimeDelta::hours(1)));
+    // Corrected: this is the true time again.
+    world.at(day(30));
+    world.use_until(44).await;
+    world.at(day(45) - TimeDelta::hours(1));
+    assert_eq!(world.purge().await, purged(0));
+    assert!(world.holds(&note).await);
+    world.at(day(45) - TimeDelta::hours(1) + TimeDelta::microseconds(1));
+    assert_eq!(world.purge().await, purged(1));
 }
 
 #[tokio::test]
@@ -507,4 +581,70 @@ async fn an_engine_that_is_not_a_local_workspaces_keeps_no_date_and_purges_nothi
         assert!(engine.removal_told(&[], false).await.is_err());
     }
     assert!(world.holds(&note).await);
+}
+
+/// A detail comes back only with its master, so while a turned-off plugin
+/// hides the master the notice does not count it.
+#[tokio::test]
+async fn details_of_a_turned_off_plugins_records_are_not_counted_or_purged() {
+    let world = World::new().await;
+    let installer = world.install_plugin().await;
+    world
+        .owner
+        .create_field(
+            NOTE,
+            serde_json::from_value(json!({
+                "name": "ticket", "label": "Ticket", "field_type": "master_detail",
+                "reference_object": TICKET,
+            }))
+            .expect("field"),
+            context(),
+        )
+        .await
+        .expect("master-detail");
+    let ticket = world.add(TICKET, json!({"name": "Slates"})).await;
+    let note = world
+        .add(
+            NOTE,
+            json!({"name": "Detail", "custom:ticket": ticket.public_id}),
+        )
+        .await;
+    world.delete(TICKET, &ticket).await;
+    installer
+        .suspend_plugin_objects(PLUGIN, context())
+        .await
+        .expect("off");
+    let status = world.told(&[], false).await;
+    assert!(status.set && status.bins.is_empty(), "{status:?}");
+    world.use_until(22).await;
+    assert_eq!(world.purge().await, purged(0));
+    assert!(world.holds(&note).await);
+}
+
+/// A deleted object cannot be brought back, nor can its records, so they go
+/// with the rest. The notice still says so.
+#[tokio::test]
+async fn the_bin_of_a_deleted_object_is_named_and_cannot_be_opened() {
+    let world = World::new().await;
+    world.deleted_note().await;
+    let object = world.owner.describe(NOTE).await.expect("note").0;
+    world
+        .owner
+        .delete_object(NOTE, object.version, context())
+        .await
+        .expect("delete object");
+    let status = world.told(&[], false).await;
+    assert!(!status.set && status.notice, "{status:?}");
+    assert_eq!(
+        status.bins,
+        [RemovalBin {
+            object: NOTE.into(),
+            plural_label: "Notes".into(),
+            records: 1,
+            restorable: false,
+        }]
+    );
+    assert!(world.told(&[NOTE], false).await.set);
+    world.use_until(22).await;
+    assert_eq!(world.purge().await, purged(1));
 }

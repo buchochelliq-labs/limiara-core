@@ -799,8 +799,8 @@ pub trait ObjectTx: Send {
     /// server, which keeps none.
     async fn removal_state(&mut self) -> Result<Option<crate::RemovalState>, ObjectError>;
     async fn put_removal_state(&mut self, state: &crate::RemovalState) -> Result<(), ObjectError>;
-    /// The recycle bins of objects in service that hold records the purge
-    /// would remove, with how many, by label; with `before`, only records
+    /// The recycle bins holding records the purge would remove, with how
+    /// many, by label, deleted objects' included; with `before`, only records
     /// deleted before that moment.
     async fn removal_bins(
         &mut self,

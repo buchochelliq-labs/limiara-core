@@ -3892,20 +3892,32 @@ impl ObjectTx for PostgresObjectTx {
         before: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<Uuid>, ObjectError> {
-        // Passes over what a turned-off plugin hides (ADR 0055 §5): records
-        // of an object out of service, and masters with such details, as
-        // `platform_due_recycle_bin_purges` does (migration 0081).
+        // `held`: the deleted records a turned-off plugin hides, and every
+        // one tied to those as master or detail, which come back only
+        // together (ADR 0055 §5); as `platform_due_recycle_bin_purges` does
+        // (migration 0081).
         Ok(sqlx::query_scalar(
-            "SELECT r.id FROM records r WHERE r.tenant_id = $1 AND r.deleted_at IS NOT NULL \
-             AND r.deleted_at < $2 \
-             AND NOT EXISTS (SELECT 1 FROM object_definitions o \
-               WHERE o.tenant_id = r.tenant_id AND o.id = r.object_id AND o.suspended) \
-             AND NOT EXISTS (SELECT 1 FROM record_references l \
+            "WITH RECURSIVE held (id) AS ( \
+               SELECT d.id FROM records d \
+               WHERE d.tenant_id = $1 AND d.deleted_at IS NOT NULL \
+                 AND EXISTS (SELECT 1 FROM object_definitions o WHERE o.tenant_id = $1 AND o.suspended) \
+                 AND (EXISTS (SELECT 1 FROM object_definitions o \
+                     WHERE o.tenant_id = d.tenant_id AND o.id = d.object_id AND o.suspended) \
+                   OR EXISTS (SELECT 1 FROM field_definitions f \
+                     JOIN object_definitions o ON o.tenant_id = f.tenant_id \
+                       AND o.id IN (f.object_id, f.reference_object_id) AND o.suspended \
+                     JOIN record_references l ON l.tenant_id = f.tenant_id AND l.field_id = f.id \
+                       AND (l.record_id = d.id OR l.target_id = d.id) \
+                     WHERE f.tenant_id = d.tenant_id AND f.field_type = 'master_detail')) \
+               UNION \
+               SELECT n.id FROM held h \
+               JOIN record_references l ON l.tenant_id = $1 AND (l.record_id = h.id OR l.target_id = h.id) \
                JOIN field_definitions f ON f.tenant_id = l.tenant_id AND f.id = l.field_id \
                  AND f.field_type = 'master_detail' \
-               JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
-                 AND o.suspended \
-               WHERE l.tenant_id = r.tenant_id AND l.target_id = r.id) \
+               JOIN records n ON n.tenant_id = l.tenant_id AND n.id IN (l.record_id, l.target_id) \
+                 AND n.deleted_at IS NOT NULL) \
+             SELECT r.id FROM records r WHERE r.tenant_id = $1 AND r.deleted_at IS NOT NULL \
+             AND r.deleted_at < $2 AND r.id NOT IN (SELECT id FROM held) \
              ORDER BY r.deleted_at, r.id LIMIT $3",
         )
         .bind(self.tenant_id)

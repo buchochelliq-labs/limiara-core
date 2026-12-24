@@ -1628,6 +1628,17 @@ async fn sqlite_store_keeps_what_a_turned_off_plugin_hides_in_the_bin() {
 }
 
 #[tokio::test]
+async fn sqlite_store_keeps_details_of_what_a_turned_off_plugin_hides() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::recycle_bin::details_of_turned_off_plugins(store, uuid::Uuid::now_v7()).await;
+}
+
+#[tokio::test]
 async fn sqlite_store_passes_the_recycle_bin_conformance_suite() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(

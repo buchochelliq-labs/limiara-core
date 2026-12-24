@@ -25,16 +25,8 @@ fn context() -> MutationContext {
     MutationContext::new(Uuid::now_v7())
 }
 
-/// A workspace with one deleted note.
-async fn workspace(app: &PgPool, migrator: &PgPool, name: &str) -> (Uuid, Record) {
-    let tenant = Uuid::now_v7();
-    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, $2)")
-        .bind(tenant)
-        .bind(name)
-        .execute(migrator)
-        .await
-        .expect("tenant");
-    let admin = ObjectService::new(
+fn admin(app: &PgPool, tenant: Uuid) -> ObjectService {
+    ObjectService::new(
         Arc::new(PostgresObjectStore::new(app.clone())),
         ObjectCaller::new(
             tenant,
@@ -45,7 +37,19 @@ async fn workspace(app: &PgPool, migrator: &PgPool, name: &str) -> (Uuid, Record
                 .collect(),
             Vec::new(),
         ),
-    );
+    )
+}
+
+/// A workspace with one deleted note.
+async fn workspace(app: &PgPool, migrator: &PgPool, name: &str) -> (Uuid, Record) {
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, $2)")
+        .bind(tenant)
+        .bind(name)
+        .execute(migrator)
+        .await
+        .expect("tenant");
+    let admin = admin(app, tenant);
     admin
         .create_object(
             CreateObject {
@@ -158,6 +162,52 @@ async fn discovery_passes_over_what_a_turned_off_plugin_hides() {
     let worker = pool("PLATFORM_TEST_WORKER_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
     let (tenant, note) = workspace(&app, &migrator, "Purge, plugin off").await;
+    // A detail in the workspace's own object, deleted with its master.
+    let admin = admin(&app, tenant);
+    let named = |name: &str, label: &str| -> CreateObject {
+        serde_json::from_value(json!({
+            "name": name, "label": label, "plural_label": format!("{label}s"),
+        }))
+        .expect("object")
+    };
+    admin
+        .create_object(named("line", "Line"), context())
+        .await
+        .expect("line");
+    admin
+        .create_field(
+            "custom:line",
+            serde_json::from_value(json!({
+                "name": "note", "label": "Note", "field_type": "master_detail",
+                "reference_object": "custom:note",
+            }))
+            .expect("field"),
+            context(),
+        )
+        .await
+        .expect("master-detail");
+    let master = admin
+        .create_record(
+            "custom:note",
+            json!({"name": "Master"}).as_object().expect("body"),
+            context(),
+        )
+        .await
+        .expect("master");
+    admin
+        .create_record(
+            "custom:line",
+            json!({"name": "Detail", "custom:note": master.public_id})
+                .as_object()
+                .expect("body"),
+            context(),
+        )
+        .await
+        .expect("detail");
+    admin
+        .delete_record("custom:note", &master.public_id, master.version, context())
+        .await
+        .expect("delete");
     let later = chrono::Utc::now() + chrono::TimeDelta::days(1);
     let due = || async {
         platform_db::due_recycle_bin_purges(&worker, later, 500)
@@ -171,7 +221,7 @@ async fn discovery_passes_over_what_a_turned_off_plugin_hides() {
         (
             "UPDATE object_definitions SET origin = 'plugin', owner_plugin = 'example.notes', \
              api_name = 'example.notes:note', key_prefix = 'nte', suspended = true \
-             WHERE tenant_id = $1",
+             WHERE tenant_id = $1 AND api_name = 'custom:note'",
             false,
         ),
         (

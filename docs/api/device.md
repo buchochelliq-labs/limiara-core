@@ -102,10 +102,12 @@ a record is deleted. In a local workspace the app does, under one stored
 date (ADR 0055): while there is none, nothing is purged.
 
 - `GET .../recycle-bin` answers `{"set", "removes_from", "notice", "bins":
-  [{"object", "plural_label", "records"}]}`. `set` says whether the date is
+  [{"object", "plural_label", "records", "restorable"}]}`. `set` says whether the date is
   set, and `removes_from` is the date, or what it would be if it were set
   now. `bins` names the recycle bins holding records that go once it comes;
-  those of a turned-off plugin, and masters with such details, are left out.
+  those of a turned-off plugin, and those tied to one as master or detail,
+  directly or through other deleted records, are left out. `restorable` is
+  false once the object itself was deleted: its bin no longer opens.
   `notice` asks the page to show the member the notice.
 - `POST .../recycle-bin/told` with `{"bins": [...], "dismissed": false}`
   reports that the page showed that notice in front, naming those objects,
@@ -115,12 +117,15 @@ date (ADR 0055): while there is none, nothing is purged.
   says `dismissed`. Any other body answers `400 recycle_bin.told_invalid`.
 
 The date is set again, 22 days from the clock's new time, when the device's
-clock is earlier than the latest time the workspace has seen or more than 7
-days later. The app compares them when the workspace opens, every hour while
-it is open, before each purge transaction and in the transaction of each
-delete. A phone opened less than once a week therefore keeps deleted records
-for longer, and may keep them without limit; a move forward of 7 days or
-less shortens the 15 days by as much.
+clock is more than an hour earlier than the latest time the workspace has
+seen or more than 7 days later. A smaller step back, as when a phone corrects
+its clock, changes nothing and leaves that latest time where it was; a record
+deleted meanwhile can go up to that hour early. The app compares them when the
+workspace opens, every hour while it is open, before each purge transaction
+and in the transaction of each delete. A phone opened less than once a week therefore keeps deleted records
+for longer, and may keep them without limit. A move forward of 7 days or less
+is not noticed and shortens the 15 days, and the wait for the date, by as
+much; several such moves add up and can use up both.
 
 Turning a plugin on clears the date, and so does restoring a backup: the
 member is told again before anything goes. The purge runs when the workspace

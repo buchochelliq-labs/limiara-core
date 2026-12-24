@@ -3157,7 +3157,7 @@ async fn a_local_workspace_empties_its_recycle_bins_once_the_date_comes() {
     assert_eq!(status["notice"], true);
     assert_eq!(
         status["bins"],
-        json!([{"object": "custom:note", "plural_label": "Notes", "records": 1}])
+        json!([{"object": "custom:note", "plural_label": "Notes", "records": 1, "restorable": true}])
     );
 
     // Told: 22 days later the next opening removes it.
