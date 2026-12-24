@@ -236,7 +236,7 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
   - validation rules shipped by plugins are built (Field Service 0.1.6): a visit's scheduled end after its start, Finished at after Started at, and Done needing every required checklist item done, through `RELATEDCOUNT` in validation rules and a Required flag on checklist items ([objects](../plugins/objects.md#validation-rules)). `RELATEDCOUNT` counts only when a rule's evaluation reaches it, at most 2,000 records (`records.validation_rule_too_many` beyond), and only what its author may see all of. Follow-ups: `RELATEDCOUNT` on device replicas' own rule checks, where a standalone workspace counts only the items it holds; a count index or summary for rules that must count more than 2,000; re-checking a done visit when one of its required items is unticked or added later;
   - master-detail and roll-up summary fields in manifests (ADR 0033 slice 2 follow-up): Checklist item's visit as master-detail, so items follow their visit's sharing instead of being private to their owner; and on Job, visits scheduled, visits done and the next visit's start; plus an automation that sets a job to Scheduled when its first visit is made, which needs automations across records;
   - a visit's address filled from its job's site address when the visit is made: formulas cannot yet produce an address value for an automation to set;
-  - in the Jobs app, which is declared (requests, jobs, visits and the visit calendar as the schedule; [Using Field Service](../product/field-service.md#the-jobs-app)): clients, once Contacts is a dependency; and the map, once a map view exists;
+  - in the Jobs app, which is declared (requests, jobs, visits and the visit calendar as the schedule; [Using Field Service](../product/field-service.md#the-jobs-app)): clients, once Contacts is a dependency; and maps beyond today's visits on the iPhone (below, Maps);
   - the `platform.fieldservice:all` area and the Office and Technician role templates, with ADR 0039;
   - European Portuguese labels from the Portuguese glossary (request, job and visit have entries; checklist item needs one), with plugin label translations (ADR 0042 slice 2);
   - signature and photos on visits, with the file field (#198); a quote lookup on jobs, with quotes (ADR 0041 §14).
@@ -284,7 +284,15 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
     - renewing without the app being opened in a workspace with no server (an OS background refresh), so a phone not opened for a week still reminds;
     - pt-PT review of the plugin's two texts and the Reminders settings page;
   - Deferred: the client's name as a per-device opt-in the workspace allows; action buttons on a notice; a next-visit widget; Android and iPad; a CarPlay app; a "new visit today" notice after a sync.
-- Maps: a web map view through a provider the workspace administrator configures, rendered by bundled first-party code with tiles proxied by the server by default, and no map when none is configured; a native MapKit map on iOS through a plugin with the `device.map` local capability.
+- Maps: a web map view through a provider the workspace administrator configures, rendered by bundled first-party code with tiles proxied by the server by default, and no map when none is configured.
+  - Built (#362): today's visits on the iPhone's own map, from the Today card, through a plugin with the `device.map` local capability ([ADR 0041](../adr/0041-field-service.md) §10).
+  - Follow-ups:
+    - checking on an iPhone: the map exactly over its rectangle, upright, sideways and with large text; dialogs and drawers over it; VoiceOver and a keyboard between the list and the pins; the position permission first asked, refused and allowed, with the arrival prompt on and off; a blank picture with no signal; and sign-out, wipe and lock with the map open;
+    - a simulator test of the plugin; CI compiles the Swift only;
+    - pins for visits whose address is only on their job, as the arrival prompt already falls back to;
+    - days with more visits than the card's ten, other days, other lists and an object's own list;
+    - pt-PT review of the map's texts, and the object's own names in Portuguese with plugin label translations (ADR 0042);
+    - iPad, and Android with its own map.
 - A first-run setup wizard (kind of business, features, CSV import with preview #210, invitations, a first job) and a sample-data workspace.
 - Later: App Intents through the assistant bridge on iOS; a dispatch board, route optimisation and geofenced time tracking, with live location only on each member's explicit opt-in. Invoices and the payment side are parked, to be decided later, including whether Limiara issues certified invoices itself or hands them to certified invoicing software; quotes are likely but not started. Invoices and payments need their own ADR. A customer-facing portal is out of scope for the open core.
 

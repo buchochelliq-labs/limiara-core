@@ -856,7 +856,8 @@ report = "open_pipeline_by_stage"
 | `report` | For `report`, and only for it: the name of one of the plugin's `[[reports]]`. |
 | `compare` | For `count`, and only for it: an optional comparison period, `{ query = "…", label = "…" }`. The `query` is another `SELECT COUNT() … FROM …` without `GROUP BY` over the card's own `FROM` object, under the same parameters; usually the card's conditions over an earlier date literal (`YESTERDAY`, `LAST_WEEK`, `LAST_MONTH`). The `label` (1 to 40 characters) says what it counts, as the shell shows it under the number: "2 yesterday". Both keys are required, and no other. |
 | `actions` | For `next`, and only for it: up to 3 of the `FROM` object's own quick actions, by name, each once, that the card offers. Only these are offered on the card, whatever the workspace adds. |
-| `through` | For `next`, and only for it: `{ lookup = "…", fields = ["…"] }`, one of the `FROM` object's lookups to another of the plugin's objects and 1 to 3 of that object's fields, shown on the card, such as a job's client and instructions. They are read as the member, with field-level security: a field or record they may not read is left out. |
+| `through` | For `next`, and for a `list` with a `map`: `{ lookup = "…", fields = ["…"] }`, one of the `FROM` object's lookups to another of the plugin's objects and 1 to 3 of that object's fields, shown on the card, such as a job's client and instructions. They are read as the member, with field-level security: a field or record they may not read is left out. |
+| `map` | For `list`, and only for it: an optional map of the card's records on a device that has one (the iPhone app, ADR 0041 §10), `{ address, starts, ends, status }`. Each names a field of the card's `FROM` object, which must be the plugin's own: `address` an address field, `starts` and the optional `ends` date and time fields, and `status` a picklist whose options' outcomes say which records are finished. |
 | `checklist` | For `next`, and only for it: an optional checklist of records under the card's record, `{ object, field, done, required, order, shown_when }`. `object` is one of the plugin's own objects; `field` its lookup to the card's `FROM` object; `done` and the optional `required` its boolean fields; the optional `order` a number field to sort by; the optional `shown_when = { field, values }` a picklist of the card's object and some of its values, outside which the checklist is not shown. |
 | `target` | Optional: where the card's heading links, `{ object = "…" }` (with an optional `view`) or `{ report = "…" }`, named as app items name them. By default, the list of the query's `FROM` object, or the card's report. |
 
@@ -926,6 +927,14 @@ The answers, by presentation:
   "columns": [{ "key": "platform.sales:stage", "type": "picklist" }, { "key": "amount", "type": "number" }],
   "rows": [{ "platform.sales:stage": "proposal", "amount": 12000, "opportunities": 2 }] }
 ```
+
+A `list` card with a `map` also answers `map`, with its `object` and the API
+names of `address`, `starts`, `ends` and `status`; and in each record its
+`address`, a `map` with the values of `starts`, `ends` and `status`, and
+the fields of `through`. A member who cannot read the address, the start or
+the status gets none of these, and the card is a plain list; an end they
+cannot read is left out. They are fields, not a map: coordinates reach the
+phone's map from the shell ([the map](device-plugins.md#the-map)).
 
 A `next` card's record carries its `version`. Its answer also carries:
 

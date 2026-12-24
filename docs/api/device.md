@@ -402,6 +402,41 @@ record.
 The setting is kept as the activity's is, and starts off for whoever
 signs in next.
 
+## The map on a device
+
+The phone's own map under a page of the app
+([ADR 0041](../adr/0041-field-service.md) §10), on the iPhone app only;
+elsewhere `available` is false and the other calls answer `503
+device.map_unavailable`. No route takes or answers a name, an address or a
+position.
+
+- `GET /api/device/map` answers `available`: this device draws maps and a
+  workspace is open.
+- `POST /api/device/map` takes `object`, `address` (the address field) and
+  `pins`, 1 to 50 of `{"record", "look", "detail"}` in the order they are
+  numbered: `look` is `next`, `finished`, `stopped` or `other`, and `detail`
+  up to 120 characters VoiceOver says after the record's name. With `map`,
+  the pins take the place of that map's. It answers `map` (its number),
+  `change` (which counts its changes), `placed` (the ids that have a pin)
+  and `picture_missing`.
+- `PUT /api/device/map/view` takes `map`, `frame` (`x`, `y`, `width` and
+  `height` in the page's points), `covered` and `selected` (a pin's number,
+  or null).
+- `GET /api/device/map/next?map=&after=` waits up to 25 seconds for a
+  change after the change `after`: `200` with the same answer as the
+  `POST`, and `tapped`, the id of a record whose pin was tapped; or `204`.
+- `POST /api/device/map/position` with `{"map", "shown"}` shows the member
+  where they are, or hides it. The first time, the phone asks them. It
+  answers `position`: `shown`, `off` or `denied`.
+- `DELETE /api/device/map?map=` ends it.
+
+The map ends by itself when the workspace closes and when the page is
+loaded again; a call that names a map that ended answers `410
+device.map_gone`. The other refusals are `400 device.map_invalid`, `404
+device.map_not_available` (the member cannot read the object or the
+field), `409 device.map_no_workspace`, `409 device.map_locked` (until the
+device syncs) and `503 device.map_unread`.
+
 ## Speech on a device
 
 Voice answers and voice notes (ADR 0051) turn what the member says into

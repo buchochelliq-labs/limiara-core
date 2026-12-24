@@ -49,6 +49,8 @@ impl World {
         // A standalone workspace takes no capability that reaches its
         // records (ADR 0054 §2), so these leave it as it was. The arrival
         // prompt's, which reaches none, works there: `tests/arrival.rs`.
+        // So does the map's, which hands out only pins the shell read as
+        // the owner: `tests/maps.rs`.
         let host = host
             .with_route_context(services.routes().clone())
             .with_feed(services.feed().open(workspace));
