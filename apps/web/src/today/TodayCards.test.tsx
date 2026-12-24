@@ -1260,6 +1260,120 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     expect(notes()).toBeNull();
   });
 
+  describe('while the card changes under what the member does', () => {
+    const answered = (id: string, name = 'Boiler service'): CardBody => {
+      const body = started();
+      if (body.presentation === 'next' && body.record) body.record = {...body.record, id, name};
+      return body;
+    };
+    const locked = new DashboardCardsError('locked');
+    const button = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    const notes = () => next()?.querySelector<HTMLTextAreaElement>('textarea');
+    const press = async () => { await act(async () => { button()?.click(); }); await settle(); };
+    const type = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(notes(), text);
+      notes()?.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+    async function opened(runAction = vi.fn(async (..._given: unknown[]) => undefined)) {
+      const answers: {now: CardBody | DashboardCardsError} = {now: answered('vis1')};
+      const client = {...host([started()]), runAction, card: vi.fn(async () => { if (answers.now instanceof Error) throw answers.now; return answers.now; })};
+      await mount([card('next_visit', 'next')], client);
+      const again = async (answer: CardBody | DashboardCardsError) => {
+        answers.now = answer;
+        await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); });
+        await settle();
+      };
+      return {client, answers, again};
+    }
+
+    it.each([['on screen', false], ['through a lock', true]])('never confirms on one record what was typed for another, %s', async (_name, lock) => {
+      const {client, again} = await opened();
+      await press();
+      await type('Replaced the trap');
+      if (lock) await again(locked);
+      await again(answered('vis9', 'Radiator check'));
+      expect(next()?.textContent).toContain('Radiator check');
+      expect(notes()).toBeNull();
+      // The first press opens its own empty form; it confirms nothing.
+      await press();
+      expect(client.runAction).not.toHaveBeenCalled();
+      expect(notes()?.value).toBe('');
+      await press();
+      expect(client.runAction.mock.calls).toEqual([[visit, 'vis9', 'done', 4, {}]]);
+      // What was typed for the first is gone, also when it comes back.
+      if (lock) await again(locked);
+      await again(answered('vis1'));
+      expect(notes()).toBeNull();
+    });
+
+    it('forgets what was typed once the card has no record', async () => {
+      const {again} = await opened();
+      await press();
+      await type('Replaced the trap');
+      await again({presentation: 'next', record: null, actions: []} as unknown as CardBody);
+      await again(answered('vis1'));
+      expect(notes()).toBeNull();
+    });
+
+    it('keeps the member\'s place when the next record takes the card', async () => {
+      const {again} = await opened();
+      button()?.focus();
+      await again(answered('vis9', 'Radiator check'));
+      expect(document.activeElement?.textContent).toBe('Radiator check');
+    });
+
+    it('does not send again an action that was still out when the phone was locked', async () => {
+      let finish: () => void = () => undefined;
+      const {client, answers, again} = await opened(vi.fn(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined); })));
+      await press();
+      await type('Replaced the trap');
+      await press();
+      await again(locked);
+      await again(answered('vis1'));
+      expect(button()?.getAttribute('aria-busy')).toBe('true');
+      await press();
+      expect(client.runAction).toHaveBeenCalledTimes(1);
+      // Nor after another record was shown in between.
+      await again(answered('vis9'));
+      await again(answered('vis1'));
+      await press();
+      await press();
+      expect(client.runAction).toHaveBeenCalledTimes(1);
+      await again(locked);
+      answers.now = answered('vis1');
+      await act(async () => { finish(); });
+      await settle();
+      // It went through: the card is free again, with nothing left to confirm.
+      expect(button()?.getAttribute('aria-busy')).toBeNull();
+      expect(plain(button()?.textContent)).toBe('Done');
+      expect(notes()).toBeNull();
+      expect(client.runAction).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends an action pressed twice at once a single time', async () => {
+      const {client} = await opened();
+      await press();
+      await act(async () => { button()?.click(); button()?.click(); });
+      await settle();
+      expect(client.runAction).toHaveBeenCalledTimes(1);
+    });
+
+    it('says that an action failed when its answer comes after a lock', async () => {
+      let refuse: () => void = () => undefined;
+      const {again} = await opened(vi.fn(() => new Promise<undefined>((_resolve, reject) => { refuse = () => reject(new ObjectsApiError('unavailable')); })));
+      await press();
+      await type('Replaced the trap');
+      await press();
+      await again(locked);
+      await again(answered('vis1'));
+      await act(async () => { refuse(); });
+      await settle();
+      expect(next()?.querySelector('[role="alert"]')).not.toBeNull();
+      expect(button()?.getAttribute('aria-busy')).toBeNull();
+      expect(notes()?.value).toBe('Replaced the trap');
+    });
+  });
+
   it('asks for a second press on an action that confirms, even with nothing to ask', async () => {
     const quiet: CardBody = {presentation: 'next', record: record('in_progress', 4), actions: [{name: 'done', label: 'Done', fields: [], confirm: true}], checklist: checklist(false, 1)};
     const client = host([quiet]);
