@@ -1,7 +1,7 @@
 import React, {useEffect, useId, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {CaretLeft, Check, MapTrifold, Minus, NavigationArrow} from '@phosphor-icons/react';
-import {Button, Skeleton} from '../components/ui';
+import {Button} from '../components/ui';
 import {MAX_PIN_DETAIL, type DeviceMapClient, type MapFailure, type MapPin, type PinLook} from '../device/map';
 import {useT, type MessageId} from '../i18n';
 import {addressLines, isMaskedValue, mapsDirectionsUrl, readAddress} from '../objects/address';
@@ -202,7 +202,7 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
       {position.shown && position.note === null && <span className="sr-only">{t('today.map.position_shown')}</span>}
     </div>
     <div ref={slotRef} className="today-map__slot">
-      {state.status === 'loading' && <Skeleton label={t('today.map.loading')} lines={1} />}
+      {state.status === 'loading' && <div className="today-map__message" role="status"><p>{t('today.map.loading')}</p></div>}
       {state.status === 'error' && <div className="today-map__message">
         <p role="alert">{t(failures[state.reason])}</p>
         <Button size="small" variant="secondary" onClick={retry}>{t('common.try_again')}</Button>

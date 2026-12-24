@@ -350,7 +350,7 @@ describe('the map', () => {
     await mount(device.client);
     await open();
     await device.says({unread: 'loading', placed: []});
-    expect(layer()?.querySelector('.today-map__slot')?.innerHTML).toContain('Loading the map');
+    expect(layer()?.querySelector('.today-map__slot')?.textContent).toContain('Loading the map');
     expect(layer()?.querySelectorAll('[data-stop]')).toHaveLength(4);
     expect(layer()?.textContent).not.toContain('No map position');
     expect(layer()?.querySelector('.today-map__count')).toBeNull();
