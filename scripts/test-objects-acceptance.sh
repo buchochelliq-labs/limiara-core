@@ -1327,6 +1327,10 @@ API_BASE="$api_base" SESSION_TOKEN="$member_token" SIGN_OUT_TOKEN="$signout_toke
   node tests/objects-acceptance/browser.mjs || fail "the object pages did not complete the journey"
 expect 200 "$(call "$member_cookie" GET "$regions/$quay")" "the region restored from the recycle bin"
 [[ "$(field '."custom:neighbour"')" == "$harbour" ]] || fail "restoring both puts the link back: $(cat "$body")"
+# The lists below hold only their own regions.
+expect 200 "$(call "$member_cookie" DELETE "$regions/$quay?expected_version=$(field '.version')")" "delete the region that links"
+expect 200 "$(call "$member_cookie" GET "$regions/$harbour")" "the region linked to"
+expect 200 "$(call "$member_cookie" DELETE "$regions/$harbour?expected_version=$(field '.version')")" "delete the region linked to"
 expect 400 "$(token_form --data-urlencode grant_type=refresh_token --data-urlencode "refresh_token=$watch_refresh")" "the device revoked in the browser"
 [[ "$(field '.wipe')" == true ]] || fail "the device revoked from the page is told to wipe: $(cat "$body")"
 # Sign-out in the browser revoked that session and deleted its browser's key with it (ADR 0036 §11).

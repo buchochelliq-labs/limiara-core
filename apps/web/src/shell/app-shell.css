@@ -93,6 +93,9 @@
 /* A short label under each rail icon (ADR 0011); the full label still shows as a tooltip on hover and focus. */
 .shell-nav__caption { max-width: 100%; padding-inline: 2px; overflow: hidden; font-size: .6875rem; font-weight: 500; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .shell-nav__bottom { margin-top: auto; }
+/* The shell names these itself, so each fits on two lines at most. */
+.shell-nav__bottom .shell-nav__caption { white-space: normal; text-align: center; }
+.shell-nav__bottom .shell-nav__link { padding-block: var(--space-1); }
 .shell-rail__workspace { display: grid; justify-items: center; padding-bottom: var(--space-3); }
 /* Something about the open workspace needs attention: a dot on the menu button and the rail's workspace button. */
 .attention-dot { position: absolute; top: 2px; inset-inline-end: 2px; width: .625rem; height: .625rem; border: 2px solid var(--rail-surface); border-radius: 50%; background: var(--action-danger); }
