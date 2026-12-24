@@ -1047,23 +1047,70 @@ async fn a_change_does_not_wait_for_the_retry() {
     let phone = Phone::new();
     let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
     let (engine, files) = replica.engine(&phone, replica.member());
-    let maps = MapService::default();
+    let first = AtomicBool::new(true);
+    let maps = MapService::with_reads(move || !first.swap(false, Ordering::SeqCst));
     maps.opened(engine);
-    let page = fresh();
-    let shown = maps
-        .show(asking(&page, &[&replica.visit]))
+    let failed = maps
+        .show(asking(&fresh(), &[&replica.visit]))
         .await
-        .expect("shown");
-    maps.retry_later();
+        .expect("open");
     maps.ask();
     let soon = maps
-        .next(shown.map, shown.change, Duration::from_secs(3))
+        .next(failed.map, failed.change, Duration::from_secs(3))
         .await
-        .expect("shown");
+        .expect("open");
     maps.closed();
     maps.drained().await;
     files.close_all().await;
-    assert!(soon.is_some(), "the change waited for the retry");
+    assert_eq!(failed.unread, Some(Unread::Failed));
+    let soon = soon.expect("the change waited for the retry");
+    assert_eq!(soon.unread, None);
+}
+
+/// A phone locked and unlocked with the map open: once its files can be
+/// read again the page is told, without waiting for a retry.
+#[tokio::test]
+async fn an_unlocked_phone_reads_the_map_again() {
+    let phone = Phone::new();
+    let controller = phone.launch();
+    controller.resume().await;
+    let maps = service(&controller);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    let visit = visit_at(&controller, local.id, "Boiler", placed()).await;
+    let page = fresh();
+    maps.show(asking(&page, &[id(&visit)])).await.expect("open");
+    controller.suspend_local().await;
+    let locked = maps.show(asking(&page, &[id(&visit)])).await.expect("open");
+    controller.resume_local().await;
+    let back = maps
+        .next(locked.map, locked.change, Duration::from_secs(3))
+        .await;
+    controller.shut_down().await;
+    assert_eq!(locked.unread, Some(Unread::Failed));
+    let back = back.expect("open").expect("told soon after the unlock");
+    assert_eq!((back.unread, back.placed.len()), (None, 1));
+    assert!(back.read > locked.read);
+}
+
+/// A page waiting for a slow first read is not silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_first_read_is_not_silence() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let maps = MapService::with_tick_and_reads(Duration::from_millis(20), || {
+        std::thread::sleep(Duration::from_millis(1_200));
+        true
+    });
+    maps.opened(engine);
+    let shown = maps.show(asking(&fresh(), &[&replica.visit])).await;
+    maps.closed();
+    maps.drained().await;
+    files.close_all().await;
+    assert_eq!(shown.map(|answer| answer.placed.len()), Ok(1));
 }
 
 /// A page that stops asking what changed is gone, whatever it did not say;
@@ -1214,7 +1261,8 @@ async fn an_answer_speaks_only_of_the_records_it_read() {
     assert_eq!(meanwhile.placed, std::slice::from_ref(&replica.visit));
     assert!(meanwhile.unplaced.is_empty());
     assert_eq!(old, Some(Some(1)));
-    assert_eq!(settled.expect("shown").unplaced, ["vis_new".to_owned()]);
+    // One the engine did not answer for is not said to have no position.
+    assert!(settled.expect("shown").unplaced.is_empty());
     assert_eq!(after.selected, Some(2));
     assert_eq!(crossed, Ok(None), "a tap on a pin since renumbered");
     assert_eq!(

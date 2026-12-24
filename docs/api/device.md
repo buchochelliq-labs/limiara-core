@@ -423,7 +423,7 @@ position.
   - `read`, which counts the times the records may have changed: with a
     higher one the page reads its own list again;
   - `placed`, the ids that have a pin, and `unplaced`, those read and found
-    without a position; one in neither is still being read;
+    without a position; one in neither has not been read;
   - while neither is known, `unread`: `loading`, `locked` (until the device
     syncs), `not_available` (the member cannot read the object or the field)
     or `failed` (it is tried again);
@@ -444,8 +444,10 @@ position.
   for no read, and the word opens nothing again.
 
 The session ends by itself when the workspace closes, when the page is
-loaded again and when, with the app in front, no `next` has waited for 15
-seconds. A call that names one that ended answers `410 device.map_gone`. The
+loaded again and when, with the app in front, neither a `POST` nor a `next`
+has waited for 15 seconds. A `next` the page gave up still waits its 25
+seconds, so a map whose end was never heard stays drawn for some 40 seconds
+at worst. A call that names one that ended answers `410 device.map_gone`. The
 other refusals are `400 device.map_invalid` and `409
 device.map_no_workspace`.
 

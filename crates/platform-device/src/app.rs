@@ -3131,11 +3131,13 @@ impl Controller {
         self.local_files.suspend().await;
     }
 
-    /// The phone unlocked: the next request opens the local file again.
+    /// The phone unlocked: the next request opens the local file again. A
+    /// page showing a map is told, for what it could not read meanwhile.
     pub async fn resume_local(&self) {
         let _open = self.local_open.lock().await;
         let _mark = self.mark(crate::marks::Action::Unlock);
         self.local_files.resume().await;
+        self.local.maps().ask();
     }
 
     async fn open_locked(

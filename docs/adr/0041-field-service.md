@@ -942,7 +942,11 @@ Android are not offered.
   again as the member now is, also when that happens during a read. A local
   change, a sync and the app coming back read it again; a read that fails, a
   locked lease included, draws nothing. While the workspace is locked the
-  page shows no name or address either. A drawing the plugin refuses is
+  page shows no name or address either, until its records have been read
+  again. The page keeps the map while its card is read again after a failure
+  that may pass, for some 15 seconds, and without names while the phone's
+  files are locked; after an unlock the shell reads the map again at once. A
+  card that is refused or no longer there closes it. A drawing the plugin refuses is
   handed to it again until it takes it.
 - **The list and the pins change together.** After a change the shell reads
   the pins again and tells the page, also when no pin moved: the page reads
@@ -950,7 +954,7 @@ Android are not offered.
   the numbers and Directions. Reading the card, a tap and the lease looked
   at again are not changes, so nothing goes round in a circle. An answer
   names the records it found with a position and those without; one in
-  neither is still being read, and the page never says that it has none.
+  neither has not been read, and the page never says that it has none.
   The page names the record it shows, not a number, and a tap names the
   revision of the pins it was on, so new numbers never apply to old pins.
 - **Hiding waits for nothing.** The map lies above the page, so the page
@@ -959,7 +963,9 @@ Android are not offered.
   ended word draws nothing again. Of two views that cross, the later stays.
   The page stops repeating to a shell that always refuses, because silence
   ends the map all the same: the shell ends a session when nothing has
-  waited for its next change for 15 seconds while the app is in front.
+  waited for its next change for 15 seconds while the app is in front. A
+  request the page gave up still waits up to 25 seconds in the shell, so at
+  worst a map whose end was never heard stays drawn for some 40 seconds.
   Behind, iOS may run the app while the page's code stands still, so that
   silence does not count. A page whose session ended opens another once by
   itself, then at the member's tap.

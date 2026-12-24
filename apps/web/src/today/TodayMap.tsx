@@ -80,10 +80,12 @@ function useOnline(): boolean {
  * above the page, so nothing of the page is put over it; whatever the map
  * offers, the list offers too.
  */
-export function TodayMap({client, map, records, describe, onNavigate, onChanged, onClose}: {
+export function TodayMap({client, map, records, locked, describe, onNavigate, onChanged, onClose}: {
   client: DeviceMapClient;
   map: CardMap;
   records: readonly ShownRecord[];
+  /** The phone's files are locked: nothing of the records may be seen until the card has been read again. */
+  locked: boolean;
   describe: (object: string) => Promise<ObjectDescription | null>;
   onNavigate: (route: string) => void;
   /** The records changed on the phone: the card reads them again. */
@@ -115,11 +117,13 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
   const said = (stop: Stop) => stop.look === 'next' ? t('today.map.next') : stop.status;
   const pins: MapPin[] | null = description === undefined ? null
     : stops.map(stop => ({record: stop.record.id, look: stop.look, detail: clip([time(stop.record.map?.starts), said(stop)].filter(Boolean).join(', '), MAX_PIN_DETAIL)}));
-  // A chosen record that left the list has no details to show.
+  // A chosen record that left the list has no details to show, nor again if it comes back.
   const stop = stops.find(candidate => candidate.record.id === chosen);
+  const left = chosen !== null && !stop;
+  useEffect(() => { if (left) setChosen(null); }, [left]);
   const choose = (record: string) => { setChosen(record); setReturnTo(record); };
   const {state, position, showPosition, retry} = useDeviceMap(client, {
-    object: map.object, address: map.address, pins, selected: stop?.record.id ?? null, slot: slotRef, onTapped: choose, onChanged,
+    object: map.object, address: map.address, pins, selected: stop?.record.id ?? null, hidden: locked, slot: slotRef, onTapped: choose, onChanged,
   });
 
   // The details take focus when a record is chosen, and its row gets it back.
@@ -170,8 +174,8 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
   const placed = ready ? stops.filter(({record}) => ready.placed.has(record.id)).length : 0;
   /** Not every record listed is one the phone has read: the count waits. */
   const counted = ready && stops.every(({record}) => ready.placed.has(record.id) || ready.unplaced.has(record.id));
-  /** Locked, the names go with the pins. */
-  const hidden = state.status === 'error' && state.reason === 'locked';
+  /** Locked, the names go with the pins, and stay away until the records have been read again. */
+  const hidden = locked || state.locked;
   const count = {on: t.intl.formatNumber(placed), total: t.intl.formatNumber(stops.length)};
   const plural = description?.pluralLabel;
   /** What is said where the address goes: a record that has no pin says why. */
@@ -192,7 +196,7 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
     <header className="today-map__header">
       <Button size="small" variant="quiet" className="today-map__back" onClick={onClose}><CaretLeft aria-hidden="true" />{t('today.map.back')}</Button>
       <h2 id={titleId} className="today-map__title">{t('today.map.title')}</h2>
-      {ready && placed > 0 && <Button size="small" variant="secondary" className="today-map__me" aria-busy={position.note === 'asking' || position.note === 'hiding' || undefined} disabled={position.note === 'asking'} onClick={() => showPosition(!position.shown)}>
+      {ready && !locked && placed > 0 && <Button size="small" variant="secondary" className="today-map__me" aria-busy={position.note === 'asking' || position.note === 'hiding' || undefined} disabled={position.note === 'asking'} onClick={() => showPosition(!position.shown)}>
         {t(position.note === 'asking' ? 'today.map.asking_me' : position.shown ? 'today.map.hide_me' : 'today.map.show_me')}
       </Button>}
     </header>
@@ -205,12 +209,16 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
       {position.shown && position.note === null && <span className="sr-only">{t('today.map.position_shown')}</span>}
     </div>
     <div ref={slotRef} className="today-map__slot">
-      {state.status === 'loading' && <div className="today-map__message" role="status"><p>{t('today.map.loading')}</p></div>}
-      {state.status === 'error' && <div className="today-map__message">
-        <p role="alert">{t(failures[state.reason])}</p>
+      {locked && <div className="today-map__message">
+        <p role="alert">{t('today.card.failed')}</p>
+        <Button size="small" variant="secondary" onClick={onChanged}>{t('common.try_again')}</Button>
+      </div>}
+      {!locked && state.status === 'loading' && <div className="today-map__message" role="status"><p>{t('today.map.loading')}</p></div>}
+      {!locked && state.status === 'error' && <div className="today-map__message">
+        <p role="alert">{t(hidden && state.reason === 'failed' ? 'today.card.failed' : failures[state.reason])}</p>
         <Button size="small" variant="secondary" onClick={retry}>{t('common.try_again')}</Button>
       </div>}
-      {counted && placed === 0 && stops.length > 0 && <div className="today-map__message"><MapTrifold aria-hidden="true" /><p>{t('today.map.none_placed')}</p></div>}
+      {!locked && counted && placed === 0 && stops.length > 0 && <div className="today-map__message"><MapTrifold aria-hidden="true" /><p>{t('today.map.none_placed')}</p></div>}
     </div>
     <div className="today-map__sheet">
       {hidden ? null : stop ? <StopDetails stop={stop} heading={detailRef} line={[t.intl.formatNumber(stop.number), period(stop), said(stop)].filter(Boolean).join(' \u00b7 ')}

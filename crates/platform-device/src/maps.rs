@@ -489,6 +489,14 @@ impl MapService {
         Self::build(None, tick)
     }
 
+    /// [`Self::with_reads`] and [`Self::with_tick`] in one, for tests.
+    pub fn with_tick_and_reads(
+        tick: Duration,
+        hook: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::build(Some(Arc::new(hook)), tick)
+    }
+
     /// What the native plugin holds of it.
     pub fn handle(&self) -> MapHandle {
         MapHandle::new(self.clone())
@@ -598,12 +606,6 @@ impl MapService {
     /// lease may have. The page is told if what is drawn did.
     pub fn check(&self) {
         self.ask_after(SETTLE);
-    }
-
-    /// Asks as a read that failed does, much later than a change; for tests.
-    #[doc(hidden)]
-    pub fn retry_later(&self) {
-        self.ask_after(RETRY);
     }
 
     /// Reads again after `wait`, or at the wait already begun if that one
@@ -743,13 +745,16 @@ impl MapService {
             self.0.changes.notify_waiters();
             self.listen_for_page(id);
         }
+        // The page waits for this answer: however long the read takes, it
+        // is not silent.
+        let _waiting = Waiting::on(self, id)?;
         self.settle(id, false).await;
-        locked(&self.0.state)
-            .open
-            .as_mut()
-            .filter(|open| open.id == id)
-            .map(Open::answer)
-            .ok_or(MapError::Gone)
+        let mut state = locked(&self.0.state);
+        let open = state.open.as_mut().filter(|open| open.id == id);
+        let answer = open.map(Open::answer).ok_or(MapError::Gone);
+        // Before the guard, which locks the state again.
+        drop(state);
+        answer
     }
 
     /// Ends the session `map` once its page stops asking what changed while
@@ -956,16 +961,16 @@ fn sound(request: &MapRequest) -> Result<(), MapError> {
 
 /// The pins of `request`'s records that `places` places, numbered by their
 /// place in the request, so a record without one keeps its number; and the
-/// ids of those without one.
+/// ids of those read without one. A record that was not read is in neither.
 fn pins(request: &MapRequest, places: &[RecordPlace]) -> (Vec<(String, Pin)>, Vec<String>) {
     let mut unplaced = Vec::new();
     let mut pins: Vec<(String, Pin)> = Vec::new();
     for (number, asked) in (1u32..).zip(&request.pins) {
-        let Some((name, (latitude, longitude))) = places
-            .iter()
-            .find(|place| place.record == asked.record)
-            .and_then(|place| Some((&place.name, place.at?)))
-        else {
+        let Some(place) = places.iter().find(|place| place.record == asked.record) else {
+            continue;
+        };
+        let name = &place.name;
+        let Some((latitude, longitude)) = place.at else {
             unplaced.push(asked.record.clone());
             continue;
         };
@@ -1117,7 +1122,8 @@ mod tests {
             place("b", "Second", None),
         ];
         let (drawn, unplaced) = pins(&request, &places);
-        assert_eq!(unplaced, ["b", "c"]);
+        // "c" was not read: nothing is known of its position.
+        assert_eq!(unplaced, ["b"]);
         let shown: Vec<_> = drawn
             .iter()
             .map(|(record, pin)| (record.as_str(), pin.number, pin.label.as_str(), pin.beside))

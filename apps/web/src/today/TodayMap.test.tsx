@@ -467,8 +467,10 @@ describe('the map', () => {
     await device.says({unread: 'locked', placed: []});
     expect(layer()?.querySelector('[role="alert"]')?.textContent).toContain('locked until this phone syncs');
     expect(layer()?.querySelectorAll('[data-stop]')).toHaveLength(0);
+    // Nothing says yet that it is unlocked.
     await device.says({unread: 'failed', placed: []});
-    expect(layer()?.querySelector('[role="alert"]')?.textContent).toContain('could not be shown');
+    expect(layer()?.querySelector('[role="alert"]')).not.toBeNull();
+    expect(layer()?.querySelectorAll('[data-stop]')).toHaveLength(0);
     // Read again after all: the map is still the same one.
     await device.says({});
     expect(layer()?.querySelector('.today-map__count')).not.toBeNull();
@@ -497,6 +499,110 @@ describe('the map', () => {
     await settle();
     await press(button('Today', layer()!));
     expect(device.log[device.log.length - 1]).toBe('hide 1');
+  });
+
+  /** The card as its own client answers it: a day, or a refusal with `status` and `code`. */
+  function served() {
+    const refusal: {now: [number, string] | null} = {now: null};
+    const listed = {presentation: 'list', map: {object: stop, address: 'site', starts: 'starts', ends: 'ends', status: 'status'}, records: [row('b', 'Leak', 'planned', 10)]};
+    const engine = createDashboardCardsApiClient('w', (async () => refusal.now
+      ? new Response(JSON.stringify({code: refusal.now[1], status: refusal.now[0]}), {status: refusal.now[0], headers: {'content-type': 'application/problem+json'}})
+      : new Response(JSON.stringify(listed), {status: 200, headers: {'content-type': 'application/json'}})) as unknown as typeof fetch);
+    return {refusal, read: () => engine.card(card.id, 'list')};
+  }
+  const later = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+
+  it('stays open while the card is read again after a passing failure, and gives up in the end', async () => {
+    const device = phone();
+    const {refusal, read} = served();
+    const {cards} = await mount(device.client, read);
+    await open();
+    refusal.now = [503, 'storage.unavailable'];
+    await device.changes();
+    await settle();
+    expect(layer()?.textContent).toContain('Leak');
+    refusal.now = null;
+    const before = cards.card.mock.calls.length;
+    await later(1_200);
+    expect(cards.card.mock.calls.length).toBe(before + 1);
+    expect(layer()?.textContent).toContain('Leak');
+    expect(device.client.hide).not.toHaveBeenCalled();
+    refusal.now = [503, 'storage.unavailable'];
+    vi.useFakeTimers();
+    try {
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(layer()?.textContent).toContain('Leak');
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(layer()).toBeNull();
+      const calls = cards.card.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(cards.card.mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows no name while the phone\'s files are locked, and the same map once they are not', async () => {
+    const device = phone();
+    const {refusal, read} = served();
+    Object.defineProperty(document, 'elementFromPoint', {configurable: true, value: () => document.querySelector('.today-map__slot')});
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 390, 300));
+    await mount(device.client, read);
+    await open();
+    expect(device.client.view.mock.calls.at(-1)![2].covered).toBe(false);
+    refusal.now = [409, 'storage.workspace_locked'];
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await settle();
+    expect(layer()).not.toBeNull();
+    expect(document.body.textContent).not.toMatch(/Leak|Rua/);
+    // The pins carry names too.
+    expect(device.client.view.mock.calls.at(-1)![2].covered).toBe(true);
+    await press(button('Try again', layer()!));
+    expect(document.body.textContent).not.toMatch(/Leak|Rua/);
+    refusal.now = null;
+    await later(1_200);
+    expect(layer()?.textContent).toContain('Leak');
+    expect(device.client.view.mock.calls.at(-1)![2].covered).toBe(false);
+    expect(device.client.hide).not.toHaveBeenCalled();
+    Reflect.deleteProperty(document, 'elementFromPoint');
+  });
+
+  it.each([[401, 'auth.required'], [403, 'permission.denied'], [404, 'resource.unavailable'], [409, 'sync.lease_expired']])('closes at once when the card is refused with %i %s', async (status, code) => {
+    const device = phone();
+    const {refusal, read} = served();
+    await mount(device.client, read);
+    await open();
+    refusal.now = [status, code];
+    await device.changes();
+    await settle();
+    expect(layer()).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Leak|Rua/);
+  });
+
+  it('keeps the names hidden after Try again until the phone answers', async () => {
+    const device = phone({unread: 'locked'});
+    await mount(device.client);
+    await open();
+    device.client.show.mockImplementationOnce(() => new Promise(() => undefined));
+    await press(button('Try again', layer()!));
+    expect(layer()?.querySelector('.today-map__slot')?.textContent).toContain('Loading the map');
+    expect(layer()?.textContent).not.toMatch(/Leak|Rua/);
+  });
+
+  it('does not open the details again of a record that left the list and came back', async () => {
+    const device = phone();
+    let body = day();
+    await mount(device.client, () => body);
+    await open();
+    await press(layer()?.querySelector<HTMLElement>('[data-stop="b"]') ?? undefined);
+    body = answer([row('a', 'Boiler', 'done', 9)]);
+    await device.changes();
+    await settle();
+    body = day();
+    await device.changes();
+    await settle();
+    expect(layer()?.querySelectorAll('[data-stop]')).toHaveLength(4);
   });
 
   it('closes with the card when it is no longer the member\'s to see', async () => {

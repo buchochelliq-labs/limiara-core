@@ -94,9 +94,12 @@ export type CardBody =
  * Why a card could not be shown: `missing` is a card that does not exist or
  * that the member may not use (`404 resource.unavailable`), which the home
  * leaves out without a trace; `invalid` is an answer of an unexpected shape;
- * `unavailable` is any other failure.
+ * `refused` is a member signed out, without permission or locked out until
+ * the phone syncs, and any other refusal; `locked` is a locked phone whose
+ * files cannot be read until it is unlocked; `unavailable` is a failure that
+ * may pass, of the connection or the server.
  */
-export type CardLoadError = 'missing' | 'invalid' | 'unavailable';
+export type CardLoadError = 'missing' | 'invalid' | 'refused' | 'locked' | 'unavailable';
 
 export class DashboardCardsError extends Error {
   constructor(readonly reason: CardLoadError) {
@@ -292,7 +295,11 @@ export function createDashboardCardsApiClient(workspaceId: string, fetcher: type
         throw new DashboardCardsError('unavailable');
       }
       if (response.status === 404) throw new DashboardCardsError('missing');
-      if (!response.ok) throw new DashboardCardsError('unavailable');
+      if (response.status >= 500 || response.status === 408 || response.status === 429) throw new DashboardCardsError('unavailable');
+      if (!response.ok) {
+        const code: unknown = await response.json().then((problem: {code?: unknown} | null) => problem?.code, () => undefined);
+        throw new DashboardCardsError(response.status === 409 && code === 'storage.workspace_locked' ? 'locked' : 'refused');
+      }
       let body: unknown;
       try {
         body = await response.json();

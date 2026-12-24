@@ -10,9 +10,11 @@ const TELL_AGAIN_MOST_MS = 3000;
 const pause = (milliseconds: number) => new Promise<void>(resolve => { setTimeout(resolve, milliseconds); });
 
 /**
- * How often a phone that keeps refusing is told that a map is over. It does
- * not stay drawn after the last: nothing asks what changed of it any more,
- * and the shell ends a session that is silent for 15 seconds (ADR 0041 §10).
+ * How often a phone that keeps refusing is told that a map is over. After
+ * the last the shell still ends it by itself, once it has been silent for 15
+ * seconds; a request for the next change that was given up here first waits
+ * its 25 seconds out there. So at worst the map stays drawn for some 40
+ * seconds (ADR 0041 §10).
  */
 const HIDE_TIMES = 9;
 
@@ -82,23 +84,27 @@ const sameView = (a: MapView | undefined, b: MapView) => a !== undefined && a.co
  * last ones stay. What covers the map, and that it is over, wait for nothing
  * and are said until the phone hears them: the map lies above the page.
  */
-export function useDeviceMap(client: DeviceMapClient, {object, address, pins, selected, slot, onTapped, onChanged}: {
+export function useDeviceMap(client: DeviceMapClient, {object, address, pins, selected, hidden, slot, onTapped, onChanged}: {
   object: string;
   address: string;
   /** `null` until they can be worded: nothing is drawn yet. */
   pins: readonly MapPin[] | null;
   selected: string | null;
+  /** Nothing of the records may be seen, on the map either: its pins carry their names. */
+  hidden: boolean;
   slot: RefObject<HTMLElement | null>;
   onTapped: (record: string) => void;
   /** The records may have changed: the page's own list is old. */
   onChanged: () => void;
 }) {
   const [state, setState] = useState<DeviceMapState>({status: 'loading'});
+  /** The phone last said that the workspace is locked, and has not read the records since. */
+  const [locked, setLocked] = useState(false);
   const [map, setMap] = useState<number | undefined>();
   const [position, setPosition] = useState<OwnPosition>(nowhere);
   const [attempt, setAttempt] = useState(0);
-  const latest = useRef({selected, onTapped, onChanged});
-  latest.current = {selected, onTapped, onChanged};
+  const latest = useRef({selected, hidden, onTapped, onChanged});
+  latest.current = {selected, hidden, onTapped, onChanged};
   const mapRef = useRef<number | undefined>(undefined);
   const changeRef = useRef(0);
   const readRef = useRef(0);
@@ -139,6 +145,8 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
     // One that was overtaken on the way says nothing else new.
     if (answer.change < changeRef.current) return;
     changeRef.current = answer.change;
+    if (answer.unread === 'locked') setLocked(true);
+    else if (answer.unread === null) setLocked(false);
     setState(answer.unread === null ? {status: 'ready', placed: new Set(answer.placed), unplaced: new Set(answer.unplaced), pictureMissing: answer.pictureMissing}
       : answer.unread === 'loading' ? {status: 'loading'} : {status: 'error', reason: answer.unread});
     if (answer.read > readRef.current) {
@@ -204,7 +212,7 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
       frame = 0;
       const element = slot.current;
       if (left || !element) return;
-      const view: MapView = {frame: frameOf(element), covered: isCovered(element), selected: latest.current.selected};
+      const view: MapView = {frame: frameOf(element), covered: latest.current.hidden || isCovered(element), selected: latest.current.selected};
       if (sameView(sent, view)) return;
       sent = view;
       const number = turn.current += 1;
@@ -301,5 +309,5 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
     })();
   }, [client]);
   const retry = useCallback(() => { reopened.current = false; setState({status: 'loading'}); setAttempt(value => value + 1); }, []);
-  return {state, position, showPosition, retry};
+  return {state: {...state, locked}, position, showPosition, retry};
 }

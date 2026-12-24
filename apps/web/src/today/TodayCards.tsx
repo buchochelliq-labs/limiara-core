@@ -774,7 +774,11 @@ function UnavailableWidget({card, widgets, onAnnounce}: {card: AppCardContributi
   </section>;
 }
 
-type CardState = {status: 'loading'} | {status: 'missing'} | {status: 'error'} | {status: 'ready'; shown: ShownCard};
+/** While `locked`, the phone's files cannot be read, and nothing of `shown` is on screen. */
+type CardState = {status: 'loading'} | {status: 'missing'} | {status: 'error'} | {status: 'ready'; shown: ShownCard; locked: boolean};
+
+/** How long a card on screen waits before each new try after a failure that may pass. */
+const REREAD_MS = [1_000, 2_000, 4_000, 8_000];
 
 function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
   const t = useT();
@@ -787,17 +791,31 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   // background, keeps what it shows until the new answer is in: it does not
   // flash a skeleton, nor drop an action still being saved.
   const [refresh, setRefresh] = useState(0);
+  const onScreen = useRef(false);
+  onScreen.current = state.status === 'ready';
   useEffect(() => {
     const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     setState(current => current.status === 'ready' ? current : {status: 'loading'});
-    client.card(card.id, card.presentation, controller.signal)
-      .then(body => prepareCard(body, lookups))
-      .then(shown => { if (!controller.signal.aborted) setState({status: 'ready', shown}); })
-      .catch(reason => {
-        if (controller.signal.aborted) return;
-        setState({status: reason instanceof DashboardCardsError && reason.reason === 'missing' ? 'missing' : 'error'});
-      });
-    return () => controller.abort();
+    const read = (tried: number) => {
+      client.card(card.id, card.presentation, controller.signal)
+        .then(body => prepareCard(body, lookups))
+        .then(shown => { if (!controller.signal.aborted) setState({status: 'ready', shown, locked: false}); })
+        .catch(failure => {
+          if (controller.signal.aborted) return;
+          const reason = failure instanceof DashboardCardsError ? failure.reason : 'invalid';
+          const wait = onScreen.current && (reason === 'unavailable' || reason === 'locked') ? REREAD_MS[tried] : undefined;
+          if (wait !== undefined) timer = setTimeout(() => read(tried + 1), wait);
+          // A card on screen stays through a failure that may pass, for as
+          // long as it is tried again; on a locked phone it stays without
+          // its content. Any other refusal takes it away at once.
+          setState(current => reason === 'missing' ? {status: 'missing'}
+            : current.status === 'ready' && reason === 'locked' ? {...current, locked: true}
+              : current.status === 'ready' && wait !== undefined ? current : {status: 'error'});
+        });
+    };
+    read(0);
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [client, card.id, card.presentation, lookups, attempt, revision, refresh]);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
   const changed = useCallback(() => setRefresh(value => value + 1), []);
@@ -814,7 +832,8 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   const ornament = card.presentation === 'next' ? active.theme.ornament : 'none';
   // Its record's period sits on the label's row; with actions to take, the
   // card's description gives way to them (ADR 0041 §8).
-  const next = state.status === 'ready' && state.shown.presentation === 'next' ? state.shown : undefined;
+  const locked = state.status === 'ready' && state.locked;
+  const next = state.status === 'ready' && !locked && state.shown.presentation === 'next' ? state.shown : undefined;
   const period = next?.record?.period;
   // The same records on the phone's map (ADR 0041 §10), where it has one.
   const deviceMap = useContext(DeviceMapContext);
@@ -828,7 +847,7 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
     void deviceMap.available(controller.signal).then(available => { if (!controller.signal.aborted) setHasMap(available); });
     return () => controller.abort();
   }, [deviceMap, mappable]);
-  // Reading the card failed, or its records are no longer for a map: it does not open again by itself.
+  // Reading the card failed for good, or its records are no longer for a map: it does not open again by itself.
   useEffect(() => { if (mapOpen && state.status !== 'loading' && !mappable) setMapOpen(false); }, [mapOpen, mappable, state.status]);
   if (missing) return null;
   const title = <h2 id={headingId} className="today-card__title">{card.route ? <ShellLink route={card.route} onNavigate={onNavigate}>{card.label}</ShellLink> : card.label}</h2>;
@@ -844,12 +863,12 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
       {card.description && !(next?.record && next.actions.length > 0) && <p className="today-card__description">{card.description}</p>}
     </header>
     {state.status === 'loading' && <Skeleton label={t.accessibleName('today.card.loading', {card: card.label})} lines={card.presentation === 'count' ? 1 : 3} />}
-    {state.status === 'error' && <div className="today-card__error">
+    {(state.status === 'error' || locked) && <div className="today-card__error">
       <p id={errorId} role="status">{t('today.card.failed')}</p>
       <Button size="small" variant="secondary" aria-describedby={errorId} onClick={retry}>{t('common.try_again')}</Button>
     </div>}
-    {state.status === 'ready' && <CardBodyView card={card} shown={state.shown} client={client} onNavigate={onNavigate} onChanged={changed} />}
-    {mapOpen && deviceMap && listed?.map && <TodayMap client={deviceMap} map={listed.map} records={listed.records} describe={lookups.describe} onNavigate={onNavigate} onChanged={changed} onClose={() => setMapOpen(false)} />}
+    {state.status === 'ready' && !locked && <CardBodyView card={card} shown={state.shown} client={client} onNavigate={onNavigate} onChanged={changed} />}
+    {mapOpen && deviceMap && listed?.map && <TodayMap client={deviceMap} map={listed.map} records={listed.records} locked={locked} describe={lookups.describe} onNavigate={onNavigate} onChanged={changed} onClose={() => setMapOpen(false)} />}
   </section>;
 }
 
