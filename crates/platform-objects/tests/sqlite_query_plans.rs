@@ -457,15 +457,25 @@ async fn steps_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, u64)> 
         "types".into(),
         bin::types(Dialect::Sqlite, TENANT, &big.scope()),
     ));
+    // Every index the bin is read by earns its place.
+    for (index, read) in big.index_reads() {
+        let read = bin::page(Dialect::Sqlite, TENANT, &read);
+        let steps = plan(&pool, &read).await;
+        assert!(
+            steps.iter().any(|step| step.contains(index)),
+            "{index}: {steps:?}"
+        );
+    }
     let mut taken = Vec::new();
     for (name, read) in reads {
         for step in plan(&pool, &read).await {
+            // Tables, by the names the reads give them; the rows found so
+            // far have others.
             assert!(
-                !["SCAN r", "SCAN m", "SCAN l", "SCAN s", "SCAN records"]
-                    .iter()
-                    .any(|scan| step == *scan || step.starts_with(&format!("{scan} ")))
-                    || step.contains("SCAN s USING")
-                    || step == "SCAN s",
+                !["r", "m", "l", "s", "p", "o"].iter().any(|table| {
+                    let scan = format!("SCAN {table}");
+                    step == scan || step.starts_with(&format!("{scan} "))
+                }),
                 "{name}: {step}"
             );
             assert!(
@@ -473,34 +483,38 @@ async fn steps_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, u64)> 
                 "{name} walks the bin: {step}"
             );
         }
-        let mut connection = pool.acquire().await.expect("connection");
-        let steps = Arc::new(AtomicU64::new(0));
-        let count = steps.clone();
-        connection
-            .lock_handle()
-            .await
-            .expect("handle")
-            .set_progress_handler(10, move || {
-                count.fetch_add(10, Ordering::Relaxed);
-                true
-            });
-        let mut query = sqlx::query(&read.sql);
-        for param in &read.params {
-            query = match param {
-                Param::Text(text) => query.bind(text.clone()),
-                Param::Number(number) => query.bind(*number),
-                Param::Int(number) => query.bind(*number),
-                Param::Time(time) => query.bind(time.to_rfc3339()),
-                Param::Uuid(id) => query.bind(id.to_string()),
-            };
-        }
-        query.fetch_all(&mut *connection).await.expect("read");
-        connection
-            .lock_handle()
-            .await
-            .expect("handle")
-            .remove_progress_handler();
-        taken.push((name, steps.load(Ordering::Relaxed)));
+        taken.push((name, steps_of(&pool, &read).await));
     }
     taken
+}
+
+async fn steps_of(pool: &SqlitePool, read: &Rendered) -> u64 {
+    let mut connection = pool.acquire().await.expect("connection");
+    let steps = Arc::new(AtomicU64::new(0));
+    let count = steps.clone();
+    connection
+        .lock_handle()
+        .await
+        .expect("handle")
+        .set_progress_handler(10, move || {
+            count.fetch_add(10, Ordering::Relaxed);
+            true
+        });
+    let mut query = sqlx::query(&read.sql);
+    for param in &read.params {
+        query = match param {
+            Param::Text(text) => query.bind(text.clone()),
+            Param::Number(number) => query.bind(*number),
+            Param::Int(number) => query.bind(*number),
+            Param::Time(time) => query.bind(time.to_rfc3339()),
+            Param::Uuid(id) => query.bind(id.to_string()),
+        };
+    }
+    query.fetch_all(&mut *connection).await.expect("read");
+    connection
+        .lock_handle()
+        .await
+        .expect("handle")
+        .remove_progress_handler();
+    steps.load(Ordering::Relaxed)
 }

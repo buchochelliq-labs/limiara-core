@@ -2828,6 +2828,39 @@ fn postgres_store_pages_through_records_deleted_at_one_moment() {
 
 #[test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_names_who_deleted_imported_records() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::import::deleters(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_gives_details_of_hidden_masters_a_row() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::one_bin::hidden_masters(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_answers_bin_cursors_by_what_the_caller_sees_now() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::one_bin::cursors(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 fn postgres_store_lists_nothing_of_a_turned_off_plugin() {
     conformance::on_large_stack(|| async {
         let [tenant] = one_bin_tenants().await;
@@ -2911,26 +2944,21 @@ async fn pages_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, i64)> 
         "types".into(),
         bin::types(Dialect::Postgres, tenant, &big.scope()),
     ));
+    // Each of the bin's indexes finds the rows of the read it is there for.
+    for (index, read) in big.index_reads() {
+        let mut tx = app.begin().await.expect("tx");
+        let read = bin::page(Dialect::Postgres, tenant, &read);
+        let plan = explained(&mut tx, tenant, &read).await;
+        let used = pages(&plan);
+        println!("{index}: {used} pages");
+        assert!(plan.to_string().contains(index), "{index}: {plan:#}");
+        // A page of 50 rows, each read by its key as well.
+        assert!(used < 600, "{index}: {used} pages, {plan:#}");
+    }
     let mut taken = Vec::new();
     for (name, read) in reads {
         let mut tx = app.begin().await.expect("tx");
-        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-            .bind(tenant.to_string())
-            .execute(&mut *tx)
-            .await
-            .expect("workspace");
-        let explain = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}", read.sql);
-        let mut query = sqlx::query_scalar::<_, serde_json::Value>(&explain);
-        for param in &read.params {
-            query = match param {
-                Param::Text(text) => query.bind(text.clone()),
-                Param::Number(number) => query.bind(*number),
-                Param::Int(number) => query.bind(*number),
-                Param::Time(time) => query.bind(*time),
-                Param::Uuid(id) => query.bind(*id),
-            };
-        }
-        let plan = query.fetch_one(&mut *tx).await.expect("plan");
+        let plan = explained(&mut tx, tenant, &read).await;
         let used = pages(&plan);
         if used >= 400 {
             println!("{name}: {plan:#}");
@@ -2938,6 +2966,30 @@ async fn pages_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, i64)> 
         taken.push((name, used));
     }
     taken
+}
+
+async fn explained(
+    tx: &mut sqlx::PgConnection,
+    tenant: Uuid,
+    read: &platform_objects::query::sql::Rendered,
+) -> serde_json::Value {
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("workspace");
+    let explain = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}", read.sql);
+    let mut query = sqlx::query_scalar::<_, serde_json::Value>(&explain);
+    for param in &read.params {
+        query = match param {
+            Param::Text(text) => query.bind(text.clone()),
+            Param::Number(number) => query.bind(*number),
+            Param::Int(number) => query.bind(*number),
+            Param::Time(time) => query.bind(*time),
+            Param::Uuid(id) => query.bind(*id),
+        };
+    }
+    query.fetch_one(&mut *tx).await.expect("plan")
 }
 
 /// The migration's own statements over records in the bin from before the
@@ -2971,20 +3023,30 @@ async fn postgres_upgrade_names_who_deleted_what_is_in_the_bin() {
         }
     }
     let migration = include_str!("../../platform-db/migrations/0082_recycle_bin_deleted_by.sql");
-    let updates: Vec<&str> = migration
-        .split(';')
-        .filter(|statement| statement.contains("UPDATE records r"))
-        .collect();
-    assert_eq!(updates.len(), 2);
+    let (names, rest) = migration
+        .split_once("ALTER TABLE records ADD COLUMN deleted_by uuid;")
+        .expect("the names are worked out before the table is locked");
+    let (fill, _) = rest.split_once("CREATE INDEX").expect("then the indexes");
     let mut tx = migrator.begin().await.expect("tx");
     sqlx::query("UPDATE records SET deleted_by = NULL WHERE tenant_id = $1")
         .bind(tenant)
         .execute(&mut *tx)
         .await
         .expect("before");
-    for update in updates {
-        sqlx::raw_sql(update).execute(&mut *tx).await.expect("fill");
-    }
+    sqlx::raw_sql(names).execute(&mut *tx).await.expect("names");
+    // Deleted again between the two: by another deletion than was read.
+    sqlx::query("UPDATE records SET deleted_at = deleted_at + interval '1 second' WHERE id = $1")
+        .bind(before.later.id)
+        .execute(&mut *tx)
+        .await
+        .expect("deleted again");
+    sqlx::raw_sql(fill).execute(&mut *tx).await.expect("fill");
+    let later: Option<Uuid> = sqlx::query_scalar("SELECT deleted_by FROM records WHERE id = $1")
+        .bind(before.later.id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("later");
+    assert_eq!(later, None);
     tx.commit().await.expect("commit");
     conformance::one_bin::after_upgrade(&store, tenant, &before).await;
 }

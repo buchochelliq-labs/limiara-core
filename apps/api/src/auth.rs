@@ -1216,6 +1216,9 @@ mod tests {
         for denied in [
             "api-clients",
             "users/x/manager",
+            "recycle-bin",
+            "recycle-bin/records",
+            "recycle-bin/types",
             "plugins/p/enable",
             "ui/contributions",
             "me/appearance",
