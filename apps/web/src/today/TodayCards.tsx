@@ -1047,10 +1047,11 @@ const isVersionConflict = (error: unknown) => error instanceof ObjectsApiError &
  * Whether a refusal says what became of an action. A version conflict does:
  * the record is no longer the one it was sent for. For one sent the `first`
  * time so do the refusals the engine gives before it saves anything. Any
- * other may come after it was saved, a lock while its answer is written say.
+ * other may come after it was saved: the engine reads the record again for
+ * its answer, and the phone may lock in between.
  */
 function settles(error: unknown, first: boolean): boolean {
-  return isVersionConflict(error) || (first && error instanceof ObjectsApiError && (error.reason === 'invalid' || error.code === 'quick_actions.not_offered'));
+  return isVersionConflict(error) || (first && error instanceof ObjectsApiError && (error.reason === 'invalid' || error.reason === 'denied' || error.code === 'quick_actions.not_offered'));
 }
 
 /** A start and end in the member's locale: the times alone when both fall today. */

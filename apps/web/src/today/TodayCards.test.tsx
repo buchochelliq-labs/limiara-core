@@ -1429,8 +1429,8 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       expect(now.landed).toBe(1);
     });
 
-    it('sends at the version on screen after a refusal that shows nothing was saved', async () => {
-      const {client, again} = await opened(vi.fn(async (..._given: unknown[]) => { throw new ObjectsApiError('invalid', 'validation.failed', []); }));
+    it.each([['invalid', 'validation.failed'], ['denied', 'permission.denied']] as const)('sends at the version on screen after a first refusal that shows nothing was saved, %s', async (reason, code) => {
+      const {client, again} = await opened(vi.fn(async (..._given: unknown[]) => { throw new ObjectsApiError(reason, code, []); }));
       await press();
       await press();
       const later = answered('vis1');

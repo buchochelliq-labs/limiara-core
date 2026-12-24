@@ -10,8 +10,8 @@ import {inDeviceShell} from './device/session';
 import {prepareBrowserDrafts, signOut} from './drafts/runtime';
 import {RouteReporter} from './shell/route-context';
 import {FilesLocked} from './shell/FilesLocked';
-import {FeatureReads} from './shell/featureReads';
-import {revalidated} from './shell/revalidation';
+import {FeatureReads, REREAD_EVERY_MS} from './shell/featureReads';
+import {refusalOf, revalidated} from './shell/revalidation';
 import {forgetUnanswered} from './today/unanswered';
 import {LanguageProvider, prepareLanguage, useT} from './i18n';
 // Original's type (ADR 0047 §3), bundled and served from the app's own origin.
@@ -70,24 +70,41 @@ function LimiaraApp() {
   useEffect(() => {
     if (debugStatus) return;
     const controller = new AbortController();
+    /** Set after a failure that may pass, until the member and their workspaces are asked for again. */
+    let waiting: number | undefined;
     commitModel(shellFixture('loading'));
-    loadShellContext(controller.signal).then(async context => {
-      if (controller.signal.aborted) return;
-      // Another member's drafts, and drafts of workspaces this member left, go before anything renders (ADR 0036 §11).
-      // The device app keeps drafts in its replica, never in the web view's storage.
-      if (!inDeviceShell()) await prepareBrowserDrafts(context.user.id, context.workspaces.map(workspace => workspace.id));
-      if (controller.signal.aborted) return;
-      const activeWorkspaceId = context.workspaces[0]?.id ?? '';
-      if (!activeWorkspaceId) {
-        commitModel({status: 'empty', workspaces: [], activeWorkspaceId: '', navigation: [], permissions: [], activationRevision: '', user: context.user, message: 'no-workspaces'});
-        return;
-      }
-      loadNavigation(activeWorkspaceId, context);
-    }).catch(reason => {
-      if (controller.signal.aborted) return;
-      commitModel({...shellFixture((reason as {status?: number}).status === 403 ? 'denied' : 'error'), workspaces: [], activeWorkspaceId: '', user: fixtureUser});
-    });
-    return () => { controller.abort(); reads.stop(); };
+    const load = () => {
+      window.clearTimeout(waiting);
+      waiting = undefined;
+      loadShellContext(controller.signal).then(async context => {
+        if (controller.signal.aborted) return;
+        // Another member's drafts, and drafts of workspaces this member left, go before anything renders (ADR 0036 §11).
+        // The device app keeps drafts in its replica, never in the web view's storage.
+        if (!inDeviceShell()) await prepareBrowserDrafts(context.user.id, context.workspaces.map(workspace => workspace.id));
+        if (controller.signal.aborted) return;
+        const activeWorkspaceId = context.workspaces[0]?.id ?? '';
+        if (!activeWorkspaceId) {
+          commitModel({status: 'empty', workspaces: [], activeWorkspaceId: '', navigation: [], permissions: [], activationRevision: '', user: context.user, message: 'no-workspaces'});
+          return;
+        }
+        loadNavigation(activeWorkspaceId, context);
+      }).catch(reason => {
+        if (controller.signal.aborted) return;
+        commitModel({...shellFixture((reason as {status?: number}).status === 403 ? 'denied' : 'error'), workspaces: [], activeWorkspaceId: '', user: fixtureUser});
+        if (refusalOf(reason) !== 'final') waiting = window.setTimeout(load, REREAD_EVERY_MS);
+      });
+    };
+    const back = () => { if (waiting !== undefined && document.visibilityState === 'visible') load(); };
+    load();
+    window.addEventListener('focus', back);
+    document.addEventListener('visibilitychange', back);
+    return () => {
+      controller.abort();
+      window.clearTimeout(waiting);
+      window.removeEventListener('focus', back);
+      document.removeEventListener('visibilitychange', back);
+      reads.stop();
+    };
   }, [commitModel, loadNavigation, reads, reloadKey]);
 
   useEffect(() => {

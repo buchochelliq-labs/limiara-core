@@ -19,6 +19,9 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 /** What the host answers for the workspace's features now: a refusal, or a failure to answer, at once or never. */
 let answer: {status: number; body: unknown} | 'unreachable' | 'silent' | 'web page' | {after: number; status?: number} | Promise<never>;
 let asked = 0;
+/** What the member and their workspaces answer instead, and how often they were asked for. */
+let context: {status: number} | 'unreachable' | undefined;
+let contextAsked = 0;
 let visible: 'visible' | 'hidden';
 
 beforeEach(() => {
@@ -26,12 +29,19 @@ beforeEach(() => {
   vi.useFakeTimers();
   answer = {status: 200, body: features};
   asked = 0;
+  context = undefined;
+  contextAsked = 0;
   visible = 'visible';
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visible);
   window.history.replaceState({}, '', '/');
   document.body.innerHTML = '<div id="root"></div>';
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const path = new URL(String(input), 'https://limiara.test').pathname;
+    if (path === '/api/v1/workspaces') contextAsked += 1;
+    if (context && (path === '/api/v1/workspaces' || path === '/api/v1/me')) {
+      if (context === 'unreachable') throw new TypeError('no answer');
+      return json(context.status, {});
+    }
     if (path === '/api/v1/workspaces') return json(200, {data: workspaces});
     if (path === '/api/v1/me') return json(200, {user: {id: 'u1', display_name: 'Ada'}});
     if (path.endsWith('/ui/contributions')) {
@@ -50,6 +60,7 @@ afterEach(() => {
   act(() => { for (const root of roots.splice(0)) root.unmount(); });
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   document.body.innerHTML = '';
 });
@@ -137,6 +148,55 @@ describe('the workspace\'s features, read again', slow, () => {
     await refresh();
     expect(before?.isConnected).toBe(false);
     expect(page()).not.toBeNull();
+  });
+
+  describe('when the member and their workspaces cannot be read at first', () => {
+    // Development stands fixtures in for them.
+    beforeEach(() => { vi.stubEnv('DEV', false); });
+    const shown = () => document.body.textContent?.includes('Reports') ?? false;
+
+    it.each([['a server error', {status: 503}], ['no answer', 'unreachable']] as const)('tries again by itself after %s, and when the app comes back', async (_name, refusal) => {
+      context = refusal;
+      await start();
+      expect(shown()).toBe(false);
+      expect(contextAsked).toBe(1);
+      await pass(15_000);
+      expect(contextAsked).toBe(2);
+      await leaves();
+      context = undefined;
+      await returns();
+      await pass(50);
+      expect(contextAsked).toBe(3);
+      expect(shown()).toBe(true);
+      await pass(60_000);
+      expect(contextAsked).toBe(3);
+    });
+
+    it.each([[401], [403]])('does not try again after %i', async status => {
+      context = {status};
+      await start();
+      await leaves();
+      await returns();
+      await pass(60_000);
+      expect(contextAsked).toBe(1);
+    });
+  });
+
+  it.each(['a switch of workspace', 'signing out'])('forgets the actions sent without an answer at %s', async how => {
+    await start();
+    const {unansweredOf} = await import('./today/unanswered');
+    unansweredOf(workspaces[0]!.id, 'u1').set('sent', 4);
+    if (how === 'signing out') {
+      vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined);
+      await act(async () => { document.querySelector<HTMLButtonElement>('.user-menu > button')?.click(); });
+      const button = Array.from(document.querySelectorAll('button')).find(item => item.textContent?.includes('Sign out'));
+      expect(button).toBeDefined();
+      await act(async () => { button!.click(); });
+    } else {
+      const select = Array.from(document.querySelectorAll('select')).find(item => item.querySelector(`option[value="${other}"]`));
+      await act(async () => { select!.value = other; select!.dispatchEvent(new Event('change', {bubbles: true})); });
+    }
+    expect(unansweredOf(workspaces[0]!.id, 'u1').size).toBe(0);
   });
 
   it('says a first load failed while the files are locked, and opens once they are not', async () => {
