@@ -33,13 +33,25 @@ export type CardRecord = {
   /** The record's page, or `null` when the answer named no path on this origin. */
   route: string | null;
   fields: CardField[];
-  /** For `next`: the record's first address the member can read, as the engine answers it. */
+  /** For `next`, the record's first address the member can read; for a `list` with a map, the one it is placed by. As the engine answers it. */
   address?: unknown;
   /** For `next`: the record's version, which its quick actions expect. */
   version?: number;
   /** For `next`: fields of the record one of its lookups points at, as the member reads them. */
   through?: CardThroughField[];
+  /** For a `list` with a map: when the record starts and ends, and how far along it is. */
+  map?: CardRecordOnMap;
 };
+
+/** What a map says of a record beside its name and address, as the engine answers it. */
+export type CardRecordOnMap = {starts: unknown; ends: unknown; status: unknown};
+
+/**
+ * How a `list` card's records are shown on a map (ADR 0041 §10), on a
+ * device that has one: their object, and the API names of the fields. The
+ * engine answers it only to a member who can read them.
+ */
+export type CardMap = {object: string; address: string; starts: string; status: string};
 
 /** A field a `next` card shows through its record's lookup: its type says how to show it. */
 export type CardThroughField = {key: string; label: string; type: string; value: unknown};
@@ -73,7 +85,7 @@ export type CardReport = {id: string; name: string; chart: ReportChart; labelCol
 
 /** What a card shows, by presentation. */
 export type CardBody =
-  | {presentation: 'list'; records: CardRecord[]}
+  | {presentation: 'list'; records: CardRecord[]; map?: CardMap}
   | {presentation: 'count'; count: number; compare?: CardCompare}
   | {presentation: 'next'; record: CardRecord | null; actions?: CardAction[]; checklist?: CardChecklist}
   | {presentation: 'report'; report: CardReport; columns: QueryColumn[]; rows: Record<string, unknown>[]};
@@ -145,7 +157,14 @@ function recordFromApi(value: unknown): CardRecord | undefined {
     ...(value.address !== undefined && value.address !== null ? {address: value.address} : {}),
     ...(Number.isSafeInteger(value.version) ? {version: value.version as number} : {}),
     ...(through.length ? {through} : {}),
+    ...(isRecord(value.map) ? {map: {starts: value.map.starts ?? null, ends: value.map.ends ?? null, status: value.map.status ?? null}} : {}),
   };
+}
+
+/** How a list's records are shown on a map; `undefined` when they are not, or the answer is not of the documented shape. */
+function mapFromApi(value: unknown): CardMap | undefined {
+  if (!isRecord(value) || !isKey(value.object) || !isKey(value.address) || !isKey(value.starts) || !isKey(value.status)) return undefined;
+  return {object: value.object, address: value.address, starts: value.starts, status: value.status};
 }
 
 const isLabel = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && [...value].length <= 80;
@@ -205,7 +224,8 @@ export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation
       if (!Array.isArray(body.records)) throw invalid();
       const records = body.records.map(recordFromApi);
       if (records.some(record => record === undefined)) throw invalid();
-      return {presentation, records: (records as CardRecord[]).slice(0, MAX_CARD_RECORDS)};
+      const map = mapFromApi(body.map);
+      return {presentation, records: (records as CardRecord[]).slice(0, MAX_CARD_RECORDS), ...(map ? {map} : {})};
     }
     case 'count': {
       if (typeof body.count !== 'number' || !Number.isFinite(body.count)) throw invalid();
