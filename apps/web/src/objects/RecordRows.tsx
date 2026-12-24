@@ -3,7 +3,7 @@ import {CalendarBlank, CheckCircle, DotsThree, NavigationArrow, Phone, Trash} fr
 import {Alert, Badge, Button, Modal, TextField} from '../components/ui';
 import {useT} from '../i18n';
 import {isMaskedValue} from './address';
-import {formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
+import {RECYCLE_BIN_RETENTION_DAYS, formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {inputValue, parseDayKey, parseInstant, valueFromInput} from './calendarRange';
 import {pathFieldOf} from './RecordPath';
 import {movedEnd} from './calendarRange';
@@ -137,7 +137,7 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
           onMenuChange={value => { setOpen(null); setMenu(value ? record.id : null); }}
           onRun={action => run(record, action)}>
           {confirming?.id === record.id && <div className="object-confirm record-row__confirm" role="alertdialog" aria-labelledby={`record-row-confirm-${record.id}`} aria-describedby={`record-row-confirm-help-${record.id}`}>
-            <p><strong id={`record-row-confirm-${record.id}`}>{t('objects.rows.delete_confirm', {name: record.name})}</strong> <span id={`record-row-confirm-help-${record.id}`}>{t('objects.rows.delete_help')}</span></p>
+            <p><strong id={`record-row-confirm-${record.id}`}>{t('objects.rows.delete_confirm', {name: record.name})}</strong> <span id={`record-row-confirm-help-${record.id}`}>{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
             <div className="object-page__actions">
               <Button variant="danger" loading={busy === record.id} onClick={() => void remove(record)} autoFocus>{t('common.delete')}</Button>
               <Button variant="secondary" disabled={busy === record.id} onClick={() => setConfirming(null)}>{t('common.cancel')}</Button>

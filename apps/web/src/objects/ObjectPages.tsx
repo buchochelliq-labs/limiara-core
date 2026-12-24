@@ -51,6 +51,8 @@ export function failed(error: unknown): Load<never> {
 }
 
 export const objectRoute = (apiName: string) => `/o/${encodeURIComponent(apiName)}`;
+/** An object's recycle bin. */
+export const recycleBinRoute = (apiName: string) => `${objectRoute(apiName)}?view=recycle-bin`;
 export const recordRoute = (apiName: string, id: string) => `${objectRoute(apiName)}/${encodeURIComponent(id)}`;
 
 /** Describes an object once per page; every engine page starts here. */
@@ -104,14 +106,16 @@ export function describeLookupRestore(lookups: LookupRestore | null): string {
 }
 
 /** Object home: the record list for one engine object. */
-export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope, requestedView}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope; requestedView?: ObjectView}) {
+export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope, requestedView, requestedBin = false}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope; requestedView?: ObjectView; requestedBin?: boolean}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
   // New opens the object's guided create when the member is served one (ADR 0046 §1).
   const guided = useGuidedCreate(apiName);
   const [guiding, setGuiding] = useState(false);
   const [search, setSearch] = useState('');
   const [submitted, setSubmitted] = useState('');
-  const [bin, setBin] = useState(false);
+  // An address may ask for the recycle bin (ADR 0055 §5).
+  const [bin, setBin] = useState(requestedBin);
+  useEffect(() => { setCursor(undefined); setBin(requestedBin); }, [requestedBin]);
   // Which live records the list shows; the recycle bin is its own view.
   const [shown, setShown] = useState<Exclude<RecordListStatus, 'deleted'>>('active');
   const [cursor, setCursor] = useState<string | undefined>();
@@ -144,7 +148,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   // On a phone, search and filters fold into one row with the view switch, so records start near the top;
   // the folded row says when a search or filter is in use.
   const compact = useResponsiveFormFactor() === 'compact';
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(requestedBin);
   const filtering = submitted !== '' || shown !== 'active' || bin;
   const showFilters = !compact || filtersOpen;
 
@@ -206,7 +210,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
         <option value="archived">Archived records</option>
         <option value="all">All records</option>
       </Select>}
-      {object.access.delete && <Button type="button" variant="quiet" aria-pressed={bin} onClick={() => { setCursor(undefined); setBin(value => !value); }}>{bin ? 'Back to records' : 'Recycle bin'}</Button>}
+      {object.access.delete && <Button type="button" variant="quiet" aria-pressed={bin} onClick={() => { setCursor(undefined); setBin(value => !value); if (bin && requestedBin) onNavigate(objectRoute(apiName)); }}>{bin ? 'Back to records' : 'Recycle bin'}</Button>}
       {!compact && viewSwitch}
     </form>
     {showBoard && boardField && <RecordBoard key={`${submitted}|${shown}|${attempt}`} client={client} object={object} field={boardField} search={submitted} status={shown} onOpen={record => onNavigate(recordRoute(object.apiName, record.id))}
@@ -518,9 +522,9 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <RecordConflictNotice apiName={object.apiName} recordId={record.id} onNavigate={onNavigate} />
     <ReturnedEditsNotice draft={returnedDraft} onNavigate={onNavigate} />
     {editDraft && !editing && canEdit && <p className="draft-notice">Unsaved draft from {formatDraftTime(editDraft.meta.changedAt)} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Continue editing</Button></p>}
-    {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title">
-      <p id="object-confirm-title"><strong>Delete {record.name}?</strong> It moves to the recycle bin, where it can be restored.</p>
-      <div className="object-page__actions"><Button variant="danger" onClick={() => void remove()} autoFocus>Delete</Button><Button variant="secondary" onClick={() => setConfirmDelete(false)}>Cancel</Button></div>
+    {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title" aria-describedby="object-confirm-help">
+      <p><strong id="object-confirm-title">{t('objects.rows.delete_confirm', {name: record.name})}</strong> <span id="object-confirm-help">{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
+      <div className="object-page__actions"><Button variant="danger" onClick={() => void remove()} autoFocus>{t('common.delete')}</Button><Button variant="secondary" onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</Button></div>
     </div>}
     {editing && <RecordModal client={client} object={object} record={record} resume={resume} onNavigate={onNavigate} onClose={() => { setEditing(false); closeForm(); }} onSaved={(saved, next) => {
       // The first save is this record's edit; after Save & New, saves create others.

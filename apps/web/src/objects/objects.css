@@ -43,6 +43,11 @@
 
 .object-confirm { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-danger); }
 .object-confirm p { margin: 0; }
+.removal-notice { margin-top: var(--space-5); }
+.removal-notice .ui-alert__body { display: grid; gap: var(--space-3); justify-items: start; }
+.removal-notice p { margin: 0; }
+.removal-notice__bins { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); margin: 0; padding: 0; list-style: none; }
+.removal-notice__bins a { display: inline-flex; align-items: center; min-height: 2.75rem; }
 
 @media (max-width: 40rem) {
   .object-section { padding: var(--space-4); }

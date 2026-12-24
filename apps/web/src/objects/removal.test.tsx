@@ -1,0 +1,225 @@
+// @vitest-environment happy-dom
+import {act} from 'react';
+import {createRoot, type Root} from 'react-dom/client';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {AppShell} from '../shell/AppShell';
+import {shellFixture} from '../shell/data';
+import {createFixtureObjectsClient} from './api';
+import {ObjectRecordPage} from './ObjectPages';
+import {RecycleBinRemovalNotice} from './RecycleBinRemovalNotice';
+import {createRemovalClient, removalFromApi, type RemovalClient, type RemovalStatus} from './removal';
+
+(globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
+
+const boats = {object: 'custom:boat', pluralLabel: 'Boats', records: 9};
+const crews = {object: 'custom:crew', pluralLabel: 'Crews', records: 3};
+const untold: RemovalStatus = {set: false, removesFrom: '2027-01-15T09:00:00Z', notice: true, bins: [boats, crews]};
+const empty: RemovalStatus = {set: false, removesFrom: '2027-01-15T09:00:00Z', notice: false, bins: []};
+
+let root: Root;
+let container: HTMLDivElement;
+let visible: DocumentVisibilityState;
+/** Whether something else (a sheet, a menu) lies over the notice. */
+let covered: boolean;
+const navigated: string[] = [];
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  visible = 'visible';
+  covered = false;
+  navigated.length = 0;
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visible);
+  document.elementFromPoint = () => covered ? document.body : container.querySelector('[data-removal-text]');
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function client(...answers: RemovalStatus[]) {
+  let last = answers[0] ?? empty;
+  const status = vi.fn(async () => last);
+  const told = vi.fn(async (bins: string[], dismissed: boolean) => {
+    if (bins.length === last.bins.length) last = {...last, set: true, notice: last.bins.length > 0 && !dismissed};
+    return last;
+  });
+  return {status, told} satisfies RemovalClient;
+}
+
+async function show(removal: RemovalClient) {
+  await act(async () => { root.render(<><h1 tabIndex={-1}>Home</h1><RecycleBinRemovalNotice client={removal} onNavigate={route => navigated.push(route)} onDismissed={() => container.querySelector('h1')?.focus()} /></>); });
+}
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const become = async (state: DocumentVisibilityState) => {
+  visible = state;
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+};
+const link = (name: string) => [...container.querySelectorAll('a')].find(item => item.textContent?.includes(name));
+const button = (name: string) => [...container.querySelectorAll('button')].find(item => item.textContent?.trim() === name);
+
+describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
+  it('names each bin with a link and says when, then reports that it was shown', async () => {
+    const removal = client(untold);
+    await show(removal);
+    const text = (container.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
+    expect(text).toContain('Deleted records are now removed after a time');
+    expect(text).toContain('12 records in your recycle bins will be removed from January 15.');
+    expect(text).toContain('Restore any you want to keep.');
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+    expect(link('Boats')?.getAttribute('href')).toBe('/o/custom%3Aboat?view=recycle-bin');
+    expect(removal.told).not.toHaveBeenCalled();
+    await pass(2_000);
+    expect(removal.told).toHaveBeenCalledTimes(1);
+    expect(removal.told).toHaveBeenCalledWith(['custom:boat', 'custom:crew'], false);
+    // It stays until dismissed, and is reported once.
+    expect(container.textContent).toContain('Boats');
+    await pass(10_000);
+    expect(removal.told).toHaveBeenCalledTimes(1);
+    act(() => link('Crews')?.click());
+    expect(navigated).toEqual(['/o/custom%3Acrew?view=recycle-bin']);
+  });
+
+  it('does not report while the app is in the background', async () => {
+    const removal = client(untold);
+    visible = 'hidden';
+    await show(removal);
+    await pass(60_000);
+    expect(removal.told).not.toHaveBeenCalled();
+    await become('visible');
+    await pass(2_000);
+    expect(removal.told).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report while something covers it', async () => {
+    const removal = client(untold);
+    covered = true;
+    await show(removal);
+    await pass(60_000);
+    expect(removal.told).not.toHaveBeenCalled();
+    covered = false;
+    await pass(2_000);
+    expect(removal.told).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count a glimpse', async () => {
+    const removal = client(untold);
+    await show(removal);
+    await pass(600);
+    visible = 'hidden';
+    await pass(600);
+    visible = 'visible';
+    await pass(600);
+    expect(removal.told).not.toHaveBeenCalled();
+  });
+
+  it('goes when dismissed, and focus moves to the page', async () => {
+    const removal = client(untold);
+    await show(removal);
+    await act(async () => { button('Hide this notice')?.click(); });
+    expect(removal.told).toHaveBeenCalledWith(['custom:boat', 'custom:crew'], true);
+    expect(container.textContent).not.toContain('Boats');
+    expect(document.activeElement?.tagName).toBe('H1');
+  });
+
+  it('stays, and says so, when dismissing fails', async () => {
+    const removal = client(untold);
+    removal.told.mockRejectedValue(new Error('locked'));
+    await show(removal);
+    await act(async () => { button('Hide this notice')?.click(); });
+    expect(container.textContent).toContain('Boats');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('could not be hidden');
+  });
+
+  it('shows nothing with empty bins and reports only that the page was in front', async () => {
+    const removal = client(empty);
+    visible = 'hidden';
+    await show(removal);
+    await pass(60_000);
+    expect(removal.told).not.toHaveBeenCalled();
+    await become('visible');
+    await pass(2_000);
+    expect(removal.told).toHaveBeenCalledWith([], false);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('tries again after a failure, and shows a bin that filled meanwhile', async () => {
+    const removal = client(empty);
+    removal.told.mockRejectedValueOnce(new Error('locked')).mockResolvedValueOnce(untold);
+    await show(removal);
+    await pass(2_000);
+    expect(removal.told).toHaveBeenCalledTimes(1);
+    await pass(12_000);
+    expect(container.textContent).toContain('Boats');
+    await pass(2_000);
+    expect(removal.told).toHaveBeenLastCalledWith(['custom:boat', 'custom:crew'], false);
+  });
+
+  it('shows a label as text only', async () => {
+    await show(client({...untold, bins: [{...boats, pluralLabel: '<img src=x onerror=alert(1)>'}]}));
+    expect(container.querySelector('img')).toBeNull();
+  });
+});
+
+describe('the delete question', () => {
+  it('says how long the record can be restored', async () => {
+    const objects = createFixtureObjectsClient();
+    const [record] = (await objects.listRecords('custom:project', {})).records;
+    await act(async () => { root.render(<ObjectRecordPage client={objects} apiName="custom:project" recordId={record?.id ?? ''} onNavigate={() => undefined} />); });
+    await pass(50);
+    await act(async () => { button('Delete')?.click(); });
+    const dialog = container.querySelector('[role="alertdialog"]');
+    const words = (id: string | null | undefined) => document.getElementById(id ?? '')?.textContent?.replace(/[\u2066-\u2069]/g, '');
+    expect(words(dialog?.getAttribute('aria-labelledby'))).toBe(`Delete ${record?.name}?`);
+    expect(words(dialog?.getAttribute('aria-describedby'))).toBe('It moves to the recycle bin, where it can be restored for 15 days.');
+  });
+});
+
+describe('the client', () => {
+  const body = {set: true, removes_from: '2027-01-15T09:00:00Z', notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9}]};
+  it('reads and reports through the workspace’s routes', async () => {
+    const fetcher = vi.fn(async (..._call: Parameters<typeof fetch>) => new Response(JSON.stringify(body)));
+    const removal = createRemovalClient('w 1', fetcher as unknown as typeof fetch);
+    expect(await removal.status()).toEqual({set: true, removesFrom: '2027-01-15T09:00:00Z', notice: true, bins: [boats]});
+    await removal.told(['custom:boat'], true);
+    expect(fetcher.mock.calls.map(call => call[0])).toEqual(['/api/v1/workspaces/w%201/recycle-bin', '/api/v1/workspaces/w%201/recycle-bin/told']);
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({bins: ['custom:boat'], dismissed: true});
+  });
+  it('refuses an answer it cannot read, so nothing is reported on it', () => {
+    for (const wrong of [null, {}, {...body, bins: 'none'}, {...body, bins: [{object: 1}]}, {...body, removes_from: 'soon'}]) {
+      expect(() => removalFromApi(wrong)).toThrow();
+    }
+  });
+});
+
+describe('in the shell', () => {
+  const page = async (mode: string | undefined, route = '/', search = '') => {
+    const base = shellFixture('ready');
+    const model = {...base, workspaces: base.workspaces.map(item => ({...item, mode}))};
+    await act(async () => { root.render(<AppShell model={model} route={route} search={search} onNavigate={to => navigated.push(to)} onWorkspaceChange={() => undefined} onRetry={() => undefined} objectsClient={createFixtureObjectsClient()} />); });
+    await pass(50);
+  };
+  it('asks only in a workspace kept on this device', async () => {
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({set: false, removes_from: untold.removesFrom, notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9}]})));
+    const asked = () => fetcher.mock.calls.filter(call => String(call[0]).endsWith('/recycle-bin')).length;
+    await page('replica');
+    await page(undefined);
+    expect(asked()).toBe(0);
+    await page('local');
+    expect(asked()).toBe(1);
+    expect(container.textContent).toContain('Deleted records are now removed after a time');
+  });
+  it('opens an object’s recycle bin from the address, and goes back to its records', async () => {
+    const [first] = (await createFixtureObjectsClient().listObjects()).objects;
+    const api = first?.apiName ?? '';
+    await page('local', `/o/${encodeURIComponent(api)}`, '?view=recycle-bin');
+    expect(container.querySelector('h1')?.textContent).toContain('recycle bin');
+    await act(async () => { button('Back to records')?.click(); });
+    expect(container.querySelector('h1')?.textContent).not.toContain('recycle bin');
+    expect(navigated.at(-1)).toBe(`/o/${encodeURIComponent(api)}`);
+  });
+});
