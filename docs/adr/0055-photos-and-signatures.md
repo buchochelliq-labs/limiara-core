@@ -48,7 +48,7 @@ What the code does today, checked on 2026-12-24:
 
 Neither can be unique, indexed, searchable, given a default, filtered or
 sorted by, imported, or set by an automation. Formulas and validation rules
-may only ask `ISBLANK` and `ISCHANGED`. The assistant bridge does not offer them.
+may only ask `ISBLANK`, of the value or of the one before, and `ISCHANGED`. The assistant bridge does not offer them.
 
 The kernel, the shell and the native code name no business object. Field
 Service declares the two fields on Visit and nothing else.
@@ -86,7 +86,12 @@ named by its random id:
 - **A preview** of 320 pixels on the long edge, up to 64 KB, is sealed as a
   second file under the same key, for lists of photos.
 - **Complete file protection** comes from the directory, as it does for
-  the database: the shell already checks that a new file there takes it.
+  the database. The shell checks today that a new file in the parent
+  directory takes it; it must make the same check inside each
+  `<workspace id>.files/` before the first image goes there.
+- **Behind the same gate as the database.** File work takes the gate
+  shared; a wipe and the closing of files on a lock take it alone, so
+  neither can cross a file being written or read.
 - **In iOS's own device backup**, as the database is. Leaving the images
   out would bring a workspace back without its photos.
 
@@ -94,7 +99,8 @@ named by its random id:
 workspace has a new key, so files under a derived one would not open. A
 random key travels inside the encrypted backup, and the same sealed bytes
 serve the phone, the backup folder and a restore, with nothing encrypted
-again. Destroying the workspace's key makes them all unreadable.
+again. Destroying the workspace's key makes the phone's copies unreadable;
+copies in a backup folder still open with that backup's key.
 
 **Numbers.** Assumed: 0.6 MB for a photo at 2048 pixels plus 25 KB for its
 preview, and 10,000 photos a year (40 a working day), so about 6.3 GB a
@@ -128,7 +134,11 @@ change, not with a form's Save. A record that does not exist yet offers
 2. One transaction adds the `record_files` row, with the key, and the
    reference to the record, through the ordinary save: permissions,
    validation, version, history, audit and events.
-3. If the save is refused, the file is deleted.
+3. If a rule or a permission refuses the save, the file is deleted and the
+   member is told why. **If the phone locked, or storage failed, between 1
+   and 2,** the save answers `storage.workspace_locked` or an error: the
+   image, its key and its file are kept, and the save is tried again after
+   the unlock. It may be the only copy.
 
 Adding a photo appends to the list as it is in that transaction, so two
 quick photos never conflict.
@@ -136,14 +146,17 @@ quick photos never conflict.
 **Orphans.** A crash between 1 and 2 leaves a file with no row, which
 nothing can open, since its key was never stored. The sweep, at each
 opening and once a day, deletes files with no row, except those being
-written now, and rows whose record is gone. One process owns the
-directory, so it cannot race another.
+written now or waiting to be saved again, and rows whose record is gone.
+One process owns the directory, so it cannot race another. At launch, a
+`.files` directory whose workspace is not in the device's list and has no
+database is deleted, as a cut-short wipe leaves one; if the list cannot be
+read, nothing is.
 
 ### 5. Removing
 
 | What happens | The files |
 | --- | --- |
-| A photo is removed, or a signature replaced or cleared | Kept 15 days, then erased. A photo has "Put back" and "Delete now" meanwhile |
+| A photo is removed, or a signature replaced or removed | Kept 15 days, then erased. A photo has "Put back" and "Delete now" meanwhile |
 | The record is deleted | Kept while it is in the recycle bin; undeleting brings them back |
 | The record is purged | Erased in the same transaction as its history |
 | The field or its object is deleted | Kept 15 days, then erased |
@@ -157,6 +170,12 @@ directory, so it cannot race another.
 - **Put back and Delete now** are under "Removed photos", below the photos,
   shown only while there are some, each with the day it goes. Putting one
   back counts towards the field's limit. Delete now asks first.
+- **A removed file has a read of its own,** since the ordinary route
+  answers only for files the record holds: `GET .../files/{field}/removed`
+  lists them, and `.../removed/{file}` answers one. Both make the same
+  checks on the record and the field, and also need the right to change
+  the field, since they exist to undo a change. A replaced signature can
+  be seen there, not put back.
 - **Wipe** deletes three files by name today; it gains the directory.
 
 **The recycle bin on the phone.** Slice 1 also runs the engine's purge in
@@ -173,7 +192,15 @@ gives no number of days. So nothing goes at the update:
   are now removed after 15 days. 12 in your recycle bins will be removed
   from 8 January. Restore any you want to keep." It names each object with
   a link to its bin, and stays until dismissed.
-- **A restored backup starts the 15 days again,** with the same notice.
+- **A restored backup starts the 15 days again,** with the same notice. The
+  restore clears the start date in the transaction that finishes the
+  restored file, before the workspace is first opened.
+- **The clock is not trusted blindly,** because a purge cannot be undone.
+  The workspace keeps the latest time it has seen. When the clock reads
+  earlier than that, or more than 7 days later, nothing is purged for 3
+  days and the time seen is set to the clock's. A clock set wrong and then
+  corrected within those days therefore removes nothing. One left wrong
+  for longer still can. The same holds for removed files.
 - **The delete question says it too:** "It moves to the recycle bin, where
   it can be restored for 15 days."
 
@@ -196,9 +223,16 @@ encoded again:
 - **Why not Rust:** iPhone photos are HEIC by default, and there is no
   HEIC decoder in safe Rust that we would ship. The system's decoder is
   already on the phone and patched with it.
-- **Rust then checks what it is given**, without decoding: a JPEG, of the
-  stated size, within limits, with no metadata segment. This part is
-  tested on Linux with hostile files.
+- **Rust then rewrites what it is given**, without decoding: it keeps only
+  the JPEG segments on a short list (tables, frame, scan, restart interval
+  and the plain `JFIF` header), drops every other, and refuses bytes after
+  the end marker, a size other than the one stated, or anything over the
+  limits. This part is tested on Linux with hostile files.
+- **The page cannot send a photo's bytes.** On a phone the `POST` route
+  takes image bytes for a `signature` only; for `photos` the page asks the
+  shell to open the camera or the library, and the shell hands the image to
+  the engine itself. A browser's upload comes with the server, which
+  decodes it (§11).
 
 **A signature** is drawn in the page, which sends a PNG as base64 in JSON.
 Rust decodes it with the `png` crate under a memory limit (at most 1200 by
@@ -223,7 +257,8 @@ original, nor for SVG, HTML, PDF or video.
   and saves it through the engine. The camera image is never written to
   disk unsealed. The picker's own temporary copy is deleted once read.
 - **If the phone locks meanwhile,** the finished image waits in memory
-  until the unlock. If iOS ends the app first, it is lost.
+  until the unlock and is then saved (§4). If iOS ends the app first, it
+  is lost.
 - **Camera refused in iOS:** the page says where to allow it and still
   offers the library. Android, the desktop and iPad show photos already
   there and do not offer the camera or the library for now.
@@ -241,8 +276,9 @@ original, nor for SVG, HTML, PDF or video.
    Save waits for a mark and a name.
 4. *Tapping Done:* what the visit has and lacks (§8).
 5. *Afterwards:* the photos, and the signature with the signer's name and
-   "Signed 24 December 2026, 11:42" under it. The photo buttons stay after
-   Done, which the mock-up does not show.
+   "Signed 24 December 2026, 11:42" under it. On a Done visit "Take photo",
+   "Choose photos" and a photo's Remove stay, and "Get signature" stays
+   while there is no signature. The mock-up does not show these.
 
 The shell draws these from the field types and the plugin's declarations;
 "visit" and "customer" are the plugin's words.
@@ -291,12 +327,17 @@ swipe, and the space to sign is one element, "Signature area, empty" or
   object does.
 - It cannot be edited. Until the visit is Done it can be replaced or
   removed; each is its own act, asks first, and stays in history with who
-  and when. From Done on it is fixed: a Field Service rule refuses any
-  change to it, adding one to a visit finished without included.
+  and when.
+- **After Done,** a Field Service rule refuses to change or remove a
+  signature that is there. While there is none, a first one may still be
+  added; it shows its real date and time, so it is plain that it came
+  later. Once added, it is fixed too.
 - **Later edits show.** The page under the signature lists the tracked
-  fields that changed after the time signed: "Changed after signing:
-  Completion notes". Completion notes does not track history today, so
-  Field Service turns that on.
+  fields changed since: "Changed after signing: Completion notes". It
+  compares record versions, never times: the signature keeps the version it
+  was saved as, and history, which holds only a time today, gains the
+  version of each entry. The title and the scheduled date already track
+  history; completion notes do not, so Field Service turns that on.
 - The signing screen shows the title, the date and the completion notes
   above the line, so the customer sees what they sign. Notes just typed in
   the Done sheet are saved before that screen opens, so it shows what the
@@ -317,6 +358,9 @@ the sheet lists is a new part of a quick action's declaration, so the shell
 knows none of them. After Add or "Get signature" the member is back at the
 sheet.
 
+**Photos after Done** may be added and removed. A removal is recorded in
+history and can be put back for 15 days, as before Done.
+
 ### 9. Backup, restore and export
 
 **The backup folder** gains one subfolder for each backup set,
@@ -324,21 +368,44 @@ sheet.
 each backup carries the keys and the list of files, so no second list can
 disagree with it. The folder's provider sees sizes and counts, as today.
 
-- **Writing.** New sealed files are copied first, each as `.partial` and
-  then renamed, for as long as the trigger's time allows. Then the database
-  copy is written, always. A first backup of many photos can take several
-  turns, and must not hold back the records.
-- **Saying so.** Until every file is there, the bar says "Records backed
-  up. 340 of 1,200 photos still to copy", never plain "backed up".
-- **Checking.** Each backup compares the folder's names and sizes with the
-  list and copies again what is missing or cut short. "Check this backup"
-  reads every file and its seal; it may download from the provider.
-- **Deleting from the folder.** A file goes only when all the backups kept
-  were made after it was erased, and only if this workspace wrote it.
+- **The records first.** The database copy is written first, always, then
+  the sealed files it lists that the folder lacks, each as `.partial` and
+  then renamed. A large first copy of photos never holds back the records.
+- **Going on until done.** Files still to copy are a reason of their own to
+  run. Today a backup is due only after a change, and a success clears
+  the mark, so an unchanged workspace would stop half way. The copying
+  runs in batches while the app is in front, without a new database copy,
+  and starts again at the next opening. Going to the background gives it a
+  little more time; once the phone locks, the sealed files cannot be read
+  and it waits.
+- **Saying so.** Until then the bar says "Records backed up. 340 of 1,200
+  photos still to copy", never plain "backed up". The numbers count the
+  files listed in the last database copy that are not in the folder.
+- **Checking.** Each run compares the folder's names and sizes with that
+  list and copies again what is missing or cut short. A file the provider
+  has moved off the phone (iCloud's `.<name>.icloud`) counts as present,
+  with its size unknown. "Check this backup" reads every file and its
+  seal; it may download from the provider.
+- **Deleting from the folder.** Backups get a sequence number, kept in the
+  workspace and written in the manifest and the file's name; keeping five
+  goes by it too, not by time. Erasing a file notes the last number used.
+  Its sealed copy goes only when every backup of the set in the folder has
+  a higher one, **those made by hand included**: they carry the same set
+  id and are never rotated, so one keeps its photos until the member
+  deletes it. If the folder cannot be listed, nothing is deleted.
 - **A restored workspace starts a new set.** Today it continues the old
-  one, so two phones can share it. One could then delete a photo the
-  other's backups need. The app offers to delete the old set once the
-  first backup of the new one is complete.
+  one, so two phones can share it, and one could delete a photo the
+  other's backups need.
+- **A new recovery key starts a new set too,** as it does today. Every file
+  is then copied again. The files' own keys do not change, so someone with
+  the old recovery key and an old backup can still open the photos that
+  backup lists, in either set. Closing that would mean sealing every file
+  again, and they hold those photos in the old backup already; the app says
+  that a new key does not protect earlier backups.
+- **The old set** stays. The app offers to delete it only when every file
+  the workspace still needs is on this phone and in the new set, and says
+  first that another phone may be using it. If a photo was missing, it is
+  never offered.
 
 **A backup made by hand** goes to a folder the member picks, in the same
 layout, once the workspace holds a file (As decided, 7). Without files
@@ -346,7 +413,10 @@ it stays one file through the export sheet.
 
 **Restore** picks the folder and lists its backups, newest first. The
 records come back first and the workspace opens; the photos follow, each
-checked by its seal. What is absent is counted, "3 photos were not in the
+checked by its seal. The folder's bookmark is kept with the workspace's
+entry until the last file is in, so a restore cut short goes on at the next
+opening. A file not yet downloaded by the provider is fetched, not counted
+as missing. What is absent is counted, "3 photos were not in the
 backup", and each says so on its record. Picking only the backup file
 still restores the records and offers to choose the folder. Free space is
 checked first.
@@ -406,18 +476,44 @@ Each merges by itself.
 1. **The file port and storage.** Sealed files, `record_files`, the
    sweep, wipe, and the recycle bin's purge on the phone with its notice
    (§5). No field can use the port.
+   *Tests:* sealing, and a file swapped for another; a crash at each step
+   of §4 and §5; a wipe and a lock during a write and a read; directories
+   left at launch, with the list readable and not; protection inside
+   `.files/` (simulator: set; iPhone: enforced); the purge's first 15 days,
+   after a restore, and with the clock ahead, behind and corrected.
 2. **The two field types.** Values, saves, history, access and the routes,
    on SQLite, with the PostgreSQL types refused. No released app can
    create such a field: the Object Manager does not list the types, and
-   the engine refuses them outside tests.
+   the engine refuses them outside tests. History entries gain the
+   record's version.
+   *Tests:* a reference to another record's file; the ordinary and the
+   removed read without the record, the field or the right to change it;
+   photo bytes from the page refused; a lock between seal and save keeps
+   the image and saves it after; "Changed after signing" with the clock
+   turned back.
 3. **Capture.** `device-photos`, checking and re-encoding, the photo list
    and the signature screen, reached only in development builds. Real
    sizes are measured.
+   *Tests:* JPEGs with metadata, unknown segments, a false size and bytes
+   after the end; hostile PNGs; in the simulator, the picker, re-encoding
+   and metadata gone; each control's VoiceOver label.
 4. **Backup, restore and export** (§9).
+   *Tests,* on a folder in memory: the records written when every photo
+   copy fails; copying that goes on with nothing changed and after a
+   restart; a lock half way; a placeholder; a backup by hand keeping an
+   erased photo's file; order with the clock turned back; a new recovery
+   key; a restore cut short and resumed; missing and damaged files; the
+   old set offered only when all is restored and copied.
 5. **Turned on, with Field Service.** The types are allowed, and Visit
    gains `photos` and `customer_signature`, both personal data with
-   history on, the rule of §8 and the Done sheet. The installer learns to leave
-   out fields a workspace has no file store for (§11).
+   history on, the rule of §8 and the Done sheet. The installer learns to
+   leave out fields a workspace has no file store for (§11).
+   *Tests:* Done with nothing, and with a required checklist item open; a
+   signature changed and removed before Done, and both refused after it; a
+   first signature added after Done, with its real time, then fixed; a
+   photo added, removed and put back after Done; the buttons a Done visit
+   shows, with a signature and without; notes typed in the sheet shown to
+   the customer; a workspace on a server without the fields.
 6. **Tidying up.** Limits, notices, Diagnostics, "Check this backup".
 7. **With a server** (§11), in slices of its own.
 
@@ -428,10 +524,7 @@ refuses a workspace that holds files unless its caller says how they are
 backed up. An app older than slice 4 already refuses a newer backup: it
 does not know the migration.
 
-**Testing.** On Linux: sealing, a crash at each step of §4 and §5, the
-sweep, access, hostile images, the backup folder in memory with missing
-and damaged files. In CI's simulator: the picker, re-encoding, metadata
-gone. Only on an iPhone: the camera, a lock while it is open, memory with
+**Only on an iPhone:** the camera, a lock while it is open, memory with
 48-megapixel photos, a large backup to iCloud Drive.
 
 ## Alternatives considered
@@ -469,7 +562,8 @@ By the product owner, 2026-12-24, with the screens of §7:
    is missing, with Add and "Get signature". Required checklist items still
    block Done.
 2. **A signature can be replaced or removed until Done,** recorded in
-   history, and is fixed after it. Photos may still be added after Done.
+   history. After Done, one that is there is fixed; while there is none, a
+   first one may still be added, showing its real date and time.
 3. **A reduced copy only,** 2048 pixels on the long edge, never the
    original.
 4. **Never written to the phone's photo library.**
@@ -478,6 +572,8 @@ By the product owner, 2026-12-24, with the screens of §7:
 7. **A backup made by hand becomes a folder.**
 8. **Workspaces on the phone only come first.** Workspaces on a server get
    the fields with the server slices.
+9. **After Done, photos may be added and removed.** History records a
+   removal, and it can be put back for 15 days.
 
 ## Checked and assumed
 
