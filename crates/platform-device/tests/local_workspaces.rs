@@ -3480,10 +3480,22 @@ async fn a_restored_backup_tells_the_member_again() {
 /// The workspace's file, opened beside the controller.
 fn beside(phone: &Phone, workspace: Uuid) -> Arc<platform_storage::sqlite::SqliteTenantDatabases> {
     let folder = sealed_folder(phone, workspace);
-    platform_device::device_databases(
+    let databases = platform_device::device_databases(
         folder.parent().expect("a directory"),
         Arc::new(PhoneKeys(phone.local_keys.clone())),
-    )
+    );
+    databases.files().set_protection(Arc::new(Protected));
+    databases
+}
+
+/// The shell protects the folder of files; without it an iPhone writes none.
+struct Protected;
+
+#[async_trait]
+impl platform_device::FileProtection for Protected {
+    async fn protect(&self, _: &std::path::Path) -> bool {
+        true
+    }
 }
 
 struct NoReference;
