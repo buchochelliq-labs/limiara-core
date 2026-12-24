@@ -511,7 +511,7 @@ of this is built by the slices below except the shape that allows it.
 
 **Until then,** a workspace on a server does not install the two fields:
 its engine says it has no file store and the installer leaves them for the
-upgrade that brings one. A signed-in phone therefore does not show them.
+update that brings one. A signed-in phone therefore does not show them.
 
 ## Slices
 
