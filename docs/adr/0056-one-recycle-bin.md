@@ -344,7 +344,10 @@ the letter:
   record is still in the bin. If not, it says that the record may have been
   restored; if that cannot be told either, it says so. A record still there may
   be restored yet, when something on the way gave up before the server did, and
-  the page says that too. It waits half a minute for an answer.
+  the page says that too. It waits half a minute for an answer. A restore of
+  several then stops, and keeps the rest selected: the one without an answer
+  may still be running, and a record restored before it would lose the links
+  that it holds for good.
 - **A workspace kept only on a phone** promises no 15 days on the page, since
   its records go from its own date (ADR 0055 §5): the page points to the day
   on each record.

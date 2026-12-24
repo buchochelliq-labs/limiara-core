@@ -733,7 +733,8 @@ describe('an answer that never came', () => {
     await press('Select');
     await press('Select all shown');
     await press('Restore 2');
-    expect(notice()).toBe('2 records are no longer in the recycle bin, and may have been restored.');
+    expect(notice()).toBe('Leak under the sink is no longer in the recycle bin, and may have been restored. Stopped, with 1 record left to restore.');
+    expect(box('João')?.checked).toBe(true);
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 

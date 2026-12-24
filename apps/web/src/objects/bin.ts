@@ -200,7 +200,9 @@ export type RestoreResult = {
  * Restores each record with a request of its own, one after another. A
  * record's failure stops nothing else; a session that ended does, since
  * every other request would fail alike, and so does another member's, who
- * asked for none of this. `at` is told which one starts.
+ * asked for none of this. So does a restore nobody answered: it may still be
+ * running, and a record restored before it would lose the links it holds.
+ * `at` is told which one starts.
  */
 export async function restoreAll(client: {undeleteRecord(apiName: string, id: string, version: number): Promise<Pick<RestoredRecord, 'lookupsRestored'> & {archivedAt?: string | null}>}, steps: readonly RestoreStep[], {stopped, same, at}: {stopped?: () => boolean; same?: () => Promise<boolean>; at?: (step: number) => void} = {}): Promise<RestoreResult> {
   const result: RestoreResult = {restored: [], failures: [], left: [], ended: null, archived: 0, links: null};
@@ -217,6 +219,8 @@ export async function restoreAll(client: {undeleteRecord(apiName: string, id: st
     } catch (reason) {
       if (reason instanceof ObjectsApiError && reason.code === 'auth.unauthenticated') return {...result, left: steps.slice(index), ended: 'signed_out'};
       result.failures.push({step, reason});
+      const rest = steps.slice(index + 1);
+      if (rest.length > 0 && mayFinish(reason)) return {...result, left: rest, ended: 'stopped'};
     }
   }
   return result;

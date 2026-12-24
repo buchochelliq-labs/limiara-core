@@ -108,6 +108,36 @@ describe('the order several are restored in (ADR 0056 §4)', () => {
     expect(result.failures.map(({step}) => step.id)).toEqual(['b']);
     expect(result.links).toEqual({restored: 0, skipped: 2});
   });
+
+  it('stops at a restore nobody answered, which may still be running, so that no link is lost', async () => {
+    // x links to y. The restore of x answers too late, and is done after everything else.
+    const chosen = [row('x', 1), row('y', 2), row('z', 3)];
+    for (const reason of [new Error('no answer in time'), new ObjectsApiError('unavailable')]) {
+      const store = engine({x: 'y'});
+      store.remove('y');
+      store.remove('x');
+      let late = async () => {};
+      const client = {undeleteRecord: vi.fn(async (object: string, id: string) => {
+        if (id !== 'x') return store.undeleteRecord(object, id);
+        late = async () => { await store.undeleteRecord(object, id); };
+        throw reason;
+      })};
+      const result = await restoreAll(client, restoreSteps(chosen));
+      expect(client.undeleteRecord).toHaveBeenCalledTimes(1);
+      expect({restored: ids(result.restored), left: ids(result.left), ended: result.ended}).toEqual({restored: [], left: ['y', 'z'], ended: 'stopped'});
+      expect(result.failures.map(({step}) => step.id)).toEqual(['x']);
+      await late();
+      await restoreAll(client, result.left);
+      expect(store.links).toEqual({x: 'y'});
+    }
+  });
+
+  it('has nothing left to stop when the last restore goes unanswered, and goes on once the server has answered', async () => {
+    const steps = restoreSteps([row('a', 1), row('b', 2)]);
+    const failing = (wrong: string, reason: unknown) => ({undeleteRecord: async (_object: string, id: string) => { if (id === wrong) throw reason; return {lookupsRestored: null}; }});
+    expect(await restoreAll(failing('b', new Error('no answer')), steps)).toMatchObject({left: [], ended: null});
+    expect(ids((await restoreAll(failing('a', new ObjectsApiError('unavailable', 'internal')), steps)).restored)).toEqual(['b']);
+  });
 });
 
 describe('reading the bin', () => {
