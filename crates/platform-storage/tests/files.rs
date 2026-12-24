@@ -11,7 +11,7 @@ use platform_storage::sqlite::{SqliteStoreError, SqliteTenantDatabases};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const CONTENT: &[u8] = b"what a camera saw";
@@ -26,8 +26,16 @@ struct Device {
 
 impl Device {
     async fn new() -> Self {
+        Self::over(|databases| databases).await
+    }
+
+    async fn with_waits(closing: Duration, wiping: Duration) -> Self {
+        Self::over(|databases| databases.waiting_at_most(closing, wiping)).await
+    }
+
+    async fn over(set: impl FnOnce(SqliteTenantDatabases) -> SqliteTenantDatabases) -> Self {
         let directory = tempfile::tempdir().expect("dir");
-        let databases = Arc::new(SqliteTenantDatabases::new(directory.path(), &[]));
+        let databases = Arc::new(set(SqliteTenantDatabases::new(directory.path(), &[])));
         let workspace = Uuid::now_v7();
         databases.create(workspace).await.expect("workspace");
         Self {
@@ -376,10 +384,16 @@ async fn a_lock_waits_for_a_file_being_written_and_lets_no_other_start() {
         .enter(device.workspace)
         .await
         .expect("entered");
+    let tx = device
+        .databases
+        .begin(device.workspace)
+        .await
+        .expect("a save under way");
     let databases = device.databases.clone();
     let lock = tokio::spawn(async move { databases.suspend().await });
     tokio::time::sleep(SOON).await;
     assert!(!lock.is_finished(), "the lock did not wait");
+    entered.get(id, FileVariant::Original).await.expect("read");
     entered
         .put(Uuid::now_v7(), FileVariant::Original, b"sealed")
         .await
@@ -388,12 +402,13 @@ async fn a_lock_waits_for_a_file_being_written_and_lets_no_other_start() {
     let databases = device.databases.clone();
     let workspace = device.workspace;
     let late = tokio::spawn(async move { databases.files().enter(workspace).await.map(|_| ()) });
-    let tx = device
-        .databases
-        .begin(device.workspace)
-        .await
-        .expect("the save under way still has its database");
-    tx.commit().await.expect("commit");
+    // Nor does anyone get the database, though it is still open.
+    let refused = tokio::time::timeout(SOON, device.databases.pool(device.workspace)).await;
+    assert!(
+        matches!(refused, Ok(Err(SqliteStoreError::Suspended))),
+        "{refused:?}"
+    );
+    tx.commit().await.expect("the save under way finishes");
     drop(entered);
     tokio::time::timeout(LONG, lock)
         .await
@@ -413,15 +428,27 @@ async fn a_lock_waits_for_a_file_being_written_and_lets_no_other_start() {
 
 #[tokio::test]
 async fn a_wipe_goes_on_when_a_file_is_held_for_ever() {
-    let device = Device::new().await;
+    let device = Device::with_waits(SOON, SOON * 4).await;
     device.keep().await;
+    let started = Instant::now();
     let stuck = device
         .databases
         .files()
         .enter(device.workspace)
         .await
         .expect("entered");
+    // A transaction held too shares the one limit.
+    let _write = device
+        .databases
+        .begin(device.workspace)
+        .await
+        .expect("a long write");
     device.databases.wipe(device.workspace).await.expect("wipe");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(!device.folder().exists());
     assert!(matches!(
         stuck
@@ -492,4 +519,148 @@ fn errors_name_no_path_and_have_stable_codes() {
         SqliteStoreError::FilesNotCopied.to_string(),
         "the workspace's files are not part of the copy"
     );
+}
+
+/// With the limits a device has: a phone that locks has only seconds before
+/// its files cannot be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lock_and_a_close_end_in_time_however_many_files_are_held() {
+    for (stuck, lock) in [(1, true), (2, true), (2, false)] {
+        let device = Device::new().await;
+        let mut held = Vec::new();
+        for _ in 0..stuck {
+            let workspace = Uuid::now_v7();
+            // Its connections idle, and one in a write that never ends.
+            let write = device.databases.create(workspace).await.expect("workspace");
+            let write = write.begin().await.expect("write");
+            let entered = device.databases.files().enter(workspace).await;
+            held.push((entered.expect("entered"), write));
+        }
+        let started = Instant::now();
+        match lock {
+            true => device.databases.suspend().await,
+            false => device.databases.close_all().await,
+        }
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_millis(2_500),
+            "{stuck} held, lock {lock}: {took:?}"
+        );
+    }
+}
+
+/// The phone unlocks while the lock still waits for a file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unlock_during_a_lock_leaves_the_workspace_open() {
+    let device = Device::new().await;
+    let (id, _) = device.keep().await;
+    let entered = device
+        .databases
+        .files()
+        .enter(device.workspace)
+        .await
+        .expect("entered");
+    let databases = device.databases.clone();
+    let lock = tokio::spawn(async move { databases.suspend().await });
+    tokio::time::sleep(SOON).await;
+    let databases = device.databases.clone();
+    let unlock = tokio::spawn(async move { databases.resume().await });
+    tokio::time::sleep(SOON).await;
+    drop(entered);
+    lock.await.expect("lock");
+    unlock.await.expect("unlock");
+    device
+        .databases
+        .pool(device.workspace)
+        .await
+        .expect("the database opens");
+    device.read(id).await.expect("the files too");
+}
+
+/// Protection that takes its time, and says how often it was asked and
+/// whether twice at once.
+#[derive(Default)]
+struct SlowProtection {
+    asked: AtomicUsize,
+    under_way: AtomicUsize,
+    overlapped: AtomicBool,
+}
+
+#[async_trait]
+impl FileProtection for SlowProtection {
+    async fn protect(&self, folder: &Path) -> bool {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.under_way.fetch_add(1, Ordering::SeqCst) > 0 {
+            self.overlapped.store(true, Ordering::SeqCst);
+        }
+        let before = std::fs::read_dir(folder).map(Iterator::count).unwrap_or(0);
+        tokio::time::sleep(SOON * 4).await;
+        let after = std::fs::read_dir(folder).map(Iterator::count).unwrap_or(0);
+        if before != after {
+            self.overlapped.store(true, Ordering::SeqCst);
+        }
+        self.under_way.fetch_sub(1, Ordering::SeqCst);
+        true
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_files_saved_at_once_wait_for_one_protection() {
+    let device = Device::new().await;
+    let protection = Arc::new(SlowProtection::default());
+    device.databases.files().set_protection(protection.clone());
+    let mut saves = Vec::new();
+    for wait in 0..4 {
+        let (files, workspace) = (device.databases.files().clone(), device.workspace);
+        saves.push(tokio::spawn(async move {
+            tokio::time::sleep(SOON * wait).await;
+            files
+                .enter(workspace)
+                .await?
+                .put(Uuid::now_v7(), FileVariant::Original, b"sealed")
+                .await
+        }));
+    }
+    for save in saves {
+        save.await.expect("task").expect("saved");
+    }
+    assert_eq!(protection.asked.load(Ordering::SeqCst), 1);
+    assert!(!protection.overlapped.load(Ordering::SeqCst));
+}
+
+/// A folder made again is another folder: what was known of the first says
+/// nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_made_again_is_protected_again() {
+    // Deleted by something other than a wipe.
+    let device = Device::new().await;
+    let protection = Arc::new(SlowProtection::default());
+    device.databases.files().set_protection(protection.clone());
+    device.keep().await;
+    std::fs::remove_dir_all(device.folder()).expect("deleted");
+    device.keep().await;
+    assert_eq!(protection.asked.load(Ordering::SeqCst), 2);
+
+    // A wipe that went on without a save still protecting the old folder.
+    let device = Device::with_waits(SOON, SOON * 2).await;
+    let protection = Arc::new(SlowProtection::default());
+    device.databases.files().set_protection(protection.clone());
+    let (files, workspace) = (device.databases.files().clone(), device.workspace);
+    let straggler = tokio::spawn(async move {
+        let entered = files.enter(workspace).await.expect("entered");
+        entered
+            .put(Uuid::now_v7(), FileVariant::Original, b"sealed")
+            .await
+    });
+    tokio::time::sleep(SOON).await;
+    device.databases.wipe(device.workspace).await.expect("wipe");
+    assert!(!straggler.is_finished(), "the wipe waited for it");
+    assert!(straggler.await.expect("task").is_err());
+    device
+        .databases
+        .create(device.workspace)
+        .await
+        .expect("workspace");
+    device.keep().await;
+    assert_eq!(protection.asked.load(Ordering::SeqCst), 2);
 }

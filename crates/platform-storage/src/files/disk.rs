@@ -13,7 +13,7 @@
 
 use super::{EnteredFiles, FileError, FileStore, FileVariant, FilesInUse, SEALED_OVERHEAD};
 use async_trait::async_trait;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,17 +21,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 const FOLDER_SUFFIX: &str = ".files";
 const PREVIEW_SUFFIX: &str = ".preview";
 const PARTIAL_SUFFIX: &str = ".partial";
 
-/// How long a wipe, or a device that locks, waits for those inside a gate.
-/// Each does one file's work, so it is far more than they need; past it the
-/// wipe or the closing goes on, since it must happen. What a straggler then
-/// writes has no key left to open it, or fails, and is swept later.
-const GATE_WAIT: Duration = Duration::from_secs(10);
+/// How long the clean-up at launch waits in all for those inside a gate,
+/// though nobody should be.
+const ABANDONED_WAIT: Duration = Duration::from_secs(2);
 
 /// The platform's protection of a folder's files while the device is locked
 /// (ADR 0024, "On the phone").
@@ -57,8 +56,20 @@ struct Disk {
     suspended: AtomicBool,
     in_use: FilesInUse,
     protection: OnceLock<Arc<dyn FileProtection>>,
-    /// The workspaces whose folder this process has protected and checked.
-    protected: Mutex<HashSet<Uuid>>,
+    /// What this process knows of each workspace's folder.
+    folders: Mutex<HashMap<Uuid, FolderNote>>,
+}
+
+/// One workspace's folder, as this process left it.
+#[derive(Clone, Default)]
+struct FolderNote {
+    /// Counts the folders made and deleted, so that what was found of one
+    /// is never taken for the next.
+    made: u64,
+    /// It was protected and checked.
+    protected: bool,
+    /// Held while it is protected: one at a time.
+    protecting: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// A step of writing one file, for the tests that stop after each.
@@ -79,7 +90,7 @@ impl DiskFiles {
             suspended: AtomicBool::new(false),
             in_use: FilesInUse::default(),
             protection: OnceLock::new(),
-            protected: Mutex::default(),
+            folders: Mutex::default(),
         }))
     }
 
@@ -131,17 +142,23 @@ impl DiskFiles {
             .clone()
     }
 
-    /// The workspace's gate, alone; `None` once [`GATE_WAIT`] has passed.
-    pub(crate) async fn alone(&self, workspace: Uuid) -> Option<OwnedRwLockWriteGuard<()>> {
-        alone(self.gate(workspace)).await
+    /// The workspace's gate, alone; `None` once `deadline` has passed. The
+    /// caller then goes on without it.
+    pub(crate) async fn alone(
+        &self,
+        workspace: Uuid,
+        deadline: Instant,
+    ) -> Option<OwnedRwLockWriteGuard<()>> {
+        alone(self.gate(workspace), deadline).await
     }
 
-    /// Every gate, alone, to close all files. With `suspend`, nobody gets
-    /// past a gate from now on until [`resume`](Self::resume).
-    pub(crate) async fn all_alone(&self, suspend: bool) -> Vec<OwnedRwLockWriteGuard<()>> {
-        if suspend {
-            self.0.suspended.store(true, Ordering::SeqCst);
-        }
+    /// Nobody gets past a gate from now on until [`resume`](Self::resume).
+    pub(crate) fn suspend(&self) {
+        self.0.suspended.store(true, Ordering::SeqCst);
+    }
+
+    /// Every gate, alone, to close all files; those had by `deadline`.
+    pub(crate) async fn all_alone(&self, deadline: Instant) -> Vec<OwnedRwLockWriteGuard<()>> {
         // A gate made after this list is one whose user sees the mark.
         let gates: Vec<_> = self
             .0
@@ -153,7 +170,7 @@ impl DiskFiles {
             .collect();
         let mut held = Vec::with_capacity(gates.len());
         for gate in gates {
-            held.extend(alone(gate).await);
+            held.extend(alone(gate, deadline).await);
         }
         held
     }
@@ -170,11 +187,7 @@ impl DiskFiles {
     /// Deletes a workspace's folder with all it holds. The caller holds the
     /// gate alone.
     pub(crate) fn delete_folder(&self, workspace: Uuid) -> std::io::Result<()> {
-        self.0
-            .protected
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&workspace);
+        self.0.with_note(workspace, FolderNote::another);
         let folder = self.0.folder(workspace);
         let kind = match std::fs::symlink_metadata(&folder) {
             Ok(found) => found.file_type(),
@@ -203,8 +216,9 @@ impl DiskFiles {
             .filter(|workspace| !known.contains(workspace))
             .collect();
         let mut removed = 0;
+        let deadline = Instant::now() + ABANDONED_WAIT;
         for workspace in abandoned {
-            let Some(_alone) = self.alone(workspace).await else {
+            let Some(_alone) = self.alone(workspace, deadline).await else {
                 continue;
             };
             // Only a certain answer counts: a database that cannot be looked
@@ -223,8 +237,16 @@ impl DiskFiles {
     }
 }
 
-async fn alone(gate: Arc<RwLock<()>>) -> Option<OwnedRwLockWriteGuard<()>> {
-    let held = tokio::time::timeout(GATE_WAIT, gate.write_owned()).await;
+impl FolderNote {
+    /// The folder is a new one, or gone.
+    fn another(&mut self) {
+        self.made += 1;
+        self.protected = false;
+    }
+}
+
+async fn alone(gate: Arc<RwLock<()>>, deadline: Instant) -> Option<OwnedRwLockWriteGuard<()>> {
+    let held = tokio::time::timeout_at(deadline, gate.write_owned()).await;
     if held.is_err() {
         tracing::warn!("workspace files are closed while one is still in use");
     }
@@ -256,6 +278,16 @@ impl Disk {
         self.directory
             .join(format!("{}.sqlite", workspace.as_hyphenated()))
     }
+
+    fn with_note<T>(&self, workspace: Uuid, use_it: impl FnOnce(&mut FolderNote) -> T) -> T {
+        use_it(
+            self.folders
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(workspace)
+                .or_default(),
+        )
+    }
 }
 
 /// A workspace's folder, inside its gate.
@@ -279,34 +311,29 @@ impl EnteredDisk {
 
     /// The folder, made if needed, and protected before its first file.
     async fn folder_to_write(&self) -> Result<PathBuf, FileError> {
-        // After a wipe there is no database, and nothing may start a folder
-        // for one.
-        if !self.disk.database(self.workspace).is_file() {
-            return Err(FileError::NoWorkspace);
-        }
-        let folder = match self.folder()? {
-            Some(folder) => folder,
-            None => {
-                let folder = self.disk.folder(self.workspace);
-                let mut builder = DirBuilder::new();
-                #[cfg(unix)]
-                std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-                match builder.create(&folder) {
-                    Ok(()) => sync_folder(&self.disk.directory)?,
-                    // Another file's write made it.
-                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(error.into()),
-                }
-                self.folder()?.ok_or(FileError::NotAFile)?
+        loop {
+            // After a wipe there is no database, and nothing may start a
+            // folder for one.
+            if !self.disk.database(self.workspace).is_file() {
+                return Err(FileError::NoWorkspace);
             }
-        };
-        let checked = |disk: &Disk| {
-            disk.protected
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&self.workspace)
-        };
-        if !checked(&self.disk) {
+            let folder = self.folder_made()?;
+            let note = |disk: &Disk| disk.with_note(self.workspace, |note| note.clone());
+            let turn = note(&self.disk).protecting;
+            if note(&self.disk).protected {
+                return Ok(folder);
+            }
+            // One at a time: others wait here, and find it done.
+            let _turn = turn.lock().await;
+            let FolderNote {
+                made, protected, ..
+            } = note(&self.disk);
+            if protected {
+                return Ok(folder);
+            }
+            // Also when it was there already: whoever made it may have
+            // failed before this.
+            sync_folder(&self.disk.directory)?;
             let protected = match self.disk.protection.get() {
                 Some(protection) => protection.protect(&folder).await,
                 // Only a phone has a protection to miss.
@@ -315,13 +342,37 @@ impl EnteredDisk {
             if !protected {
                 return Err(FileError::Unprotected);
             }
-            self.disk
-                .protected
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(self.workspace);
+            let same = self.disk.with_note(self.workspace, |note| {
+                note.protected = note.made == made;
+                note.protected
+            });
+            if same {
+                return Ok(folder);
+            }
+            // It was wiped, or made again, meanwhile: from the start.
         }
-        Ok(folder)
+    }
+
+    /// The folder, made if it is not there. One that is made is noted as
+    /// new before anyone can see it.
+    fn folder_made(&self) -> Result<PathBuf, FileError> {
+        if let Some(folder) = self.folder()? {
+            return Ok(folder);
+        }
+        let folder = self.disk.folder(self.workspace);
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        self.disk.with_note(self.workspace, |note| {
+            match builder.create(&folder) {
+                Ok(()) => note.another(),
+                // Another file's write made it.
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            Ok(())
+        })?;
+        self.folder()?.ok_or(FileError::NotAFile)
     }
 
     fn remove_file(&self, id: Uuid) -> Result<(), FileError> {
