@@ -1617,6 +1617,28 @@ async fn sqlite_store_keeps_field_permissions_in_a_replica() {
 }
 
 #[tokio::test]
+async fn sqlite_store_keeps_what_a_turned_off_plugin_hides_in_the_bin() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::recycle_bin::turned_off_plugins(store, uuid::Uuid::now_v7()).await;
+}
+
+#[tokio::test]
+async fn sqlite_store_keeps_details_of_what_a_turned_off_plugin_hides() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    conformance::recycle_bin::details_of_turned_off_plugins(store, uuid::Uuid::now_v7()).await;
+}
+
+#[tokio::test]
 async fn sqlite_store_passes_the_recycle_bin_conformance_suite() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(
@@ -1816,4 +1838,30 @@ async fn sqlite_store_audits_saves_to_device_contacts_without_values() {
         })
         .collect();
     conformance::device_exports::check_audit(&rows, &record, actor);
+}
+
+/// More held records than one batch looks at are passed over, and the free
+/// ones after them go.
+#[tokio::test]
+async fn sqlite_store_purges_past_thousands_of_held_records() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+    let tenant = uuid::Uuid::now_v7();
+    let mut big = conformance::big_bin::BigBin::new(&store, tenant).await;
+    let pool = databases.pool(tenant).await.expect("pool");
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('records')")
+        .fetch_all(&pool)
+        .await
+        .expect("columns");
+    for statement in big.copies(&columns, "", 100, 5_500, true) {
+        sqlx::query(&statement)
+            .execute(&pool)
+            .await
+            .expect("copies");
+    }
+    conformance::big_bin::purges_only_what_is_free(store, tenant, 5_503).await;
 }

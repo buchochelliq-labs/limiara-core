@@ -1,0 +1,81 @@
+//! The bridge's routes for when a local workspace's recycle bins start
+//! being emptied (ADR 0055 §5).
+//!
+//! - `GET .../recycle-bin`: the removal date, and the bins to name.
+//! - `POST .../recycle-bin/told`: the page showed the notice in front, or
+//!   had none to show; `dismissed` when the member closed it.
+//!
+//! Only a local workspace serves them. A synced workspace's server empties
+//! its bins, so a replica answers that there is no such route.
+
+use crate::{offline, problem, DeviceHost, Mode};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use platform_objects::{ObjectError, RemovalStatus};
+use serde::Deserialize;
+
+/// More bins than a workspace has objects.
+const BINS_MAX: usize = 10_000;
+
+/// What the page told the member.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Told {
+    /// The API names of the objects whose bins the notice named.
+    bins: Vec<String>,
+    #[serde(default)]
+    dismissed: bool,
+}
+
+fn answer(status: Result<RemovalStatus, ObjectError>) -> Response {
+    match status {
+        Ok(status) => Json(status).into_response(),
+        Err(ObjectError::Conflict(code)) => problem(
+            StatusCode::CONFLICT,
+            code,
+            "the workspace cannot be read now",
+        ),
+        Err(_) => offline(),
+    }
+}
+
+fn not_here() -> Response {
+    problem(
+        StatusCode::NOT_FOUND,
+        "resource.unavailable",
+        "the requested resource is unavailable",
+    )
+}
+
+pub(crate) async fn status(State(host): State<DeviceHost>) -> Response {
+    if host.mode() != Mode::Standalone {
+        return not_here();
+    }
+    answer(host.engine().removal_status().await)
+}
+
+pub(crate) async fn told(
+    State(host): State<DeviceHost>,
+    body: Result<Json<Told>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if host.mode() != Mode::Standalone {
+        return not_here();
+    }
+    let Ok(Json(told)) = body else {
+        return invalid();
+    };
+    if told.bins.len() > BINS_MAX {
+        return invalid();
+    }
+    answer(host.engine().removal_told(&told.bins, told.dismissed).await)
+}
+
+fn invalid() -> Response {
+    problem(
+        StatusCode::BAD_REQUEST,
+        "recycle_bin.told_invalid",
+        "bins lists object names, and dismissed is true or false",
+    )
+}

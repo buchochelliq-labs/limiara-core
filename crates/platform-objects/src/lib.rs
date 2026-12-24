@@ -62,6 +62,7 @@ pub mod recycle_bin;
 pub mod related;
 pub mod related_actions;
 pub mod reminders;
+pub mod removal_date;
 pub mod replica;
 pub mod replica_definitions;
 pub mod replica_observer;
@@ -126,10 +127,13 @@ pub use plugin_objects::{AllowlistJoined, ObjectsWoken, PluginObjectsInstalled};
 pub use push::{PushAnswer, PushBatch, PushOperation, PushReport, StepFetch};
 pub use query::{QueryColumn, QueryRequest, QueryResult};
 pub use recycle_bin::{
-    purge_recycle_bin, ClearedLookup, LookupRestore, PurgeOutcome, SkipReason,
+    purge_recycle_bin, ClearedLookup, LookupRestore, PurgeOutcome, PurgeRun, SkipReason,
     RECYCLE_BIN_RETENTION, RECYCLE_BIN_RETENTION_DAYS,
 };
 pub use related::{RelatedList, RelatedTarget, Relationship};
+pub use removal_date::{
+    OwnPurge, RemovalBin, RemovalState, RemovalStatus, SystemWallClock, WallClock,
+};
 pub use replica::{
     Applied, Choices, DeleteConflict, FieldConflict, Lease, Merge, RemoteRecord, Side,
     TrustedClock, TrustedInstant,

@@ -163,6 +163,10 @@ pub struct SqliteTenantDatabases {
     /// ([`SqliteTenantDatabases::waiting_at_most`]).
     closing_wait: Duration,
     wiping_wait: Duration,
+    /// Tables emptied in every file [`import_copy`](Self::import_copy)
+    /// makes ([`SqliteTenantDatabases::clearing_in_restored`]).
+    #[cfg_attr(not(feature = "encryption"), allow(dead_code))]
+    cleared_in_restored: &'static [&'static str],
 }
 
 impl SqliteTenantDatabases {
@@ -192,6 +196,7 @@ impl SqliteTenantDatabases {
             create_missing: true,
             suspended: Arc::default(),
             cleared_in_copies: &[],
+            cleared_in_restored: &[],
         }
     }
 
@@ -235,6 +240,18 @@ impl SqliteTenantDatabases {
     /// databases, so a caller enters it before it opens a transaction.
     pub fn files(&self) -> &DiskFiles {
         &self.files
+    }
+
+    /// Empties `tables` in every file [`import_copy`](Self::import_copy)
+    /// restores, in the transaction that writes it, so before the workspace
+    /// is first opened: data about the device the copy was made on, which
+    /// the restored workspace starts without. A table the copy does not have
+    /// is passed over. The names are the caller's constants, checked as
+    /// [`clearing_in_copies`](Self::clearing_in_copies) checks them; any
+    /// other refuses the restore.
+    pub fn clearing_in_restored(mut self, tables: &'static [&'static str]) -> Self {
+        self.cleared_in_restored = tables;
+        self
     }
 
     /// Opens only files that already exist: a missing one fails with
@@ -544,6 +561,7 @@ impl SqliteTenantDatabases {
         let Some(keys) = &self.keys else {
             return Err(SqliteStoreError::Key);
         };
+        plain_table_names(self.cleared_in_restored)?;
         let destination = self.path_for(tenant_id);
         if destination.exists() {
             return Err(SqliteStoreError::Exists);
@@ -581,7 +599,9 @@ impl SqliteTenantDatabases {
             &destination,
             &own,
             "restored",
-            Finish::DropManifest,
+            Finish::DropManifest {
+                cleared: self.cleared_in_restored,
+            },
         )
         .await;
         let _ = sqlx::Connection::close(copy).await;
@@ -721,6 +741,16 @@ impl SqliteTenantDatabases {
         Ok(begin_write(&pool).await?)
     }
 
+    /// A transaction that only reads a workspace's file: one snapshot,
+    /// without the write lock, so writes go on meanwhile.
+    pub async fn begin_read(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<Transaction<'static, Sqlite>, SqliteStoreError> {
+        let pool = self.pool(tenant_id).await?;
+        Ok(begin_as(&pool, "BEGIN DEFERRED").await?)
+    }
+
     async fn migrate(&self, pool: &SqlitePool) -> Result<(), SqliteStoreError> {
         let mut tx = begin_write(pool).await?;
         sqlx::query(LEDGER).execute(&mut *tx).await?;
@@ -842,8 +872,9 @@ enum Finish<'a> {
         manifest: &'a str,
         cleared: &'a [&'a str],
     },
-    /// A restored workspace: the copy's manifest is not part of it.
-    DropManifest,
+    /// A restored workspace: the copy's manifest is not part of it, and
+    /// `cleared` tables are emptied.
+    DropManifest { cleared: &'a [&'a str] },
 }
 
 #[cfg(feature = "encryption")]
@@ -857,8 +888,10 @@ async fn copy_into(
     let path = path.to_str().ok_or(SqliteStoreError::NotUnicodePath)?;
     // Table names go into statements, so they are checked before anything
     // is attached or written.
-    if let Finish::AddManifest { cleared, .. } = &finish {
-        plain_table_names(cleared)?;
+    match &finish {
+        Finish::AddManifest { cleared, .. } | Finish::DropManifest { cleared } => {
+            plain_table_names(cleared)?;
+        }
     }
     let clears = matches!(&finish, Finish::AddManifest { cleared, .. } if !cleared.is_empty());
     // The key is a literal in the statement, as SQLCipher requires; the
@@ -915,19 +948,7 @@ async fn copy_into(
                         .execute(&mut *tx)
                         .await?;
                 }
-                for table in cleared {
-                    let present: i64 = sqlx::query_scalar(&format!(
-                        "SELECT count(*) FROM {name}.sqlite_master WHERE type = 'table' AND name = ?1"
-                    ))
-                    .bind(*table)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    if present > 0 {
-                        sqlx::query(&format!("DELETE FROM {name}.{table}"))
-                            .execute(&mut *tx)
-                            .await?;
-                    }
-                }
+                empty_tables(&mut tx, name, cleared).await?;
                 sqlx::query(&format!(
                     "CREATE TABLE {name}.backup_manifest (format INTEGER NOT NULL, manifest TEXT NOT NULL)"
                 ))
@@ -940,7 +961,8 @@ async fn copy_into(
                 .execute(&mut *tx)
                 .await?;
             }
-            Finish::DropManifest => {
+            Finish::DropManifest { cleared } => {
+                empty_tables(&mut tx, name, cleared).await?;
                 sqlx::query(&format!("DROP TABLE {name}.backup_manifest"))
                     .execute(&mut *tx)
                     .await?;
@@ -989,6 +1011,30 @@ async fn holds_files(
     ))
     .fetch_one(&mut *connection)
     .await?)
+}
+
+/// Empties `tables`, already checked, in the attached database `name`; one
+/// it does not have is passed over.
+#[cfg(feature = "encryption")]
+async fn empty_tables(
+    connection: &mut sqlx::SqliteConnection,
+    name: &str,
+    tables: &[&str],
+) -> Result<(), SqliteStoreError> {
+    for table in tables {
+        let present: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM {name}.sqlite_master WHERE type = 'table' AND name = ?1"
+        ))
+        .bind(*table)
+        .fetch_one(&mut *connection)
+        .await?;
+        if present > 0 {
+            sqlx::query(&format!("DELETE FROM {name}.{table}"))
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// The manifest of a copy to restore, once its key opens it and every
@@ -1076,6 +1122,11 @@ fn remove_with_logs(path: &std::path::Path) {
 }
 
 /// Begins a write transaction, which holds the file's write lock.
+async fn begin_write(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
+    begin_as(pool, "BEGIN IMMEDIATE").await
+}
+
+/// Begins a transaction with `statement`.
 ///
 /// The `BEGIN` runs in a task of its own, so it always comes to its end:
 /// sqlx waits once more after a `BEGIN` it was given has run, and a caller
@@ -1087,9 +1138,12 @@ fn remove_with_logs(path: &std::path::Path) {
 /// The connection is had before that, in the caller: one that goes away
 /// while it waits leaves the queue, and nothing it left behind can open the
 /// file again after a wipe.
-async fn begin_write(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
+async fn begin_as(
+    pool: &SqlitePool,
+    statement: &'static str,
+) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
     let connection = pool.acquire().await?;
-    let begin = Transaction::begin(connection, Some("BEGIN IMMEDIATE".into()));
+    let begin = Transaction::begin(connection, Some(statement.into()));
     match tokio::spawn(begin.in_current_span()).await {
         Ok(begun) => begun,
         Err(ended) => match ended.try_into_panic() {
@@ -1253,6 +1307,36 @@ mod tests {
         assert!(matches!(copied, Err(SqliteStoreError::FilesNotCopied)));
         assert!(!path.exists());
         databases.close_all().await;
+    }
+
+    /// A read goes on beside a write, sees none of it, and holds up none.
+    #[tokio::test]
+    async fn a_read_transaction_waits_for_no_writer_and_keeps_none_waiting() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let files = SqliteTenantDatabases::new(directory.path(), &[WIDGETS]);
+        let tenant = Uuid::now_v7();
+        let add = "INSERT INTO p_widgets (tenant_id, id) VALUES ('t', ?1)";
+        let mut write = files.begin(tenant).await.expect("write");
+        sqlx::query(add)
+            .bind("a")
+            .execute(&mut *write)
+            .await
+            .expect("add");
+        let mut read = files.begin_read(tenant).await.expect("read");
+        let count = "SELECT count(*) FROM p_widgets";
+        let seen: i64 = sqlx::query_scalar(count)
+            .fetch_one(&mut *read)
+            .await
+            .expect("count");
+        assert_eq!(seen, 0);
+        write.commit().await.expect("commit");
+        let mut write = files.begin(tenant).await.expect("a write while reading");
+        sqlx::query(add)
+            .bind("b")
+            .execute(&mut *write)
+            .await
+            .expect("add");
+        write.commit().await.expect("commit");
     }
 
     /// Polls `future` at most `polls` times, then drops it: a request whose

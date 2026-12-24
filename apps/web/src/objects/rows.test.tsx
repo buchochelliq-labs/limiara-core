@@ -319,6 +319,7 @@ describe('record rows on a phone', () => {
     expect(remove).not.toHaveBeenCalled();
     const dialog = row('Air-con repair').querySelector('[role="alertdialog"]')!;
     expect(plain(dialog.textContent)).toContain('Delete Air-con repair?');
+    expect(dialog.textContent).toContain('where it can be restored for 15 days.');
     await click([...dialog.querySelectorAll('button')].find(item => item.textContent === 'Cancel'));
     expect(row('Air-con repair').querySelector('[role="alertdialog"]')).toBeNull();
     expect(remove).not.toHaveBeenCalled();

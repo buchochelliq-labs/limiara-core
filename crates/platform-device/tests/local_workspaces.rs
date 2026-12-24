@@ -3281,3 +3281,198 @@ async fn a_lock_does_not_wait_for_a_backup_on_its_way_to_a_folder() {
     assert_eq!(backups_in(folder.path()).len(), before + 1);
     phone.shut_down().await;
 }
+
+/// A wall clock the test moves, counting how often it was read.
+struct TestClock(
+    Mutex<chrono::DateTime<chrono::Utc>>,
+    std::sync::atomic::AtomicUsize,
+);
+
+impl TestClock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(chrono::Utc::now()), Default::default()))
+    }
+
+    fn pass(&self, days: i64) {
+        *self.0.lock().expect("clock") += chrono::TimeDelta::days(days);
+    }
+}
+
+impl platform_objects::WallClock for TestClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *self.0.lock().expect("clock")
+    }
+}
+
+async fn removal(controller: &Controller, workspace: Uuid) -> Value {
+    let path = format!("/api/v1/workspaces/{workspace}/recycle-bin");
+    let (status, body) = call(controller, "GET", &path, None).await;
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+async fn told(controller: &Controller, workspace: Uuid, bins: Value) -> Value {
+    let path = format!("/api/v1/workspaces/{workspace}/recycle-bin/told");
+    let (status, body) = call(controller, "POST", &path, Some(json!({"bins": bins}))).await;
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+async fn delete_note(controller: &Controller, workspace: Uuid, record: &str) {
+    let path = format!("/api/v1/workspaces/{workspace}/objects/custom:note/records/{record}");
+    let (status, body) = call(controller, "GET", &path, None).await;
+    assert_eq!(status, 200, "{body}");
+    let path = format!("{path}?expected_version={}", body["version"]);
+    let (status, body) = call(controller, "DELETE", &path, None).await;
+    assert!((200..300).contains(&status), "{status} {body}");
+}
+
+async fn in_the_bin(controller: &Controller, workspace: Uuid) -> usize {
+    let path = format!("/api/v1/workspaces/{workspace}/objects/custom:note/records?status=deleted");
+    let (status, body) = call(controller, "GET", &path, None).await;
+    assert_eq!(status, 200, "{body}");
+    body["data"].as_array().expect("records").len()
+}
+
+/// Three weeks of using the app every week, so the clock never jumps.
+async fn three_weeks_and_a_day(controller: &Controller, clock: &TestClock, workspace: Uuid) {
+    for days in [7, 7, 7, 1] {
+        clock.pass(days);
+        removal(controller, workspace).await;
+    }
+}
+
+/// A local workspace empties its own recycle bins, once the member was told
+/// and the date has come (ADR 0055 §5).
+#[tokio::test]
+async fn a_local_workspace_empties_its_recycle_bins_once_the_date_comes() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let clock = TestClock::new();
+    controller.set_wall_clock(clock.clone());
+    assert_eq!(controller.empty_recycle_bins().await.expect("none"), None);
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let record = define_and_save(&controller, local.id).await;
+    delete_note(&controller, local.id, &record).await;
+
+    // Not told: nothing goes, however long.
+    three_weeks_and_a_day(&controller, &clock, local.id).await;
+    let pass = controller.empty_recycle_bins().await.expect("pass");
+    assert_eq!(pass.expect("open").purged, 0);
+    let status = removal(&controller, local.id).await;
+    assert_eq!(status["set"], false, "{status}");
+    assert_eq!(status["notice"], true);
+    assert_eq!(
+        status["bins"],
+        json!([{"object": "custom:note", "plural_label": "Notes", "records": 1, "restorable": true}])
+    );
+
+    // Told: 22 days later the next opening removes it.
+    let status = told(&controller, local.id, json!(["custom:note"])).await;
+    assert_eq!(status["set"], true, "{status}");
+    three_weeks_and_a_day(&controller, &clock, local.id).await;
+    controller.close_local().await;
+    controller.open_local(local.id).await.expect("open");
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while in_the_bin(&controller, local.id).await > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the opening empties the bin");
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
+/// Nothing is purged while the phone is locked, and the pass goes on once
+/// it is unlocked.
+#[tokio::test]
+async fn a_locked_phone_empties_no_recycle_bin() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let clock = TestClock::new();
+    controller.set_wall_clock(clock.clone());
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    // The opening's own pass is over: it is the first to read the clock, and
+    // holds the workspace until it is done.
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while clock.1.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the opening checks the clock");
+    controller.empty_recycle_bins().await.expect("pass");
+    let record = define_and_save(&controller, local.id).await;
+    delete_note(&controller, local.id, &record).await;
+    told(&controller, local.id, json!(["custom:note"])).await;
+    three_weeks_and_a_day(&controller, &clock, local.id).await;
+
+    controller.suspend_local().await;
+    let refused = controller.empty_recycle_bins().await;
+    assert!(
+        matches!(
+            refused,
+            Err(platform_objects::ObjectError::Conflict(
+                "storage.workspace_locked"
+            ))
+        ),
+        "{refused:?}"
+    );
+    controller.resume_local().await;
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while in_the_bin(&controller, local.id).await > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("unlocking asks for a pass");
+    phone.shut_down().await;
+}
+
+/// A restored backup has no date and tells the member again before anything
+/// goes, however old what is in its bins.
+#[tokio::test]
+async fn a_restored_backup_tells_the_member_again() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let clock = TestClock::new();
+    controller.set_wall_clock(clock.clone());
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let record = define_and_save(&controller, local.id).await;
+    delete_note(&controller, local.id, &record).await;
+    told(&controller, local.id, json!(["custom:note"])).await;
+    let exports = tempfile::tempdir().expect("dir");
+    let backup = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    controller.close_local().await;
+    controller.delete_local(local.id).await.expect("deleted");
+
+    clock.pass(200);
+    let restored = controller
+        .restore_backup(&backup.path, backup.recovery_key.as_deref())
+        .await
+        .expect("restored");
+    if controller.bridge().is_none() {
+        controller.open_local(restored.id).await.expect("open");
+    }
+    controller.empty_recycle_bins().await.expect("pass");
+    let status = removal(&controller, restored.id).await;
+    assert_eq!(status["set"], false, "{status}");
+    assert_eq!(status["notice"], true, "{status}");
+    assert_eq!(in_the_bin(&controller, restored.id).await, 1);
+    controller.close_local().await;
+    phone.shut_down().await;
+}

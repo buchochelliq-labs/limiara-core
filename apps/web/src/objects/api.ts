@@ -314,6 +314,8 @@ export type ObjectRecord = {
   isDeleted: boolean;
   /** When the record was archived (ADR 0035 G1); archived records leave default lists but stay readable. */
   archivedAt: string | null;
+  /** When it went to the recycle bin, while it is there. */
+  deletedAt?: string | null;
   /** The standard Notes field (ADR 0051 §4): long text, `null` when empty or when the object has notes turned off. */
   notes?: string | null;
   values: Record<string, unknown>;
@@ -779,7 +781,7 @@ function lookupRestoreFromApi(value: unknown): LookupRestore | null {
 export function recordFromApi(record: ApiRecord): ObjectRecord {
   const values: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) if (!standardKeys.has(key)) values[key] = value;
-  return {id: record.id, name: record.name, owner: record.owner ?? null, createdAt: record.created_at, createdBy: record.created_by ?? null, updatedAt: record.updated_at, updatedBy: record.updated_by ?? null, version: record.version, isDeleted: record.is_deleted === true, archivedAt: typeof record.archived_at === 'string' ? record.archived_at : null, notes: typeof record.notes === 'string' ? record.notes : null, values, related: record.related && typeof record.related === 'object' ? Object.fromEntries(Object.entries(record.related).filter(([, name]) => typeof name === 'string')) : {}, relatedObjects: stringMap(record.related_objects), ...(isRights(record.access) ? {rights: record.access} : {})};
+  return {id: record.id, name: record.name, owner: record.owner ?? null, createdAt: record.created_at, createdBy: record.created_by ?? null, updatedAt: record.updated_at, updatedBy: record.updated_by ?? null, version: record.version, isDeleted: record.is_deleted === true, archivedAt: typeof record.archived_at === 'string' ? record.archived_at : null, ...(typeof record.deleted_at === 'string' ? {deletedAt: record.deleted_at} : {}), notes: typeof record.notes === 'string' ? record.notes : null, values, related: record.related && typeof record.related === 'object' ? Object.fromEntries(Object.entries(record.related).filter(([, name]) => typeof name === 'string')) : {}, relatedObjects: stringMap(record.related_objects), ...(isRights(record.access) ? {rights: record.access} : {})};
 }
 
 function isRights(value: unknown): value is RecordRights {

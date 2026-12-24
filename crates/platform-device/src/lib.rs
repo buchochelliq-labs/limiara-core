@@ -57,6 +57,7 @@ mod file_sweep;
 pub mod maps;
 pub mod marks;
 pub mod plugins;
+mod recycle_bin;
 pub mod reminders;
 pub mod route;
 
@@ -97,7 +98,8 @@ pub fn device_databases(
         )
         .with_keys(keys)
         .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES)
-        .with_file_keys_in(platform_objects::store::sqlite::FILE_KEYS_TABLE),
+        .with_file_keys_in(platform_objects::store::sqlite::FILE_KEYS_TABLE)
+        .clearing_in_restored(platform_objects::store::sqlite::RESTORE_CLEARED_TABLES),
     )
 }
 
@@ -230,6 +232,25 @@ impl DeviceHost {
         owner: LocalOwner,
         workspace: Workspace,
     ) -> Self {
+        Self::standalone_with_clock(
+            store,
+            workspace_id,
+            owner,
+            workspace,
+            Arc::new(platform_objects::SystemWallClock),
+        )
+    }
+
+    /// [`standalone`](Self::standalone), reading `clock` for the times its
+    /// changes are stamped with and for when its recycle bins are emptied
+    /// (ADR 0055 §5).
+    pub fn standalone_with_clock(
+        store: Arc<dyn platform_objects::ObjectStore>,
+        workspace_id: Uuid,
+        owner: LocalOwner,
+        workspace: Workspace,
+        clock: Arc<dyn platform_objects::WallClock>,
+    ) -> Self {
         let permissions: BTreeSet<String> =
             OWNER_PERMISSIONS.iter().map(|p| (*p).to_owned()).collect();
         let engine = ObjectService::new(
@@ -241,7 +262,8 @@ impl DeviceHost {
                 vec![owner.role_id],
             ),
         )
-        .with_client_ids();
+        .with_client_ids()
+        .with_own_recycle_bin(clock);
         let mut host = Self::new(
             engine,
             Member {
@@ -561,6 +583,10 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["drafts", "sweep"] => post,
         ["drafts", "notices"] => get || post,
         ["drafts", _] => get || *method == Method::PUT || delete,
+        // When its recycle bins start being emptied, and the page's word
+        // that the member was told (ADR 0055 §5).
+        ["recycle-bin"] => get,
+        ["recycle-bin", "told"] => post,
         // The member's own widgets on an app's Today (ADR 0048 §10, slice
         // 1), kept in the workspace's file.
         ["apps", _, "widgets"] => get || post,
@@ -1257,6 +1283,14 @@ impl Bridge {
                     .put(drafts::put)
                     .delete(drafts::delete)
                     .layer(axum::extract::DefaultBodyLimit::max(drafts::PUT_BODY_MAX)),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/recycle-bin",
+                get(recycle_bin::status),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/recycle-bin/told",
+                post(recycle_bin::told),
             )
             .route("/api/v1/workspaces/:workspace_id/users", get(users))
             .route("/api/v1/workspaces/:workspace_id/users/:user_id", get(user))

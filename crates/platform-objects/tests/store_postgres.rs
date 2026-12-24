@@ -4,6 +4,7 @@
 
 mod conformance;
 
+use platform_objects::store::postgres::recycle_bin_reads;
 use platform_objects::store::PostgresObjectStore;
 use platform_objects::{ChangeKind, ObjectStore, RecordChange};
 use sqlx::postgres::PgPoolOptions;
@@ -2286,6 +2287,36 @@ async fn postgres_store_passes_the_field_permission_conformance_suite() {
 
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_keeps_what_a_turned_off_plugin_hides_in_the_bin() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Recycle bin, plugin off')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::recycle_bin::turned_off_plugins(store, tenant).await;
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_keeps_details_of_what_a_turned_off_plugin_hides() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Recycle bin, master off')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::recycle_bin::details_of_turned_off_plugins(store, tenant).await;
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_store_passes_the_recycle_bin_conformance_suite() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
@@ -2650,4 +2681,130 @@ async fn postgres_store_takes_no_files() {
     let now = chrono::Utc::now();
     assert_eq!(tx.erase_removed_files(now, 10).await.expect("none"), 0);
     tx.commit().await.expect("commit");
+}
+
+/// A workspace with a plugin turned off, `binned` records in its recycle
+/// bin and `live` others, analysed as the server's own upkeep would.
+async fn big_bin(
+    app: &sqlx::PgPool,
+    migrator: &sqlx::PgPool,
+    live: usize,
+    binned: usize,
+    tied: bool,
+) -> (Uuid, Vec<Uuid>) {
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Big bin')")
+        .bind(tenant)
+        .execute(migrator)
+        .await
+        .expect("tenant");
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_name = 'records' AND is_generated = 'NEVER' ORDER BY ordinal_position",
+    )
+    .fetch_all(migrator)
+    .await
+    .expect("columns");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let mut big = conformance::big_bin::BigBin::new(&store, tenant).await;
+    for statement in big.copies(&columns, "::uuid", live, binned, tied) {
+        sqlx::query(&statement)
+            .execute(migrator)
+            .await
+            .expect("copies");
+    }
+    for table in ["records", "record_references"] {
+        sqlx::query(&format!("ANALYZE {table}"))
+            .execute(migrator)
+            .await
+            .expect("analyze");
+    }
+    (tenant, big.binned_ids())
+}
+
+/// How many references PostgreSQL has read in this transaction, from the
+/// table and its indexes, by its own count: a slow computer changes nothing.
+async fn references_read(tx: &mut sqlx::PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT sum(pg_stat_get_xact_tuples_returned(c.oid))::bigint FROM pg_class c \
+         WHERE c.oid = 'record_references'::regclass OR c.oid IN \
+           (SELECT i.indexrelid FROM pg_index i WHERE i.indrelid = 'record_references'::regclass)",
+    )
+    .fetch_one(tx)
+    .await
+    .expect("references read")
+}
+
+/// The recycle bin's reads follow ties between records through both ends
+/// of `record_references`, also where one workspace fills the table and
+/// PostgreSQL expects a record to have many details: a few passes over the
+/// references at most, not one for each record held (ADR 0055 §5).
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_finds_ties_in_the_recycle_bin_by_index() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let worker = pool("PLATFORM_TEST_WORKER_DATABASE_URL").await;
+    let due = "SELECT * FROM platform_due_recycle_bin_purges(now() + interval '1 day', 500)";
+    let mut last = Uuid::nil();
+    for (live, binned) in [(5_000, 600), (10_000, 1_200)] {
+        let (tenant, ids) = big_bin(&app, &migrator, live, binned, true).await;
+        last = tenant;
+
+        // Discovery looks at the workspaces other tests left too.
+        let everywhere: i64 = sqlx::query_scalar("SELECT count(*) FROM record_references")
+            .fetch_one(&migrator)
+            .await
+            .expect("references");
+        let mut tx = worker.begin().await.expect("tx");
+        sqlx::query(due).fetch_all(&mut *tx).await.expect("due");
+        let discovery = references_read(&mut tx).await;
+        drop(tx);
+
+        let mut tx = app.begin().await.expect("tx");
+        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(tenant.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("workspace");
+        let all: i64 = sqlx::query_scalar("SELECT count(*) FROM record_references")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("references");
+        let [held_read, ties_read] = recycle_bin_reads();
+        let start = references_read(&mut tx).await;
+        sqlx::query(held_read)
+            .bind(tenant)
+            .fetch_all(&mut *tx)
+            .await
+            .expect("held");
+        let held = references_read(&mut tx).await - start;
+
+        // A batch checks its own few records, whatever the workspace holds.
+        let batch: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM records WHERE deleted_at IS NOT NULL AND id <> ALL ($1) \
+             ORDER BY id LIMIT 4",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("batch");
+        assert_eq!(batch.len(), 4);
+        let start = references_read(&mut tx).await;
+        sqlx::query(ties_read)
+            .bind(tenant)
+            .bind(&batch)
+            .fetch_all(&mut *tx)
+            .await
+            .expect("ties");
+        let ties = references_read(&mut tx).await - start;
+        let read =
+            format!("of {everywhere}: discovery {discovery}; of {all}: held {held}, ties {ties}");
+        println!("{read}");
+        assert!(discovery > 0 && discovery < everywhere * 5, "{read}");
+        assert!(held > 0 && held < all * 5, "{read}");
+        assert!(ties > 0 && ties < 200, "{read}");
+    }
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    conformance::big_bin::purges_only_what_is_free(store, last, 1_203).await;
 }

@@ -484,19 +484,21 @@ impl ObjectService {
 
     /// Takes a plugin's fields on other plugins' objects (ADR 0035 G6) out
     /// of service or back into it, recording a change for each object.
+    /// Returns whether any changed.
     pub(crate) async fn suspend_extension_fields(
         &self,
         tx: &mut dyn ObjectTx,
         plugin_id: &str,
         suspended: bool,
         context: MutationContext,
-    ) -> Result<(), ObjectError> {
+    ) -> Result<bool, ObjectError> {
         tx.set_plugin_extensions_suspended(plugin_id, suspended)
             .await?;
-        for object_id in tx
+        let objects = tx
             .set_extension_fields_suspended(plugin_id, suspended)
-            .await?
-        {
+            .await?;
+        let changed = !objects.is_empty();
+        for object_id in objects {
             if let Some(object) = tx.object_by_id(object_id).await? {
                 // Edits made while the fields were out of service rebuilt
                 // their records' index without them: rebuild it with them.
@@ -507,7 +509,7 @@ impl ObjectService {
                     .await?;
             }
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Adds each waiting allowlist entry (ADR 0035 G18) whose object is now
@@ -992,7 +994,8 @@ impl ObjectService {
         tx.set_plugin_reports_suspended(plugin_id, suspended)
             .await?;
         // So do the fields it added to other plugins' objects (ADR 0035 G6).
-        self.suspend_extension_fields(tx, plugin_id, suspended, context)
+        let extended = self
+            .suspend_extension_fields(tx, plugin_id, suspended, context)
             .await?;
         for existing in tx.objects_owned_by(plugin_id).await? {
             // A dormant object stays out of service until its plugin wakes
@@ -1011,6 +1014,11 @@ impl ObjectService {
             self.record_change(tx, context, Change::ObjectSuspended(&object, suspended))
                 .await?;
             changed.push(object.api_name);
+        }
+        // Its bins, and what its fields removed, open again: the member is
+        // told of them before any of it goes (ADR 0055 §5).
+        if !suspended && (extended || !changed.is_empty()) {
+            crate::removal_date::clear_removal_date(tx).await?;
         }
         if !suspended {
             // Optional allowlist entries naming objects that just came into
